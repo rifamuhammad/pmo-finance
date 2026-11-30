@@ -183,7 +183,7 @@ async function approveItem(item: any) {
     if (detailModalOpen.value) {
       detailModalOpen.value = false;
     }
-    await loadApprovals();
+    await Promise.all([loadApprovals(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal menyetujui permintaan.';
   } finally {
@@ -216,7 +216,7 @@ async function confirmReject() {
       detailModalOpen.value = false;
     }
     feedbackMsg.value = `Permintaan ${item.entityCode} telah ditolak beserta catatan alasan.`;
-    await loadApprovals();
+    await Promise.all([loadApprovals(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal menolak permintaan.';
   } finally {
@@ -242,7 +242,7 @@ async function executeBatchApprove() {
       failedCount > 0 ? ` (${failedCount} dokumen gagal)` : ''
     }.`;
     selectedIds.value = [];
-    await loadApprovals();
+    await Promise.all([loadApprovals(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal mengeksekusi batch approval.';
   } finally {

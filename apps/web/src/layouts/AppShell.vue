@@ -17,6 +17,7 @@ interface SidebarSubItem {
   id: string;
   label: string;
   to: string;
+  icon?: string;
   permission?: string;
 }
 
@@ -47,6 +48,10 @@ const appLauncherOpen = ref(false);
 const cmdPaletteOpen = ref(false);
 
 const notifications = ref<any[]>([]);
+const notifLoading = ref(false);
+const notifError = ref('');
+const notifFilter = ref<'all' | 'unread' | 'action'>('all');
+const markingAllRead = ref(false);
 const fiscalPeriods = ref<any[]>([]);
 
 // Exclusive accordion state: only one sidebar group stays open at a time
@@ -152,12 +157,21 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 id: 'rev-buku-harian',
                 label: 'Buku Harian',
                 to: '/revenue?tab=buku_harian',
+                icon: 'journal',
                 permission: 'revenue:view',
               },
               {
                 id: 'rev-invoices',
                 label: 'Invoice',
                 to: '/revenue?tab=invoices',
+                icon: 'file-text',
+                permission: 'revenue:view',
+              },
+              {
+                id: 'rev-kwitansi',
+                label: 'Kwitansi',
+                to: '/revenue?tab=kwitansi',
+                icon: 'receipt-sub',
                 permission: 'revenue:view',
               },
             ],
@@ -185,24 +199,28 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 id: 'pembukuan-bku',
                 label: 'Buku Kas Umum',
                 to: '/penerimaan/pembukuan?section=bku',
+                icon: 'wallet',
                 permission: 'revenue:view',
               },
               {
                 id: 'pembukuan-jurnal',
                 label: 'Jurnal Umum',
                 to: '/penerimaan/pembukuan?section=jurnal',
+                icon: 'layers',
                 permission: 'revenue:view',
               },
               {
                 id: 'pembukuan-pajak',
                 label: 'Perincian Pajak',
                 to: '/penerimaan/pembukuan?section=perincian',
+                icon: 'percent',
                 permission: 'revenue:view',
               },
               {
                 id: 'pembukuan-surat',
                 label: 'Surat Penarikan Pajak',
                 to: '/penerimaan/pembukuan?section=surat',
+                icon: 'mail',
                 permission: 'revenue:view',
               },
             ],
@@ -217,12 +235,14 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 id: 'laporan-realisasi',
                 label: 'Realisasi RAB',
                 to: '/penerimaan/laporan?section=realisasi',
+                icon: 'target',
                 permission: 'revenue:view',
               },
               {
                 id: 'laporan-aging',
                 label: 'Aging Piutang',
                 to: '/penerimaan/laporan?section=aging',
+                icon: 'clock',
                 permission: 'revenue:view',
               },
             ],
@@ -243,36 +263,42 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 id: 'master-layanan',
                 label: 'Tarif Layanan',
                 to: '/penerimaan/master/layanan',
+                icon: 'tag',
                 permission: 'revenue:view',
               },
               {
                 id: 'master-pelanggan',
                 label: 'Pelanggan',
                 to: '/penerimaan/master/pelanggan',
+                icon: 'users',
                 permission: 'revenue:view',
               },
               {
                 id: 'master-coa',
                 label: 'Akun COA',
                 to: '/penerimaan/master/coa',
+                icon: 'list',
                 permission: 'revenue:view',
               },
               {
                 id: 'master-bank',
                 label: 'Rekening Bank',
                 to: '/penerimaan/master/bank',
+                icon: 'card',
                 permission: 'revenue:view',
               },
               {
                 id: 'master-penandatangan',
                 label: 'Penandatangan',
                 to: '/penerimaan/master/penandatangan',
+                icon: 'pen',
                 permission: 'revenue:view',
               },
               {
                 id: 'master-target-rab',
                 label: 'Target RAB',
                 to: '/penerimaan/master/target-rab',
+                icon: 'target',
                 permission: 'revenue:view',
               },
             ],
@@ -339,12 +365,14 @@ const sidebarSections = computed<SidebarSection[]>(() => {
               id: 'procurement',
               label: 'Tagihan Langsung',
               to: '/procurement',
+              icon: 'file-text',
               permission: 'procurement:view',
             },
             {
               id: 'petty-cash',
               label: 'Uang Persediaan',
               to: '/petty-cash',
+              icon: 'wallet',
               permission: 'procurement:view',
             },
           ],
@@ -468,6 +496,7 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     const tab = String(route.query.tab || 'buku_harian');
     base.push({ label: 'Transaksi' });
     if (tab === 'invoices') base.push({ label: 'Invoice' });
+    else if (tab === 'kwitansi') base.push({ label: 'Kwitansi' });
     else base.push({ label: 'Buku Harian' });
     return base;
   }
@@ -522,12 +551,12 @@ const userInitials = computed(() => {
 
 const shortDisplayName = computed(() => {
   const full = auth.user?.fullName || 'Pengguna';
-  return full.split(',')[0].trim();
+  return full.replace(/\s*\([^)]*\)\s*/g, ' ').split(',')[0].trim();
 });
 
 const shortRoleName = computed(() => {
   const r = auth.effectiveRoleName || 'User';
-  return r.split('/')[0].trim();
+  return r.replace(/\s*\([^)]*\)\s*/g, ' ').split('/')[0].trim();
 });
 
 const searchPlaceholder = computed(() =>
@@ -537,57 +566,136 @@ const searchPlaceholder = computed(() =>
 );
 
 const unreadCount = computed(() => {
-  const localUnread = notifications.value.filter((n) => !n.isRead).length;
-  return Math.max(localUnread, auth.unreadNotifications || 0);
+  return Math.max(0, Number(auth.unreadNotifications || 0));
 });
 
-async function loadMasterContext() {
-  if (!auth.token) return;
-  try {
-    const nRes = await apiFetch('/reports/notifications').catch(() => ({ data: [] }));
-    notifications.value = nRes.data || [];
-  } catch {
-    // Non-blocking header hydration
+const actionUnreadCount = computed(() =>
+  notifications.value.filter((n) => n.needsAction).length
+);
+
+const filteredNotifications = computed(() => {
+  const list = notifications.value;
+  if (notifFilter.value === 'unread') {
+    return list.filter((n) => !n.isRead);
   }
+  if (notifFilter.value === 'action') {
+    return list.filter((n) => n.needsAction);
+  }
+  return list;
+});
+
+function formatRelativeTime(iso?: string | null): string {
+  if (!iso) return '';
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Baru saja';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} mnt lalu`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} jam lalu`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay} hr lalu`;
+  const d = new Date(ts);
+  const nowYear = new Date().getFullYear();
+  return d.toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'short',
+    ...(d.getFullYear() !== nowYear ? { year: 'numeric' } : {}),
+  });
+}
+
+async function loadNotifications(showSpinner = false) {
+  if (!auth.token) return;
+  if (showSpinner) notifLoading.value = true;
+  notifError.value = '';
+  try {
+    const res = await apiFetch<any[]>('/reports/notifications');
+    const items = Array.isArray(res.data) ? res.data : [];
+    notifications.value = items;
+    const serverUnread = typeof res.meta?.unreadCount === 'number'
+      ? res.meta.unreadCount
+      : items.filter((n) => !n.isRead).length;
+    auth.unreadNotifications = serverUnread;
+  } catch (err: any) {
+    if (showSpinner) {
+      notifError.value = err?.message || 'Gagal memuat notifikasi.';
+    }
+  } finally {
+    notifLoading.value = false;
+  }
+}
+
+async function loadMasterContext() {
+  await loadNotifications(false);
 }
 
 async function openNotificationDrawer() {
   profileMenuOpen.value = false;
   notifDrawerOpen.value = !notifDrawerOpen.value;
   if (notifDrawerOpen.value && auth.token) {
-    try {
-      const res = await apiFetch('/reports/notifications');
-      notifications.value = res.data || [];
-    } catch {
-      // Keep last loaded list
-    }
+    await loadNotifications(notifications.value.length === 0);
   }
 }
 
 async function markAllNotificationsRead() {
+  if (markingAllRead.value || unreadCount.value === 0) return;
+  markingAllRead.value = true;
   try {
-    await apiFetch('/reports/notifications/read-all', { method: 'POST' });
+    await apiFetch('/reports/notifications/read-all', { method: 'PATCH' });
     notifications.value = notifications.value.map((n) => ({ ...n, isRead: true }));
     auth.unreadNotifications = 0;
   } catch {
-    // Ignore
+    notifError.value = 'Gagal menandai notifikasi sebagai dibaca.';
+  } finally {
+    markingAllRead.value = false;
   }
 }
 
 async function handleNotificationClick(n: any) {
   if (!n.isRead) {
     n.isRead = true;
-    auth.unreadNotifications = Math.max(0, (auth.unreadNotifications || 1) - 1);
-    apiFetch(`/reports/notifications/${n.id}/read`, { method: 'POST' }).catch(() => {});
+    auth.unreadNotifications = Math.max(0, unreadCount.value - 1);
+    apiFetch(`/reports/notifications/${n.id}/read`, { method: 'PATCH' })
+      .then(() => auth.refreshCounters())
+      .catch(() => {});
   }
   notifDrawerOpen.value = false;
-  if (n.link) {
-    if (String(n.link).startsWith('/revenue') || String(n.link).startsWith('/penerimaan')) {
+  const dest = String(n.targetUrl || n.link || '').trim();
+  if (dest) {
+    if ((dest.startsWith('/revenue') || dest.startsWith('/penerimaan')) && auth.canAccessPenerimaan) {
       auth.setWorkspace('PENERIMAAN');
+    } else if (
+      ['/budgets', '/procurement', '/petty-cash', '/approvals', '/accounting', '/assets', '/hris', '/reports'].some((p) =>
+        dest.startsWith(p)
+      ) &&
+      auth.canAccessPengeluaran
+    ) {
+      auth.setWorkspace('PENGELUARAN');
     }
-    router.push(n.link);
+    router.push(dest);
   }
 }
+
+watch(
+  () => auth.user?.id,
+  (newId, oldId) => {
+    if (newId && newId !== oldId) {
+      notifications.value = [];
+      notifFilter.value = 'all';
+      loadNotifications(false);
+    }
+  }
+);
+
+watch(
+  () => auth.unreadNotifications,
+  () => {
+    if (notifDrawerOpen.value && auth.token) {
+      loadNotifications(false);
+    }
+  }
+);
 
 async function handleLogout() {
   profileMenuOpen.value = false;
@@ -703,10 +811,9 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <!-- Compact Workspace Switcher (DropX muted pill, RBAC-aware) -->
-      <div v-if="!sidebarCollapsed" class="sb-ws-zone">
+      <!-- Compact Workspace Switcher (Shown ONLY for dual-workspace roles; single-workspace roles go straight to menu) -->
+      <div v-if="!sidebarCollapsed && hasDualWorkspace" class="sb-ws-zone">
         <div
-          v-if="hasDualWorkspace"
           class="sb-ws-switcher"
           role="tablist"
           aria-label="Pilih Ruang Kerja Keuangan"
@@ -731,11 +838,6 @@ onUnmounted(() => {
           >
             Pengeluaran
           </button>
-        </div>
-
-        <div v-else class="sb-ws-single">
-          <span class="sb-ws-dot"></span>
-          <span>Ruang Kerja {{ effectiveWorkspace === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran' }}</span>
         </div>
       </div>
 
@@ -786,7 +888,7 @@ onUnmounted(() => {
                   </svg>
                 </button>
 
-                <!-- DropX Clean 1px Hairline Submenu (ZERO bullet dots!) -->
+                <!-- Subtle Tree Submenu with Crisp 13.5px Micro-Icons & Soft Active Pill -->
                 <ul v-if="!sidebarCollapsed && openGroups[item.id]" class="sb-sublist">
                   <li v-for="child in item.children" :key="child.id">
                     <button
@@ -795,7 +897,24 @@ onUnmounted(() => {
                       :class="{ active: isLinkActive(child.to) }"
                       @click="navigateTo(child.to)"
                     >
-                      {{ child.label }}
+                      <span class="sb-subico" aria-hidden="true">
+                        <svg v-if="child.icon === 'journal'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="14" y2="11"/></svg>
+                        <svg v-else-if="child.icon === 'file-text'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                        <svg v-else-if="child.icon === 'receipt-sub'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>
+                        <svg v-else-if="child.icon === 'wallet'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>
+                        <svg v-else-if="child.icon === 'layers'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                        <svg v-else-if="child.icon === 'percent'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
+                        <svg v-else-if="child.icon === 'mail'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+                        <svg v-else-if="child.icon === 'target'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg>
+                        <svg v-else-if="child.icon === 'clock'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+                        <svg v-else-if="child.icon === 'tag'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r="1" fill="currentColor"/></svg>
+                        <svg v-else-if="child.icon === 'users'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a3.5 3.5 0 0 1 0 6.74"/></svg>
+                        <svg v-else-if="child.icon === 'list'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                        <svg v-else-if="child.icon === 'card'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+                        <svg v-else-if="child.icon === 'pen'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                        <svg v-else width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/></svg>
+                      </span>
+                      <span class="sb-sublabel">{{ child.label }}</span>
                     </button>
                   </li>
                 </ul>
@@ -932,8 +1051,11 @@ onUnmounted(() => {
             <button
               type="button"
               class="tb-icon-btn"
+              :class="{ 'is-open': notifDrawerOpen }"
               title="Pusat Notifikasi"
               aria-label="Pusat Notifikasi"
+              aria-haspopup="dialog"
+              :aria-expanded="notifDrawerOpen"
               @click.stop="openNotificationDrawer"
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -943,36 +1065,118 @@ onUnmounted(() => {
               <span v-if="unreadCount > 0" class="tb-notif-dot">{{ unreadCount > 9 ? '9+' : unreadCount }}</span>
             </button>
 
-            <div v-if="notifDrawerOpen" class="tb-popover notif-popover" role="dialog" aria-label="Daftar Notifikasi">
-              <div class="pop-head">
-                <strong>Notifikasi ({{ unreadCount }})</strong>
+            <div v-if="notifDrawerOpen" class="tb-popover notif-popover" role="dialog" aria-label="Pusat Notifikasi">
+              <div class="notif-head">
+                <div class="notif-head-left">
+                  <strong>Notifikasi</strong>
+                  <span v-if="unreadCount > 0" class="notif-count-pill">{{ unreadCount }} baru</span>
+                </div>
                 <button
-                  v-if="notifications.length > 0 && unreadCount > 0"
+                  v-if="unreadCount > 0"
                   type="button"
                   class="pop-link-btn"
+                  :disabled="markingAllRead"
                   @click="markAllNotificationsRead"
                 >
-                  Tandai semua dibaca
+                  {{ markingAllRead ? 'Menyimpan...' : 'Tandai dibaca' }}
                 </button>
               </div>
-              <div v-if="notifications.length === 0" class="pop-empty">
-                Belum ada notifikasi baru.
+
+              <div class="notif-tabs" role="tablist" aria-label="Filter Notifikasi">
+                <button
+                  type="button"
+                  role="tab"
+                  class="notif-tab-btn"
+                  :class="{ active: notifFilter === 'all' }"
+                  :aria-selected="notifFilter === 'all'"
+                  @click="notifFilter = 'all'"
+                >
+                  Semua
+                  <span v-if="notifications.length > 0" class="notif-tab-cnt">{{ notifications.length }}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="notif-tab-btn"
+                  :class="{ active: notifFilter === 'unread' }"
+                  :aria-selected="notifFilter === 'unread'"
+                  @click="notifFilter = 'unread'"
+                >
+                  Belum Dibaca
+                  <span v-if="unreadCount > 0" class="notif-tab-cnt">{{ unreadCount }}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="notif-tab-btn"
+                  :class="{ active: notifFilter === 'action' }"
+                  :aria-selected="notifFilter === 'action'"
+                  @click="notifFilter = 'action'"
+                >
+                  Perlu Aksi
+                  <span v-if="actionUnreadCount > 0" class="notif-tab-cnt is-warn">{{ actionUnreadCount }}</span>
+                </button>
+              </div>
+
+              <div v-if="notifLoading" class="pop-empty">
+                Memuat notifikasi...
+              </div>
+              <div v-else-if="notifError" class="pop-empty pop-error">
+                <p>{{ notifError }}</p>
+                <button type="button" class="pop-retry-btn" @click="loadNotifications(true)">Coba lagi</button>
+              </div>
+              <div v-else-if="filteredNotifications.length === 0" class="pop-empty">
+                <span class="pop-empty-ico" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                    <polyline points="22 4 12 14.01 9 11.01" />
+                  </svg>
+                </span>
+                <strong class="pop-empty-title">
+                  {{ notifFilter === 'unread' ? 'Semua sudah dibaca' : notifFilter === 'action' ? 'Tidak ada antrean aksi' : 'Semua beres' }}
+                </strong>
+                <span class="pop-empty-sub">
+                  {{
+                    notifFilter === 'unread'
+                      ? 'Tidak ada notifikasi baru yang belum dibuka.'
+                      : notifFilter === 'action'
+                        ? 'Belum ada dokumen yang menunggu tindakan Anda.'
+                        : 'Belum ada notifikasi untuk peran Anda saat ini.'
+                  }}
+                </span>
               </div>
               <div v-else class="pop-list">
                 <button
-                  v-for="n in notifications.slice(0, 12)"
+                  v-for="n in filteredNotifications.slice(0, 20)"
                   :key="n.id"
                   type="button"
                   class="notif-row"
-                  :class="{ unread: !n.isRead, warn: n.severity === 'WARNING' }"
+                  :class="{ unread: !n.isRead }"
                   @click="handleNotificationClick(n)"
                 >
-                  <div class="notif-title-line">
-                    <span v-if="!n.isRead" class="notif-unread-dot"></span>
-                    <strong>{{ n.title }}</strong>
+                  <span class="notif-ico" :class="`tone-${n.tone || 'neutral'}`" aria-hidden="true">
+                    <svg v-if="n.tone === 'success'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                    <svg v-else-if="n.tone === 'warning'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                    <svg v-else-if="n.tone === 'danger'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                    <svg v-else-if="n.tone === 'action'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="m9 15 2 2 4-4"/></svg>
+                    <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                  </span>
+                  <div class="notif-body">
+                    <div class="notif-meta-row">
+                      <div class="notif-badges">
+                        <span class="notif-badge" :class="`tone-${n.tone || 'neutral'}`">{{ n.badgeLabel || 'Info' }}</span>
+                        <span v-if="hasDualWorkspace && n.workspace && n.workspace !== 'SISTEM'" class="notif-ws-tag">
+                          {{ n.workspace === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran' }}
+                        </span>
+                      </div>
+                      <span class="notif-time-wrap" :title="formatDateTime(n.createdAt)">
+                        <span class="notif-time">{{ formatRelativeTime(n.createdAt) }}</span>
+                        <span v-if="!n.isRead" class="notif-unread-dot" aria-label="Belum dibaca"></span>
+                      </span>
+                    </div>
+                    <strong class="notif-title">{{ n.title }}</strong>
+                    <p class="notif-msg" :title="n.message">{{ n.message }}</p>
                   </div>
-                  <p class="notif-msg">{{ n.message }}</p>
-                  <span class="notif-time">{{ formatDateTime(n.createdAt) }}</span>
                 </button>
               </div>
             </div>
@@ -984,7 +1188,7 @@ onUnmounted(() => {
               type="button"
               class="tb-user-pill"
               aria-label="Menu Pengguna"
-              @click.stop="profileMenuOpen = !profileMenuOpen"
+              @click.stop="notifDrawerOpen = false; profileMenuOpen = !profileMenuOpen"
             >
               <span class="tb-avatar">{{ userInitials }}</span>
               <div class="tb-user-meta">
@@ -1221,25 +1425,6 @@ onUnmounted(() => {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
-.sb-ws-single {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(3, 70, 147, 0.06);
-  color: #034693;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.sb-ws-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 9999px;
-  background: #10b981;
-}
-
 /* Scrollable Navigation Tree */
 .sb-nav {
   flex: 1;
@@ -1355,10 +1540,10 @@ onUnmounted(() => {
   justify-content: center;
 }
 
-/* DropX Exact Submenu Tree: 1px vertical hairline, ZERO bullet dots! */
+/* Subtle Tree Submenu with Crisp 13.5px Micro-Icons & Soft Active Pill */
 .sb-sublist {
-  margin: 2px 0 6px 21px;
-  padding-left: 12px;
+  margin: 3px 0 6px 19px;
+  padding-left: 10px;
   border-left: 1px solid #e5e7eb;
   display: flex;
   flex-direction: column;
@@ -1367,31 +1552,59 @@ onUnmounted(() => {
 
 .sb-subitem {
   width: 100%;
-  height: 28px;
-  padding: 0 10px;
+  height: 30px;
+  padding: 0 9px;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: #6b7280;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 12.5px;
   line-height: 18px;
   font-weight: 400;
   text-align: left;
   cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+
+.sb-subico {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #9ca3af;
+  flex-shrink: 0;
+  transition: color 140ms ease;
+}
+
+.sb-sublabel {
+  flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: color 140ms ease;
 }
 
 .sb-subitem:hover {
   color: #111827;
+  background: #f3f4f6;
+}
+
+.sb-subitem:hover .sb-subico {
+  color: #4b5563;
 }
 
 .sb-subitem.active {
   color: #034693;
   font-weight: 500;
-  background: transparent;
+  background: rgba(3, 70, 147, 0.08);
+}
+
+.sb-subitem.active .sb-subico {
+  color: #034693;
 }
 
 /* ==================== MAIN COLUMN + FROSTED 69px TOPBAR ==================== */
@@ -1521,7 +1734,9 @@ onUnmounted(() => {
 }
 
 .tb-kbd {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
   font-size: 11px;
   font-weight: 500;
   padding: 2px 6px;
@@ -1538,9 +1753,12 @@ onUnmounted(() => {
   border: 1px solid #e5e7eb;
   background: #f9fafb;
   color: #374151;
-  font-family: var(--font-mono);
-  font-size: 12px;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  font-size: 12.5px;
   font-weight: 500;
+  letter-spacing: -0.005em;
   display: inline-flex;
   align-items: center;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
@@ -1642,20 +1860,112 @@ onUnmounted(() => {
 }
 
 .notif-popover {
-  width: min(360px, 90vw);
+  width: min(404px, 92vw);
 }
 
 .user-popover {
   width: 230px;
 }
 
-.pop-head {
-  padding: 12px 14px;
-  border-bottom: 1px solid #e5e7eb;
+.notif-head {
+  padding: 13px 15px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 13px;
+  gap: 8px;
+}
+
+.notif-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notif-head-left strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: #111827;
+  letter-spacing: -0.01em;
+}
+
+.notif-count-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  background: rgba(3, 70, 147, 0.1);
+  color: #034693;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.notif-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0 12px 10px;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.notif-tab-btn {
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #6b7280;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.notif-tab-btn:hover:not(.active) {
+  background: #f3f4f6;
+  color: #111827;
+}
+
+.notif-tab-btn.active {
+  background: #eff6ff;
+  color: #034693;
+  font-weight: 600;
+}
+
+.notif-tab-btn:focus-visible,
+.pop-link-btn:focus-visible,
+.notif-row:focus-visible {
+  outline: 2px solid #034693;
+  outline-offset: -2px;
+}
+
+.notif-tab-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: #f3f4f6;
+  color: #4b5563;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.notif-tab-btn.active .notif-tab-cnt {
+  background: rgba(3, 70, 147, 0.14);
+  color: #034693;
+}
+
+.notif-tab-cnt.is-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
 }
 
 .pop-link-btn {
@@ -1664,22 +1974,78 @@ onUnmounted(() => {
   color: #034693;
   font-size: 12px;
   font-weight: 500;
+  padding: 3px 6px;
+  border-radius: 6px;
   cursor: pointer;
 }
 
-.pop-link-btn:hover {
-  text-decoration: underline;
+.pop-link-btn:hover:not(:disabled) {
+  background: rgba(3, 70, 147, 0.06);
+}
+
+.pop-link-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .pop-empty {
-  padding: 24px 16px;
+  padding: 28px 20px;
   text-align: center;
-  font-size: 13px;
+  font-size: 12.5px;
   color: #6b7280;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.pop-empty-ico {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: #f3f4f6;
+  color: #059669;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.pop-empty-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.pop-empty-sub {
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.4;
+}
+
+.pop-error p {
+  margin: 0 0 8px;
+  color: #dc2626;
+}
+
+.pop-retry-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  color: #111827;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pop-retry-btn:hover {
+  background: #f9fafb;
 }
 
 .pop-list {
-  max-height: 360px;
+  max-height: 410px;
   overflow-y: auto;
 }
 
@@ -1692,8 +2058,13 @@ onUnmounted(() => {
   text-align: left;
   cursor: pointer;
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: flex-start;
+  gap: 11px;
+  transition: background 140ms ease;
+}
+
+.notif-row:last-child {
+  border-bottom: none;
 }
 
 .notif-row:hover {
@@ -1701,35 +2072,158 @@ onUnmounted(() => {
 }
 
 .notif-row.unread {
-  background: rgba(3, 70, 147, 0.04);
+  background: #f6faff;
 }
 
-.notif-title-line {
+.notif-row.unread:hover {
+  background: #eef5ff;
+}
+
+.notif-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.notif-ico.tone-action {
+  background: rgba(3, 70, 147, 0.1);
+  color: #034693;
+}
+
+.notif-ico.tone-warning {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.notif-ico.tone-danger {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+
+.notif-ico.tone-success {
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+
+.notif-ico.tone-neutral {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.notif-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.notif-meta-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.notif-badges {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-  font-size: 12.5px;
-  color: #111827;
+  min-width: 0;
+}
+
+.notif-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.notif-badge.tone-action {
+  background: rgba(3, 70, 147, 0.1);
+  color: #034693;
+}
+
+.notif-badge.tone-warning {
+  background: rgba(245, 158, 11, 0.15);
+  color: #b45309;
+}
+
+.notif-badge.tone-danger {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+
+.notif-badge.tone-success {
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+
+.notif-badge.tone-neutral {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.notif-ws-tag {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #6b7280;
+  white-space: nowrap;
+}
+
+.notif-time-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.notif-time {
+  font-size: 11px;
+  color: #6b7280;
+  white-space: nowrap;
 }
 
 .notif-unread-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 9999px;
   background: #034693;
   flex-shrink: 0;
 }
 
+.notif-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: #111827;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notif-row.unread .notif-title {
+  font-weight: 600;
+}
+
 .notif-msg {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
-  line-height: 1.4;
-}
-
-.notif-time {
-  font-size: 11px;
-  color: #9ca3af;
+  color: #4b5563;
+  line-height: 1.42;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .user-pop-head {

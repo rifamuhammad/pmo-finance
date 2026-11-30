@@ -171,20 +171,34 @@ model AuditLog {
 }
 
 model Notification {
-  id         String   @id @default(uuid())
+  id         String             @id @default(uuid())
   userId     String?
   roleCode   String?
   title      String
   message    String
   category   String
-  severity   String   @default("INFO")
+  severity   String             @default("INFO")
   targetUrl  String
   entityType String
   entityId   String
-  isRead     Boolean  @default(false)
-  createdAt  DateTime @default(now())
+  isRead     Boolean            @default(false)
+  createdAt  DateTime           @default(now())
+  reads      NotificationRead[]
 
   @@index([roleCode, isRead])
+  @@index([userId, isRead])
+  @@index([entityType, entityId])
+}
+
+model NotificationRead {
+  id             String       @id @default(uuid())
+  notificationId String
+  userId         String
+  readAt         DateTime     @default(now())
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@unique([notificationId, userId])
+  @@index([userId])
 }
 
 model FileAttachment {

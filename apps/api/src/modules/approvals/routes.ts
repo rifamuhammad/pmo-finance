@@ -3,7 +3,27 @@ import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { requireAuth, requirePermission, AppError, enforceSeparationOfDuties } from '../../middleware/auth.js';
 import { recordAuditLog } from '../../shared/audit.js';
+import {
+  pushNotification,
+  resolveEntityNotifications,
+  shortActorName,
+  formatIdrCompact,
+  compactParts,
+} from '../../shared/notifications.js';
 import { toCents, fromCents, addMoney } from '../../shared/decimal.js';
+
+function mapApprovalNotificationMeta(module: string): {
+  entityType: string;
+  label: string;
+  targetUrl: string;
+} {
+  if (module === 'PURCHASE_REQUEST') return { entityType: 'PurchaseRequest', label: 'PR', targetUrl: '/procurement' };
+  if (module === 'BUDGET') return { entityType: 'Budget', label: 'Anggaran', targetUrl: '/budgets' };
+  if (module === 'EXPENSE') return { entityType: 'Expense', label: 'Pengeluaran', targetUrl: '/procurement' };
+  if (module === 'PETTY_CASH') return { entityType: 'PettyCashSubmission', label: 'SPJ', targetUrl: '/petty-cash' };
+  if (module === 'CASHIER_DISCREPANCY') return { entityType: 'CashierSession', label: 'Shift Kasir', targetUrl: '/revenue' };
+  return { entityType: module, label: 'Dokumen', targetUrl: '/approvals' };
+}
 
 export const approvalsRouter = Router();
 
@@ -386,6 +406,40 @@ approvalsRouter.post('/:id/approve', requirePermission('approval:action'), async
         },
       });
 
+      const meta = mapApprovalNotificationMeta(approval.module);
+      await resolveEntityNotifications(tx, meta.entityType, approval.entityId);
+      if (approval.requestedById && approval.requestedById !== 'USER' && approval.requestedById !== user.userId) {
+        await pushNotification(tx, {
+          userId: approval.requestedById,
+          category: 'APPROVAL_APPROVED',
+          title: `${meta.label} ${approval.entityCode}`,
+          message: compactParts([
+            `Disetujui ${shortActorName(user.fullName)}`,
+            formatIdrCompact(approval.amount),
+          ]),
+          severity: 'INFO',
+          targetUrl: meta.targetUrl,
+          entityType: meta.entityType,
+          entityId: approval.entityId,
+        });
+      }
+      if (approval.module === 'PURCHASE_REQUEST') {
+        await pushNotification(tx, {
+          roleCode: 'PROCUREMENT',
+          category: 'PROCUREMENT_READY',
+          title: `PR ${approval.entityCode}`,
+          message: compactParts([
+            `Disetujui ${shortActorName(user.fullName)}`,
+            formatIdrCompact(approval.amount),
+            'Siap proses kuotasi & PO.',
+          ]),
+          severity: 'INFO',
+          targetUrl: '/procurement',
+          entityType: 'PurchaseRequest',
+          entityId: approval.entityId,
+        });
+      }
+
       // 3. Record Audit Log
       await recordAuditLog(
         {
@@ -497,6 +551,21 @@ approvalsRouter.post('/:id/reject', requirePermission('approval:action'), async 
           decisionNote: reason.trim(),
         },
       });
+
+      const meta = mapApprovalNotificationMeta(approval.module);
+      await resolveEntityNotifications(tx, meta.entityType, approval.entityId);
+      if (approval.requestedById && approval.requestedById !== 'USER' && approval.requestedById !== user.userId) {
+        await pushNotification(tx, {
+          userId: approval.requestedById,
+          category: 'REVISION_REQUIRED',
+          title: `${meta.label} ${approval.entityCode}`,
+          message: `${shortActorName(user.fullName)}: "${reason.trim()}"`,
+          severity: 'WARNING',
+          targetUrl: meta.targetUrl,
+          entityType: meta.entityType,
+          entityId: approval.entityId,
+        });
+      }
 
       // 3. Record Audit Log
       await recordAuditLog(
@@ -655,6 +724,40 @@ approvalsRouter.post('/batch-approve', requirePermission('approval:action'), asy
               decisionNote: approvalNote,
             },
           });
+
+          const meta = mapApprovalNotificationMeta(approval.module);
+          await resolveEntityNotifications(tx, meta.entityType, approval.entityId);
+          if (approval.requestedById && approval.requestedById !== 'USER' && approval.requestedById !== user.userId) {
+            await pushNotification(tx, {
+              userId: approval.requestedById,
+              category: 'APPROVAL_APPROVED',
+              title: `${meta.label} ${approval.entityCode}`,
+              message: compactParts([
+                `Disetujui ${shortActorName(user.fullName)}`,
+                formatIdrCompact(approval.amount),
+              ]),
+              severity: 'INFO',
+              targetUrl: meta.targetUrl,
+              entityType: meta.entityType,
+              entityId: approval.entityId,
+            });
+          }
+          if (approval.module === 'PURCHASE_REQUEST') {
+            await pushNotification(tx, {
+              roleCode: 'PROCUREMENT',
+              category: 'PROCUREMENT_READY',
+              title: `PR ${approval.entityCode}`,
+              message: compactParts([
+                `Disetujui ${shortActorName(user.fullName)}`,
+                formatIdrCompact(approval.amount),
+                'Siap proses kuotasi & PO.',
+              ]),
+              severity: 'INFO',
+              targetUrl: '/procurement',
+              entityType: 'PurchaseRequest',
+              entityId: approval.entityId,
+            });
+          }
 
           await recordAuditLog(
             {

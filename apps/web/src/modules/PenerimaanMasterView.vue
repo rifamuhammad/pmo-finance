@@ -1014,7 +1014,7 @@ onMounted(loadAll);
       <section class="master-card">
         <div class="card-head-pad">
           <h2 class="card-title">Pejabat Penandatangan dan Format Surat Resmi</h2>
-          <p class="card-sub">Digunakan otomatis saat mencetak Kwitansi (KU-001), Tanda Terima (KU-002), Invoice (KU-003), dan Surat Penarikan Pajak.</p>
+          <p class="card-sub">Digunakan otomatis saat mencetak Kwitansi (KU-001), Invoice (KU-003), dan Surat Penarikan Pajak.</p>
         </div>
 
         <div class="form-stack">
@@ -1468,15 +1468,19 @@ onMounted(loadAll);
 .row-muted { opacity: 0.6; }
 
 .mono-code {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  font-size: 13px;
   font-weight: 500;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.005em;
   color: #034693;
 }
 
 .mono-input {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
 }
 
 .cell-sub {

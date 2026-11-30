@@ -4,6 +4,13 @@ import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents, addMoney, subMoney, mulMoney, calcPercentage } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
+import {
+  pushNotification,
+  resolveEntityNotifications,
+  shortActorName,
+  formatIdrCompact,
+  compactParts,
+} from '../../shared/notifications.js';
 import { computeWebhookSignature } from '../../shared/security.js';
 import { AppError, requireAuth, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
 import { penerimaanRouter } from './penerimaan-routes.js';
@@ -1161,20 +1168,20 @@ revenueRouter.post('/payments', requirePermission('payment:create'), async (req,
         include: { customerInvoice: { include: { customer: true } } },
       });
 
-      const docLabel = resolvedReceiptType === 'TANDA_TERIMA' ? 'Tanda Terima' : resolvedReceiptType === 'KUITANSI_UM' ? 'Kwitansi Uang Muka' : 'Kwitansi';
-      await tx.notification.create({
-        data: {
-          userId: null,
-          roleCode: 'FINANCE_MANAGER',
-          title: `Approval ${docLabel} Pembayaran: ${payment.receiptNumber}`,
-          message: `${req.user!.fullName} mengajukan ${docLabel} ${payment.receiptNumber} untuk pelunasan Invoice ${invoice.docNumber} (${invoice.customer.name}) sebesar Rp ${Number(gross).toLocaleString('id-ID')}. Menunggu persetujuan sebelum dicetak & diposting.`,
-          category: 'APPROVAL_PENERIMAAN',
-          severity: 'INFO',
-          targetUrl: '/revenue?tab=buku_harian&status=PENDING_APPROVAL',
-          entityType: 'Payment',
-          entityId: payment.id,
-          isRead: false,
-        },
+      const docLabel = resolvedReceiptType === 'KUITANSI_UM' ? 'Kwitansi DP' : 'Kwitansi';
+      await pushNotification(tx, {
+        roleCode: 'FINANCE_MANAGER',
+        category: 'APPROVAL_REQUIRED',
+        title: `${docLabel} ${payment.receiptNumber}`,
+        message: compactParts([
+          `Pelunasan ${invoice.docNumber} oleh ${shortActorName(req.user!.fullName)}`,
+          invoice.customer.name,
+          formatIdrCompact(gross),
+        ]),
+        severity: 'INFO',
+        targetUrl: '/revenue?tab=kwitansi&status=PENDING_APPROVAL',
+        entityType: 'Payment',
+        entityId: payment.id,
       });
 
       await recordAuditLog(
@@ -1552,6 +1559,36 @@ revenueRouter.post('/cashier/sessions/:id/close', requirePermission('cashier:ope
             exceptionReason: parsed.discrepancyReason?.trim() ?? null,
           },
         });
+
+        await pushNotification(tx, {
+          roleCode: 'FINANCE_MANAGER',
+          category: 'COMPLIANCE_ALERT',
+          title: `Selisih Shift Kasir ${s.sessionNumber}`,
+          message: compactParts([
+            shortActorName(req.user!.fullName),
+            `Selisih ${formatIdrCompact(fromCents(absDiscrepancyCents))}`,
+            parsed.discrepancyReason?.trim(),
+          ]),
+          severity: 'WARNING',
+          targetUrl: '/approvals',
+          entityType: 'CashierSession',
+          entityId: s.id,
+        });
+
+        await pushNotification(tx, {
+          roleCode: 'AUDITOR',
+          category: 'COMPLIANCE_ALERT',
+          title: `Selisih Shift Kasir ${s.sessionNumber}`,
+          message: compactParts([
+            shortActorName(req.user!.fullName),
+            `Selisih ${formatIdrCompact(fromCents(absDiscrepancyCents))}`,
+            'Menunggu review Manajer Keuangan.',
+          ]),
+          severity: 'WARNING',
+          targetUrl: '/admin',
+          entityType: 'CashierSession',
+          entityId: s.id,
+        });
       }
 
       await recordAuditLog(
@@ -1615,6 +1652,20 @@ revenueRouter.post('/cashier/sessions/:id/approve-close', requirePermission('pay
           decisionNote: req.body?.note || 'Disetujui oleh Finance Manager.',
         },
       });
+
+      await resolveEntityNotifications(tx, 'CashierSession', s.id, 'FINANCE_MANAGER');
+      if (session.cashierId && session.cashierId !== req.user!.userId) {
+        await pushNotification(tx, {
+          userId: session.cashierId,
+          category: 'APPROVAL_APPROVED',
+          title: `Shift Kasir ${s.sessionNumber}`,
+          message: `Berita acara selisih disahkan ${shortActorName(req.user!.fullName)}.`,
+          severity: 'INFO',
+          targetUrl: '/revenue',
+          entityType: 'CashierSession',
+          entityId: s.id,
+        });
+      }
 
       await recordAuditLog(
         {

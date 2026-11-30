@@ -5,6 +5,14 @@ import { toCents, fromCents, addMoney, subMoney, mulMoney, calcPercentage } from
 import { recordAuditLog } from '../../shared/audit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import {
+  pushNotification,
+  resolveEntityNotifications,
+  shortActorName,
+  shortUnitCode,
+  formatIdrCompact,
+  compactParts,
+} from '../../shared/notifications.js';
+import {
   AppError,
   requireAuth,
   requirePermission,
@@ -319,6 +327,22 @@ procurementRouter.post('/purchase-requests', requirePermission('procurement:crea
             requiredRoleCode: requiredRole,
           },
         });
+
+        await pushNotification(tx, {
+          roleCode: requiredRole,
+          category: 'APPROVAL_REQUIRED',
+          title: `PR ${pr.docNumber}`,
+          message: compactParts([
+            `Diajukan ${shortActorName(req.user!.fullName)}`,
+            shortUnitCode(pr.businessUnit?.code),
+            pr.title,
+            formatIdrCompact(pr.estimatedTotal),
+          ]),
+          severity: 'INFO',
+          targetUrl: '/approvals',
+          entityType: 'PurchaseRequest',
+          entityId: pr.id,
+        });
       }
 
       await recordAuditLog(
@@ -424,6 +448,39 @@ procurementRouter.post('/purchase-requests/:id/approve', requirePermission('proc
         },
       });
 
+      await resolveEntityNotifications(tx, 'PurchaseRequest', pr.id);
+      if (pr.requestedById && pr.requestedById !== req.user!.userId) {
+        await pushNotification(tx, {
+          userId: pr.requestedById,
+          category: 'APPROVAL_APPROVED',
+          title: `PR ${pr.docNumber}`,
+          message: compactParts([
+            `Disetujui ${shortActorName(req.user!.fullName)}`,
+            pr.title,
+            `Komitmen ${formatIdrCompact(pr.estimatedTotal)} aktif.`,
+          ]),
+          severity: 'INFO',
+          targetUrl: '/procurement',
+          entityType: 'PurchaseRequest',
+          entityId: pr.id,
+        });
+      }
+      await pushNotification(tx, {
+        roleCode: 'PROCUREMENT',
+        category: 'PROCUREMENT_READY',
+        title: `PR ${pr.docNumber}`,
+        message: compactParts([
+          `Disetujui ${shortActorName(req.user!.fullName)}`,
+          pr.title,
+          formatIdrCompact(pr.estimatedTotal),
+          'Siap proses kuotasi & PO.',
+        ]),
+        severity: 'INFO',
+        targetUrl: '/procurement',
+        entityType: 'PurchaseRequest',
+        entityId: pr.id,
+      });
+
       await recordAuditLog(
         {
           actorId: req.user!.userId,
@@ -472,6 +529,20 @@ procurementRouter.post('/purchase-requests/:id/reject', requirePermission('procu
           decisionNote: reason.trim(),
         },
       });
+
+      await resolveEntityNotifications(tx, 'PurchaseRequest', pr.id);
+      if (pr.requestedById && pr.requestedById !== req.user!.userId) {
+        await pushNotification(tx, {
+          userId: pr.requestedById,
+          category: 'REVISION_REQUIRED',
+          title: `PR ${pr.docNumber}`,
+          message: `${shortActorName(req.user!.fullName)}: "${reason.trim()}"`,
+          severity: 'WARNING',
+          targetUrl: '/procurement',
+          entityType: 'PurchaseRequest',
+          entityId: pr.id,
+        });
+      }
       await recordAuditLog(
         {
           actorId: req.user!.userId,
@@ -1184,6 +1255,22 @@ procurementRouter.post('/expenses', requirePermission('expense:create'), async (
             requiredRoleCode: 'FINANCE_MANAGER',
           },
         });
+
+        await pushNotification(tx, {
+          roleCode: 'FINANCE_MANAGER',
+          category: 'APPROVAL_REQUIRED',
+          title: `Pengeluaran ${exp.docNumber}`,
+          message: compactParts([
+            `Diajukan ${shortActorName(req.user!.fullName)}`,
+            shortUnitCode(exp.businessUnit?.code),
+            exp.recipientName,
+            formatIdrCompact(exp.totalAmount),
+          ]),
+          severity: 'INFO',
+          targetUrl: '/approvals',
+          entityType: 'Expense',
+          entityId: exp.id,
+        });
       }
 
       await recordAuditLog(
@@ -1244,6 +1331,25 @@ procurementRouter.post('/expenses/:id/approve', requirePermission('expense:appro
         },
       });
 
+      await resolveEntityNotifications(tx, 'Expense', exp.id);
+      if (expense.createdById && expense.createdById !== req.user!.userId) {
+        await pushNotification(tx, {
+          userId: expense.createdById,
+          category: 'APPROVAL_APPROVED',
+          title: `Pengeluaran ${exp.docNumber}`,
+          message: compactParts([
+            `Disetujui ${shortActorName(req.user!.fullName)}`,
+            exp.recipientName,
+            formatIdrCompact(exp.totalAmount),
+            'Siap dicairkan.',
+          ]),
+          severity: 'INFO',
+          targetUrl: '/procurement',
+          entityType: 'Expense',
+          entityId: exp.id,
+        });
+      }
+
       await recordAuditLog(
         {
           actorId: req.user!.userId,
@@ -1301,6 +1407,20 @@ procurementRouter.post('/expenses/:id/reject', requirePermission('expense:approv
           decisionNote: reason,
         },
       });
+
+      await resolveEntityNotifications(tx, 'Expense', exp.id);
+      if (expense.createdById && expense.createdById !== req.user!.userId) {
+        await pushNotification(tx, {
+          userId: expense.createdById,
+          category: 'REVISION_REQUIRED',
+          title: `Pengeluaran ${exp.docNumber}`,
+          message: `${shortActorName(req.user!.fullName)}: "${reason}"`,
+          severity: 'WARNING',
+          targetUrl: '/procurement',
+          entityType: 'Expense',
+          entityId: exp.id,
+        });
+      }
 
       await recordAuditLog(
         {
@@ -1493,6 +1613,23 @@ procurementRouter.post('/expenses/:id/pay', requirePermission('expense:pay'), as
         },
         include: { businessUnit: true, costCenter: true, budgetLine: true },
       });
+
+      if (expense.createdById && expense.createdById !== req.user!.userId) {
+        await pushNotification(tx, {
+          userId: expense.createdById,
+          category: 'PAYMENT_DISBURSED',
+          title: `Pengeluaran ${paidExp.docNumber}`,
+          message: compactParts([
+            `Dicairkan ${shortActorName(req.user!.fullName)}`,
+            paidExp.recipientName,
+            formatIdrCompact(paidExp.totalAmount),
+          ]),
+          severity: 'INFO',
+          targetUrl: '/procurement',
+          entityType: 'Expense',
+          entityId: paidExp.id,
+        });
+      }
 
       await recordAuditLog(
         {

@@ -505,10 +505,12 @@ const getTypeLabel = (type?: string) => {
 }
 
 .coa-badge-code {
-  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
   font-size: 0.8rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  letter-spacing: 0;
   padding: 2px 7px;
   border-radius: 4px;
   background: #e0f2fe;
@@ -760,10 +762,12 @@ const getTypeLabel = (type?: string) => {
 }
 
 .coa-item-code {
-  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
   font-size: 0.82rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  letter-spacing: 0;
   padding: 3px 8px;
   border-radius: 4px;
   background: #e0f2fe;

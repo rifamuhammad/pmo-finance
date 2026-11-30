@@ -4289,6 +4289,44 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(autoTt.body.data.taxScheme).toBe('BEBAS_PAJAK');
       expect(autoTt.body.data.taxCollectorProfile).toBe('INTERNAL_UT');
       expect(Number(autoTt.body.data.ppnAmount)).toBe(0);
+
+      // 7. Plain Buku Harian (LANGSUNG -> No.xxx/BH/PMO/...) upgraded to official Kwitansi DP (KU-UM) without duplicating row
+      const plainBh = await request(app)
+        .post('/api/v1/revenue/direct-receipts')
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({
+          businessUnitId: unitMiceId,
+          receiptType: 'LANGSUNG',
+          paymentStage: 'PELUNASAN',
+          method: 'BANK_TRANSFER',
+          payerName: `Tamu Ballroom ${runTag}`,
+          activityTitle: `Sewa Ruang Sidang ${runTag}`,
+          rincianLabel: 'Ruang Sidang',
+          revenueAccountCode: '420301070200',
+          autoFitTax: true,
+          grossAmount: 4000000,
+          referenceNo: `BH-ISSUE-${runTag}`,
+        });
+      expect(plainBh.status).toBe(201);
+      expect(plainBh.body.data.receiptType).toBe('LANGSUNG');
+      expect(plainBh.body.data.receiptNumber).toContain('/BH/PMO/');
+
+      const issuedKw = await request(app)
+        .post(`/api/v1/revenue/payments/${plainBh.body.data.id}/issue-receipt`)
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({ receiptType: 'KUITANSI_UM' });
+      expect(issuedKw.status).toBe(200);
+      expect(issuedKw.body.data.id).toBe(plainBh.body.data.id);
+      expect(issuedKw.body.data.receiptType).toBe('KUITANSI_UM');
+      expect(issuedKw.body.data.paymentStage).toBe('UANG_MUKA');
+      expect(issuedKw.body.data.receiptNumber).toContain('/KU-UM/PMO/');
+
+      const dupIssue = await request(app)
+        .post(`/api/v1/revenue/payments/${plainBh.body.data.id}/issue-receipt`)
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({ receiptType: 'KUITANSI' });
+      expect(dupIssue.status).toBe(409);
+      expect(dupIssue.body.error.code).toBe('RECEIPT_ALREADY_ISSUED');
     });
 
     afterAll(async () => {
@@ -4298,7 +4336,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
           where: {
             OR: [
               { customerId: testCustomerId },
-              { referenceNo: { in: [`WSM-${runTag}`, `KLN-${runTag}`, `APR-${runTag}`, `AUTOFIT-${runTag}`, `AUTOFIT-TT-${runTag}`] } },
+              { referenceNo: { in: [`WSM-${runTag}`, `KLN-${runTag}`, `APR-${runTag}`, `AUTOFIT-${runTag}`, `AUTOFIT-TT-${runTag}`, `BH-ISSUE-${runTag}`] } },
               { payerName: { in: ['Tamu CSV 1', 'Pasien Klinik CSV'] }, createdAt: { gte: new Date(Date.now() - 120000) } },
             ],
           },
@@ -4339,6 +4377,180 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
         }
       } catch {
         // Non-fatal test cleanup guard
+      }
+    });
+  });
+
+  // ==================== 29. ROLE-AWARE NOTIFICATION CENTER ====================
+  describe('29. Role-Aware Notification Center (Role Matrix, Supersede & Per-User Read Isolation)', () => {
+    const runTag = `NTF-${Date.now().toString().slice(-6)}`;
+    let createdPaymentId = '';
+    let financeNotifId = '';
+    let operatorToken = '';
+    let financeToken = '';
+    let gmToken = '';
+    let adminToken = '';
+    let procurementToken = '';
+    let accountingToken = '';
+    let auditorToken = '';
+
+    beforeAll(async () => {
+      operatorToken = await loginAs('penerimaan@pmoutama.demo.id');
+      financeToken = await loginAs('finance@pmoutama.demo.id');
+      gmToken = await loginAs('gm@pmoutama.demo.id');
+      adminToken = await loginAs('admin@pmoutama.demo.id');
+      procurementToken = await loginAs('procurement@pmoutama.demo.id');
+      accountingToken = await loginAs('accounting@pmoutama.demo.id');
+      auditorToken = await loginAs('auditor@pmoutama.demo.id');
+    });
+
+    it('should deliver clean, role-scoped notification to Finance Manager without spamming GM/Procurement/Accounting/Auditor', async () => {
+      const unitsRes = await request(app)
+        .get('/api/v1/master/overview')
+        .set('Authorization', `Bearer ${financeToken}`);
+      const miceUnit = (unitsRes.body.data.businessUnits || []).find((u: any) => u.code === 'BU-MICE');
+      const prodRes = await request(app)
+        .get('/api/v1/revenue/products')
+        .set('Authorization', `Bearer ${operatorToken}`);
+      const miceProd = (prodRes.body.data || []).find(
+        (p: any) => p.businessUnitId === miceUnit?.id && p.isActive !== false
+      );
+      expect(miceUnit).toBeTruthy();
+      expect(miceProd).toBeTruthy();
+
+      const createRes = await request(app)
+        .post('/api/v1/revenue/direct-receipts')
+        .set('Authorization', `Bearer ${operatorToken}`)
+        .send({
+          businessUnitId: miceUnit.id,
+          productServiceId: miceProd.id,
+          receiptType: 'KUITANSI',
+          paymentStage: 'PELUNASAN',
+          paymentDate: '2026-11-30',
+          method: 'BANK_TRANSFER',
+          payerName: `Klien Notif ${runTag}`,
+          activityTitle: `Uji Notifikasi ${runTag}`,
+          rincianLabel: 'Kamar Wisma',
+          grossAmount: 600000,
+          referenceNo: `REF-${runTag}`,
+          autoFitTax: true,
+        });
+      expect(createRes.status).toBe(201);
+      createdPaymentId = createRes.body.data.id;
+
+      // Finance Manager receives clean notification
+      const fmNotifs = await request(app)
+        .get('/api/v1/reports/notifications')
+        .set('Authorization', `Bearer ${financeToken}`);
+      expect(fmNotifs.status).toBe(200);
+      const fmItem = (fmNotifs.body.data || []).find((n: any) => n.entityId === createdPaymentId);
+      expect(fmItem).toBeTruthy();
+      expect(fmItem.badgeLabel).toBe('Perlu Persetujuan');
+      expect(fmItem.tone).toBe('action');
+      expect(fmItem.needsAction).toBe(true);
+      expect(fmItem.isRead).toBe(false);
+      expect(fmItem.targetUrl).toBe('/revenue?tab=kwitansi&status=PENDING_APPROVAL');
+      expect(fmItem.message).not.toContain('(Operator Penerimaan)');
+      expect(fmItem.message).not.toContain('BU-MICE');
+
+      // GM PMO, Procurement, Accounting, and Auditor must NOT receive daily Finance Kwitansi alerts
+      for (const tok of [gmToken, procurementToken, accountingToken, auditorToken]) {
+        const res = await request(app)
+          .get('/api/v1/reports/notifications')
+          .set('Authorization', `Bearer ${tok}`);
+        expect(res.status).toBe(200);
+        const leaked = (res.body.data || []).find((n: any) => n.entityId === createdPaymentId);
+        expect(leaked).toBeUndefined();
+      }
+    });
+
+    it('should supersede prior unread pending card on Remind so Finance Manager sees 1 clean card, not duplicates', async () => {
+      const remindRes = await request(app)
+        .post(`/api/v1/revenue/payments/${createdPaymentId}/remind`)
+        .set('Authorization', `Bearer ${operatorToken}`)
+        .send({});
+      expect(remindRes.status).toBe(200);
+
+      const fmNotifs = await request(app)
+        .get('/api/v1/reports/notifications')
+        .set('Authorization', `Bearer ${financeToken}`);
+      const unreadForEntity = (fmNotifs.body.data || []).filter(
+        (n: any) => n.entityId === createdPaymentId && !n.isRead
+      );
+      expect(unreadForEntity.length).toBe(1);
+      expect(unreadForEntity[0].badgeLabel).toBe('Pengingat 1x');
+      expect(unreadForEntity[0].tone).toBe('warning');
+      financeNotifId = unreadForEntity[0].id;
+    });
+
+    it('should isolate per-user read state when Super Admin reads a Finance Manager broadcast notification', async () => {
+      const saRead = await request(app)
+        .patch(`/api/v1/reports/notifications/${financeNotifId}/read`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(saRead.status).toBe(200);
+
+      // Super Admin now sees it read
+      const saList = await request(app)
+        .get('/api/v1/reports/notifications')
+        .set('Authorization', `Bearer ${adminToken}`);
+      const saItem = (saList.body.data || []).find((n: any) => n.id === financeNotifId);
+      expect(saItem?.isRead).toBe(true);
+
+      // Finance Manager STILL sees it unread!
+      const fmList = await request(app)
+        .get('/api/v1/reports/notifications')
+        .set('Authorization', `Bearer ${financeToken}`);
+      const fmItem = (fmList.body.data || []).find((n: any) => n.id === financeNotifId);
+      expect(fmItem?.isRead).toBe(false);
+
+      // Finance Manager marks it read -> persists cleanly
+      const fmRead = await request(app)
+        .patch(`/api/v1/reports/notifications/${financeNotifId}/read`)
+        .set('Authorization', `Bearer ${financeToken}`);
+      expect(fmRead.status).toBe(200);
+
+      const fmListAfter = await request(app)
+        .get('/api/v1/reports/notifications')
+        .set('Authorization', `Bearer ${financeToken}`);
+      const fmItemAfter = (fmListAfter.body.data || []).find((n: any) => n.id === financeNotifId);
+      expect(fmItemAfter?.isRead).toBe(true);
+    });
+
+    it('should notify Operator cleanly on Approve with /revenue?tab=kwitansi deep-link and clean actor name', async () => {
+      const approveRes = await request(app)
+        .post(`/api/v1/revenue/payments/${createdPaymentId}/approve`)
+        .set('Authorization', `Bearer ${financeToken}`);
+      expect(approveRes.status).toBe(200);
+
+      const opList = await request(app)
+        .get('/api/v1/reports/notifications')
+        .set('Authorization', `Bearer ${operatorToken}`);
+      const opItem = (opList.body.data || []).find((n: any) => n.entityId === createdPaymentId);
+      expect(opItem).toBeTruthy();
+      expect(opItem.badgeLabel).toBe('Disetujui');
+      expect(opItem.tone).toBe('success');
+      expect(opItem.needsAction).toBe(false);
+      expect(opItem.isRead).toBe(false);
+      expect(opItem.targetUrl).toBe('/revenue?tab=kwitansi');
+      expect(opItem.message).toContain('Siti Rahmawati');
+      expect(opItem.message).not.toContain('SE, Ak');
+      expect(opItem.message).not.toContain('(Finance Manager)');
+    });
+
+    afterAll(async () => {
+      if (!createdPaymentId) return;
+      try {
+        const pay = await prisma.payment.findUnique({
+          where: { id: createdPaymentId },
+          select: { id: true, journalEntryId: true },
+        });
+        await prisma.notification.deleteMany({ where: { entityId: createdPaymentId } });
+        await prisma.payment.deleteMany({ where: { id: createdPaymentId } });
+        if (pay?.journalEntryId) {
+          await prisma.journalEntry.deleteMany({ where: { id: pay.journalEntryId } });
+        }
+      } catch {
+        // Non-fatal cleanup guard
       }
     });
   });

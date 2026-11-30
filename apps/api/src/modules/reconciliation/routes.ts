@@ -5,6 +5,7 @@ import ExcelJS from 'exceljs';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
+import { pushNotification, shortActorName, compactParts } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
 
 export const reconciliationRouter = Router();
@@ -1386,6 +1387,23 @@ reconciliationRouter.post('/imports/:id/finalize', requirePermission('reconcilia
         finalizedAt: new Date(),
       },
     });
+
+    if (req.user!.roleCode !== 'ACCOUNTING') {
+      await pushNotification(prisma, {
+        roleCode: 'ACCOUNTING',
+        category: 'SYSTEM_INFO',
+        title: `Rekonsiliasi ${updated.importNumber}`,
+        message: compactParts([
+          `Difinalisasi ${shortActorName(req.user!.fullName)}`,
+          updated.periodLabel,
+          'Siap dicek pada Buku Besar.',
+        ]),
+        severity: 'INFO',
+        targetUrl: '/reconciliation',
+        entityType: 'BankStatementImport',
+        entityId: updated.id,
+      });
+    }
 
     await recordAuditLog({
       actorId: req.user!.userId,

@@ -1019,10 +1019,12 @@ onMounted(() => {
 }
 
 .mono-code {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  font-size: 13px;
   font-weight: 500;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.005em;
   color: #034693;
 }
 

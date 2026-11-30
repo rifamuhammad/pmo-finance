@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { hashPassword } from '../../shared/security.js';
 import { recordAuditLog } from '../../shared/audit.js';
+import { pushNotification, shortActorName } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
 
 export const masterRouter = Router();
@@ -110,6 +111,22 @@ masterRouter.post(
           closedById: req.user!.userId,
         },
       });
+
+      const notifyRoles = ['ACCOUNTING', 'TAX_OFFICER', 'AUDITOR', 'FINANCE_MANAGER'].filter(
+        (r) => r !== req.user!.roleCode
+      );
+      for (const targetRole of notifyRoles) {
+        await pushNotification(prisma, {
+          roleCode: targetRole,
+          category: 'SYSTEM_INFO',
+          title: `Periode ${updated.code} Ditutup`,
+          message: `Dikunci ${shortActorName(req.user!.fullName)} · Transaksi ${updated.name} sudah final.`,
+          severity: 'INFO',
+          targetUrl: targetRole === 'AUDITOR' ? '/admin' : '/accounting',
+          entityType: 'FiscalPeriod',
+          entityId: updated.id,
+        });
+      }
 
       await recordAuditLog({
         actorId: req.user!.userId,

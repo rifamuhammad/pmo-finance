@@ -5,6 +5,14 @@ import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents, addMoney, subMoney } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import {
+  pushNotification,
+  resolveEntityNotifications,
+  shortActorName,
+  shortUnitCode,
+  formatIdrCompact,
+  compactParts,
+} from '../../shared/notifications.js';
+import {
   AppError,
   requireAuth,
   requirePermission,
@@ -777,17 +785,21 @@ budgetRouter.post('/:id/submit', requirePermission('budget:submit'), async (req,
         },
       });
 
-      await tx.notification.create({
-        data: {
-          roleCode: 'GM_PMO',
-          title: `Pengajuan Anggaran ${b.docNumber}`,
-          message: `${req.user!.fullName} mengajukan anggaran "${b.title}" untuk disetujui.`,
-          category: 'APPROVAL_REQUIRED',
-          severity: 'WARNING',
-          targetUrl: `/budgets`,
-          entityType: 'Budget',
-          entityId: b.id,
-        },
+      await pushNotification(tx, {
+        roleCode: 'GM_PMO',
+        category: 'APPROVAL_REQUIRED',
+        title: `Anggaran ${b.docNumber}`,
+        message: compactParts([
+          `Diajukan ${shortActorName(req.user!.fullName)}`,
+          shortUnitCode(b.businessUnit?.code),
+          b.title,
+          `Plafon ${formatIdrCompact(b.totalAllocated)}`,
+        ]),
+        severity: 'INFO',
+        targetUrl: '/approvals',
+        entityType: 'Budget',
+        entityId: b.id,
+        supersedePending: true,
       });
 
       await recordAuditLog(
@@ -850,6 +862,23 @@ budgetRouter.post('/:id/approve', requirePermission('budget:approve'), async (re
         },
       });
 
+      await resolveEntityNotifications(tx, 'Budget', b.id);
+      if (budget.createdById && budget.createdById !== req.user!.userId) {
+        await pushNotification(tx, {
+          userId: budget.createdById,
+          category: 'APPROVAL_APPROVED',
+          title: `Anggaran ${b.docNumber}`,
+          message: compactParts([
+            `Disetujui ${shortActorName(req.user!.fullName)}`,
+            `Plafon ${formatIdrCompact(b.totalAllocated)} aktif.`,
+          ]),
+          severity: 'INFO',
+          targetUrl: '/budgets',
+          entityType: 'Budget',
+          entityId: b.id,
+        });
+      }
+
       await recordAuditLog(
         {
           actorId: req.user!.userId,
@@ -910,6 +939,20 @@ budgetRouter.post('/:id/reject', requirePermission('budget:approve'), async (req
           decisionNote: reason.trim(),
         },
       });
+
+      await resolveEntityNotifications(tx, 'Budget', b.id);
+      if (budget.createdById && budget.createdById !== req.user!.userId) {
+        await pushNotification(tx, {
+          userId: budget.createdById,
+          category: 'REVISION_REQUIRED',
+          title: `Anggaran ${b.docNumber}`,
+          message: `${shortActorName(req.user!.fullName)}: "${reason.trim()}"`,
+          severity: 'WARNING',
+          targetUrl: '/budgets',
+          entityType: 'Budget',
+          entityId: b.id,
+        });
+      }
 
       await recordAuditLog(
         {

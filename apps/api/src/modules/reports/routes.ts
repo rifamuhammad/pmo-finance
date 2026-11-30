@@ -3,6 +3,11 @@ import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents, subMoney } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
+import {
+  getUserNotifications,
+  markAllNotificationsReadForUser,
+  markNotificationReadForUser,
+} from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
 import { queryQwenAiAssistant } from '../../shared/qwen.js';
 
@@ -1425,61 +1430,70 @@ reportsRouter.get('/approvals', async (req, res, next) => {
 // 5. NOTIFICATIONS, AUDIT TRAIL & ATTACHMENTS
 reportsRouter.get('/notifications', async (req, res, next) => {
   try {
-    const canApproveFinance =
-      req.user!.permissions.includes('payment:approve') || req.user!.permissions.includes('*');
-    const notifOr: Array<Record<string, unknown>> = [
-      { userId: req.user!.userId },
-      { userId: null, roleCode: req.user!.roleCode },
-      { userId: null, roleCode: null },
-    ];
-    if (canApproveFinance && req.user!.roleCode !== 'FINANCE_MANAGER') {
-      notifOr.push({ userId: null, roleCode: 'FINANCE_MANAGER' });
-    }
-
-    const notifications = await prisma.notification.findMany({
-      where: { OR: notifOr },
-      orderBy: { createdAt: 'desc' },
-      take: 40,
+    const result = await getUserNotifications(prisma, {
+      userId: req.user!.userId,
+      roleCode: req.user!.roleCode,
+      permissions: req.user!.permissions,
     });
-    res.json({ success: true, data: notifications, meta: { requestId: req.requestId } });
+    res.json({
+      success: true,
+      data: result.items,
+      meta: {
+        unreadCount: result.unreadCount,
+        actionCount: result.actionCount,
+        total: result.items.length,
+        requestId: req.requestId,
+      },
+    });
   } catch (err) {
     next(err);
   }
 });
 
-reportsRouter.patch('/notifications/read-all', async (req, res, next) => {
+const handleMarkAllRead = async (req: any, res: any, next: any) => {
   try {
-    const canApproveFinance =
-      req.user!.permissions.includes('payment:approve') || req.user!.permissions.includes('*');
-    const notifOr: Array<Record<string, unknown>> = [
-      { userId: req.user!.userId },
-      { userId: null, roleCode: req.user!.roleCode },
-      { userId: null, roleCode: null },
-    ];
-    if (canApproveFinance && req.user!.roleCode !== 'FINANCE_MANAGER') {
-      notifOr.push({ userId: null, roleCode: 'FINANCE_MANAGER' });
-    }
-    const result = await prisma.notification.updateMany({
-      where: { isRead: false, OR: notifOr },
-      data: { isRead: true },
+    const updatedCount = await markAllNotificationsReadForUser(prisma, {
+      userId: req.user!.userId,
+      roleCode: req.user!.roleCode,
+      permissions: req.user!.permissions,
     });
-    res.json({ success: true, data: { updatedCount: result.count }, meta: { requestId: req.requestId } });
+    res.json({
+      success: true,
+      data: { updatedCount, unreadCount: 0 },
+      meta: { requestId: req.requestId },
+    });
   } catch (err) {
     next(err);
   }
-});
+};
+reportsRouter.patch('/notifications/read-all', handleMarkAllRead);
+reportsRouter.post('/notifications/read-all', handleMarkAllRead);
 
-reportsRouter.patch('/notifications/:id/read', async (req, res, next) => {
+const handleMarkSingleRead = async (req: any, res: any, next: any) => {
   try {
-    const updated = await prisma.notification.update({
-      where: { id: req.params.id },
-      data: { isRead: true },
+    const ok = await markNotificationReadForUser(
+      prisma,
+      {
+        userId: req.user!.userId,
+        roleCode: req.user!.roleCode,
+        permissions: req.user!.permissions,
+      },
+      req.params.id
+    );
+    if (!ok) {
+      throw new AppError(404, 'NOTIFICATION_NOT_FOUND', 'Notifikasi tidak ditemukan.');
+    }
+    res.json({
+      success: true,
+      data: { id: req.params.id, isRead: true },
+      meta: { requestId: req.requestId },
     });
-    res.json({ success: true, data: updated, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
-});
+};
+reportsRouter.patch('/notifications/:id/read', handleMarkSingleRead);
+reportsRouter.post('/notifications/:id/read', handleMarkSingleRead);
 
 reportsRouter.get('/audit-logs', requirePermission('audit:view'), async (req, res, next) => {
   try {

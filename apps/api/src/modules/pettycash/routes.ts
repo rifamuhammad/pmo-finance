@@ -5,6 +5,13 @@ import { toNumber } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import {
+  pushNotification,
+  resolveEntityNotifications,
+  shortActorName,
+  formatIdrCompact,
+  compactParts,
+} from '../../shared/notifications.js';
+import {
   AppError,
   requireAuth,
 } from '../../middleware/auth.js';
@@ -811,6 +818,22 @@ pettyCashRouter.post('/submissions', async (req, res, next) => {
           requiredRoleCode: 'FINANCE_MANAGER',
         },
       });
+
+      await pushNotification(prisma, {
+        roleCode: 'TAX_OFFICER',
+        category: 'TAX_VERIFICATION',
+        title: `SPJ ${created.submissionNo}`,
+        message: compactParts([
+          `Diajukan ${shortActorName(req.user?.fullName || created.applicantName)}`,
+          created.type,
+          formatIdrCompact(created.totalTransaction),
+          'Perlu verifikasi pajak.',
+        ]),
+        severity: 'INFO',
+        targetUrl: '/petty-cash',
+        entityType: 'PettyCashSubmission',
+        entityId: created.id,
+      });
     }
 
     res.status(201).json({
@@ -858,6 +881,23 @@ pettyCashRouter.post('/submissions/:id/submit', async (req, res, next) => {
       },
     });
 
+    await pushNotification(prisma, {
+      roleCode: 'TAX_OFFICER',
+      category: 'TAX_VERIFICATION',
+      title: `SPJ ${updated.submissionNo}`,
+      message: compactParts([
+        `Diajukan ${shortActorName(req.user?.fullName || updated.applicantName)}`,
+        updated.type,
+        formatIdrCompact(updated.totalTransaction),
+        'Perlu verifikasi pajak.',
+      ]),
+      severity: 'INFO',
+      targetUrl: '/petty-cash',
+      entityType: 'PettyCashSubmission',
+      entityId: updated.id,
+      supersedePending: true,
+    });
+
     res.json({
       success: true,
       data: formatSubmissionRecord(updated),
@@ -886,6 +926,24 @@ pettyCashRouter.post('/submissions/:id/verify-tax', async (req, res, next) => {
         verifiedTaxAt: new Date(),
       },
       include: { items: true, businessUnit: true },
+    });
+
+    await resolveEntityNotifications(prisma, 'PettyCashSubmission', sub.id, 'TAX_OFFICER');
+    await pushNotification(prisma, {
+      roleCode: 'FINANCE_MANAGER',
+      category: 'APPROVAL_REQUIRED',
+      title: `SPJ ${sub.submissionNo}`,
+      message: compactParts([
+        `Pajak terverifikasi ${shortActorName(req.user?.fullName)}`,
+        sub.type,
+        formatIdrCompact(sub.totalTransaction),
+        'Siap disetujui.',
+      ]),
+      severity: 'INFO',
+      targetUrl: '/petty-cash',
+      entityType: 'PettyCashSubmission',
+      entityId: sub.id,
+      supersedePending: true,
     });
 
     await recordAuditLog({
@@ -931,6 +989,11 @@ pettyCashRouter.post('/submissions/:id/approve', async (req, res, next) => {
       include: { items: true, businessUnit: true },
     });
 
+    const pendingApr = await prisma.approvalRequest.findFirst({
+      where: { module: 'PETTY_CASH', entityId: sub.id, status: 'PENDING' },
+      select: { requestedById: true },
+    });
+
     await prisma.approvalRequest.updateMany({
       where: { module: 'PETTY_CASH', entityId: sub.id, status: 'PENDING' },
       data: {
@@ -941,6 +1004,25 @@ pettyCashRouter.post('/submissions/:id/approve', async (req, res, next) => {
         decisionNote: req.body?.note || 'Disetujui oleh Finance Manager / Bendahara.',
       },
     });
+
+    await resolveEntityNotifications(prisma, 'PettyCashSubmission', sub.id);
+    if (pendingApr?.requestedById && pendingApr.requestedById !== 'USER' && pendingApr.requestedById !== req.user?.userId) {
+      await pushNotification(prisma, {
+        userId: pendingApr.requestedById,
+        category: 'APPROVAL_APPROVED',
+        title: `SPJ ${sub.submissionNo}`,
+        message: compactParts([
+          `Disetujui ${shortActorName(req.user?.fullName)}`,
+          sub.type,
+          formatIdrCompact(sub.totalTransaction),
+          'Siap pencairan.',
+        ]),
+        severity: 'INFO',
+        targetUrl: '/petty-cash',
+        entityType: 'PettyCashSubmission',
+        entityId: sub.id,
+      });
+    }
 
     res.json({
       success: true,
@@ -971,6 +1053,11 @@ pettyCashRouter.post('/submissions/:id/reject', async (req, res, next) => {
       include: { items: true, businessUnit: true },
     });
 
+    const pendingApr = await prisma.approvalRequest.findFirst({
+      where: { module: 'PETTY_CASH', entityId: sub.id, status: 'PENDING' },
+      select: { requestedById: true },
+    });
+
     await prisma.approvalRequest.updateMany({
       where: { module: 'PETTY_CASH', entityId: sub.id, status: 'PENDING' },
       data: {
@@ -981,6 +1068,20 @@ pettyCashRouter.post('/submissions/:id/reject', async (req, res, next) => {
         decisionNote: reason.trim(),
       },
     });
+
+    await resolveEntityNotifications(prisma, 'PettyCashSubmission', sub.id);
+    if (pendingApr?.requestedById && pendingApr.requestedById !== 'USER' && pendingApr.requestedById !== req.user?.userId) {
+      await pushNotification(prisma, {
+        userId: pendingApr.requestedById,
+        category: 'REVISION_REQUIRED',
+        title: `SPJ ${sub.submissionNo}`,
+        message: `${shortActorName(req.user?.fullName)}: "${reason.trim()}"`,
+        severity: 'WARNING',
+        targetUrl: '/petty-cash',
+        entityType: 'PettyCashSubmission',
+        entityId: sub.id,
+      });
+    }
 
     await recordAuditLog({
       action: 'REJECT',

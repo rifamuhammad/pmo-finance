@@ -545,7 +545,7 @@ async function submitForApproval(budget: any) {
   try {
     const res = await apiFetch(`/budgets/${budget.id}/submit`, { method: 'POST' });
     feedbackMsg.value = `Anggaran ${res.data.docNumber} berhasil diajukan untuk persetujuan.`;
-    await loadMasterAndBudgets();
+    await Promise.all([loadMasterAndBudgets(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal mengajukan anggaran.';
   }
@@ -557,7 +557,7 @@ async function approveBudget(budget: any) {
   try {
     const res = await apiFetch(`/budgets/${budget.id}/approve`, { method: 'POST' });
     feedbackMsg.value = `Anggaran ${res.data.docNumber} telah disetujui dan siap digunakan untuk pengadaan/pengeluaran.`;
-    await loadMasterAndBudgets();
+    await Promise.all([loadMasterAndBudgets(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal menyetujui anggaran.';
   }

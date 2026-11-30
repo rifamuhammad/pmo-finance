@@ -808,7 +808,7 @@ async function confirmFinalizeReconciliation() {
     await apiFetch(`/reconciliation/imports/${imp.id}/finalize`, { method: 'POST' });
     finalizeModalOpen.value = false;
     feedbackMsg.value = `Sesi rekonsiliasi ${imp.importNumber} (${imp.periodLabel}) telah dikunci resmi.`;
-    await loadReconciliation();
+    await Promise.all([loadReconciliation(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal mengunci sesi rekonsiliasi.';
   } finally {
@@ -1175,7 +1175,7 @@ onMounted(loadReconciliation);
         <div>
           <h2 class="card-title">Antrean Buku Harian Menunggu Rekonsiliasi</h2>
           <span class="card-sub">
-            Menampilkan Kwitansi, Tanda Terima, dan pembayaran Invoice yang sudah <strong>Disetujui Manajer Keuangan</strong> pada {{ getFriendlyAccountTitle(selectedAccount) }}.
+            Menampilkan Kwitansi dan pembayaran Invoice yang sudah <strong>Disetujui Manajer Keuangan</strong> pada {{ getFriendlyAccountTitle(selectedAccount) }}.
             ({{ penerimaanCandidates.unreconciledCount }} transaksi &middot; Total <strong class="money">{{ formatRupiah(penerimaanCandidates.unreconciledTotal) }}</strong>)
           </span>
         </div>
@@ -1787,9 +1787,11 @@ onMounted(loadReconciliation);
 .bank-card-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; color: #6b7280; }
 
 .mono-pill {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 2px 8px;
   border-radius: 6px;
   background: #f3f4f6;
@@ -1797,7 +1799,9 @@ onMounted(loadReconciliation);
 }
 
 .coa-pill {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
   font-size: 12px;
   font-weight: 500;
   color: #034693;
@@ -2021,7 +2025,15 @@ onMounted(loadReconciliation);
 .col-num { text-align: right !important; white-space: nowrap; }
 .nowrap-doc { white-space: nowrap; }
 .empty-cell { text-align: center; padding: 32px !important; color: #6b7280; }
-.mono-code { font-family: var(--font-mono); font-size: 12.5px; font-weight: 500; letter-spacing: -0.015em; color: #034693; }
+.mono-code {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  color: #034693;
+}
 .row-main-text { font-weight: 500; color: #111827; }
 .cell-sub { font-size: 12px; color: #6b7280; margin-top: 2px; }
 .note-sub { font-size: 12px; color: #b45309; background: rgba(245, 158, 11, 0.12); padding: 2px 8px; border-radius: 6px; display: inline-block; margin-top: 4px; }

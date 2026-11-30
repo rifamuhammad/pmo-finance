@@ -4,6 +4,14 @@ import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents, addMoney, subMoney, mulMoney } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
+import {
+  pushNotification,
+  resolveEntityNotifications,
+  shortActorName,
+  shortUnitCode,
+  formatIdrCompact,
+  compactParts,
+} from '../../shared/notifications.js';
 import { AppError, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
 import {
   computePtnbhRevenueTax,
@@ -56,7 +64,7 @@ async function resolveSafeCoa(tx: any, preferred: string, fallback: string): Pro
   return fb ? fallback : preferred;
 }
 
-async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM' | 'TT', refDate = new Date()): Promise<string> {
+async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM' | 'TT' | 'BH', refDate = new Date()): Promise<string> {
   const mm = String(refDate.getMonth() + 1).padStart(2, '0');
   const yyyy = refDate.getFullYear();
   if (kind === 'INV') {
@@ -80,16 +88,19 @@ async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM' | 'TT
   }
 
   const rows = await tx.payment.findMany({ select: { receiptNumber: true } });
-  let maxSeq = rows.length;
+  const isBhKind = kind === 'BH';
+  let maxSeq = 0;
   for (const r of rows) {
     const s = String(r.receiptNumber || '');
+    const rowIsBh = /^No\.\d+\/BH\//i.test(s);
+    if (isBhKind !== rowIsBh) continue;
     const m = s.match(/^No\.(\d+)\//i) || s.match(/^[A-Z]+-\d{4}-(\d+)$/i);
     if (m) {
       const n = parseInt(m[1], 10);
       if (!Number.isNaN(n) && n > maxSeq) maxSeq = n;
     }
   }
-  const prefix = kind === 'KU-UM' ? 'KU-UM' : kind === 'TT' ? 'TT' : 'KU';
+  const prefix = kind === 'BH' ? 'BH' : kind === 'KU-UM' ? 'KU-UM' : kind === 'TT' ? 'TT' : 'KU';
   let seq = maxSeq + 1;
   let receiptNumber = `No.${String(seq).padStart(3, '0')}/${prefix}/PMO/${mm}-${yyyy}`;
   while (await tx.payment.findUnique({ where: { receiptNumber }, select: { id: true } })) {
@@ -231,34 +242,15 @@ async function resolveDefaultPenerimaanBankAccount(tx: any, unitCode?: string | 
 
 const REMIND_COOLDOWN_MS = 60 * 1000; // 60 seconds anti-spam cooldown
 
-async function pushPenerimaanNotification(
-  tx: any,
-  params: {
-    userId?: string | null;
-    roleCode?: string | null;
-    title: string;
-    message: string;
-    category?: string;
-    severity?: 'INFO' | 'WARNING' | 'CRITICAL';
-    targetUrl?: string;
-    entityType: 'Payment' | 'CustomerInvoice';
-    entityId: string;
-  }
-) {
-  await tx.notification.create({
-    data: {
-      userId: params.userId ?? null,
-      roleCode: params.roleCode ?? null,
-      title: params.title,
-      message: params.message,
-      category: params.category || 'APPROVAL_PENERIMAAN',
-      severity: params.severity || 'INFO',
-      targetUrl: params.targetUrl || '/revenue',
-      entityType: params.entityType,
-      entityId: params.entityId,
-      isRead: false,
-    },
-  });
+function paymentTabUrl(receiptType?: string | null, status?: string): string {
+  const tab = receiptType === 'LANGSUNG' ? 'buku_harian' : 'kwitansi';
+  return status ? `/revenue?tab=${tab}&status=${status}` : `/revenue?tab=${tab}`;
+}
+
+function paymentShortDocLabel(receiptType?: string | null): string {
+  if (receiptType === 'LANGSUNG') return 'Buku Harian';
+  if (receiptType === 'KUITANSI_UM') return 'Kwitansi DP';
+  return 'Kwitansi';
 }
 
 async function postOfficialInvoiceRecognitionJournal(
@@ -826,10 +818,16 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
         include: { customer: true, businessUnit: true, salesOrder: true, lines: true, payments: true },
       });
 
-      await pushPenerimaanNotification(tx, {
+      await pushNotification(tx, {
         roleCode: 'FINANCE_MANAGER',
-        title: `Approval Invoice Baru: ${inv.docNumber}`,
-        message: `${req.user!.fullName} mengajukan penerbitan Invoice ${inv.docNumber} (${unit.code} - ${customer.name}) sebesar Rp ${Number(totalStr).toLocaleString('id-ID')}. Menunggu persetujuan sebelum dicetak & diposting.`,
+        category: 'APPROVAL_REQUIRED',
+        title: `Invoice ${inv.docNumber}`,
+        message: compactParts([
+          `Diajukan ${shortActorName(req.user!.fullName)}`,
+          shortUnitCode(unit.code),
+          customer.name,
+          formatIdrCompact(totalStr),
+        ]),
         severity: 'INFO',
         targetUrl: '/revenue?tab=invoices&status=PENDING_APPROVAL',
         entityType: 'CustomerInvoice',
@@ -957,6 +955,8 @@ penerimaanRouter.post('/customer-invoices/:id/void', requirePermission('revenue:
         );
       }
 
+      await resolveEntityNotifications(tx, 'CustomerInvoice', inv.id);
+
       await recordAuditLog(
         {
           actorId: req.user!.userId,
@@ -1053,10 +1053,15 @@ penerimaanRouter.post('/customer-invoices/:id/reissue', requirePermission('reven
         include: { customer: true, businessUnit: true, lines: true },
       });
 
-      await pushPenerimaanNotification(tx, {
+      await pushNotification(tx, {
         roleCode: 'FINANCE_MANAGER',
-        title: `Approval Invoice Terbit Ulang: ${clone.docNumber}`,
-        message: `${req.user!.fullName} mengajukan Invoice terbit ulang ${clone.docNumber} (pengganti ${oldInv.docNumber}, ${oldInv.customer.name}) sebesar Rp ${Number(clone.totalAmount).toLocaleString('id-ID')}.`,
+        category: 'APPROVAL_REQUIRED',
+        title: `Invoice ${clone.docNumber}`,
+        message: compactParts([
+          `Terbit ulang oleh ${shortActorName(req.user!.fullName)}`,
+          oldInv.customer.name,
+          formatIdrCompact(clone.totalAmount),
+        ]),
         severity: 'INFO',
         targetUrl: '/revenue?tab=invoices&status=PENDING_APPROVAL',
         entityType: 'CustomerInvoice',
@@ -1129,16 +1134,19 @@ penerimaanRouter.post('/customer-invoices/:id/approve', requirePermission('payme
       });
 
       // Auto-clear stale pending/reminder notifications for this invoice
-      await tx.notification.updateMany({
-        where: { entityType: 'CustomerInvoice', entityId: inv.id, isRead: false },
-        data: { isRead: true },
-      });
+      await resolveEntityNotifications(tx, 'CustomerInvoice', inv.id);
 
       if (inv.createdById && inv.createdById !== req.user!.userId) {
-        await pushPenerimaanNotification(tx, {
+        await pushNotification(tx, {
           userId: inv.createdById,
-          title: `Invoice Disetujui: ${inv.docNumber}`,
-          message: `${req.user!.fullName} telah menyetujui Invoice ${inv.docNumber} (${inv.customer.name}). Jurnal telah diposting dan tombol Cetak Invoice kini aktif.`,
+          category: 'APPROVAL_APPROVED',
+          title: `Invoice ${inv.docNumber}`,
+          message: compactParts([
+            `Disetujui ${shortActorName(req.user!.fullName)}`,
+            inv.customer.name,
+            formatIdrCompact(inv.totalAmount),
+            'Siap dicetak.',
+          ]),
           severity: 'INFO',
           targetUrl: '/revenue?tab=invoices',
           entityType: 'CustomerInvoice',
@@ -1201,16 +1209,14 @@ penerimaanRouter.post('/customer-invoices/:id/reject', requirePermission('paymen
         },
       });
 
-      await tx.notification.updateMany({
-        where: { entityType: 'CustomerInvoice', entityId: inv.id, isRead: false },
-        data: { isRead: true },
-      });
+      await resolveEntityNotifications(tx, 'CustomerInvoice', inv.id);
 
       if (inv.createdById && inv.createdById !== req.user!.userId) {
-        await pushPenerimaanNotification(tx, {
+        await pushNotification(tx, {
           userId: inv.createdById,
-          title: `Revisi Invoice Diperlukan: ${inv.docNumber}`,
-          message: `${req.user!.fullName} meminta revisi atas Invoice ${inv.docNumber}: "${reason}".`,
+          category: 'REVISION_REQUIRED',
+          title: `Invoice ${inv.docNumber}`,
+          message: `${shortActorName(req.user!.fullName)}: "${reason}"`,
           severity: 'WARNING',
           targetUrl: '/revenue?tab=invoices&status=REJECTED',
           entityType: 'CustomerInvoice',
@@ -1281,14 +1287,22 @@ penerimaanRouter.post('/customer-invoices/:id/remind', requirePermission('revenu
         },
       });
 
-      await pushPenerimaanNotification(tx, {
+      await pushNotification(tx, {
         roleCode: 'FINANCE_MANAGER',
-        title: `Pengingat Approval Invoice (${nextInv.reminderCount}x): ${inv.docNumber}`,
-        message: `${req.user!.fullName} mengingatkan persetujuan Invoice ${inv.docNumber} (${inv.businessUnit.code} - ${inv.customer.name}, Rp ${Number(inv.totalAmount).toLocaleString('id-ID')}) agar dapat segera dicetak.${note}`,
+        category: 'APPROVAL_REMINDER',
+        title: `Invoice ${inv.docNumber}`,
+        message: compactParts([
+          `${shortActorName(req.user!.fullName)} mengingatkan (${nextInv.reminderCount}x)`,
+          shortUnitCode(inv.businessUnit.code),
+          inv.customer.name,
+          formatIdrCompact(inv.totalAmount),
+          note ? note.trim() : null,
+        ]),
         severity: 'WARNING',
         targetUrl: '/revenue?tab=invoices&status=PENDING_APPROVAL',
         entityType: 'CustomerInvoice',
         entityId: inv.id,
+        supersedePending: true,
       });
 
       await recordAuditLog(
@@ -1354,14 +1368,21 @@ penerimaanRouter.post('/customer-invoices/:id/resubmit', requirePermission('reve
         },
       });
 
-      await pushPenerimaanNotification(tx, {
+      await pushNotification(tx, {
         roleCode: 'FINANCE_MANAGER',
-        title: `Pengajuan Ulang Invoice: ${inv.docNumber}`,
-        message: `${req.user!.fullName} telah merevisi dan mengajukan ulang Invoice ${inv.docNumber} (${inv.customer.name}) untuk disetujui.`,
+        category: 'APPROVAL_RESUBMIT',
+        title: `Invoice ${inv.docNumber}`,
+        message: compactParts([
+          `Diajukan ulang ${shortActorName(req.user!.fullName)}`,
+          shortUnitCode(inv.businessUnit.code),
+          inv.customer.name,
+          formatIdrCompact(inv.totalAmount),
+        ]),
         severity: 'INFO',
         targetUrl: '/revenue?tab=invoices&status=PENDING_APPROVAL',
         entityType: 'CustomerInvoice',
         entityId: inv.id,
+        supersedePending: true,
       });
 
       await recordAuditLog(
@@ -1537,11 +1558,13 @@ async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directR
   }
 
   const receiptKind =
-    parsed.receiptType === 'KUITANSI_UM' || parsed.paymentStage === 'UANG_MUKA'
-      ? 'KU-UM'
-      : parsed.receiptType === 'TANDA_TERIMA'
-        ? 'TT'
-        : 'KU';
+    parsed.receiptType === 'LANGSUNG'
+      ? 'BH'
+      : parsed.receiptType === 'KUITANSI_UM' || parsed.paymentStage === 'UANG_MUKA'
+        ? 'KU-UM'
+        : parsed.receiptType === 'TANDA_TERIMA'
+          ? 'TT'
+          : 'KU';
   const receiptNumber = await generateOfficialDocNo(tx, receiptKind, payDate);
   const idempKey = `DIRECT_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -1603,13 +1626,19 @@ async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directR
     include: { businessUnit: true, bankAccount: true },
   });
 
-  const docKindLabel = parsed.receiptType === 'TANDA_TERIMA' ? 'Tanda Terima' : parsed.receiptType === 'KUITANSI_UM' ? 'Kwitansi Uang Muka' : 'Kwitansi';
-  await pushPenerimaanNotification(tx, {
+  const docKindLabel = paymentShortDocLabel(parsed.receiptType);
+  await pushNotification(tx, {
     roleCode: 'FINANCE_MANAGER',
-    title: `Approval ${docKindLabel} Baru: ${payment.receiptNumber}`,
-    message: `${req.user!.fullName} mengajukan penerbitan ${docKindLabel} ${payment.receiptNumber} (${unit.code} - ${parsed.payerName.trim()}) sebesar Rp ${Number(grossStr).toLocaleString('id-ID')}. Menunggu persetujuan sebelum dicetak & diposting.`,
+    category: 'APPROVAL_REQUIRED',
+    title: `${docKindLabel} ${payment.receiptNumber}`,
+    message: compactParts([
+      `Diajukan ${shortActorName(req.user!.fullName)}`,
+      shortUnitCode(unit.code),
+      parsed.payerName.trim(),
+      formatIdrCompact(grossStr),
+    ]),
     severity: 'INFO',
-    targetUrl: '/revenue?tab=buku_harian&status=PENDING_APPROVAL',
+    targetUrl: paymentTabUrl(parsed.receiptType, 'PENDING_APPROVAL'),
     entityType: 'Payment',
     entityId: payment.id,
   });
@@ -1737,6 +1766,101 @@ penerimaanRouter.post('/direct-receipts/import-csv', requirePermission('payment:
     res.status(201).json({
       success: true,
       data: { importedCount: createdList.length, receipts: createdList.map((r) => r.receiptNumber) },
+      meta: { requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Issue an official Kwitansi (KU-001 Pelunasan or KU-UM DP) from an existing plain Buku Harian entry without duplicating amounts/journals
+penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:create'), async (req, res, next) => {
+  try {
+    const schema = z.object({
+      receiptType: z.enum(['KUITANSI', 'KUITANSI_UM']).default('KUITANSI'),
+    });
+    const parsed = schema.parse(req.body || {});
+    const existing = await prisma.payment.findUnique({
+      where: { id: req.params.id },
+      include: { businessUnit: true, bankAccount: true },
+    });
+    if (!existing) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Data Buku Harian tidak ditemukan.');
+    enforceUnitScope(req.user, existing.businessUnitId);
+    if (existing.status === 'VOID') {
+      throw new AppError(400, 'PAYMENT_VOID', 'Transaksi yang sudah dibatalkan tidak dapat diterbitkan Kwitansi.');
+    }
+    if (existing.receiptType === 'KUITANSI' || existing.receiptType === 'KUITANSI_UM') {
+      throw new AppError(409, 'RECEIPT_ALREADY_ISSUED', `Kwitansi resmi (${existing.receiptNumber}) sudah pernah diterbitkan untuk transaksi ini.`);
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const kind = parsed.receiptType === 'KUITANSI_UM' ? 'KU-UM' : 'KU';
+      const newReceiptNo = await generateOfficialDocNo(tx, kind, existing.paymentDate || new Date());
+      const nextStage = parsed.receiptType === 'KUITANSI_UM' ? 'UANG_MUKA' : 'PELUNASAN';
+      const row = await tx.payment.update({
+        where: { id: existing.id },
+        data: {
+          receiptNumber: newReceiptNo,
+          receiptType: parsed.receiptType,
+          paymentStage: nextStage,
+        },
+        include: { businessUnit: true, bankAccount: true },
+      });
+
+      if (row.approvalStatus === 'PENDING_APPROVAL') {
+        const docLabel = paymentShortDocLabel(parsed.receiptType);
+        await pushNotification(tx, {
+          roleCode: 'FINANCE_MANAGER',
+          category: 'APPROVAL_REQUIRED',
+          title: `${docLabel} ${row.receiptNumber}`,
+          message: compactParts([
+            `Diajukan ${shortActorName(req.user!.fullName)}`,
+            shortUnitCode(row.businessUnit?.code),
+            row.payerName || 'Pelanggan',
+            formatIdrCompact(row.grossAmount),
+          ]),
+          severity: 'INFO',
+          targetUrl: paymentTabUrl(parsed.receiptType, 'PENDING_APPROVAL'),
+          entityType: 'Payment',
+          entityId: row.id,
+          supersedePending: true,
+        });
+      }
+
+      await recordAuditLog(
+        {
+          actorId: req.user!.userId,
+          actorName: req.user!.fullName,
+          actorRole: req.user!.roleCode,
+          action: 'RECEIPT_ISSUED_FROM_BUKU_HARIAN',
+          module: 'REVENUE',
+          entityType: 'Payment',
+          entityId: row.id,
+          entityCode: row.receiptNumber,
+          summary: `Menerbitkan ${parsed.receiptType === 'KUITANSI_UM' ? 'Kwitansi Uang Muka (DP)' : 'Kwitansi Pelunasan'} ${row.receiptNumber} dari catatan Buku Harian ${existing.receiptNumber}`,
+          beforeData: { receiptNumber: existing.receiptNumber, receiptType: existing.receiptType, paymentStage: existing.paymentStage },
+          afterData: { receiptNumber: row.receiptNumber, receiptType: row.receiptType, paymentStage: row.paymentStage },
+          requestId: req.requestId,
+        },
+        tx as any
+      );
+      return row;
+    });
+
+    res.json({
+      success: true,
+      data: {
+        ...updated,
+        grossAmount: Number(updated.grossAmount),
+        feeAmount: Number(updated.feeAmount),
+        netAmount: Number(updated.netAmount),
+        brutoDocumentAmount: Number(updated.brutoDocumentAmount),
+        ppnAmount: Number(updated.ppnAmount),
+        pph42Amount: Number(updated.pph42Amount),
+        pph23Amount: Number(updated.pph23Amount),
+        pb1Amount: Number(updated.pb1Amount),
+        overpaymentAmount: Number(updated.overpaymentAmount),
+      },
       meta: { requestId: req.requestId },
     });
   } catch (err) {
@@ -1959,19 +2083,22 @@ penerimaanRouter.post('/payments/:id/approve', requirePermission('payment:approv
         include: { businessUnit: true, bankAccount: true, customerInvoice: true },
       });
 
-      await tx.notification.updateMany({
-        where: { entityType: 'Payment', entityId: payment.id, isRead: false },
-        data: { isRead: true },
-      });
+      await resolveEntityNotifications(tx, 'Payment', payment.id);
 
-      const docLabel = payment.receiptType === 'TANDA_TERIMA' ? 'Tanda Terima' : 'Kwitansi';
+      const docLabel = paymentShortDocLabel(payment.receiptType);
       if (payment.receivedById && payment.receivedById !== req.user!.userId) {
-        await pushPenerimaanNotification(tx, {
+        await pushNotification(tx, {
           userId: payment.receivedById,
-          title: `${docLabel} Disetujui: ${payment.receiptNumber}`,
-          message: `${req.user!.fullName} telah menyetujui ${docLabel} ${payment.receiptNumber}. Jurnal telah diposting ke BKU & tombol Cetak kini aktif.`,
+          category: 'APPROVAL_APPROVED',
+          title: `${docLabel} ${payment.receiptNumber}`,
+          message: compactParts([
+            `Disetujui ${shortActorName(req.user!.fullName)}`,
+            payment.payerName || 'Pelanggan',
+            formatIdrCompact(payment.grossAmount),
+            payment.receiptType === 'LANGSUNG' ? 'Tercatat di BKU.' : 'Siap dicetak.',
+          ]),
           severity: 'INFO',
-          targetUrl: '/revenue?tab=buku_harian',
+          targetUrl: paymentTabUrl(payment.receiptType),
           entityType: 'Payment',
           entityId: payment.id,
         });
@@ -2038,19 +2165,17 @@ penerimaanRouter.post('/payments/:id/reject', requirePermission('payment:approve
         },
       });
 
-      await tx.notification.updateMany({
-        where: { entityType: 'Payment', entityId: payment.id, isRead: false },
-        data: { isRead: true },
-      });
+      await resolveEntityNotifications(tx, 'Payment', payment.id);
 
-      const docLabel = payment.receiptType === 'TANDA_TERIMA' ? 'Tanda Terima' : 'Kwitansi';
+      const docLabel = paymentShortDocLabel(payment.receiptType);
       if (payment.receivedById && payment.receivedById !== req.user!.userId) {
-        await pushPenerimaanNotification(tx, {
+        await pushNotification(tx, {
           userId: payment.receivedById,
-          title: `Revisi ${docLabel} Diperlukan: ${payment.receiptNumber}`,
-          message: `${req.user!.fullName} meminta revisi atas ${docLabel} ${payment.receiptNumber}: "${reason}".`,
+          category: 'REVISION_REQUIRED',
+          title: `${docLabel} ${payment.receiptNumber}`,
+          message: `${shortActorName(req.user!.fullName)}: "${reason}"`,
           severity: 'WARNING',
-          targetUrl: '/revenue?tab=buku_harian&status=REJECTED',
+          targetUrl: paymentTabUrl(payment.receiptType, 'REJECTED'),
           entityType: 'Payment',
           entityId: payment.id,
         });
@@ -2111,8 +2236,8 @@ penerimaanRouter.post('/payments/:id/remind', async (req, res, next) => {
       }
     }
 
-    const note = typeof req.body?.note === 'string' && req.body.note.trim() ? ` Catatan: ${req.body.note.trim()}` : '';
-    const docLabel = payment.receiptType === 'TANDA_TERIMA' ? 'Tanda Terima' : payment.receiptType === 'KUITANSI_UM' ? 'Kwitansi Uang Muka' : 'Kwitansi';
+    const note = typeof req.body?.note === 'string' && req.body.note.trim() ? req.body.note.trim() : null;
+    const docLabel = paymentShortDocLabel(payment.receiptType);
 
     const updated = await prisma.$transaction(async (tx) => {
       const nextPay = await tx.payment.update({
@@ -2123,14 +2248,22 @@ penerimaanRouter.post('/payments/:id/remind', async (req, res, next) => {
         },
       });
 
-      await pushPenerimaanNotification(tx, {
+      await pushNotification(tx, {
         roleCode: 'FINANCE_MANAGER',
-        title: `Pengingat Approval ${docLabel} (${nextPay.reminderCount}x): ${payment.receiptNumber}`,
-        message: `${req.user!.fullName} mengingatkan persetujuan ${docLabel} ${payment.receiptNumber} (${payment.businessUnit?.code || 'PMO'} - ${payment.payerName || 'Pelanggan'}, Rp ${Number(payment.grossAmount).toLocaleString('id-ID')}) agar dapat segera dicetak.${note}`,
+        category: 'APPROVAL_REMINDER',
+        title: `${docLabel} ${payment.receiptNumber}`,
+        message: compactParts([
+          `${shortActorName(req.user!.fullName)} mengingatkan (${nextPay.reminderCount}x)`,
+          shortUnitCode(payment.businessUnit?.code),
+          payment.payerName || 'Pelanggan',
+          formatIdrCompact(payment.grossAmount),
+          note,
+        ]),
         severity: 'WARNING',
-        targetUrl: '/revenue?tab=buku_harian&status=PENDING_APPROVAL',
+        targetUrl: paymentTabUrl(payment.receiptType, 'PENDING_APPROVAL'),
         entityType: 'Payment',
         entityId: payment.id,
+        supersedePending: true,
       });
 
       await recordAuditLog(
@@ -2228,15 +2361,21 @@ penerimaanRouter.post('/payments/:id/resubmit', requirePermission('payment:creat
         },
       });
 
-      const docLabel = existing.receiptType === 'TANDA_TERIMA' ? 'Tanda Terima' : 'Kwitansi';
-      await pushPenerimaanNotification(tx, {
+      const docLabel = paymentShortDocLabel(existing.receiptType);
+      await pushNotification(tx, {
         roleCode: 'FINANCE_MANAGER',
-        title: `Pengajuan Ulang ${docLabel}: ${existing.receiptNumber}`,
-        message: `${req.user!.fullName} telah merevisi dan mengajukan ulang ${docLabel} ${existing.receiptNumber} (${nextPay.payerName || 'Pelanggan'}, Rp ${Number(nextPay.grossAmount).toLocaleString('id-ID')}) untuk disetujui.`,
+        category: 'APPROVAL_RESUBMIT',
+        title: `${docLabel} ${existing.receiptNumber}`,
+        message: compactParts([
+          `Diajukan ulang ${shortActorName(req.user!.fullName)}`,
+          nextPay.payerName || 'Pelanggan',
+          formatIdrCompact(nextPay.grossAmount),
+        ]),
         severity: 'INFO',
-        targetUrl: '/revenue?tab=buku_harian&status=PENDING_APPROVAL',
+        targetUrl: paymentTabUrl(existing.receiptType, 'PENDING_APPROVAL'),
         entityType: 'Payment',
         entityId: existing.id,
+        supersedePending: true,
       });
 
       await recordAuditLog(
@@ -2362,6 +2501,8 @@ penerimaanRouter.post('/payments/:id/void', async (req, res, next) => {
           voidedAt: new Date(),
         },
       });
+
+      await resolveEntityNotifications(tx, 'Payment', payment.id);
 
       await recordAuditLog(
         {

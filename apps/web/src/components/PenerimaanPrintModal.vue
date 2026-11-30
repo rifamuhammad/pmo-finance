@@ -136,7 +136,7 @@ function printDocument() {
   <ModalDialog :open="open" :title="modalTitle" maxWidth="860px" @close="emit('close')">
     <div v-if="data" class="print-sheet-shell">
       <div class="print-toolbar no-print">
-        <span class="print-hint">Pejabat penandatangan &amp; rekening tujuan otomatis ditarik dari Master Data</span>
+        <span class="print-hint">Pejabat penandatangan dan rekening tujuan otomatis ditarik dari Master Data</span>
         <div class="print-actions">
           <input
             v-if="mode === 'SURAT_PAJAK'"
@@ -611,7 +611,16 @@ function printDocument() {
 }
 .doc-head-center { text-align: center; margin: 16px 0 14px; }
 .doc-head-center h2 { margin: 0; font-size: 1.18rem; font-weight: 800; letter-spacing: 0.08em; color: #0b2144; }
-.doc-num { font-family: ui-monospace, monospace; font-size: 0.84rem; color: #334155; margin-top: 2px; }
+.doc-num {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  font-size: 0.84rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: #334155;
+  margin-top: 2px;
+}
 .stamp-void {
   display: inline-block; margin-top: 6px; padding: 3px 12px; border: 2px solid #dc2626;
   color: #dc2626; font-weight: 800; border-radius: 6px; font-size: 0.78rem;
