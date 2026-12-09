@@ -34,7 +34,11 @@ interface CostRequest {
   neededDate: string | null;
   notes: string | null;
   returnNote: string | null;
+  returnedTo: 'STAFF' | 'PURCHASING' | null;
   rejectReason: string | null;
+  estimatedAmount: number;
+  completedRef: string | null;
+  stage: number;
   overBudgetAtSubmit: boolean;
   createdByName: string;
   createdAt: string;
@@ -60,19 +64,40 @@ interface DraukOption {
 
 const STATUS: Record<string, { label: string; tone: string }> = {
   DRAFT: { label: 'Draft', tone: 'neutral' },
-  DIAJUKAN: { label: 'Menunggu Persetujuan', tone: 'warn' },
+  DIAJUKAN: { label: 'Menunggu Manager Unit', tone: 'warn' },
   DIKEMBALIKAN: { label: 'Dikembalikan', tone: 'info' },
-  DISETUJUI: { label: 'Disetujui', tone: 'ok' },
+  DISETUJUI_UNIT: { label: 'Di Purchasing', tone: 'info' },
+  MENUNGGU_CC: { label: 'Menunggu Cost Control', tone: 'warn' },
+  MENUNGGU_GM: { label: 'Menunggu GM PMO', tone: 'warn' },
+  MENUNGGU_BENDAHARA: { label: 'Menunggu Bendahara', tone: 'warn' },
+  SELESAI: { label: 'Selesai', tone: 'ok' },
   DITOLAK: { label: 'Ditolak', tone: 'bad' },
 };
-const FILTERS = [
-  { key: '', label: 'Semua' },
-  { key: 'DIAJUKAN', label: 'Menunggu Persetujuan' },
-  { key: 'DIKEMBALIKAN', label: 'Dikembalikan' },
-  { key: 'DRAFT', label: 'Draft' },
-  { key: 'DISETUJUI', label: 'Disetujui' },
-  { key: 'DITOLAK', label: 'Ditolak' },
+// Urutan tahap, sama dengan STAGES di API (flow.ts).
+const STAGES = [
+  { label: 'Pengajuan', actor: 'Staff Unit' },
+  { label: 'Persetujuan Unit', actor: 'Manager Unit' },
+  { label: 'Pengadaan', actor: 'Purchasing' },
+  { label: 'Cost Control', actor: 'Cost Control' },
+  { label: 'Pengesahan', actor: 'GM PMO' },
+  { label: 'Pembelian dan Pencatatan', actor: 'Bendahara' },
 ];
+const IN_PROCESS = ['DISETUJUI_UNIT', 'MENUNGGU_CC', 'MENUNGGU_GM', 'MENUNGGU_BENDAHARA'];
+const FILTERS: { key: string; label: string; statuses: string[] }[] = [
+  { key: '', label: 'Semua', statuses: [] },
+  { key: 'unit', label: 'Menunggu Manager Unit', statuses: ['DIAJUKAN'] },
+  { key: 'returned', label: 'Dikembalikan', statuses: ['DIKEMBALIKAN'] },
+  { key: 'draft', label: 'Draft', statuses: ['DRAFT'] },
+  { key: 'process', label: 'Dalam Proses', statuses: IN_PROCESS },
+  { key: 'done', label: 'Selesai', statuses: ['SELESAI'] },
+  { key: 'rejected', label: 'Ditolak', statuses: ['DITOLAK'] },
+];
+function stepState(cr: CostRequest, idx: number) {
+  if (cr.status === 'SELESAI') return 'done';
+  if (cr.status === 'DITOLAK') return 'muted';
+  if (idx < cr.stage) return 'done';
+  return idx === cr.stage ? 'current' : 'todo';
+}
 const COST_TYPES = [
   { value: 'FIXED', label: 'Fixed Cost' },
   { value: 'VARIABLE', label: 'Variable Cost' },
@@ -86,10 +111,14 @@ const loading = ref(true);
 const errorMsg = ref('');
 const notice = ref('');
 const rows = ref<CostRequest[]>([]);
-const statusFilter = ref(isApprover.value && !canCreate.value ? 'DIAJUKAN' : '');
+const statusFilter = ref(isApprover.value && !canCreate.value ? 'unit' : '');
 
-const filtered = computed(() => (statusFilter.value ? rows.value.filter((r) => r.status === statusFilter.value) : rows.value));
-const countFor = (k: string) => (k ? rows.value.filter((r) => r.status === k).length : rows.value.length);
+const inFilter = (r: CostRequest, key: string) => {
+  const f = FILTERS.find((x) => x.key === key);
+  return !f || f.statuses.length === 0 || f.statuses.includes(r.status);
+};
+const filtered = computed(() => rows.value.filter((r) => inFilter(r, statusFilter.value)));
+const countFor = (k: string) => rows.value.filter((r) => inFilter(r, k)).length;
 
 async function load() {
   loading.value = true;
@@ -263,7 +292,8 @@ onMounted(load);
       <div>
         <h1 class="pg-title">Pengajuan Cost</h1>
         <p class="pg-subtitle">
-          Unit mengajukan kebutuhan biaya dari pos DRAUK. Manager Unit memeriksa dan menyetujui, lalu pengajuan diteruskan ke Purchasing.
+          Unit mengajukan kebutuhan biaya dari pos DRAUK. Setelah disetujui Manager Unit, pengajuan diproses Purchasing, diperiksa Cost Control,
+          disahkan GM PMO, lalu dibeli dan dicatat Bendahara.
         </p>
       </div>
       <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openForm()">+ Buat Pengajuan</button>
@@ -335,24 +365,41 @@ onMounted(load);
           <div><span class="cell-sub">Unit</span><strong>{{ detail.businessUnit.name }}</strong></div>
           <div><span class="cell-sub">DRAUK</span><strong>{{ detail.budget.docNumber }}</strong></div>
           <div><span class="cell-sub">Total</span><strong>{{ formatRupiah(detail.totalAmount) }}</strong></div>
+          <div v-if="detail.estimatedAmount && detail.estimatedAmount !== detail.totalAmount">
+            <span class="cell-sub">Estimasi Staff</span><strong>{{ formatRupiah(detail.estimatedAmount) }}</strong>
+          </div>
           <div>
             <span class="cell-sub">Status</span>
             <span class="tag" :class="`tone-${STATUS[detail.status]?.tone}`">{{ STATUS[detail.status]?.label }}</span>
           </div>
         </div>
 
+        <ol class="stage-track" aria-label="Tahap pengajuan">
+          <li v-for="(st, idx) in STAGES" :key="st.label" :class="`st-${stepState(detail, idx)}`">
+            <span class="st-dot">{{ stepState(detail, idx) === 'done' ? '✓' : idx + 1 }}</span>
+            <span class="st-label">{{ st.label }}</span>
+            <span class="st-actor">{{ st.actor }}</span>
+          </li>
+        </ol>
+
         <p v-if="detail.returnNote && detail.status === 'DIKEMBALIKAN'" class="note-box info">
           <strong>Perlu diperbaiki:</strong> {{ detail.returnNote }}
         </p>
+        <p v-if="detail.returnNote && detail.returnedTo === 'PURCHASING' && detail.status === 'DISETUJUI_UNIT'" class="note-box info">
+          <strong>Dikembalikan ke Purchasing:</strong> {{ detail.returnNote }}
+        </p>
+        <p v-if="detail.status === 'SELESAI'" class="note-box ok">
+          Pembelian sudah disetujui Bendahara dan pengeluaran sudah dicatat<template v-if="detail.completedRef"> dengan nomor {{ detail.completedRef }}</template>.
+        </p>
         <p v-if="detail.rejectReason" class="note-box bad"><strong>Alasan ditolak:</strong> {{ detail.rejectReason }}</p>
 
-        <div v-if="detail.funds && ['DRAFT', 'DIAJUKAN', 'DIKEMBALIKAN'].includes(detail.status)" class="funds-row">
+        <div v-if="detail.funds && !['SELESAI', 'DITOLAK', 'MENUNGGU_BENDAHARA'].includes(detail.status)" class="funds-row">
           <div><span class="cell-sub">Dana unit diterima</span><strong>{{ formatRupiah(detail.funds.released) }}</strong></div>
           <div><span class="cell-sub">Terpakai dan dipesan</span><strong>{{ formatRupiah(detail.funds.used + detail.funds.reserved) }}</strong></div>
           <div><span class="cell-sub">Tersedia</span><strong>{{ formatRupiah(detail.funds.available) }}</strong></div>
         </div>
         <div v-if="detail.fundProblems?.length" class="note-box bad">
-          <strong>Belum bisa disetujui:</strong>
+          <strong>Dana belum cukup untuk diteruskan:</strong>
           <ul>
             <li v-for="p in detail.fundProblems" :key="p">{{ p }}</li>
           </ul>
@@ -573,6 +620,16 @@ onMounted(load);
 .note-box.info { background: #eef4fc; color: #1e3a5f; }
 .note-box.bad { background: #fef2f2; color: #991b1b; }
 .note-box.warn { background: #fffbeb; color: #92400e; }
+.note-box.ok { background: #ecfdf5; color: #065f46; }
+.stage-track { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+.stage-track li { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border-radius: 8px; background: #f9fafb; border: 1px solid #eef0f3; min-width: 0; }
+.st-dot { width: 20px; height: 20px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; background: #e5e7eb; color: #4b5563; }
+.st-label { font-size: 12.5px; font-weight: 500; color: #111827; }
+.st-actor { font-size: 11.5px; color: #6b7280; }
+.st-done .st-dot { background: #d1fae5; color: #065f46; }
+.st-current { background: #eef4fc; border-color: #bcd3f1; }
+.st-current .st-dot { background: #034693; color: #fff; }
+.st-muted { opacity: 0.55; }
 .hint-text { margin: 0; font-size: 13px; color: #4b5563; }
 .history ol { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #1f2937; }
 
@@ -605,6 +662,7 @@ onMounted(load);
 
 @media (max-width: 860px) {
   .form-row-3, .item-row { grid-template-columns: 1fr; }
+  .stage-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .span-2, .span-3 { grid-column: auto; }
 }
 </style>

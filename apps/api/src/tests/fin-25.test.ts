@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { hashPassword } from '../shared/security.js';
+import { transitionCostRequest, type CrAction } from '../modules/costrequest/flow.js';
 
 /**
  * FIN-25 Pengajuan Cost.
@@ -12,7 +13,8 @@ import { hashPassword } from '../shared/security.js';
  * Data dibuat sementara oleh tes lalu dihapus lagi. Angka hanya untuk tes.
  */
 describe('FIN-25 Pengajuan Cost', () => {
-  const tag = `T${Date.now().toString(36).toUpperCase()}`;
+  // Tag acak supaya tidak bentrok dengan tes lain yang berjalan paralel dan membersihkan user sejenis.
+  const tag = `P${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
   const password = `Fin25!${tag}`;
   const fiscalYear = 2093;
   const roles = {
@@ -163,7 +165,7 @@ describe('FIN-25 Pengajuan Cost', () => {
     await prisma.budget.deleteMany({ where: { id: { in: [budgetId, otherBudgetId] } } });
     await prisma.bankAccount.deleteMany({ where: { id: bankAccountId } });
     await prisma.fiscalPeriod.deleteMany({ where: { id: periodId } });
-    await prisma.user.deleteMany({ where: { email: { endsWith: `.${tag.toLowerCase()}@test.local` } } });
+    await prisma.user.deleteMany({ where: { email: { startsWith: 'fin25.', endsWith: `.${tag.toLowerCase()}@test.local` } } });
     await prisma.role.deleteMany({ where: { code: { in: Object.values(roles).map((r) => r.code) } } });
   });
 
@@ -228,7 +230,7 @@ describe('FIN-25 Pengajuan Cost', () => {
   it('7. Disetujui Manager Unit, Purchasing dapat notifikasi, dana unit terpesan', async () => {
     const res = await api.act('manager', cr.main, 'approve');
     expect(res.status).toBe(200);
-    expect(res.body.data.status).toBe('DISETUJUI');
+    expect(res.body.data.status).toBe('DISETUJUI_UNIT');
     expect(await prisma.notification.count({ where: { entityId: cr.main, roleCode: 'PROCUREMENT' } })).toBe(1);
     expect((await api.put('staff', cr.main, { budgetId, title: 'Ubah setelah disetujui', items: [item('L1', 1, 1)] })).status).toBe(409);
 
@@ -283,5 +285,88 @@ describe('FIN-25 Pengajuan Cost', () => {
     expect(res.status).toBe(200);
     expect(res.body.data.some((x: any) => Object.values(cr).includes(x.id))).toBe(false);
     expect((await request(app).get(`/api/v1/cost-requests/${cr.main}`).set(as('managerB'))).status).toBe(403);
+  });
+  describe('Alur lanjutan: Purchasing, Cost Control, GM PMO, Bendahara', () => {
+    // Tahap ini dipasang di FIN-26 dan FIN-27. Di sini mesinnya diuji langsung.
+    const actor = (key: string, permissions: string[], userId = `test-${key}-${tag}`) => ({
+      userId,
+      email: `${key}@test.local`,
+      fullName: `Tes ${key}`,
+      roleCode: `TEST_${key.toUpperCase()}`,
+      businessUnitId: null,
+      permissions,
+    });
+    const pur = actor('purchasing', ['procurement:submit']);
+    const cc = actor('cc', ['procurement:control']);
+    const gm = actor('gm', ['procurement:approve']);
+    const bdh = actor('bendahara', ['procurement:finalize']);
+    const move = (user: ReturnType<typeof actor>, action: CrAction, note?: string, ref?: string) =>
+      transitionCostRequest({ user: user as any, id: cr.main, action, note, ref });
+    const budgetNumbers = async () => {
+      const b = await prisma.budget.findUniqueOrThrow({ where: { id: budgetId } });
+      const l1 = await prisma.budgetLine.findUniqueOrThrow({ where: { id: line.L1 } });
+      return { committed: Number(b.totalCommitted), actual: Number(b.totalActual), l1Committed: Number(l1.committedAmount), l1Actual: Number(l1.actualAmount) };
+    };
+    const status = async () => (await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.main } })).status;
+
+    it('13. Role yang salah tahap ditolak, pembuat tidak bisa menggerakkan tahap mana pun', async () => {
+      await expect(move(cc, 'procure_submit')).rejects.toMatchObject({ statusCode: 403 });
+      await expect(move(gm, 'cc_accept')).rejects.toMatchObject({ statusCode: 403 });
+      const staffId = (await prisma.user.findUniqueOrThrow({ where: { email: email('staff') } })).id;
+      await expect(move(actor('purchasing', ['procurement:submit'], staffId), 'procure_submit')).rejects.toMatchObject({
+        code: 'SEPARATION_OF_DUTIES_VIOLATION',
+      });
+    });
+
+    it('14. Purchasing meneruskan, Cost Control mengembalikan dengan catatan, lalu menerima', async () => {
+      await move(pur, 'procure_submit');
+      expect(await status()).toBe('MENUNGGU_CC');
+      await expect(move(cc, 'cc_return', '')).rejects.toMatchObject({ code: 'NOTE_REQUIRED' });
+      await move(cc, 'cc_return', 'Vendor belum punya NPWP');
+      const back = await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.main } });
+      expect(back.status).toBe('DISETUJUI_UNIT');
+      expect(back.returnedTo).toBe('PURCHASING');
+      expect(back.returnNote).toBe('Vendor belum punya NPWP');
+      await move(pur, 'procure_submit');
+      await move(cc, 'cc_accept');
+      expect(await status()).toBe('MENUNGGU_GM');
+      expect((await budgetNumbers()).committed).toBe(0);
+    });
+
+    it('15. Disahkan GM: dana pindah dari dipesan menjadi komitmen', async () => {
+      await move(gm, 'gm_ratify');
+      expect(await status()).toBe('MENUNGGU_BENDAHARA');
+      const n = await budgetNumbers();
+      expect(n.committed).toBe(340000);
+      expect(n.l1Committed).toBe(240000);
+      const opt = await request(app).get('/api/v1/cost-requests/options').set(as('staff'));
+      const d = opt.body.data.drauks.find((x: any) => x.budgetId === budgetId);
+      expect(d.funds.reserved).toBe(0);
+      expect(d.funds.used).toBe(340000);
+      expect(d.funds.available).toBe(460000);
+    });
+
+    it('16. Bendahara mengembalikan ke Purchasing: komitmen dilepas lagi', async () => {
+      await move(bdh, 'bendahara_return', 'Rekening vendor salah');
+      expect(await status()).toBe('DISETUJUI_UNIT');
+      expect((await budgetNumbers()).committed).toBe(0);
+      await move(pur, 'procure_submit');
+      await move(cc, 'cc_accept');
+      await move(gm, 'gm_ratify');
+    });
+
+    it('17. Bendahara menyetujui pembelian dan mencatat: komitmen menjadi realisasi', async () => {
+      await move(bdh, 'finalize', undefined, 'BKK-TES-001');
+      const done = await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.main } });
+      expect(done.status).toBe('SELESAI');
+      expect(done.completedRef).toBe('BKK-TES-001');
+      expect(Number(done.estimatedAmount)).toBe(340000);
+      const n = await budgetNumbers();
+      expect(n.committed).toBe(0);
+      expect(n.actual).toBe(340000);
+      expect(n.l1Actual).toBe(240000);
+      expect(await prisma.notification.count({ where: { entityId: cr.main, roleCode: 'BENDAHARA' } })).toBe(2);
+      await expect(move(bdh, 'finalize')).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    });
   });
 });

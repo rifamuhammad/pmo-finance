@@ -368,9 +368,13 @@ model CostRequest {
   decidedAt          DateTime?
   returnNote         String?
   rejectReason       String?
-  // Diisi Purchasing (FIN-26) saat pengajuan sudah diproses menjadi pengadaan.
-  processedAt        DateTime?
-  processedRef       String?
+  // Total estimasi Staff saat terakhir diajukan. totalAmount bisa berubah saat Purchasing mengisi harga final (FIN-26).
+  estimatedAmount    Decimal      @default(0) @db.Decimal(18, 2)
+  // Tahap terakhir yang mengembalikan pengajuan: STAFF (ke pengaju) atau PURCHASING.
+  returnedTo         String?
+  // Diisi saat Bendahara menyetujui pembelian dan mencatat pengeluaran (FIN-27).
+  completedAt        DateTime?
+  completedRef       String?
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
 
