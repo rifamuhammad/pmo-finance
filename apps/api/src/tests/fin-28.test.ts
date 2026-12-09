@@ -268,6 +268,17 @@ describe('FIN-28 Riwayat dan Laporan Pengeluaran', () => {
     expect(own.body.data.totals.count).toBe(4);
   });
 
+  it('7. Halaman Anggaran (FIN-24) memakai angka yang sama dengan laporan', async () => {
+    const page = (k: string) => request(app).get(`/api/v1/budgets/drauk-summary?fiscalYear=${fiscalYear}`).set(as(k));
+    expect((await page('finance')).status).toBe(403);
+    const res = await page('none');
+    expect(res.status).toBe(200);
+    const report = await get('finance', `/summary?fiscalYear=${fiscalYear}`);
+    const pick = (d: any) => d.units.find((u: any) => u.budgetId === budget[0]);
+    expect(pick(res.body.data)).toEqual(pick(report.body.data));
+    expect(res.body.data.yearsWithDrauk).toContain(fiscalYear);
+  });
+
   it('6. Export Excel berisi ringkasan dan riwayat, hanya untuk expense:export', async () => {
     expect((await get('manager', `/export?fiscalYear=${fiscalYear}`)).status).toBe(403);
     const res = await get('finance', `/export?fiscalYear=${fiscalYear}`)

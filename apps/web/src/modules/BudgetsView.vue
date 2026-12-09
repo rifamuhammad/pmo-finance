@@ -11,22 +11,12 @@ import AlertBanner from '../components/AlertBanner.vue';
 import PaginationControl from '../components/PaginationControl.vue';
 import CurrencyInput from '../components/CurrencyInput.vue';
 import CoaCombobox, { type CoaAccountItem } from '../components/CoaCombobox.vue';
-import BlockGrantAllocationPanel from './blockgrant/BlockGrantAllocationPanel.vue';
-import { useRoute } from 'vue-router';
 
 // PrimeVue official components
 import Drawer from 'primevue/drawer';
 import MeterGroup from 'primevue/metergroup';
 
 const auth = useAuthStore();
-const route = useRoute();
-// FIN-24: tautan dari menu Dana Block Grant membuka form alokasi untuk block grant tertentu.
-const allocateFor = typeof route.query.allocate === 'string' ? route.query.allocate : '';
-
-function onAllocated(message: string) {
-  feedbackMsg.value = message;
-  loadMasterAndBudgets();
-}
 
 const loading = ref(true);
 const errorMsg = ref('');
@@ -714,11 +704,12 @@ onMounted(loadMasterAndBudgets);
       <div class="header-left-col">
         <div class="breadcrumb-chip">
           <span class="chip-dot"></span>
-          <span>Perencanaan & Alokasi Modal</span>
+          <span>Dokumen Anggaran</span>
         </div>
-        <h1 class="feature-main-heading">Perencanaan Anggaran & Plafon Belanja</h1>
+        <h1 class="feature-main-heading">Dokumen Anggaran dan Revisi</h1>
         <p class="feature-sub-heading">
-          Kelola alokasi dana RKAP per unit bisnis, kontrol sisa plafon likuiditas, dan lacak komitmen pengadaan.
+          Semua dokumen anggaran termasuk DRAUK, riwayat revisi Semula-Menjadi, dan ekspor format resmi PBI.
+          <router-link to="/budgets">Kembali ke Anggaran</router-link>
         </p>
       </div>
 
@@ -775,12 +766,6 @@ onMounted(loadMasterAndBudgets);
       @dismiss="errorMsg = ''"
     />
 
-    <BlockGrantAllocationPanel
-      v-if="auth.hasPermission('allocation:view') && master.businessUnits?.length"
-      :master="master"
-      :open-for="allocateFor"
-      @allocated="onAllocated"
-    />
 
     <!-- 4 Pastel Stat Cards (Pure Screenshot Aesthetic: Soft Pastel Icon Boxes + Bold Typography) -->
     <section class="pastel-kpi-grid" aria-label="Ringkasan Plafon Anggaran">

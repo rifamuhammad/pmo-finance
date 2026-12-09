@@ -12,6 +12,7 @@ import PenerimaanPembukuanView from '../modules/PenerimaanPembukuanView.vue';
 import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
 import BlockGrantPage from '../modules/blockgrant/BlockGrantPage.vue';
 import CostRequestPage from '../modules/costrequest/CostRequestPage.vue';
+import AnggaranPage from '../modules/budget/AnggaranPage.vue';
 import ExpenseReportPage from '../modules/expensereport/ExpenseReportPage.vue';
 import PengeluaranMasterView from '../modules/PengeluaranMasterView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
@@ -82,10 +83,18 @@ export const router = createRouter({
           meta: { title: 'Riwayat dan Laporan', permission: 'expense:view' },
         },
         {
+          // FIN-24: Anggaran mengikuti DRAUK dan dana block grant yang dibagi Bendahara.
           path: 'budgets',
           name: 'budgets',
-          component: BudgetsView,
+          component: AnggaranPage,
           meta: { title: 'Anggaran', permission: 'budget:view' },
+        },
+        {
+          // Daftar dokumen anggaran, revisi Semula-Menjadi, dan ekspor format PBI.
+          path: 'budgets/dokumen',
+          name: 'budgets-dokumen',
+          component: BudgetsView,
+          meta: { title: 'Dokumen Anggaran', permission: 'budget:view' },
         },
         {
           path: 'procurement',

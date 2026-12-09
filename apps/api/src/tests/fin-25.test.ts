@@ -340,6 +340,7 @@ describe('FIN-25 Pengajuan Cost', () => {
       expect(n.committed).toBe(340000);
       expect(n.l1Committed).toBe(240000);
       const opt = await request(app).get('/api/v1/cost-requests/options').set(as('staff'));
+      expect(opt.status, JSON.stringify(opt.body)).toBe(200);
       const d = opt.body.data.drauks.find((x: any) => x.budgetId === budgetId);
       expect(d.funds.reserved).toBe(0);
       expect(d.funds.used).toBe(340000);
