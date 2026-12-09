@@ -51,7 +51,10 @@ interface QueueItem {
 }
 
 const props = defineProps<{ bankAccountId: string; accountLabel: string }>();
-const emit = defineEmits<{ (e: 'changed'): void }>();
+const emit = defineEmits<{
+  (e: 'changed'): void;
+  (e: 'summary', value: { needsWork: number; waitingGm: number; confirmed: number }): void;
+}>();
 
 const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
   DRAFT: { label: 'Draft', tone: 'muted' },
@@ -103,6 +106,14 @@ const activeRows = computed(() => rows.value.filter((r) => r.status !== 'DISETUJ
 const waitingGmCount = computed(() => rows.value.filter((r) => r.status === 'MENUNGGU_APPROVAL_GM').length);
 const approvedRows = computed(() => rows.value.filter((r) => r.status === 'DISETUJUI'));
 const approvedTotal = computed(() => approvedRows.value.reduce((sum, r) => sum + cents(r.amount), 0) / 100);
+// Yang masih harus dikerjakan Bendahara, tanpa yang sedang menunggu GM.
+const needsWorkCount = computed(() => activeRows.value.length - waitingGmCount.value);
+// Halaman induk memakai ringkasan ini untuk panduan langkah.
+watch(
+  [needsWorkCount, waitingGmCount, () => approvedRows.value.length],
+  ([needsWork, waitingGm, confirmed]) => emit('summary', { needsWork, waitingGm, confirmed }),
+  { immediate: true }
+);
 
 function statusVisual(status: string) {
   return STATUS_LABEL[status] ?? { label: status, tone: 'muted' };
@@ -392,7 +403,7 @@ defineExpose({ reload: loadQueue });
         </span>
         <div>
           <h2 class="card-title">Dana Block Grant</h2>
-          <span class="card-sub">Dana dari UT yang masuk ke rekening ini, dicocokkan dengan mutasi bank lalu dikonfirmasi GM PMO.</span>
+          <span class="card-sub">Dana dari UT yang masuk ke rekening ini.</span>
         </div>
       </div>
       <div class="batch-actions">
@@ -404,7 +415,7 @@ defineExpose({ reload: loadQueue });
     <dl class="bg-stats">
       <div class="bg-stat">
         <dt>Perlu diproses</dt>
-        <dd :class="{ warn: activeRows.length > 0 }">{{ activeRows.length }}</dd>
+        <dd :class="{ warn: needsWorkCount > 0 }">{{ needsWorkCount }}</dd>
       </div>
       <div class="bg-stat">
         <dt>Menunggu konfirmasi GM</dt>

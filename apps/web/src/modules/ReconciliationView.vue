@@ -399,6 +399,47 @@ const showBlockGrantPanel = computed(
   () => selectedAccountDomain.value === 'PENGELUARAN' && !!selectedAccountId.value && auth.hasPermission('blockgrant:view')
 );
 
+// Tampilan Pengeluaran dibuat untuk pembaca non-keuangan: panduan langkah dan ringkasan saldo dengan bahasa sehari-hari.
+const isPengeluaranView = computed(() => selectedAccountDomain.value === 'PENGELUARAN');
+const bgSummary = ref<{ needsWork: number; waitingGm: number; confirmed: number } | null>(null);
+
+type StepState = 'done' | 'current' | 'todo';
+const pengeluaranSteps = computed<Array<{ title: string; desc: string; state: StepState; status: string }>>(() => {
+  const latest = accountImports.value[0];
+  const hasUpload = accountImports.value.length > 0;
+  const bg = showBlockGrantPanel.value ? bgSummary.value : null;
+  const step2: { state: StepState; status: string } = !bg
+    ? { state: 'todo', status: '' }
+    : bg.needsWork > 0
+      ? { state: 'current', status: `${bg.needsWork} block grant perlu dicocokkan` }
+      : { state: 'done', status: 'Semua sudah dicocokkan' };
+  const step3: { state: StepState; status: string } = !bg
+    ? { state: 'todo', status: '' }
+    : bg.waitingGm > 0
+      ? { state: 'current', status: `${bg.waitingGm} menunggu konfirmasi` }
+      : bg.needsWork > 0
+        ? { state: 'todo', status: 'Setelah langkah 2 selesai' }
+        : { state: 'done', status: bg.confirmed > 0 ? `${bg.confirmed} sudah dikonfirmasi` : 'Belum ada block grant' };
+  return [
+    {
+      title: 'Upload rekening koran',
+      desc: 'Unduh rekening koran dari internet banking BTN, lalu upload di sini.',
+      state: hasUpload ? 'done' : 'current',
+      status: hasUpload ? `Terakhir: ${latest?.periodLabel ?? '-'}` : 'Belum ada file',
+    },
+    {
+      title: 'Cocokkan dana yang masuk',
+      desc: 'Bendahara memilih mutasi bank yang nominalnya sama dengan block grant.',
+      ...step2,
+    },
+    {
+      title: 'Konfirmasi GM PMO',
+      desc: 'GM PMO memeriksa hasil pencocokan, lalu mengonfirmasinya.',
+      ...step3,
+    },
+  ];
+});
+
 // Setelah block grant dicocokkan atau dilepas, status mutasi dan ringkasan rekening ikut berubah.
 async function refreshAfterBlockGrantChange() {
   try {
@@ -849,7 +890,7 @@ onMounted(loadReconciliation);
             auth.activeWorkspace === 'PENERIMAAN'
               ? 'Rekonsiliasi Bank Mandiri'
               : auth.activeWorkspace === 'PENGELUARAN'
-                ? 'Rekonsiliasi Bank Pengeluaran'
+                ? 'Rekonsiliasi Bank'
                 : 'Rekonsiliasi Rekening Bank'
           }}
         </h1>
@@ -858,14 +899,14 @@ onMounted(loadReconciliation);
             auth.activeWorkspace === 'PENERIMAAN'
               ? 'Cocokkan mutasi rekening koran Bank Mandiri Penerimaan (164-00-2022-999-5) dengan transaksi Buku Harian yang sudah disetujui.'
               : auth.activeWorkspace === 'PENGELUARAN'
-                ? 'Cocokkan mutasi rekening koran BTN dengan block grant yang masuk dan tagihan yang sudah dibayar.'
+                ? 'Memastikan uang yang tercatat di aplikasi sama dengan uang yang benar-benar ada di rekening BTN.'
                 : 'Cocokkan mutasi rekening koran bank resmi PMO terhadap catatan Buku Harian dan Buku Besar.'
           }}
         </p>
       </div>
       <div class="recon-top-actions">
         <button type="button" class="pill-btn-soft" @click="downloadExcelTemplate">
-          Unduh Template Excel (.xlsx)
+          {{ isPengeluaranView ? 'Unduh Contoh File' : 'Unduh Template Excel (.xlsx)' }}
         </button>
         <button type="button" class="pill-btn-soft" :disabled="loading" @click="loadReconciliation">
           {{ loading ? 'Memuat...' : 'Muat Ulang' }}
@@ -876,10 +917,25 @@ onMounted(loadReconciliation);
           class="pill-btn-navy"
           @click="openImportModal('upload')"
         >
-          + Upload Mutasi Bank
+          {{ isPengeluaranView ? '+ Upload Rekening Koran' : '+ Upload Mutasi Bank' }}
         </button>
       </div>
     </div>
+
+    <!-- Pengeluaran: panduan langkah supaya semua orang tahu urutan kerjanya dan posisi sekarang -->
+    <ol v-if="isPengeluaranView && !loading" class="step-guide" aria-label="Cara kerja rekonsiliasi">
+      <li v-for="(step, i) in pengeluaranSteps" :key="step.title" class="step-item" :class="`is-${step.state}`">
+        <span class="step-dot" aria-hidden="true">
+          <svg v-if="step.state === 'done'" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+          <template v-else>{{ i + 1 }}</template>
+        </span>
+        <div class="step-body">
+          <div class="step-title">{{ step.title }}</div>
+          <div class="step-desc">{{ step.desc }}</div>
+          <div v-if="step.status" class="step-status">{{ step.status }}</div>
+        </div>
+      </li>
+    </ol>
 
     <AlertBanner
       v-if="feedbackMsg"
@@ -898,7 +954,9 @@ onMounted(loadReconciliation);
     />
 
     <!-- Bank Account Selector Cards -->
-    <section v-if="visibleBankAccounts.length > 0" class="bank-selector-grid" aria-label="Pilih Rekening Bank">
+    <section
+      v-if="visibleBankAccounts.length > 0 && !(isPengeluaranView && visibleBankAccounts.length === 1)"
+      class="bank-selector-grid" aria-label="Pilih Rekening Bank">
       <button
         v-for="acc in visibleBankAccounts"
         :key="acc.id"
@@ -927,7 +985,41 @@ onMounted(loadReconciliation);
     </section>
 
     <!-- DropX Luminous 3-Card Balance Comparison Summary -->
-    <section v-if="accountSummary" class="kpi-metric-row">
+    <section v-if="accountSummary && isPengeluaranView" class="poital-card saldo-card">
+      <div class="saldo-head">
+        <div>
+          <h2 class="card-title">Saldo {{ getFriendlyAccountTitle(selectedAccount) }}</h2>
+          <span class="card-sub">No. rekening {{ selectedAccount?.accountNumberMasked }}</span>
+        </div>
+        <span class="tag-pill" :class="accountSummary.isBalanced ? 'ok' : 'warn'">
+          {{ accountSummary.isBalanced ? 'Sudah sama' : 'Belum sama' }}
+        </span>
+      </div>
+      <dl class="saldo-grid">
+        <div class="saldo-item">
+          <dt>Menurut bank</dt>
+          <dd class="money">{{ formatRupiah(accountSummary.bankBalance) }}</dd>
+          <span class="saldo-foot">
+            {{ accountSummary.totalImports > 0 ? `Dari ${accountSummary.totalImports} file rekening koran yang sudah diupload` : 'Belum ada rekening koran yang diupload' }}
+          </span>
+        </div>
+        <div class="saldo-item">
+          <dt>Menurut catatan aplikasi</dt>
+          <dd class="money">{{ formatRupiah(accountSummary.bookBalance) }}</dd>
+          <span class="saldo-foot">Dari transaksi yang sudah dibukukan di Buku Besar</span>
+        </div>
+        <div class="saldo-item" :class="accountSummary.isBalanced ? 'is-ok' : 'is-warn'">
+          <dt>Selisih</dt>
+          <dd class="money">{{ formatRupiah(Math.abs(accountSummary.difference)) }}</dd>
+          <span class="saldo-foot">{{ differenceExplanation }}</span>
+        </div>
+      </dl>
+      <p v-if="!accountSummary.isBalanced" class="saldo-note">
+        Selisih artinya ada uang di bank yang belum tercatat di aplikasi, atau sebaliknya.
+      </p>
+    </section>
+
+    <section v-if="accountSummary && !isPengeluaranView" class="kpi-metric-row">
       <div class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
           <span class="kpi-label">
@@ -984,6 +1076,7 @@ onMounted(loadReconciliation);
       :bank-account-id="selectedAccountId"
       :account-label="getFriendlyAccountTitle(selectedAccount)"
       @changed="refreshAfterBlockGrantChange"
+      @summary="bgSummary = $event"
     />
 
     <!-- Loading State -->
@@ -1002,16 +1095,18 @@ onMounted(loadReconciliation);
             <div class="batch-title-row">
               <span class="mono-pill">{{ selectedImport.importNumber }}</span>
               <span class="tag-pill" :class="selectedImport.status === 'FINALIZED' ? 'ok' : 'info'">
-                {{ selectedImport.status === 'FINALIZED' ? 'Terkunci Resmi' : 'Sedang Dicocokkan' }}
+                {{ selectedImport.status === 'FINALIZED' ? 'Sudah dikunci' : 'Masih dicocokkan' }}
               </span>
-              <span class="batch-period">{{ selectedImport.periodLabel }}</span>
+              <span class="batch-period">File {{ selectedImport.fileName }}</span>
             </div>
-            <h2 class="card-title">Mutasi Rekening Koran: {{ selectedImport.fileName }}</h2>
+            <h2 class="card-title">Mutasi rekening koran {{ selectedImport.periodLabel }}</h2>
             <span class="card-sub">
-              Total {{ selectedImportStats.total }} baris &middot;
-              Cocok: <strong>{{ selectedImportStats.matched }}</strong> &middot;
-              Belum Cocok: <strong>{{ selectedImportStats.unmatched }}</strong> &middot;
-              Catatan Khusus: <strong>{{ selectedImportStats.exception }}</strong>
+              <strong>{{ selectedImportStats.total }}</strong> mutasi &middot;
+              <strong>{{ selectedImportStats.matched }}</strong> sudah cocok &middot;
+              <strong>{{ selectedImportStats.unmatched }}</strong> belum cocok
+              <template v-if="selectedImportStats.exception > 0">
+                &middot; <strong>{{ selectedImportStats.exception }}</strong> catatan khusus
+              </template>
               <template v-if="selectedImport.duplicateCount > 0">
                 &middot; Duplikat dilewati: <strong>{{ selectedImport.duplicateCount }}</strong>
               </template>
@@ -1047,7 +1142,7 @@ onMounted(loadReconciliation);
               :disabled="finalizing"
               @click="requestFinalizeReconciliation"
             >
-              Finalisasi &amp; Kunci
+              Selesai &amp; Kunci
             </button>
           </div>
         </div>
@@ -1064,7 +1159,13 @@ onMounted(loadReconciliation);
             <button type="button" class="filter-pill" :class="{ active: lineStatusFilter === 'MATCHED' }" @click="lineStatusFilter = 'MATCHED'">
               Cocok ({{ selectedImportStats.matched }})
             </button>
-            <button type="button" class="filter-pill" :class="{ active: lineStatusFilter === 'EXCEPTION' }" @click="lineStatusFilter = 'EXCEPTION'">
+            <button
+              v-if="selectedImportStats.exception > 0 || lineStatusFilter === 'EXCEPTION'"
+              type="button"
+              class="filter-pill"
+              :class="{ active: lineStatusFilter === 'EXCEPTION' }"
+              @click="lineStatusFilter = 'EXCEPTION'"
+            >
               Catatan Khusus ({{ selectedImportStats.exception }})
             </button>
             <button
@@ -1084,31 +1185,34 @@ onMounted(loadReconciliation);
             placeholder="Cari no. referensi, uraian, atau kwitansi..."
           />
         </div>
+        <p v-if="selectedImport.status === 'FINALIZED'" class="locked-note">
+          Mutasi bulan ini sudah dikunci, jadi tidak bisa diubah lagi.
+        </p>
       </div>
 
       <div class="table-wrap">
         <table class="clean-table">
           <thead>
             <tr>
-              <th>Tgl &amp; Ref Bank</th>
-              <th>Uraian Mutasi</th>
+              <th>Tanggal</th>
+              <th>Keterangan dari Bank</th>
               <th>Jenis</th>
               <th class="col-num">Nominal</th>
-              <th>Dokumen</th>
+              <th>Dicocokkan dengan</th>
               <th>Status</th>
-              <th class="col-num">Aksi</th>
+              <th v-if="selectedImport.status !== 'FINALIZED'" class="col-num">Aksi</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="paginatedStatementLines.length === 0">
-              <td colspan="7" class="empty-cell">
+              <td :colspan="selectedImport.status === 'FINALIZED' ? 6 : 7" class="empty-cell">
                 Tidak ada baris mutasi yang cocok dengan filter saat ini.
               </td>
             </tr>
             <tr v-for="line in paginatedStatementLines" :key="line.id">
               <td>
-                <div class="mono-code ref-clamp" :title="line.referenceNo">{{ line.referenceNo }}</div>
-                <div class="cell-sub">{{ formatDate(line.transactionDate) }}</div>
+                <div class="nowrap-doc">{{ formatDate(line.transactionDate) }}</div>
+                <div class="cell-sub ref-clamp" :title="line.referenceNo">{{ line.referenceNo }}</div>
               </td>
               <td>
                 <div class="row-main-text recon-desc-clamp" :title="line.description">{{ line.description }}</div>
@@ -1131,15 +1235,15 @@ onMounted(loadReconciliation);
                   <div class="mono-code nowrap-doc">{{ line.matchedDocNumber }}</div>
                   <div class="cell-sub">{{ formatEntityTypeLabel(line.matchedEntityType) }}</div>
                 </template>
-                <span v-else class="cell-sub">Belum cocok</span>
+                <span v-else class="cell-sub">-</span>
               </td>
               <td class="nowrap-doc">
                 <span class="tag-pill" :class="getMatchStatusClass(line.matchStatus)">
                   {{ formatMatchStatusLabel(line.matchStatus) }}
                 </span>
               </td>
-              <td class="col-num nowrap-doc">
-                <span v-if="line.matchedEntityType === 'BlockGrant'" class="cell-sub">Diatur di panel Block Grant</span>
+              <td v-if="selectedImport.status !== 'FINALIZED'" class="col-num nowrap-doc">
+                <span v-if="line.matchedEntityType === 'BlockGrant'" class="cell-sub">Lewat Dana Block Grant</span>
                 <button
                   v-else-if="selectedImport.status !== 'FINALIZED' && auth.hasPermission('reconciliation:manage')"
                   type="button"
@@ -1149,7 +1253,7 @@ onMounted(loadReconciliation);
                 >
                   {{ line.matchStatus === 'UNMATCHED' ? 'Cocokkan' : 'Ubah' }}
                 </button>
-                <span v-else class="cell-sub">Terkunci</span>
+                <span v-else class="cell-sub">-</span>
               </td>
             </tr>
           </tbody>
@@ -1668,6 +1772,70 @@ onMounted(loadReconciliation);
 </template>
 
 <style scoped>
+/* Panduan langkah (Pengeluaran) */
+.step-guide {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.step-item {
+  display: flex;
+  gap: 12px;
+  padding: 14px 16px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+}
+.step-item.is-current { border-color: #034693; box-shadow: 0 0 0 1px #034693 inset; }
+.step-dot {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  background: #f3f4f6;
+  color: #6b7280;
+}
+.step-item.is-done .step-dot { background: rgba(16, 185, 129, 0.14); color: #059669; }
+.step-item.is-current .step-dot { background: #034693; color: #ffffff; }
+.step-body { min-width: 0; }
+.step-title { font-size: 14px; font-weight: 600; color: #111827; }
+.step-desc { margin-top: 2px; font-size: 12.5px; line-height: 1.45; color: #6b7280; }
+.step-status { margin-top: 6px; font-size: 12.5px; font-weight: 500; color: #374151; }
+.step-item.is-done .step-status { color: #059669; }
+.step-item.is-current .step-status { color: #034693; }
+
+/* Ringkasan saldo (Pengeluaran) */
+.saldo-card { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+.saldo-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.saldo-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+}
+.saldo-item { padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.saldo-item + .saldo-item { border-left: 1px solid #e5e7eb; }
+.saldo-item dt { font-size: 12.5px; color: #6b7280; }
+.saldo-item dd { margin: 0; font-size: 20px; font-weight: 600; color: #111827; }
+.saldo-item.is-warn dd { color: #b45309; }
+.saldo-item.is-ok dd { color: #059669; }
+.saldo-foot { font-size: 12px; line-height: 1.45; color: #6b7280; }
+.saldo-note { margin: 0; font-size: 12.5px; color: #4b5563; }
+.locked-note { margin: 10px 0 0; font-size: 12.5px; color: #6b7280; }
+@media (max-width: 900px) {
+  .step-guide, .saldo-grid { grid-template-columns: 1fr; }
+  .saldo-item + .saldo-item { border-left: none; border-top: 1px solid #e5e7eb; }
+}
+
 .poital-recon {
   width: 100%;
   max-width: 1440px;
