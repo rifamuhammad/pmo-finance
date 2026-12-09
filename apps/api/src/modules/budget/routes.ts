@@ -1087,7 +1087,8 @@ budgetRouter.post('/:id/revise', requirePermission('budget:approve'), async (req
 
       // FIN-24: pagu DRAUK tidak boleh direvisi di bawah dana block grant yang sudah diterima unit.
       if (budget.isDrauk) {
-        const releasedCents = await releasedCentsForBudget(tx, budget.id);
+        // Termasuk alokasi yang belum dicek Manager Unit: dananya sudah dibagikan Bendahara.
+        const releasedCents = await releasedCentsForBudget(tx, budget.id, { includeUnchecked: true });
         if (toCents(newTotal) < releasedCents) {
           throw new AppError(
             409,

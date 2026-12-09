@@ -2,7 +2,8 @@
 /**
  * FIN-24 Alokasi Budget Unit, mengikuti DRAUK.
  * Dana block grant satu triwulan yang sudah dikonfirmasi GM PMO dibagi ke unit sesuai porsi pagu DRAUK.
- * DRAUK diimpor dari Excel format Tabel Semula-Menjadi. Manager Unit hanya melihat bagian unitnya.
+ * DRAUK diimpor dari Excel format Tabel Semula-Menjadi. Manager Unit hanya melihat bagian unitnya,
+ * lalu menerima alokasinya atau mengembalikannya ke Bendahara. Dana baru bisa dipakai setelah diterima.
  */
 import { ref, computed, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
@@ -23,6 +24,11 @@ interface UnitRow {
   used: number;
   proposed: number;
   allocated: number | null;
+  allocationId: string | null;
+  unitStatus: 'MENUNGGU' | 'DITERIMA' | 'DIKEMBALIKAN' | null;
+  unitNote: string | null;
+  unitDecidedByName: string | null;
+  canDecide: boolean;
 }
 interface Source {
   id: string;
@@ -34,6 +40,7 @@ interface Source {
   allocated: number | null;
   remaining: number | null;
   isAllocated: boolean;
+  returnedCount: number;
   drauk: { available: boolean; totalPagu: number | null; units: UnitRow[] };
 }
 interface Master {
@@ -52,7 +59,58 @@ const sources = ref<Source[]>([]);
 const showAll = ref(false);
 
 // Yang belum selesai dibagi tampil dulu. Yang sudah habis bisa dibuka lewat tombol.
-const isDone = (s: Source) => s.remaining !== null && s.remaining <= 0 && s.isAllocated;
+const isDone = (s: Source) => s.remaining !== null && s.remaining <= 0 && s.isAllocated && s.returnedCount === 0;
+const UNIT_STATUS: Record<string, { label: string; tone: string }> = {
+  MENUNGGU: { label: 'Menunggu dicek', tone: 'warn' },
+  DITERIMA: { label: 'Diterima', tone: 'ok' },
+  DIKEMBALIKAN: { label: 'Dikembalikan', tone: 'bad' },
+};
+
+// Manager Unit: terima atau kembalikan alokasi unitnya.
+const decideBusy = ref(false);
+const returnOpen = ref(false);
+const returnTarget = ref<{ source: Source; unit: UnitRow } | null>(null);
+const returnNote = ref('');
+const returnError = ref('');
+
+async function acceptAllocation(s: Source, u: UnitRow) {
+  if (!u.allocationId) return;
+  decideBusy.value = true;
+  try {
+    await api.post(`/budgets/block-grant-allocation/${u.allocationId}/accept`);
+    emit('allocated', `Dana ${s.stage} ${s.fiscalYear} untuk ${u.businessUnit.name} sudah diterima. Staff Unit bisa memakainya untuk pengajuan.`);
+    await load();
+  } catch (err) {
+    loadError.value = err instanceof ApiClientError ? err.message : 'Gagal menerima alokasi.';
+  } finally {
+    decideBusy.value = false;
+  }
+}
+function openReturn(s: Source, u: UnitRow) {
+  returnTarget.value = { source: s, unit: u };
+  returnNote.value = '';
+  returnError.value = '';
+  returnOpen.value = true;
+}
+async function submitReturn() {
+  const t = returnTarget.value;
+  if (!t?.unit.allocationId) return;
+  if (returnNote.value.trim().length < 5) {
+    returnError.value = 'Tulis apa yang tidak sesuai, minimal 5 karakter.';
+    return;
+  }
+  decideBusy.value = true;
+  try {
+    await api.post(`/budgets/block-grant-allocation/${t.unit.allocationId}/return`, { note: returnNote.value.trim() });
+    returnOpen.value = false;
+    emit('allocated', `Alokasi ${t.unit.businessUnit.name} dikembalikan ke Bendahara.`);
+    await load();
+  } catch (err) {
+    returnError.value = err instanceof ApiClientError ? err.message : 'Gagal mengembalikan alokasi.';
+  } finally {
+    decideBusy.value = false;
+  }
+}
 const visibleSources = computed(() => (showAll.value ? sources.value : sources.value.filter((s) => !isDone(s))));
 const hiddenCount = computed(() => sources.value.length - visibleSources.value.length);
 const pct = (s: Source) => (s.amount ? Math.min(100, Math.round(((s.allocated ?? 0) / s.amount) * 100)) : 0);
@@ -288,6 +346,9 @@ defineExpose({ reload: load });
           <span :style="{ width: `${pct(s)}%` }"></span>
         </div>
 
+        <p v-if="canAllocate && s.returnedCount > 0" class="alk-warn">
+          {{ s.returnedCount }} unit mengembalikan alokasinya. Baca catatannya di tabel, lalu ubah pembagian dan simpan ulang.
+        </p>
         <p v-if="!s.drauk.available" class="alk-warn">
           DRAUK {{ s.fiscalYear }} belum diimpor, jadi dana ini belum bisa dibagi ke unit.
         </p>
@@ -300,6 +361,7 @@ defineExpose({ reload: load });
               <th class="col-num">Diterima dari triwulan lain</th>
               <th class="col-num">Bagian {{ s.stage }}</th>
               <th class="col-num">Terpakai</th>
+              <th>Cek Manager Unit</th>
             </tr>
           </thead>
           <tbody>
@@ -316,6 +378,17 @@ defineExpose({ reload: load });
                 <span v-else class="cell-sub">Usulan {{ formatRupiah(u.proposed) }}</span>
               </td>
               <td class="col-num">{{ formatRupiah(u.used) }}</td>
+              <td class="alk-check">
+                <template v-if="u.unitStatus && u.allocated">
+                  <span class="tag" :class="`tone-${UNIT_STATUS[u.unitStatus].tone}`">{{ UNIT_STATUS[u.unitStatus].label }}</span>
+                  <div v-if="u.unitNote" class="cell-sub">"{{ u.unitNote }}"<template v-if="u.unitDecidedByName"> · {{ u.unitDecidedByName }}</template></div>
+                  <div v-if="u.canDecide" class="alk-actions">
+                    <button type="button" class="pill-btn-soft small" :disabled="decideBusy" @click="openReturn(s, u)">Kembalikan</button>
+                    <button type="button" class="pill-btn-navy small" :disabled="decideBusy" @click="acceptAllocation(s, u)">Terima</button>
+                  </div>
+                </template>
+                <span v-else class="cell-sub">Belum dibagi</span>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -326,6 +399,23 @@ defineExpose({ reload: load });
         {{ showAll ? 'Sembunyikan yang sudah selesai dibagi' : `Tampilkan ${hiddenCount} block grant yang sudah selesai dibagi` }}
       </button>
     </div>
+
+    <!-- Modal: Manager Unit mengembalikan alokasi -->
+    <ModalDialog :open="returnOpen" title="Kembalikan Alokasi ke Bendahara" maxWidth="520px" @close="returnOpen = false">
+      <form v-if="returnTarget" class="modal-body" @submit.prevent="submitReturn">
+        <AlertBanner v-if="returnError" variant="danger" title="Belum bisa dikirim" :message="returnError" @dismiss="returnError = ''" />
+        <p class="hint-text">
+          Dana {{ returnTarget.source.stage }} {{ returnTarget.source.fiscalYear }} untuk {{ returnTarget.unit.businessUnit.name }}:
+          <strong>{{ formatRupiah(returnTarget.unit.allocated ?? 0) }}</strong>. Bendahara akan mengubah pembagian sesuai catatan Anda.
+        </p>
+        <label class="form-label" for="alk-return-note">Apa yang tidak sesuai</label>
+        <textarea id="alk-return-note" v-model="returnNote" class="form-input alk-notes" rows="3" maxlength="1000" />
+        <div class="modal-footer">
+          <button type="button" class="pill-btn-soft" :disabled="decideBusy" @click="returnOpen = false">Batal</button>
+          <button type="submit" class="pill-btn-navy" :disabled="decideBusy">Kembalikan</button>
+        </div>
+      </form>
+    </ModalDialog>
 
     <!-- Modal: bagi dana sesuai DRAUK -->
     <ModalDialog :open="allocOpen" :title="`Bagi Dana ${allocTarget?.code ?? ''} Sesuai DRAUK`" maxWidth="880px" @close="allocOpen = false">
@@ -519,6 +609,13 @@ defineExpose({ reload: load });
 .form-input:focus { border-color: #034693; box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2); }
 .file-input { padding: 6px 10px; }
 .alk-notes { height: auto; padding: 8px 10px; resize: vertical; font-family: inherit; }
+.alk-check { min-width: 170px; }
+.alk-actions { display: flex; gap: 6px; margin-top: 6px; }
+.tag { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.tone-warn { background: #fef3c7; color: #92400e; }
+.tone-ok { background: #d1fae5; color: #065f46; }
+.tone-bad { background: #fee2e2; color: #991b1b; }
+.pill-btn-navy.small, .pill-btn-soft.small { height: 30px; padding: 0 12px; font-size: 12.5px; }
 .link-btn { align-self: flex-start; background: none; border: none; color: #034693; font-size: 13px; font-weight: 500; cursor: pointer; padding: 0; }
 .alk-summary { display: flex; gap: 28px; flex-wrap: wrap; padding: 12px 14px; border-radius: 10px; background: #f3f6fb; }
 .alk-summary.over { background: #fef2f2; }

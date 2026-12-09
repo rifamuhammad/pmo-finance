@@ -5,6 +5,7 @@ import { Prisma } from '@prisma/client';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { hashPassword } from '../shared/security.js';
+import { releasedCentsForBudget } from '../modules/budget/blockGrantAllocation.js';
 
 /**
  * FIN-24 Alokasi Budget Unit mengikuti DRAUK.
@@ -12,7 +13,8 @@ import { hashPassword } from '../shared/security.js';
  * sementara sendiri, lalu menghapusnya lagi. Angka di file contoh hanya untuk tes.
  */
 describe('FIN-24 Alokasi Budget Unit sesuai DRAUK', () => {
-  const tag = `T${Date.now().toString(36).toUpperCase()}`;
+  // Tag acak supaya tidak bentrok dengan tes lain yang berjalan paralel dan membersihkan user sejenis.
+  const tag = `A${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
   const password = `Fin24!${tag}`;
   const fiscalYear = 2092;
   const roles = {
@@ -161,6 +163,7 @@ describe('FIN-24 Alokasi Budget Unit sesuai DRAUK', () => {
   });
 
   afterAll(async () => {
+    await prisma.notification.deleteMany({ where: { entityType: 'BlockGrant', entityId: { in: Object.values(grant) } } });
     const budgets = await prisma.budget.findMany({ where: { docNumber: { startsWith: `DRAUK-${fiscalYear}-` } }, select: { id: true } });
     const ids = budgets.map((b) => b.id);
     await prisma.notification.deleteMany({ where: { entityType: 'Budget', entityId: { in: ids } } });
@@ -170,7 +173,7 @@ describe('FIN-24 Alokasi Budget Unit sesuai DRAUK', () => {
     await prisma.blockGrant.deleteMany({ where: { id: { in: Object.values(grant) } } });
     await prisma.bankAccount.deleteMany({ where: { id: bankAccountId } });
     await prisma.fiscalPeriod.deleteMany({ where: { id: periodId } });
-    await prisma.user.deleteMany({ where: { email: { endsWith: `.${tag.toLowerCase()}@test.local` } } });
+    await prisma.user.deleteMany({ where: { email: { startsWith: 'fin24.', endsWith: `.${tag.toLowerCase()}@test.local` } } });
     await prisma.role.deleteMany({ where: { code: { in: Object.values(roles).map((r) => r.code) } } });
   });
 
@@ -310,5 +313,52 @@ describe('FIN-24 Alokasi Budget Unit sesuai DRAUK', () => {
     const manager = await prisma.user.findUniqueOrThrow({ where: { email: email('um') } });
     const notif = await prisma.notification.count({ where: { entityType: 'Budget', entityId: drauk[1], userId: manager.id } });
     expect(notif).toBeGreaterThan(0);
+  });
+  describe('Manager Unit mengecek alokasi', () => {
+    const unitRow = async (k: string, key: string, budgetId: string) =>
+      (await summary(k, key)).drauk.units.find((x: any) => x.budgetId === budgetId);
+    const decide = (k: string, allocationId: string, kind: 'accept' | 'return', note?: string) =>
+      request(app).post(`/api/v1/budgets/block-grant-allocation/${allocationId}/${kind}`).set(as(k)).send(note ? { note } : {});
+
+    it('14. Alokasi yang belum diterima Manager Unit belum bisa dipakai untuk pengajuan', async () => {
+      const row = await unitRow('manager', 'A', drauk[1]);
+      expect(row.unitStatus).toBe('MENUNGGU');
+      expect(row.canDecide).toBe(true);
+      expect(await releasedCentsForBudget(prisma, drauk[1])).toBe(0n);
+      expect(await releasedCentsForBudget(prisma, drauk[1], { includeUnchecked: true })).toBeGreaterThan(0n);
+    });
+
+    it('15. Hanya Manager Unit dari unit itu yang bisa mengecek', async () => {
+      const own = await unitRow('bendahara', 'A', drauk[1]);
+      const other = await unitRow('bendahara', 'A', drauk[0]);
+      expect((await decide('bendahara', own.allocationId, 'accept')).status).toBe(403);
+      expect((await decide('manager', other.allocationId, 'accept')).status).toBe(403);
+    });
+
+    it('16. Dikembalikan wajib dengan catatan, Bendahara dapat notifikasi, lalu disimpan ulang jadi menunggu lagi', async () => {
+      const row = await unitRow('manager', 'A', drauk[1]);
+      const noNote = await decide('manager', row.allocationId, 'return');
+      expect(noNote.status).toBe(400);
+      expect(noNote.body.error.code).toBe('NOTE_REQUIRED');
+      const ret = await decide('manager', row.allocationId, 'return', 'Nominal belum sesuai rapat unit');
+      expect(ret.status).toBe(200);
+      expect(ret.body.data.unitStatus).toBe('DIKEMBALIKAN');
+      expect(await prisma.notification.count({ where: { entityType: 'BlockGrant', entityId: grant.A, roleCode: 'BENDAHARA' } })).toBe(1);
+      const a = await summary('bendahara', 'A');
+      expect(a.returnedCount).toBe(1);
+
+      const again = await allocate('bendahara', grant.A, [{ budgetId: drauk[1], amount: row.allocated }]);
+      expect(again.status).toBe(201);
+      expect((await unitRow('manager', 'A', drauk[1])).unitStatus).toBe('MENUNGGU');
+    });
+
+    it('17. Diterima: dana langsung bisa dipakai unit', async () => {
+      const row = await unitRow('manager', 'A', drauk[1]);
+      const ok = await decide('manager', row.allocationId, 'accept');
+      expect(ok.status).toBe(200);
+      expect(ok.body.data.unitStatus).toBe('DITERIMA');
+      expect(await releasedCentsForBudget(prisma, drauk[1])).toBe(BigInt(row.allocated) * 100n);
+      expect((await decide('manager', row.allocationId, 'accept')).status).toBe(409);
+    });
   });
 });
