@@ -318,6 +318,9 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     const self = await request(app).post(`/api/v1/block-grants/${id}/approve`).set(as('rangkap'));
     expect(self.status).toBe(403);
     expect(self.body.error.code).toBe('SEPARATION_OF_DUTIES_VIOLATION');
+    expect(self.body.error.message).toContain('konfirmasinya harus dilakukan GM PMO dengan akun lain');
+    const selfReturn = await request(app).post(`/api/v1/block-grants/${id}/return`).set(as('rangkap')).send({ note: 'Kembalikan sendiri' });
+    expect(selfReturn.status).toBe(403);
   });
 
   it('12. setiap aksi tercatat di audit log', async () => {

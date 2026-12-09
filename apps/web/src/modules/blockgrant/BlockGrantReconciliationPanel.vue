@@ -43,6 +43,8 @@ interface QueueItem {
   approvedAt: string | null;
   mismatchNote: string | null;
   returnNote: string | null;
+  createdById: string;
+  reconciledById: string | null;
   reconciledByName: string | null;
   approvalRequestedAt: string | null;
   matchedLines: MatchedLine[];
@@ -73,6 +75,12 @@ const auth = useAuthStore();
 const canCreate = computed(() => auth.hasPermission('blockgrant:create'));
 const canReconcile = computed(() => auth.hasPermission('blockgrant:reconcile'));
 const canApprove = computed(() => auth.hasPermission('blockgrant:approve'));
+
+// Pemisahan tugas: yang mencatat atau mencocokkan tidak bisa mengonfirmasi sendiri. Server tetap memeriksa.
+function isOwnBlockGrant(row: QueueItem): boolean {
+  const me = auth.user?.id;
+  return Boolean(me && (row.createdById === me || row.reconciledById === me));
+}
 
 const rows = ref<QueueItem[]>([]);
 const loading = ref(false);
@@ -476,7 +484,7 @@ defineExpose({ reload: loadQueue });
                   <button type="button" class="mini-action-btn soft" @click="openConfirm(row, 'unreconcile')">Batalkan</button>
                   <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'request-approval')">Minta Konfirmasi GM</button>
                 </template>
-                <template v-else-if="canApprove && row.status === 'MENUNGGU_APPROVAL_GM'">
+                <template v-else-if="canApprove && row.status === 'MENUNGGU_APPROVAL_GM' && !isOwnBlockGrant(row)">
                   <button type="button" class="mini-action-btn danger" @click="openNote(row, 'return')">Kembalikan</button>
                   <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'approve')">Konfirmasi</button>
                 </template>
@@ -484,7 +492,13 @@ defineExpose({ reload: loadQueue });
                   {{ row.approvedByName }}<br />{{ formatDate(row.approvedAt) }}
                 </span>
                 <span v-else class="cell-sub">
-                  {{ row.status === 'MENUNGGU_APPROVAL_GM' ? 'Menunggu konfirmasi GM' : 'Menunggu Bendahara' }}
+                  {{
+                    row.status === 'MENUNGGU_APPROVAL_GM'
+                      ? isOwnBlockGrant(row) && canApprove
+                        ? 'Dikonfirmasi GM PMO lain'
+                        : 'Menunggu konfirmasi GM'
+                      : 'Menunggu Bendahara'
+                  }}
                 </span>
               </div>
             </td>

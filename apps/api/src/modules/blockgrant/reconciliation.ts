@@ -132,6 +132,27 @@ async function transition(
   if (result.count !== 1) throw new AppError(409, 'INVALID_STATUS', conflictMessage);
 }
 
+/**
+ * Pemisahan tugas: yang mencatat atau mencocokkan block grant tidak boleh mengonfirmasi atau mengembalikannya.
+ * Memakai aturan umum enforceSeparationOfDuties (termasuk ALLOW_SELF_APPROVAL untuk lingkungan dev),
+ * dengan pesan yang sesuai istilah Konfirmasi (FIN-46).
+ */
+function assertNotOwnBlockGrant(bg: BlockGrantWithBank, userId: string): void {
+  try {
+    enforceSeparationOfDuties(bg.createdById, userId);
+    if (bg.reconciledById) enforceSeparationOfDuties(bg.reconciledById, userId);
+  } catch (err) {
+    if (err instanceof AppError && err.code === 'SEPARATION_OF_DUTIES_VIOLATION') {
+      throw new AppError(
+        403,
+        err.code,
+        'Anda yang mencatat atau mencocokkan block grant ini, jadi konfirmasinya harus dilakukan GM PMO dengan akun lain.'
+      );
+    }
+    throw err;
+  }
+}
+
 /** Tandai peringatan Belum Sesuai sebagai selesai, dipanggil saat block grant akhirnya cocok. */
 async function resolveMismatchAlerts(db: Prisma.TransactionClient, blockGrantId: string): Promise<void> {
   await db.notification.updateMany({
@@ -477,9 +498,7 @@ blockGrantReconciliationRouter.post('/:id/approve', requirePermission('blockgran
     emptyBodySchema.parse(req.body ?? {});
     await prisma.$transaction(async (tx) => {
       const bg = await loadBlockGrant(tx, id);
-      // Pemisahan tugas: yang merekonsiliasi dan yang mencatat tidak boleh menyetujui.
-      enforceSeparationOfDuties(bg.reconciledById ?? bg.createdById, req.user!.userId);
-      enforceSeparationOfDuties(bg.createdById, req.user!.userId);
+      assertNotOwnBlockGrant(bg, req.user!.userId);
       await transition(
         tx,
         id,
@@ -516,7 +535,7 @@ blockGrantReconciliationRouter.post('/:id/return', requirePermission('blockgrant
     const { note } = noteSchema.parse(req.body);
     await prisma.$transaction(async (tx) => {
       const bg = await loadBlockGrant(tx, id);
-      enforceSeparationOfDuties(bg.reconciledById ?? bg.createdById, req.user!.userId);
+      assertNotOwnBlockGrant(bg, req.user!.userId);
       await transition(
         tx,
         id,
