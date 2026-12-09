@@ -150,7 +150,7 @@ function printDocument() {
             type="button"
             class="btn-navy"
             :disabled="!isApprovedToPrint"
-            :title="isApprovedToPrint ? 'Cetak atau Simpan PDF' : 'Dokumen belum disetujui Manajer Keuangan'"
+            :title="isApprovedToPrint ? 'Cetak atau Simpan PDF' : 'Dokumen belum disetujui Bendahara'"
             @click="printDocument"
           >
             {{ isApprovedToPrint ? 'Cetak / Simpan PDF' : 'Terkunci (Belum Disetujui)' }}
@@ -159,7 +159,7 @@ function printDocument() {
       </div>
 
       <div v-if="!isApprovedToPrint" class="approval-lock-banner no-print">
-        <strong>Cetak Terkunci:</strong> Dokumen ini belum mendapat persetujuan (Approval) dari Manajer Keuangan sehingga tidak dapat dicetak atau diterbitkan resmi.
+        <strong>Cetak Terkunci:</strong> Dokumen ini belum mendapat persetujuan (Approval) dari Bendahara sehingga tidak dapat dicetak atau diterbitkan resmi.
       </div>
 
       <!-- ==================== 1. INVOICE KU-003 ==================== -->

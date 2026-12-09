@@ -54,7 +54,7 @@ interface DockItem {
 const dockItems = computed<DockItem[]>(() => [
   {
     id: 'home',
-    name: 'Gerbang Utama (Penerimaan / Pengeluaran)',
+    name: 'Gerbang Utama (Pendapatan / Pengeluaran)',
     route: '/',
     action: 'home',
     gradient: 'linear-gradient(135deg, #1e293b, #0f172a)',
@@ -118,7 +118,7 @@ const dockItems = computed<DockItem[]>(() => [
   },
   {
     id: 'penerimaan-pembukuan',
-    name: 'Pembukuan Penerimaan (Umum & Pajak)',
+    name: 'Pembukuan Pendapatan (Umum & Pajak)',
     route: '/penerimaan/pembukuan',
     permission: 'revenue:view',
     gradient: 'linear-gradient(135deg, #4f46e5, #3730a3)',
@@ -127,7 +127,7 @@ const dockItems = computed<DockItem[]>(() => [
   },
   {
     id: 'penerimaan-laporan',
-    name: 'Laporan Penerimaan & Aging',
+    name: 'Laporan Pendapatan & Aging',
     route: '/penerimaan/laporan',
     permission: 'revenue:view',
     gradient: 'linear-gradient(135deg, #2563eb, #1d4ed8)',
@@ -206,7 +206,7 @@ const dockItems = computed<DockItem[]>(() => [
   },
 ]);
 
-// Filter dock cleanly by active workspace (Penerimaan vs Pengeluaran) & RBAC
+// Filter dock cleanly by active workspace (Pendapatan vs Pengeluaran) & RBAC
 const visibleItems = computed(() => {
   const ws = auth.activeWorkspace;
   return dockItems.value.filter((item) => {

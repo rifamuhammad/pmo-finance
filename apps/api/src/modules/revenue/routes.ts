@@ -1043,7 +1043,7 @@ revenueRouter.post('/payments', requirePermission('payment:create'), async (req,
     });
     if (!invoice) throw new AppError(404, 'INVOICE_NOT_FOUND', 'Invoice pelanggan tidak ditemukan.');
     if (invoice.approvalStatus !== 'APPROVED') {
-      throw new AppError(409, 'INVOICE_NOT_APPROVED', `Invoice ${invoice.docNumber} belum disetujui Manajer Keuangan. Setujui Invoice terlebih dahulu sebelum mencatat pembayaran.`);
+      throw new AppError(409, 'INVOICE_NOT_APPROVED', `Invoice ${invoice.docNumber} belum disetujui Bendahara. Setujui Invoice terlebih dahulu sebelum mencatat pembayaran.`);
     }
     if (invoice.status === 'PAID') {
       throw new AppError(409, 'INVOICE_ALREADY_PAID', `Invoice ${invoice.docNumber} sudah lunas.`);
@@ -1213,7 +1213,7 @@ revenueRouter.post('/payments', requirePermission('payment:create'), async (req,
           entityType: 'Payment',
           entityId: payment.id,
           entityCode: payment.receiptNumber,
-          summary: `Mengajukan ${docLabel} ${payment.receiptNumber} untuk invoice ${invoice.docNumber} (Masuk: Rp ${Number(gross).toLocaleString('id-ID')}) menunggu persetujuan Manajer Keuangan`,
+          summary: `Mengajukan ${docLabel} ${payment.receiptNumber} untuk invoice ${invoice.docNumber} (Masuk: Rp ${Number(gross).toLocaleString('id-ID')}) menunggu persetujuan Bendahara`,
           afterData: { receiptNumber: payment.receiptNumber, gross, fee, net, overpayment, approvalStatus: 'PENDING_APPROVAL' },
           requestId: req.requestId,
         },
@@ -1601,7 +1601,7 @@ revenueRouter.post('/cashier/sessions/:id/close', requirePermission('cashier:ope
           message: compactParts([
             shortActorName(req.user!.fullName),
             `Selisih ${formatIdrCompact(fromCents(absDiscrepancyCents))}`,
-            'Menunggu review Manajer Keuangan.',
+            'Menunggu review Bendahara.',
           ]),
           severity: 'WARNING',
           targetUrl: '/admin',

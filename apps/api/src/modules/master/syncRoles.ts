@@ -125,7 +125,7 @@ const ROLE_META: Record<string, RoleMeta> = {
     ],
   },
   FINANCE_MANAGER: {
-    name: 'Manager Keuangan',
+    name: 'Manajer Keuangan',
     description:
       'Atasan Bendahara di divisi Finance. Menyetujui pengadaan, melihat laporan periodik, dan memantau piutang. Hak bayar, rekonsiliasi, dan finalisasi pendapatan dipegang Bendahara.',
     approvalLimit: '250000000.00',
@@ -156,7 +156,7 @@ const ROLE_META: Record<string, RoleMeta> = {
   BENDAHARA: {
     name: 'Bendahara',
     description:
-      'Divisi Finance, atasannya Manager Keuangan. Mengelola block grant, alokasi budget unit, pembayaran pengeluaran, import rekening koran, rekonsiliasi, pencatatan selisih, dan finalisasi pendapatan.',
+      'Divisi Finance, atasannya Manajer Keuangan. Mengelola block grant, alokasi budget unit, pembayaran pengeluaran, import rekening koran, rekonsiliasi, pencatatan selisih, dan finalisasi pendapatan.',
     approvalLimit: '0.00',
     legacyPermissions: [
       'dashboard:view',
@@ -174,7 +174,7 @@ const ROLE_META: Record<string, RoleMeta> = {
     ],
   },
   UNIT_MANAGER: {
-    name: 'Manager Unit Bisnis',
+    name: 'Manajer Unit',
     description:
       'Kepala unit bisnis, terikat ke satu unit. Menyetujui pengajuan cost unitnya, memberi penjelasan selisih, dan memverifikasi pendapatan unitnya.',
     approvalLimit: '10000000.00',
@@ -190,7 +190,7 @@ const ROLE_META: Record<string, RoleMeta> = {
     ],
   },
   STAFF_UNIT: {
-    name: 'Staff Unit',
+    name: 'Staf Unit',
     description:
       'Staf operasional unit bisnis, terikat ke satu unit. Menginput pendapatan harian beserta bukti pembayaran dan membuat pengajuan cost unitnya. Menggantikan Operator Penerimaan dan Petugas Kasir.',
     approvalLimit: '0.00',

@@ -33,7 +33,7 @@ const headerTitle = computed(() => {
     case 'UNIT_MANAGER':
       return dashboard.value?.roleProfile?.scopeLabel || 'Ringkasan Unit Bisnis';
     case 'REVENUE_OPS':
-      return 'Ringkasan Penerimaan';
+      return 'Ringkasan Pendapatan';
     case 'PROCUREMENT_OPS':
       return 'Ringkasan Pengadaan & Belanja';
     case 'ACCOUNTING_TAX':
@@ -550,7 +550,7 @@ onMounted(loadDashboard);
         <!-- Right: Cashier Ops Card -->
         <article v-else-if="profileType === 'REVENUE_OPS' && roleSummary" class="poital-card neraca-clean">
           <div class="card-header-bar">
-            <h2 class="card-title">Aging Penerimaan</h2>
+            <h2 class="card-title">Aging Pendapatan</h2>
             <span class="mini-pill ok">{{ roleSummary.agingReceivables.openCount }} Faktur</span>
           </div>
           <div class="neraca-hero-val money">{{ formatRupiah(roleSummary.agingReceivables.totalOutstanding) }}</div>
@@ -664,7 +664,7 @@ onMounted(loadDashboard);
       <section v-else-if="(profileType === 'UNIT_MANAGER' || profileType === 'ACCOUNTING_TAX') && roleSummary" class="dashboard-row-grid split-50-50">
         <article class="poital-card">
           <div class="card-header-bar">
-            <h2 class="card-title">Aging Penerimaan</h2>
+            <h2 class="card-title">Aging Pendapatan</h2>
           </div>
           <div class="aging-4">
             <div><span>0-30h</span><strong class="money">{{ formatRupiah(roleSummary.agingReceivables.current) }}</strong></div>

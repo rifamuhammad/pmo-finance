@@ -137,7 +137,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
         items: [
           {
             id: 'dashboard',
-            label: 'Ringkasan Penerimaan',
+            label: 'Ringkasan Pendapatan',
             to: '/dashboard',
             icon: 'dashboard',
           },
@@ -262,7 +262,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
         items: [
           {
             id: 'rev-master',
-            label: 'Master Penerimaan',
+            label: 'Master Pendapatan',
             icon: 'database',
             permission: 'revenue:view',
             children: [
@@ -493,7 +493,7 @@ function navigateTo(to: string) {
 
 // Dynamic Breadcrumb rendered inside <main> above H1 (DropX 1:1 pattern!)
 const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
-  const domainLabel = effectiveWorkspace.value === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran';
+  const domainLabel = effectiveWorkspace.value === 'PENERIMAAN' ? 'Pendapatan' : 'Pengeluaran';
   const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: '/dashboard' }];
 
   if (route.path === '/dashboard') {
@@ -533,7 +533,7 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   }
   if (route.path.startsWith('/penerimaan/master')) {
     const sec = String(route.params.section || route.query.section || 'layanan');
-    base.push({ label: 'Master Penerimaan' });
+    base.push({ label: 'Master Pendapatan' });
     if (sec === 'pelanggan') base.push({ label: 'Pelanggan' });
     else if (sec === 'coa' || sec === 'coa-pajak') base.push({ label: 'Akun COA' });
     else if (sec === 'bank' || sec === 'bank-pejabat') base.push({ label: 'Rekening Bank' });
@@ -838,7 +838,7 @@ onUnmounted(() => {
             :aria-selected="effectiveWorkspace === 'PENERIMAAN'"
             @click="switchWorkspace('PENERIMAAN')"
           >
-            Penerimaan
+            Pendapatan
           </button>
           <button
             type="button"
@@ -1033,7 +1033,7 @@ onUnmounted(() => {
             v-if="!isGatewayScreen"
             type="button"
             class="tb-icon-btn"
-            title="Pilih Modul Awal (Penerimaan / Pengeluaran)"
+            title="Pilih Modul Awal (Pendapatan / Pengeluaran)"
             aria-label="Pilih Modul Awal"
             @click="backToModulePicker"
           >
@@ -1178,7 +1178,7 @@ onUnmounted(() => {
                       <div class="notif-badges">
                         <span class="notif-badge" :class="`tone-${n.tone || 'neutral'}`">{{ n.badgeLabel || 'Info' }}</span>
                         <span v-if="hasDualWorkspace && n.workspace && n.workspace !== 'SISTEM'" class="notif-ws-tag">
-                          {{ n.workspace === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran' }}
+                          {{ n.workspace === 'PENERIMAAN' ? 'Pendapatan' : 'Pengeluaran' }}
                         </span>
                       </div>
                       <span class="notif-time-wrap" :title="formatDateTime(n.createdAt)">

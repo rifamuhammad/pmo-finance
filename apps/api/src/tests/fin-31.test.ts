@@ -56,7 +56,7 @@ describe('FIN-31 Pemeriksaan Rekening dan Rekap Pembayaran', () => {
     request(app).get(RECAP).query(query).set(auth(role));
 
   beforeAll(async () => {
-    tokens.staff = await loginAs('kasir@pmoutama.demo.id');
+    tokens.staff = await loginAs('staf.tci@pmoutama.demo.id');
     tokens.unitManager = await loginAs('unit.manager@pmoutama.demo.id');
     tokens.bendahara = await loginAs('bendahara@pmoutama.demo.id');
     tokens.finance = await loginAs('finance@pmoutama.demo.id');

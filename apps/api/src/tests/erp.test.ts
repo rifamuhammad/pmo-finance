@@ -36,7 +36,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     unitMgrToken = await loginAs('unit.manager@pmoutama.demo.id');
     procurementToken = await loginAs('procurement@pmoutama.demo.id');
     accountingToken = await loginAs('accounting@pmoutama.demo.id');
-    cashierToken = await loginAs('kasir@pmoutama.demo.id');
+    cashierToken = await loginAs('staf.tci@pmoutama.demo.id');
     auditorToken = await loginAs('auditor@pmoutama.demo.id');
 
     const masterRes = await request(app)
@@ -131,7 +131,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
         'unit.manager@pmoutama.demo.id',
         'procurement@pmoutama.demo.id',
         'accounting@pmoutama.demo.id',
-        'kasir@pmoutama.demo.id',
+        'staf.tci@pmoutama.demo.id',
         'tax@pmoutama.demo.id',
         'auditor@pmoutama.demo.id',
       ];
@@ -4088,7 +4088,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 7. REVENUE_OPERATOR (Operator Penerimaan) has 4-unit Penerimaan access, NO Pengeluaran access, and NO approve privilege
       const opLogin = await request(app)
         .post('/api/v1/auth/login')
-        .send({ email: 'penerimaan@pmoutama.demo.id', password: 'DemoErp!2026' });
+        .send({ email: 'staf.its@pmoutama.demo.id', password: 'DemoErp!2026' });
       expect(opLogin.status).toBe(200);
       const opToken = opLogin.body.data.token;
       expect(opLogin.body.data.user.roleCode).toBe('REVENUE_OPERATOR');
@@ -4171,7 +4171,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 3. RBAC check on PUT /revenue/master/config + live sync to tax-recap (then restore original)
       const opLogin = await request(app)
         .post('/api/v1/auth/login')
-        .send({ email: 'penerimaan@pmoutama.demo.id', password: 'DemoErp!2026' });
+        .send({ email: 'staf.its@pmoutama.demo.id', password: 'DemoErp!2026' });
       const opToken = opLogin.body.data.token;
 
       const forbiddenCfg = await request(app)
@@ -4395,7 +4395,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     let auditorToken = '';
 
     beforeAll(async () => {
-      operatorToken = await loginAs('penerimaan@pmoutama.demo.id');
+      operatorToken = await loginAs('staf.its@pmoutama.demo.id');
       financeToken = await loginAs('finance@pmoutama.demo.id');
       gmToken = await loginAs('gm@pmoutama.demo.id');
       adminToken = await loginAs('admin@pmoutama.demo.id');

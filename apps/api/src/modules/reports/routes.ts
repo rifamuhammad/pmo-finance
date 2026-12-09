@@ -789,7 +789,7 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
       // FIN-37: Staff Unit menginput pendapatan harian dan membuat pengajuan cost unitnya.
       profileType = 'REVENUE_OPS';
       const myUnit = businessUnits.find((u) => u.id === req.user!.businessUnitId);
-      scopeLabel = myUnit ? `Staff Unit: ${myUnit.name}` : 'Staff Unit';
+      scopeLabel = myUnit ? `Staf Unit: ${myUnit.name}` : 'Staf Unit';
     } else if (roleCode === 'PROCUREMENT') {
       profileType = 'PROCUREMENT_OPS';
       allowedWorkspaces = ['PENGELUARAN'];

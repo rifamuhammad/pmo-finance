@@ -298,13 +298,13 @@ async function main() {
   const userFin = await prisma.user.upsert({
     where: { email: 'finance@pmoutama.demo.id' },
     update: {
-      fullName: 'Siti Rahmawati, SE, Ak (Finance Manager)',
+      fullName: 'Siti Rahmawati, SE, Ak (Manajer Keuangan)',
       roleCode: 'FINANCE_MANAGER',
       businessUnitId: null,
     },
     create: {
       email: 'finance@pmoutama.demo.id',
-      fullName: 'Siti Rahmawati, SE, Ak (Finance Manager)',
+      fullName: 'Siti Rahmawati, SE, Ak (Manajer Keuangan)',
       passwordHash: demoPassHash,
       roleCode: 'FINANCE_MANAGER',
       businessUnitId: null,
@@ -314,13 +314,13 @@ async function main() {
   const userUnitMgr = await prisma.user.upsert({
     where: { email: 'unit.diklat@pmoutama.demo.id' },
     update: {
-      fullName: 'Rendra Pratama, M.Kom (Manager Divisi TCI)',
+      fullName: 'Rendra Pratama, M.Kom (Manajer Unit TCI)',
       roleCode: 'UNIT_MANAGER',
       businessUnitId: unitDiklat.id,
     },
     create: {
       email: 'unit.diklat@pmoutama.demo.id',
-      fullName: 'Rendra Pratama, M.Kom (Manager Divisi TCI)',
+      fullName: 'Rendra Pratama, M.Kom (Manajer Unit TCI)',
       passwordHash: demoPassHash,
       roleCode: 'UNIT_MANAGER',
       businessUnitId: unitDiklat.id,
@@ -330,13 +330,13 @@ async function main() {
   await prisma.user.upsert({
     where: { email: 'unit.tci@pmoutama.demo.id' },
     update: {
-      fullName: 'Rendra Pratama, M.Kom (Manager Divisi TCI)',
+      fullName: 'Rendra Pratama, M.Kom (Manajer Unit TCI)',
       roleCode: 'UNIT_MANAGER',
       businessUnitId: unitTci.id,
     },
     create: {
       email: 'unit.tci@pmoutama.demo.id',
-      fullName: 'Rendra Pratama, M.Kom (Manager Divisi TCI)',
+      fullName: 'Rendra Pratama, M.Kom (Manajer Unit TCI)',
       passwordHash: demoPassHash,
       roleCode: 'UNIT_MANAGER',
       businessUnitId: unitTci.id,
@@ -346,13 +346,13 @@ async function main() {
   await prisma.user.upsert({
     where: { email: 'unit.mice@pmoutama.demo.id' },
     update: {
-      fullName: 'Bambang Hartono, SE (Manager Divisi MICE)',
+      fullName: 'Bambang Hartono, SE (Manajer Unit MICE)',
       roleCode: 'UNIT_MANAGER',
       businessUnitId: unitMice.id,
     },
     create: {
       email: 'unit.mice@pmoutama.demo.id',
-      fullName: 'Bambang Hartono, SE (Manager Divisi MICE)',
+      fullName: 'Bambang Hartono, SE (Manajer Unit MICE)',
       passwordHash: demoPassHash,
       roleCode: 'UNIT_MANAGER',
       businessUnitId: unitMice.id,
@@ -362,13 +362,13 @@ async function main() {
   await prisma.user.upsert({
     where: { email: 'unit.its@pmoutama.demo.id' },
     update: {
-      fullName: 'Nadia Kusuma, S.Kom (Manager Divisi IT Solution)',
+      fullName: 'Nadia Kusuma, S.Kom (Manajer Unit IT Solution)',
       roleCode: 'UNIT_MANAGER',
       businessUnitId: unitItSolution.id,
     },
     create: {
       email: 'unit.its@pmoutama.demo.id',
-      fullName: 'Nadia Kusuma, S.Kom (Manager Divisi IT Solution)',
+      fullName: 'Nadia Kusuma, S.Kom (Manajer Unit IT Solution)',
       passwordHash: demoPassHash,
       roleCode: 'UNIT_MANAGER',
       businessUnitId: unitItSolution.id,
@@ -378,13 +378,13 @@ async function main() {
   await prisma.user.upsert({
     where: { email: 'unit.klinik@pmoutama.demo.id' },
     update: {
-      fullName: 'dr. Farida Rahmawati (Manager Divisi Klinik Pratama)',
+      fullName: 'dr. Farida Rahmawati (Manajer Unit Klinik Pratama)',
       roleCode: 'UNIT_MANAGER',
       businessUnitId: unitKlinik.id,
     },
     create: {
       email: 'unit.klinik@pmoutama.demo.id',
-      fullName: 'dr. Farida Rahmawati (Manager Divisi Klinik Pratama)',
+      fullName: 'dr. Farida Rahmawati (Manajer Unit Klinik Pratama)',
       passwordHash: demoPassHash,
       roleCode: 'UNIT_MANAGER',
       businessUnitId: unitKlinik.id,
@@ -424,15 +424,15 @@ async function main() {
   });
 
   const userCashier = await prisma.user.upsert({
-    where: { email: 'kasir@pmoutama.demo.id' },
+    where: { email: 'staf.tci@pmoutama.demo.id' },
     update: {
-      fullName: 'Dimas Aditya (Staff Unit)',
+      fullName: 'Dimas Aditya (Staf Unit TCI)',
       roleCode: 'STAFF_UNIT',
       businessUnitId: unitDiklat.id,
     },
     create: {
-      email: 'kasir@pmoutama.demo.id',
-      fullName: 'Dimas Aditya (Staff Unit)',
+      email: 'staf.tci@pmoutama.demo.id',
+      fullName: 'Dimas Aditya (Staf Unit TCI)',
       passwordHash: demoPassHash,
       roleCode: 'STAFF_UNIT',
       businessUnitId: unitDiklat.id,

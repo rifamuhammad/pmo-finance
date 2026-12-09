@@ -120,8 +120,8 @@ function formatTrailTime(iso: string | null): string {
 
 function statusLabel(status: string): string {
   if (status === 'DRAFT') return 'Draft';
-  if (status === 'PENDING_APPROVAL') return 'Dikirim';
-  if (status === 'UNIT_VERIFIED') return 'Terverifikasi Manager Unit';
+  if (status === 'PENDING_APPROVAL') return 'Dikirim, menunggu verifikasi Manajer Unit';
+  if (status === 'UNIT_VERIFIED') return 'Terverifikasi Manajer Unit, menunggu finalisasi Bendahara';
   if (status === 'APPROVED') return 'Final';
   if (status === 'REJECTED') return 'Ditolak';
   return status;

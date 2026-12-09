@@ -297,7 +297,7 @@ function cleanLegacyTitleAndMessage(n: {
 
   // 2. Clean up verbose legacy message phrasing (strip degrees, role brackets, repeated doc no, boilerplate)
   message = message
-    .replace(/\s*\((Finance Manager|Operator Penerimaan|GM PMO|Unit Manager|Petugas Kasir|Procurement Officer|Accounting Officer|Tax Officer|Internal Auditor|Super Admin|Manager Divisi [^)]+)\)/gi, '')
+    .replace(/\s*\((Finance Manager|Operator Penerimaan|GM PMO|Unit Manager|Petugas Kasir|Procurement Officer|Accounting Officer|Tax Officer|Internal Auditor|Super Admin|Manager Divisi [^)]+|Manajer Keuangan|Manajer Unit[^)]*|Staf Unit[^)]*|Bendahara)\)/gi, '')
     .replace(/,\s*(SE|Ak|M\.Kom|MBA|CPA|CIA|BKP|S\.Kom)(?=[\s.,]|$)/g, '')
     .replace(/\bBU-KLINIK\b/g, 'Klinik')
     .replace(/\bBU-(MICE|ITS|TCI)\b/g, '$1')

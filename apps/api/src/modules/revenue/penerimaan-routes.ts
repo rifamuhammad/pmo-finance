@@ -855,7 +855,7 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
           entityType: 'CustomerInvoice',
           entityId: inv.id,
           entityCode: inv.docNumber,
-          summary: `Mengajukan Invoice ${inv.invoiceType} ${inv.docNumber} (${unit.code}, ${customer.name}) Bruto Rp ${Number(brutoStr).toLocaleString('id-ID')} / Tagihan Neto Rp ${Number(totalStr).toLocaleString('id-ID')} untuk persetujuan Manajer Keuangan`,
+          summary: `Mengajukan Invoice ${inv.invoiceType} ${inv.docNumber} (${unit.code}, ${customer.name}) Bruto Rp ${Number(brutoStr).toLocaleString('id-ID')} / Tagihan Neto Rp ${Number(totalStr).toLocaleString('id-ID')} untuk persetujuan Bendahara`,
           afterData: { docNumber: inv.docNumber, invoiceType: inv.invoiceType, taxScheme: inv.taxScheme, bruto: brutoStr, netReceivable: totalStr, approvalStatus: 'PENDING_APPROVAL' },
           requestId: req.requestId,
         },
@@ -1089,7 +1089,7 @@ penerimaanRouter.post('/customer-invoices/:id/reissue', requirePermission('reven
           entityType: 'CustomerInvoice',
           entityId: clone.id,
           entityCode: clone.docNumber,
-          summary: `Mengajukan terbit ulang Invoice ${clone.docNumber} menggantikan ${oldInv.docNumber} (Menunggu Approval Manajer Keuangan)`,
+          summary: `Mengajukan terbit ulang Invoice ${clone.docNumber} menggantikan ${oldInv.docNumber} (Menunggu Approval Bendahara)`,
           requestId: req.requestId,
         },
         tx as any
@@ -1269,7 +1269,7 @@ penerimaanRouter.post('/customer-invoices/:id/remind', requirePermission('revenu
       throw new AppError(
         400,
         'APPROVER_CANNOT_REMIND_SELF',
-        'Sebagai Manajer Keuangan/Approver, Anda dapat langsung menyetujui atau meminta revisi tanpa perlu mengirim pengingat ke diri sendiri.'
+        'Sebagai Bendahara, Anda dapat langsung menyetujui atau meminta revisi tanpa perlu mengirim pengingat ke diri sendiri.'
       );
     }
     const inv = await prisma.customerInvoice.findUnique({
@@ -1326,7 +1326,7 @@ penerimaanRouter.post('/customer-invoices/:id/remind', requirePermission('revenu
           entityType: 'CustomerInvoice',
           entityId: inv.id,
           entityCode: inv.docNumber,
-          summary: `Mengirim pengingat ke-${nextInv.reminderCount} kepada Manajer Keuangan untuk approval Invoice ${inv.docNumber}`,
+          summary: `Mengirim pengingat ke-${nextInv.reminderCount} kepada Bendahara untuk approval Invoice ${inv.docNumber}`,
           requestId: req.requestId,
         },
         tx as any
@@ -1664,7 +1664,7 @@ async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directR
       entityType: 'Payment',
       entityId: payment.id,
       entityCode: payment.receiptNumber,
-      summary: `Mengajukan ${docKindLabel} ${payment.receiptNumber} (${unit.code} - ${parsed.rincianLabel}) sebesar Rp ${Number(grossStr).toLocaleString('id-ID')} untuk persetujuan Manajer Keuangan`,
+      summary: `Mengajukan ${docKindLabel} ${payment.receiptNumber} (${unit.code} - ${parsed.rincianLabel}) sebesar Rp ${Number(grossStr).toLocaleString('id-ID')} untuk persetujuan Bendahara`,
       afterData: { receiptNumber: payment.receiptNumber, gross: grossStr, coaCode, taxScheme: tax.taxScheme, approvalStatus: 'PENDING_APPROVAL' },
       requestId: req.requestId,
     },
@@ -1907,7 +1907,7 @@ penerimaanRouter.post('/payments/:id/approve', requirePermission('payment:approv
           throw new AppError(409, 'INVOICE_VOIDED', `Invoice ${inv.docNumber} sudah HANGUS sehingga pembayaran tidak dapat disetujui.`);
         }
         if (inv.approvalStatus !== 'APPROVED') {
-          throw new AppError(409, 'INVOICE_NOT_APPROVED', `Invoice ${inv.docNumber} belum disetujui Manajer Keuangan.`);
+          throw new AppError(409, 'INVOICE_NOT_APPROVED', `Invoice ${inv.docNumber} belum disetujui Bendahara.`);
         }
 
         const gross = fromCents(toCents(payment.grossAmount));
@@ -2172,7 +2172,7 @@ penerimaanRouter.post('/payments/:id/remind', async (req, res, next) => {
       throw new AppError(
         400,
         'APPROVER_CANNOT_REMIND_SELF',
-        'Sebagai Manajer Keuangan/Approver, Anda dapat langsung menyetujui atau meminta revisi tanpa perlu mengirim pengingat ke diri sendiri.'
+        'Sebagai Bendahara, Anda dapat langsung menyetujui atau meminta revisi tanpa perlu mengirim pengingat ke diri sendiri.'
       );
     }
     if (!perms.includes('*') && !perms.includes('payment:create') && !perms.includes('revenue:create')) {
@@ -2234,7 +2234,7 @@ penerimaanRouter.post('/payments/:id/remind', async (req, res, next) => {
           entityType: 'Payment',
           entityId: payment.id,
           entityCode: payment.receiptNumber,
-          summary: `Mengirim pengingat ke-${nextPay.reminderCount} kepada Manajer Keuangan untuk approval ${docLabel} ${payment.receiptNumber}`,
+          summary: `Mengirim pengingat ke-${nextPay.reminderCount} kepada Bendahara untuk approval ${docLabel} ${payment.receiptNumber}`,
           requestId: req.requestId,
         },
         tx as any
@@ -2381,7 +2381,7 @@ penerimaanRouter.post('/payments/:id/void', async (req, res, next) => {
     const isCreatorPerm = perms.includes('*') || perms.includes('payment:create');
 
     if (payment.status === 'CONFIRMED' && !isApprover) {
-      throw new AppError(403, 'FORBIDDEN_PERMISSION', 'Pembatalan dokumen yang sudah disetujui hanya dapat dilakukan oleh Manajer Keuangan.');
+      throw new AppError(403, 'FORBIDDEN_PERMISSION', 'Pembatalan dokumen yang sudah disetujui hanya dapat dilakukan oleh Bendahara.');
     }
     if (!isCreatorPerm && !isApprover) {
       throw new AppError(403, 'FORBIDDEN_PERMISSION', 'Anda tidak memiliki izin untuk membatalkan transaksi ini.');

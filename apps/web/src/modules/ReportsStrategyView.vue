@@ -67,7 +67,7 @@
         :class="{ active: activeTab === 'aging' }"
         @click="activeTab = 'aging'"
       >
-        2. Aging Penerimaan ({{ agingData?.buckets?.openCount ?? 0 }})
+        2. Aging Pendapatan ({{ agingData?.buckets?.openCount ?? 0 }})
       </button>
       <button
         type="button"
@@ -638,7 +638,7 @@
       <div v-if="activeTab === 'aging'" class="erp-stack">
         <div class="aging-toolbar-card">
           <div>
-            <h2 class="aging-title">Aging Penerimaan (Umur Piutang)</h2>
+            <h2 class="aging-title">Aging Pendapatan (Umur Piutang)</h2>
             <p class="aging-sub">
               Posisi per {{ agingData?.asOfDate || '-' }} · Klik kartu umur piutang untuk menyaring rincian faktur terbuka.
             </p>
@@ -845,7 +845,7 @@
                 class="btn btn-sm"
                 @click="router.push('/revenue')"
               >
-                Buka Modul Penerimaan
+                Buka Modul Pendapatan
               </button>
             </div>
           </div>
@@ -1157,7 +1157,7 @@ async function loadAging() {
     const res = await api.get<any>(`/revenue/aging${qs}`);
     agingData.value = res.data;
   } catch (err: any) {
-    actionError.value = err.message || 'Gagal memuat data Aging Penerimaan.';
+    actionError.value = err.message || 'Gagal memuat data Aging Pendapatan.';
   }
 }
 
@@ -1179,10 +1179,10 @@ async function exportAgingExcel() {
   try {
     const qs = selectedUnitId.value ? `?businessUnitId=${encodeURIComponent(selectedUnitId.value)}` : '';
     const asOf = agingData.value?.asOfDate || new Date().toISOString().slice(0, 10);
-    await downloadApiBlob(`/revenue/aging/export.xlsx${qs}`, `Aging-Penerimaan-${asOf}.xlsx`);
-    feedbackMsg.value = `File Excel Aging Penerimaan (${asOf}) berhasil diunduh.`;
+    await downloadApiBlob(`/revenue/aging/export.xlsx${qs}`, `Aging-Pendapatan-${asOf}.xlsx`);
+    feedbackMsg.value = `File Excel Aging Pendapatan (${asOf}) berhasil diunduh.`;
   } catch (err: any) {
-    actionError.value = err.message || 'Gagal mengekspor Excel Aging Penerimaan.';
+    actionError.value = err.message || 'Gagal mengekspor Excel Aging Pendapatan.';
   } finally {
     exportingAging.value = false;
   }
