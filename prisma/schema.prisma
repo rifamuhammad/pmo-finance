@@ -828,6 +828,10 @@ model Payment {
   notes               String?
   /// FIN-30: jenis pendapatan EKSTERNAL atau INTERNAL_UT. Null untuk data lama sebelum FIN-30.
   revenueType         String?
+  /// FIN-34: verifikasi level 1 oleh Manager Unit sebelum finalisasi Bendahara.
+  unitVerifiedById    String?
+  unitVerifiedByName  String?
+  unitVerifiedAt      DateTime?
   isDemoData          Boolean          @default(true)
   createdAt           DateTime         @default(now())
 
