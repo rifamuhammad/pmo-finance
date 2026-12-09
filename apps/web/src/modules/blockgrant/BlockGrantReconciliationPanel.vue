@@ -397,38 +397,27 @@ defineExpose({ reload: loadQueue });
 <template>
   <section class="poital-card bg-panel" aria-label="Dana block grant">
     <div class="bg-head">
-      <div class="bg-head-main">
-        <span class="bg-head-icon" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2" /><circle cx="12" cy="12" r="2.5" /><path d="M6 12h.01M18 12h.01" /></svg>
-        </span>
-        <div>
-          <h2 class="card-title">Dana Block Grant</h2>
-          <span class="card-sub">Dana dari UT yang masuk ke rekening ini.</span>
-        </div>
-      </div>
+      <ol class="bg-flow" aria-label="Alur block grant">
+        <li class="bg-flow-step" :class="{ active: needsWorkCount > 0 }">
+          <span class="bg-flow-num">{{ needsWorkCount }}</span>
+          <span class="bg-flow-label">Perlu dicocokkan<small>Bendahara</small></span>
+        </li>
+        <li class="bg-flow-arrow" aria-hidden="true">&rsaquo;</li>
+        <li class="bg-flow-step" :class="{ active: waitingGmCount > 0 }">
+          <span class="bg-flow-num">{{ waitingGmCount }}</span>
+          <span class="bg-flow-label">Menunggu konfirmasi<small>GM PMO</small></span>
+        </li>
+        <li class="bg-flow-arrow" aria-hidden="true">&rsaquo;</li>
+        <li class="bg-flow-step done">
+          <span class="bg-flow-num">{{ approvedRows.length }}</span>
+          <span class="bg-flow-label">Dikonfirmasi<small>{{ formatRupiah(approvedTotal) }}</small></span>
+        </li>
+      </ol>
       <div class="batch-actions">
         <button type="button" class="pill-btn-soft" :disabled="rows.length === 0" @click="historyOpen = true">Riwayat</button>
         <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openCreate">+ Tambah Block Grant</button>
       </div>
     </div>
-
-    <dl class="bg-stats">
-      <div class="bg-stat">
-        <dt>Perlu diproses</dt>
-        <dd :class="{ warn: needsWorkCount > 0 }">{{ needsWorkCount }}</dd>
-      </div>
-      <div class="bg-stat">
-        <dt>Menunggu konfirmasi GM</dt>
-        <dd>{{ waitingGmCount }}</dd>
-      </div>
-      <div class="bg-stat">
-        <dt>Dikonfirmasi</dt>
-        <dd>
-          {{ formatRupiah(approvedTotal) }}
-          <span class="bg-stat-sub">{{ approvedRows.length }} block grant</span>
-        </dd>
-      </div>
-    </dl>
 
     <AlertBanner v-if="successMsg" variant="success" title="Berhasil" :message="successMsg" @dismiss="successMsg = ''" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
@@ -941,33 +930,27 @@ defineExpose({ reload: loadQueue });
 .form-input:disabled { background: #f9fafb; color: #6b7280; }
 .readonly-box { padding: 10px 12px; border-radius: 8px; background: #f9fafb; border: 1px solid #e5e7eb; font-size: 13.5px; color: #374151; }
 .bg-panel { display: flex; flex-direction: column; gap: 14px; }
-.bg-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.bg-head-main { display: flex; align-items: flex-start; gap: 12px; min-width: 0; flex: 1 1 420px; }
-.bg-head-icon {
-  flex: none;
+.bg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.bg-flow { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.bg-flow-step { display: flex; align-items: center; gap: 10px; }
+.bg-flow-num {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 9999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: rgba(3, 70, 147, 0.08);
-  color: #034693;
+  background: #f3f4f6;
+  color: #6b7280;
+  font-size: 13.5px;
+  font-weight: 600;
 }
-.bg-stats {
-  margin: 0;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-  background: #f9fafb;
-}
-.bg-stat { padding: 10px 16px; }
-.bg-stat + .bg-stat { border-left: 1px solid #e5e7eb; }
-.bg-stat dt { font-size: 12px; color: #6b7280; }
-.bg-stat dd { margin: 4px 0 0; font-size: 16px; font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; }
-.bg-stat dd.warn { color: #d97706; }
-.bg-stat-sub { display: block; font-size: 12px; font-weight: 400; color: #6b7280; }
+.bg-flow-step.active .bg-flow-num { background: rgba(245, 158, 11, 0.16); color: #b45309; }
+.bg-flow-step.done .bg-flow-num { background: rgba(16, 185, 129, 0.14); color: #059669; }
+.bg-flow-label { display: flex; flex-direction: column; font-size: 13px; font-weight: 500; color: #111827; line-height: 1.25; }
+.bg-flow-label small { font-size: 11.5px; font-weight: 400; color: #6b7280; }
+.bg-flow-arrow { color: #9ca3af; font-size: 20px; line-height: 1; }
 .bg-empty {
   display: flex;
   align-items: center;
@@ -1009,8 +992,6 @@ defineExpose({ reload: loadQueue });
   .filter-pill,
   .mini-action-btn { min-height: 40px; }
   .form-row-2 { grid-template-columns: 1fr; }
-  .bg-stats { grid-template-columns: 1fr; }
-  .bg-stat + .bg-stat { border-left: none; border-top: 1px solid #e5e7eb; }
   .bg-row { grid-template-columns: 1fr; }
 }
 </style>

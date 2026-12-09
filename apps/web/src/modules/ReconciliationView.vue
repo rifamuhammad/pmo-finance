@@ -403,42 +403,9 @@ const showBlockGrantPanel = computed(
 const isPengeluaranView = computed(() => selectedAccountDomain.value === 'PENGELUARAN');
 const bgSummary = ref<{ needsWork: number; waitingGm: number; confirmed: number } | null>(null);
 
-type StepState = 'done' | 'current' | 'todo';
-const pengeluaranSteps = computed<Array<{ title: string; desc: string; state: StepState; status: string }>>(() => {
-  const latest = accountImports.value[0];
-  const hasUpload = accountImports.value.length > 0;
-  const bg = showBlockGrantPanel.value ? bgSummary.value : null;
-  const step2: { state: StepState; status: string } = !bg
-    ? { state: 'todo', status: '' }
-    : bg.needsWork > 0
-      ? { state: 'current', status: `${bg.needsWork} block grant perlu dicocokkan` }
-      : { state: 'done', status: 'Semua sudah dicocokkan' };
-  const step3: { state: StepState; status: string } = !bg
-    ? { state: 'todo', status: '' }
-    : bg.waitingGm > 0
-      ? { state: 'current', status: `${bg.waitingGm} menunggu konfirmasi` }
-      : bg.needsWork > 0
-        ? { state: 'todo', status: 'Setelah langkah 2 selesai' }
-        : { state: 'done', status: bg.confirmed > 0 ? `${bg.confirmed} sudah dikonfirmasi` : 'Belum ada block grant' };
-  return [
-    {
-      title: 'Upload rekening koran',
-      desc: 'Unduh rekening koran dari internet banking BTN, lalu upload di sini.',
-      state: hasUpload ? 'done' : 'current',
-      status: hasUpload ? `Terakhir: ${latest?.periodLabel ?? '-'}` : 'Belum ada file',
-    },
-    {
-      title: 'Cocokkan dana yang masuk',
-      desc: 'Bendahara memilih mutasi bank yang nominalnya sama dengan block grant.',
-      ...step2,
-    },
-    {
-      title: 'Konfirmasi GM PMO',
-      desc: 'GM PMO memeriksa hasil pencocokan, lalu mengonfirmasinya.',
-      ...step3,
-    },
-  ];
-});
+const activeTab = ref<'blockgrant' | 'mutasi'>('blockgrant');
+const blockGrantOpenCount = computed(() => (bgSummary.value ? bgSummary.value.needsWork + bgSummary.value.waitingGm : 0));
+const latestImportLabel = computed(() => accountImports.value[0]?.periodLabel ?? '');
 
 // Setelah block grant dicocokkan atau dilepas, status mutasi dan ringkasan rekening ikut berubah.
 async function refreshAfterBlockGrantChange() {
@@ -922,20 +889,6 @@ onMounted(loadReconciliation);
       </div>
     </div>
 
-    <!-- Pengeluaran: panduan langkah supaya semua orang tahu urutan kerjanya dan posisi sekarang -->
-    <ol v-if="isPengeluaranView && !loading" class="step-guide" aria-label="Cara kerja rekonsiliasi">
-      <li v-for="(step, i) in pengeluaranSteps" :key="step.title" class="step-item" :class="`is-${step.state}`">
-        <span class="step-dot" aria-hidden="true">
-          <svg v-if="step.state === 'done'" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-          <template v-else>{{ i + 1 }}</template>
-        </span>
-        <div class="step-body">
-          <div class="step-title">{{ step.title }}</div>
-          <div class="step-desc">{{ step.desc }}</div>
-          <div v-if="step.status" class="step-status">{{ step.status }}</div>
-        </div>
-      </li>
-    </ol>
 
     <AlertBanner
       v-if="feedbackMsg"
@@ -985,39 +938,62 @@ onMounted(loadReconciliation);
     </section>
 
     <!-- DropX Luminous 3-Card Balance Comparison Summary -->
-    <section v-if="accountSummary && isPengeluaranView" class="poital-card saldo-card">
-      <div class="saldo-head">
-        <div>
-          <h2 class="card-title">Saldo {{ getFriendlyAccountTitle(selectedAccount) }}</h2>
-          <span class="card-sub">No. rekening {{ selectedAccount?.accountNumberMasked }}</span>
-        </div>
-        <span class="tag-pill" :class="accountSummary.isBalanced ? 'ok' : 'warn'">
-          {{ accountSummary.isBalanced ? 'Sudah sama' : 'Belum sama' }}
+    <section v-if="accountSummary && isPengeluaranView" class="poital-card saldo-strip" aria-label="Ringkasan saldo">
+      <div class="saldo-account">
+        <span class="saldo-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M18 10v11"/><path d="M12 10v11"/></svg>
         </span>
+        <div class="saldo-account-text">
+          <div class="saldo-account-name">{{ getFriendlyAccountTitle(selectedAccount) }}</div>
+          <div class="saldo-account-meta">
+            {{ selectedAccount?.accountNumberMasked }}<template v-if="latestImportLabel"> &middot; Rekening koran terakhir {{ latestImportLabel }}</template>
+          </div>
+        </div>
       </div>
-      <dl class="saldo-grid">
-        <div class="saldo-item">
-          <dt>Menurut bank</dt>
+      <dl class="saldo-figures">
+        <div>
+          <dt>Saldo di bank</dt>
           <dd class="money">{{ formatRupiah(accountSummary.bankBalance) }}</dd>
-          <span class="saldo-foot">
-            {{ accountSummary.totalImports > 0 ? `Dari ${accountSummary.totalImports} file rekening koran yang sudah diupload` : 'Belum ada rekening koran yang diupload' }}
-          </span>
         </div>
-        <div class="saldo-item">
-          <dt>Menurut catatan aplikasi</dt>
+        <div>
+          <dt>Tercatat di aplikasi</dt>
           <dd class="money">{{ formatRupiah(accountSummary.bookBalance) }}</dd>
-          <span class="saldo-foot">Dari transaksi yang sudah dibukukan di Buku Besar</span>
         </div>
-        <div class="saldo-item" :class="accountSummary.isBalanced ? 'is-ok' : 'is-warn'">
-          <dt>Selisih</dt>
-          <dd class="money">{{ formatRupiah(Math.abs(accountSummary.difference)) }}</dd>
-          <span class="saldo-foot">{{ differenceExplanation }}</span>
+        <div :class="accountSummary.isBalanced ? 'is-ok' : 'is-warn'">
+          <dt>
+            Selisih
+            <span class="saldo-help" tabindex="0" :title="`${differenceExplanation} Selisih artinya ada uang di bank yang belum tercatat di aplikasi, atau sebaliknya.`" aria-label="Penjelasan selisih">?</span>
+          </dt>
+          <dd class="money">{{ accountSummary.isBalanced ? 'Sudah sama' : formatRupiah(Math.abs(accountSummary.difference)) }}</dd>
         </div>
       </dl>
-      <p v-if="!accountSummary.isBalanced" class="saldo-note">
-        Selisih artinya ada uang di bank yang belum tercatat di aplikasi, atau sebaliknya.
-      </p>
     </section>
+
+    <div v-if="isPengeluaranView && !loading" class="recon-tabs" role="tablist" aria-label="Isi rekonsiliasi">
+      <button
+        v-if="showBlockGrantPanel"
+        type="button"
+        role="tab"
+        class="recon-tab"
+        :class="{ active: activeTab === 'blockgrant' }"
+        :aria-selected="activeTab === 'blockgrant'"
+        @click="activeTab = 'blockgrant'"
+      >
+        Dana Block Grant
+        <span v-if="blockGrantOpenCount > 0" class="recon-tab-count warn">{{ blockGrantOpenCount }}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="recon-tab"
+        :class="{ active: activeTab === 'mutasi' || !showBlockGrantPanel }"
+        :aria-selected="activeTab === 'mutasi' || !showBlockGrantPanel"
+        @click="activeTab = 'mutasi'"
+      >
+        Mutasi Rekening Koran
+        <span v-if="selectedImportStats.unmatched > 0" class="recon-tab-count">{{ selectedImportStats.unmatched }} belum cocok</span>
+      </button>
+    </div>
 
     <section v-if="accountSummary && !isPengeluaranView" class="kpi-metric-row">
       <div class="dropx-kpi-card kpi-grad-navy">
@@ -1073,6 +1049,7 @@ onMounted(loadReconciliation);
     <!-- FIN-23: Block Grant menunggu rekonsiliasi (Pengeluaran) -->
     <BlockGrantReconciliationPanel
       v-if="showBlockGrantPanel && !loading"
+      v-show="activeTab === 'blockgrant'"
       :bank-account-id="selectedAccountId"
       :account-label="getFriendlyAccountTitle(selectedAccount)"
       @changed="refreshAfterBlockGrantChange"
@@ -1088,12 +1065,16 @@ onMounted(loadReconciliation);
     />
 
     <!-- Main Content: Imported Bank Statement Lines -->
-    <section v-else-if="selectedImport" class="poital-card table-card-flush">
+    <section
+      v-else-if="selectedImport"
+      v-show="!isPengeluaranView || activeTab === 'mutasi' || !showBlockGrantPanel"
+      class="poital-card table-card-flush"
+    >
       <div class="recon-card-head">
         <div class="card-head-row">
           <div class="batch-meta-col">
             <div class="batch-title-row">
-              <span class="mono-pill">{{ selectedImport.importNumber }}</span>
+              <span v-if="!isPengeluaranView" class="mono-pill">{{ selectedImport.importNumber }}</span>
               <span class="tag-pill" :class="selectedImport.status === 'FINALIZED' ? 'ok' : 'info'">
                 {{ selectedImport.status === 'FINALIZED' ? 'Sudah dikunci' : 'Masih dicocokkan' }}
               </span>
@@ -1118,10 +1099,10 @@ onMounted(loadReconciliation);
               v-if="accountImports.length > 1"
               v-model="selectedImport"
               class="pill-select batch-select"
-              aria-label="Pilih batch impor mutasi"
+              aria-label="Pilih bulan rekening koran"
             >
               <option v-for="imp in accountImports" :key="imp.id" :value="imp">
-                {{ imp.importNumber }} - {{ imp.periodLabel }} ({{ imp.fileName }})
+                {{ isPengeluaranView ? `${imp.periodLabel} · ${imp.fileName}` : `${imp.importNumber} - ${imp.periodLabel} (${imp.fileName})` }}
               </option>
             </select>
 
@@ -1268,7 +1249,11 @@ onMounted(loadReconciliation);
     </section>
 
     <!-- Honest Empty State when no import batch exists yet -->
-    <section v-else class="poital-card empty-recon-card">
+    <section
+      v-else
+      v-show="!isPengeluaranView || activeTab === 'mutasi' || !showBlockGrantPanel"
+      class="poital-card empty-recon-card"
+    >
       <div class="empty-recon-inner">
         <h2>Belum Ada Mutasi Bank di {{ getFriendlyAccountTitle(selectedAccount) }}</h2>
         <p>
@@ -1772,68 +1757,87 @@ onMounted(loadReconciliation);
 </template>
 
 <style scoped>
-/* Panduan langkah (Pengeluaran) */
-.step-guide {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-.step-item {
+/* Ringkasan saldo (Pengeluaran): satu strip tipis */
+.saldo-strip {
   display: flex;
-  gap: 12px;
-  padding: 14px 16px;
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 12px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 16px 20px;
+  flex-wrap: wrap;
 }
-.step-item.is-current { border-color: #034693; box-shadow: 0 0 0 1px #034693 inset; }
-.step-dot {
-  flex: 0 0 26px;
-  width: 26px;
-  height: 26px;
-  border-radius: 9999px;
+.saldo-account { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 320px; }
+.saldo-icon {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  background: rgba(3, 70, 147, 0.08);
+  color: #034693;
+}
+.saldo-account-text { min-width: 0; }
+.saldo-account-name { font-size: 14px; font-weight: 600; color: #111827; }
+.saldo-account-meta { margin-top: 2px; font-size: 12.5px; color: #6b7280; }
+.saldo-figures { margin: 0; display: flex; align-items: stretch; }
+.saldo-figures > div { padding: 0 22px; display: flex; flex-direction: column; gap: 3px; }
+.saldo-figures > div + div { border-left: 1px solid #e5e7eb; }
+.saldo-figures > div:last-child { padding-right: 0; }
+.saldo-figures dt { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #6b7280; white-space: nowrap; }
+.saldo-figures dd { margin: 0; font-size: 17px; font-weight: 600; color: #111827; white-space: nowrap; }
+.saldo-figures .is-warn dd { color: #b45309; }
+.saldo-figures .is-ok dd { color: #059669; }
+.saldo-help {
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  border: 1px solid #d1d5db;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
   font-weight: 600;
-  background: #f3f4f6;
   color: #6b7280;
+  cursor: help;
 }
-.step-item.is-done .step-dot { background: rgba(16, 185, 129, 0.14); color: #059669; }
-.step-item.is-current .step-dot { background: #034693; color: #ffffff; }
-.step-body { min-width: 0; }
-.step-title { font-size: 14px; font-weight: 600; color: #111827; }
-.step-desc { margin-top: 2px; font-size: 12.5px; line-height: 1.45; color: #6b7280; }
-.step-status { margin-top: 6px; font-size: 12.5px; font-weight: 500; color: #374151; }
-.step-item.is-done .step-status { color: #059669; }
-.step-item.is-current .step-status { color: #034693; }
 
-/* Ringkasan saldo (Pengeluaran) */
-.saldo-card { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
-.saldo-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.saldo-grid {
-  margin: 0;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
+/* Tab Pengeluaran */
+.recon-tabs { display: flex; gap: 4px; border-bottom: 1px solid #e5e7eb; margin-bottom: -6px; }
+.recon-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: #6b7280;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
 }
-.saldo-item { padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
-.saldo-item + .saldo-item { border-left: 1px solid #e5e7eb; }
-.saldo-item dt { font-size: 12.5px; color: #6b7280; }
-.saldo-item dd { margin: 0; font-size: 20px; font-weight: 600; color: #111827; }
-.saldo-item.is-warn dd { color: #b45309; }
-.saldo-item.is-ok dd { color: #059669; }
-.saldo-foot { font-size: 12px; line-height: 1.45; color: #6b7280; }
-.saldo-note { margin: 0; font-size: 12.5px; color: #4b5563; }
+.recon-tab:hover { color: #111827; }
+.recon-tab.active { color: #034693; border-bottom-color: #034693; }
+.recon-tab-count {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  background: #f3f4f6;
+  color: #4b5563;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.recon-tab-count.warn { background: rgba(245, 158, 11, 0.16); color: #b45309; }
 .locked-note { margin: 10px 0 0; font-size: 12.5px; color: #6b7280; }
 @media (max-width: 900px) {
-  .step-guide, .saldo-grid { grid-template-columns: 1fr; }
-  .saldo-item + .saldo-item { border-left: none; border-top: 1px solid #e5e7eb; }
+  .saldo-figures { flex-wrap: wrap; row-gap: 12px; }
+  .saldo-figures > div:first-child { padding-left: 0; }
 }
 
 .poital-recon {
