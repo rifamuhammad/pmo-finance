@@ -56,6 +56,7 @@ export const ITERASI_1_PERMISSION_MAP: Record<string, readonly string[]> = {
   'revenue:submit': ['STAFF_UNIT'],
   // FIN-31, FIN-40 Rekening Koran
   'bankstatement:import': ['BENDAHARA'],
+  'revenuerecap:view': ['BENDAHARA'],
   // FIN-32 Rekonsiliasi
   'revenue:reconcile': ['BENDAHARA'],
   // FIN-33 Selisih

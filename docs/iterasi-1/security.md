@@ -134,6 +134,7 @@ Diturunkan dari use case FIN-17 dan FIN-18. Nama final ditetapkan di FIN-37. Kal
 | FIN-30 | `revenue:create` | STAFF_UNIT (unit sendiri) |
 | FIN-30 | `revenue:submit` | STAFF_UNIT (unit sendiri) |
 | FIN-31, FIN-40 | `bankstatement:import` | BENDAHARA |
+| FIN-31 | `revenuerecap:view` | BENDAHARA |
 | FIN-32 | `revenue:reconcile` | BENDAHARA |
 | FIN-33 | `discrepancy:create` | BENDAHARA, UNIT_MANAGER (unit sendiri) |
 | FIN-34 | `revenue:verify` | UNIT_MANAGER (unit sendiri) |

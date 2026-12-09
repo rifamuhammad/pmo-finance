@@ -245,6 +245,13 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 icon: 'clock',
                 permission: 'revenue:view',
               },
+              {
+                id: 'laporan-rekap-sumber',
+                label: 'Rekap Sumber Bayar',
+                to: '/penerimaan/laporan/rekap-sumber',
+                icon: 'chart',
+                permission: 'revenuerecap:view',
+              },
             ],
           },
         ],
@@ -511,6 +518,11 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     else if (sec === 'perincian') base.push({ label: 'Perincian Pajak' });
     else if (sec === 'surat') base.push({ label: 'Surat Penarikan Pajak' });
     else base.push({ label: 'Buku Kas Umum' });
+    return base;
+  }
+  if (route.path === '/penerimaan/laporan/rekap-sumber') {
+    base.push({ label: 'Laporan' });
+    base.push({ label: 'Rekap Sumber Bayar' });
     return base;
   }
   if (route.path === '/penerimaan/laporan') {

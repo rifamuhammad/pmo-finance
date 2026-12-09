@@ -296,6 +296,20 @@ describe('FIN-30 Input Pendapatan Harian', () => {
     });
   });
 
+  describe('Penyimpanan bersamaan', () => {
+    it('beberapa Draft yang disimpan bersamaan tetap berhasil dengan nomor BH berbeda', async () => {
+      const results = await Promise.all(
+        Array.from({ length: 5 }, () => request(app).post(BASE).set('Authorization', `Bearer ${staffTciToken}`).send(body()))
+      );
+      for (const r of results) {
+        expect(r.status).toBe(201);
+        createdIds.push(r.body.data.id);
+      }
+      const numbers = results.map((r) => r.body.data.receiptNumber);
+      expect(new Set(numbers).size).toBe(numbers.length);
+    });
+  });
+
   describe('Import CSV', () => {
     it('setiap baris menjadi Draft dengan sumber dan jenis dari file', async () => {
       const csv = [

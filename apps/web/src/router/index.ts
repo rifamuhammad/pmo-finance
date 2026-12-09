@@ -10,6 +10,7 @@ import ProcurementView from '../modules/ProcurementView.vue';
 import RevenueCashierView from '../modules/RevenueCashierView.vue';
 import PenerimaanPembukuanView from '../modules/PenerimaanPembukuanView.vue';
 import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
+import RekapSumberBayarView from '../modules/RekapSumberBayarView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
 import AccountingView from '../modules/AccountingView.vue';
@@ -86,6 +87,13 @@ export const router = createRouter({
           name: 'penerimaan-laporan',
           component: PenerimaanLaporanView,
           meta: { title: 'Laporan Penerimaan', permission: 'revenue:view' },
+        },
+        {
+          // FIN-31 Rekap per tanggal dan per sumber bayar (Bendahara)
+          path: 'penerimaan/laporan/rekap-sumber',
+          name: 'penerimaan-rekap-sumber',
+          component: RekapSumberBayarView,
+          meta: { title: 'Rekap per Sumber Bayar', permission: 'revenuerecap:view' },
         },
         {
           path: 'penerimaan/master/:section?',

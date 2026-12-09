@@ -851,7 +851,7 @@ onMounted(loadReconciliation);
           {{ loading ? 'Memuat...' : 'Muat Ulang' }}
         </button>
         <button
-          v-if="auth.hasPermission('reconciliation:manage')"
+          v-if="auth.hasPermission('bankstatement:import')"
           type="button"
           class="pill-btn-navy"
           @click="openImportModal('upload')"
@@ -1147,7 +1147,7 @@ onMounted(loadReconciliation);
         </p>
         <div class="empty-recon-actions">
           <button
-            v-if="auth.hasPermission('reconciliation:manage')"
+            v-if="auth.hasPermission('bankstatement:import')"
             type="button"
             class="pill-btn-navy"
             @click="openImportModal('upload')"
@@ -1155,7 +1155,7 @@ onMounted(loadReconciliation);
             + Upload Excel (.xlsx) Mutasi Bank
           </button>
           <button
-            v-if="auth.hasPermission('reconciliation:manage')"
+            v-if="auth.hasPermission('bankstatement:import')"
             type="button"
             class="pill-btn-soft"
             @click="openImportModal('manual')"
