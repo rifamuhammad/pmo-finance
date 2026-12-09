@@ -11,6 +11,7 @@ import RevenueCashierView from '../modules/RevenueCashierView.vue';
 import PenerimaanPembukuanView from '../modules/PenerimaanPembukuanView.vue';
 import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
 import BlockGrantPage from '../modules/blockgrant/BlockGrantPage.vue';
+import CostRequestPage from '../modules/costrequest/CostRequestPage.vue';
 import PengeluaranMasterView from '../modules/PengeluaranMasterView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
@@ -64,6 +65,13 @@ export const router = createRouter({
           name: 'pengeluaran-block-grant',
           component: BlockGrantPage,
           meta: { title: 'Dana Block Grant', permission: 'blockgrant:view' },
+        },
+        {
+          // FIN-25: pengajuan kebutuhan cost dari pos DRAUK unit.
+          path: 'pengeluaran/pengajuan',
+          name: 'pengeluaran-pengajuan',
+          component: CostRequestPage,
+          meta: { title: 'Pengajuan Cost', permission: 'costrequest:view' },
         },
         {
           path: 'budgets',

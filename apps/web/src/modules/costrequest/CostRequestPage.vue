@@ -1,0 +1,610 @@
+<script setup lang="ts">
+/**
+ * FIN-25 Pengajuan Cost.
+ * Staff Unit mengajukan kebutuhan biaya dari pos DRAUK unitnya. Manager Unit menyetujui, mengembalikan, atau menolak.
+ * Batas dana: dana block grant yang sudah diterima unit (FIN-24) dan sisa pagu tiap pos DRAUK.
+ */
+import { ref, computed, watch, onMounted } from 'vue';
+import { useAuthStore } from '../../stores/auth';
+import { api, ApiClientError } from '../../services/api';
+import { formatRupiah, formatDateTime } from '../../utils/format';
+import ModalDialog from '../../components/ModalDialog.vue';
+import AlertBanner from '../../components/AlertBanner.vue';
+import CurrencyInput from '../../components/CurrencyInput.vue';
+
+interface Funds { released: number; used: number; reserved: number; available: number }
+interface Item {
+  id?: string;
+  budgetLineId: string;
+  name: string;
+  costType: 'FIXED' | 'VARIABLE';
+  quantity: number;
+  unit: string | null;
+  unitPrice: number;
+  totalAmount?: number;
+  note: string | null;
+  budgetLine?: { id: string; description: string; subActivity: string | null };
+}
+interface CostRequest {
+  id: string;
+  docNumber: string;
+  title: string;
+  status: string;
+  totalAmount: number;
+  neededDate: string | null;
+  notes: string | null;
+  returnNote: string | null;
+  rejectReason: string | null;
+  overBudgetAtSubmit: boolean;
+  createdByName: string;
+  createdAt: string;
+  submittedAt: string | null;
+  decidedByName: string | null;
+  decidedAt: string | null;
+  businessUnit: { id: string; code: string; name: string };
+  budget: { id: string; docNumber: string };
+  budgetId: string;
+  items: Item[];
+  actions: { canEdit: boolean; canSubmit: boolean; canDecide: boolean; canDuplicate: boolean };
+  history?: { id: string; action: string; summary: string; actorName: string; createdAt: string }[];
+  funds?: Funds;
+  fundProblems?: string[];
+}
+interface DraukOption {
+  budgetId: string;
+  docNumber: string;
+  fiscalYear: number;
+  funds: Funds;
+  lines: { id: string; description: string; subActivity: string | null; pagu: number; available: number }[];
+}
+
+const STATUS: Record<string, { label: string; tone: string }> = {
+  DRAFT: { label: 'Draft', tone: 'neutral' },
+  DIAJUKAN: { label: 'Menunggu Persetujuan', tone: 'warn' },
+  DIKEMBALIKAN: { label: 'Dikembalikan', tone: 'info' },
+  DISETUJUI: { label: 'Disetujui', tone: 'ok' },
+  DITOLAK: { label: 'Ditolak', tone: 'bad' },
+};
+const FILTERS = [
+  { key: '', label: 'Semua' },
+  { key: 'DIAJUKAN', label: 'Menunggu Persetujuan' },
+  { key: 'DIKEMBALIKAN', label: 'Dikembalikan' },
+  { key: 'DRAFT', label: 'Draft' },
+  { key: 'DISETUJUI', label: 'Disetujui' },
+  { key: 'DITOLAK', label: 'Ditolak' },
+];
+const COST_TYPES = [
+  { value: 'FIXED', label: 'Fixed Cost' },
+  { value: 'VARIABLE', label: 'Variable Cost' },
+];
+
+const auth = useAuthStore();
+const canCreate = computed(() => auth.hasPermission('costrequest:create'));
+const isApprover = computed(() => auth.hasPermission('costrequest:approve'));
+
+const loading = ref(true);
+const errorMsg = ref('');
+const notice = ref('');
+const rows = ref<CostRequest[]>([]);
+const statusFilter = ref(isApprover.value && !canCreate.value ? 'DIAJUKAN' : '');
+
+const filtered = computed(() => (statusFilter.value ? rows.value.filter((r) => r.status === statusFilter.value) : rows.value));
+const countFor = (k: string) => (k ? rows.value.filter((r) => r.status === k).length : rows.value.length);
+
+async function load() {
+  loading.value = true;
+  errorMsg.value = '';
+  try {
+    const res = await api.get<CostRequest[]>('/cost-requests');
+    rows.value = res.data ?? [];
+  } catch (err) {
+    errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal memuat pengajuan.';
+  } finally {
+    loading.value = false;
+  }
+}
+
+// ---------------- Detail ----------------
+const detailOpen = ref(false);
+const detail = ref<CostRequest | null>(null);
+const detailError = ref('');
+const decisionNote = ref('');
+const busy = ref(false);
+
+async function openDetail(id: string) {
+  detailError.value = '';
+  decisionNote.value = '';
+  try {
+    const res = await api.get<CostRequest>(`/cost-requests/${id}`);
+    detail.value = res.data ?? null;
+    detailOpen.value = true;
+  } catch (err) {
+    errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal membuka pengajuan.';
+  }
+}
+
+async function act(action: 'submit' | 'approve' | 'return' | 'reject' | 'duplicate') {
+  if (!detail.value) return;
+  detailError.value = '';
+  if ((action === 'return' || action === 'reject') && decisionNote.value.trim().length < 5) {
+    detailError.value = action === 'return' ? 'Tulis apa yang perlu diperbaiki, minimal 5 karakter.' : 'Tulis alasan penolakan, minimal 5 karakter.';
+    return;
+  }
+  busy.value = true;
+  try {
+    const res = await api.post<CostRequest>(`/cost-requests/${detail.value.id}/${action}`, { note: decisionNote.value.trim() || undefined });
+    const doc = detail.value.docNumber;
+    const messages: Record<string, string> = {
+      submit: `${doc} sudah diajukan ke Manager Unit.`,
+      approve: `${doc} disetujui dan diteruskan ke Purchasing.`,
+      return: `${doc} dikembalikan ke pengaju untuk direvisi.`,
+      reject: `${doc} ditolak.`,
+      duplicate: `Salinan ${res.data?.docNumber ?? ''} dibuat sebagai draft.`,
+    };
+    notice.value = messages[action];
+    detailOpen.value = false;
+    await load();
+    if (action === 'duplicate' && res.data) openForm(res.data);
+  } catch (err) {
+    detailError.value = err instanceof ApiClientError ? err.message : 'Aksi gagal.';
+  } finally {
+    busy.value = false;
+  }
+}
+
+// ---------------- Form ----------------
+const formOpen = ref(false);
+const formError = ref('');
+const editingId = ref<string | null>(null);
+const options = ref<{ units: { id: string; code: string; name: string }[]; businessUnitId: string | null; drauks: DraukOption[] }>({
+  units: [],
+  businessUnitId: null,
+  drauks: [],
+});
+const form = ref({ businessUnitId: '', budgetId: '', title: '', neededDate: '', notes: '', items: [] as Item[] });
+
+const emptyItem = (): Item => ({ budgetLineId: '', name: '', costType: 'VARIABLE', quantity: 1, unit: '', unitPrice: 0, note: '' });
+const drauk = computed(() => options.value.drauks.find((d) => d.budgetId === form.value.budgetId) ?? null);
+const lineById = (id: string) => drauk.value?.lines.find((l) => l.id === id);
+const itemTotal = (i: Item) => Math.round((Number(i.quantity) || 0) * (Number(i.unitPrice) || 0));
+const formTotal = computed(() => form.value.items.reduce((s, i) => s + itemTotal(i), 0));
+const availableAfter = computed(() => (drauk.value?.funds.available ?? 0) - formTotal.value);
+const lineOver = computed(() => {
+  const per = new Map<string, number>();
+  for (const i of form.value.items) per.set(i.budgetLineId, (per.get(i.budgetLineId) ?? 0) + itemTotal(i));
+  return [...per].filter(([id, amt]) => id && amt > (lineById(id)?.available ?? 0)).map(([id]) => lineById(id)?.description ?? '');
+});
+const overBudget = computed(() => availableAfter.value < 0 || lineOver.value.length > 0);
+
+async function loadOptions(unitId = '') {
+  const q = unitId ? `?businessUnitId=${encodeURIComponent(unitId)}` : '';
+  const res = await api.get<typeof options.value>(`/cost-requests/options${q}`);
+  options.value = res.data ?? { units: [], businessUnitId: null, drauks: [] };
+  form.value.businessUnitId = options.value.businessUnitId ?? unitId;
+  if (!options.value.drauks.some((d) => d.budgetId === form.value.budgetId)) {
+    form.value.budgetId = options.value.drauks[0]?.budgetId ?? '';
+  }
+}
+
+async function openForm(existing?: CostRequest) {
+  formError.value = '';
+  editingId.value = existing?.id ?? null;
+  form.value = {
+    businessUnitId: existing?.businessUnit.id ?? '',
+    budgetId: existing?.budgetId ?? '',
+    title: existing?.title ?? '',
+    neededDate: existing?.neededDate ? existing.neededDate.slice(0, 10) : '',
+    notes: existing?.notes ?? '',
+    items: existing ? existing.items.map((i) => ({ ...i, unit: i.unit ?? '', note: i.note ?? '' })) : [emptyItem()],
+  };
+  try {
+    await loadOptions(form.value.businessUnitId);
+    formOpen.value = true;
+  } catch (err) {
+    errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal memuat DRAUK unit.';
+  }
+}
+
+watch(
+  () => form.value.businessUnitId,
+  async (id, prev) => {
+    if (formOpen.value && id && prev && id !== prev) {
+      form.value.budgetId = '';
+      form.value.items = [emptyItem()];
+      await loadOptions(id);
+    }
+  }
+);
+
+async function saveForm(submit: boolean) {
+  formError.value = '';
+  const body = {
+    budgetId: form.value.budgetId,
+    title: form.value.title.trim(),
+    neededDate: form.value.neededDate || undefined,
+    notes: form.value.notes.trim() || undefined,
+    items: form.value.items.map((i) => ({
+      budgetLineId: i.budgetLineId,
+      name: i.name.trim(),
+      costType: i.costType,
+      quantity: Number(i.quantity),
+      unit: (i.unit ?? '').trim() || undefined,
+      unitPrice: Number(i.unitPrice),
+      note: (i.note ?? '').trim() || undefined,
+    })),
+  };
+  busy.value = true;
+  try {
+    const res = editingId.value
+      ? await api.put<CostRequest>(`/cost-requests/${editingId.value}`, body)
+      : await api.post<CostRequest>('/cost-requests', body);
+    const saved = res.data!;
+    if (submit) {
+      await api.post(`/cost-requests/${saved.id}/submit`);
+      notice.value = `${saved.docNumber} sudah diajukan ke Manager Unit.${overBudget.value ? ' Pengajuan melebihi dana tersedia, jadi Manager Unit baru bisa menyetujui setelah dana unit cukup.' : ''}`;
+    } else {
+      notice.value = `${saved.docNumber} tersimpan sebagai draft.`;
+    }
+    formOpen.value = false;
+    await load();
+  } catch (err) {
+    formError.value = err instanceof ApiClientError ? err.message : 'Gagal menyimpan pengajuan.';
+  } finally {
+    busy.value = false;
+  }
+}
+
+onMounted(load);
+</script>
+
+<template>
+  <div class="pg-page">
+    <div class="pg-top">
+      <div>
+        <h1 class="pg-title">Pengajuan Cost</h1>
+        <p class="pg-subtitle">
+          Unit mengajukan kebutuhan biaya dari pos DRAUK. Manager Unit memeriksa dan menyetujui, lalu pengajuan diteruskan ke Purchasing.
+        </p>
+      </div>
+      <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openForm()">+ Buat Pengajuan</button>
+    </div>
+
+    <AlertBanner v-if="notice" variant="success" title="Berhasil" :message="notice" @dismiss="notice = ''" />
+    <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
+
+    <section class="pg-card">
+      <div class="filter-pills">
+        <button
+          v-for="f in FILTERS"
+          :key="f.key"
+          type="button"
+          class="filter-pill"
+          :class="{ active: statusFilter === f.key }"
+          @click="statusFilter = f.key"
+        >
+          {{ f.label }} <span class="pill-count">{{ countFor(f.key) }}</span>
+        </button>
+      </div>
+
+      <div v-if="loading" class="pg-empty">Memuat pengajuan...</div>
+      <div v-else-if="filtered.length === 0" class="pg-empty">
+        {{ rows.length === 0 ? 'Belum ada pengajuan.' : 'Tidak ada pengajuan dengan status ini.' }}
+      </div>
+      <table v-else class="clean-table">
+        <thead>
+          <tr>
+            <th>Pengajuan</th>
+            <th>Unit</th>
+            <th class="col-num">Total</th>
+            <th>Diajukan oleh</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="r in filtered" :key="r.id" class="clickable" @click="openDetail(r.id)">
+            <td>
+              <div class="mono-code">{{ r.docNumber }}</div>
+              <div class="cell-main">{{ r.title }}</div>
+            </td>
+            <td>{{ r.businessUnit.name }}</td>
+            <td class="col-num">{{ formatRupiah(r.totalAmount) }}</td>
+            <td>
+              {{ r.createdByName }}
+              <div class="cell-sub">{{ formatDateTime(r.submittedAt ?? r.createdAt) }}</div>
+            </td>
+            <td>
+              <span class="tag" :class="`tone-${STATUS[r.status]?.tone}`">{{ STATUS[r.status]?.label ?? r.status }}</span>
+              <span v-if="r.status === 'DIAJUKAN' && r.overBudgetAtSubmit" class="tag tone-bad small">Melebihi dana</span>
+            </td>
+            <td class="col-act">
+              <button type="button" class="pill-btn-soft small" @click.stop="openDetail(r.id)">
+                {{ r.actions.canDecide ? 'Periksa' : r.actions.canEdit ? 'Lanjutkan' : 'Lihat' }}
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- Detail -->
+    <ModalDialog :open="detailOpen" :title="detail ? `${detail.docNumber} · ${detail.title}` : ''" maxWidth="900px" @close="detailOpen = false">
+      <div v-if="detail" class="modal-body">
+        <AlertBanner v-if="detailError" variant="danger" title="Gagal" :message="detailError" @dismiss="detailError = ''" />
+        <div class="summary-row">
+          <div><span class="cell-sub">Unit</span><strong>{{ detail.businessUnit.name }}</strong></div>
+          <div><span class="cell-sub">DRAUK</span><strong>{{ detail.budget.docNumber }}</strong></div>
+          <div><span class="cell-sub">Total</span><strong>{{ formatRupiah(detail.totalAmount) }}</strong></div>
+          <div>
+            <span class="cell-sub">Status</span>
+            <span class="tag" :class="`tone-${STATUS[detail.status]?.tone}`">{{ STATUS[detail.status]?.label }}</span>
+          </div>
+        </div>
+
+        <p v-if="detail.returnNote && detail.status === 'DIKEMBALIKAN'" class="note-box info">
+          <strong>Perlu diperbaiki:</strong> {{ detail.returnNote }}
+        </p>
+        <p v-if="detail.rejectReason" class="note-box bad"><strong>Alasan ditolak:</strong> {{ detail.rejectReason }}</p>
+
+        <div v-if="detail.funds && ['DRAFT', 'DIAJUKAN', 'DIKEMBALIKAN'].includes(detail.status)" class="funds-row">
+          <div><span class="cell-sub">Dana unit diterima</span><strong>{{ formatRupiah(detail.funds.released) }}</strong></div>
+          <div><span class="cell-sub">Terpakai dan dipesan</span><strong>{{ formatRupiah(detail.funds.used + detail.funds.reserved) }}</strong></div>
+          <div><span class="cell-sub">Tersedia</span><strong>{{ formatRupiah(detail.funds.available) }}</strong></div>
+        </div>
+        <div v-if="detail.fundProblems?.length" class="note-box bad">
+          <strong>Belum bisa disetujui:</strong>
+          <ul>
+            <li v-for="p in detail.fundProblems" :key="p">{{ p }}</li>
+          </ul>
+        </div>
+
+        <table class="clean-table compact">
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th>Pos DRAUK</th>
+              <th>Kategori</th>
+              <th class="col-num">Jumlah</th>
+              <th class="col-num">Estimasi Harga</th>
+              <th class="col-num">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="i in detail.items" :key="i.id">
+              <td>
+                {{ i.name }}
+                <div v-if="i.note" class="cell-sub">{{ i.note }}</div>
+              </td>
+              <td class="cell-sub">{{ i.budgetLine?.description }}</td>
+              <td>{{ i.costType === 'FIXED' ? 'Fixed Cost' : 'Variable Cost' }}</td>
+              <td class="col-num">{{ i.quantity.toLocaleString('id-ID') }} {{ i.unit }}</td>
+              <td class="col-num">{{ formatRupiah(i.unitPrice) }}</td>
+              <td class="col-num">{{ formatRupiah(i.totalAmount ?? 0) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="detail.notes" class="hint-text"><strong>Keterangan:</strong> {{ detail.notes }}</p>
+
+        <div v-if="detail.history?.length" class="history">
+          <span class="form-label">Riwayat</span>
+          <ol>
+            <li v-for="h in detail.history" :key="h.id">
+              <span class="cell-sub">{{ formatDateTime(h.createdAt) }} · {{ h.actorName }}</span>
+              <div>{{ h.summary }}</div>
+            </li>
+          </ol>
+        </div>
+
+        <div v-if="detail.actions.canDecide" class="field">
+          <label class="form-label" for="pg-note">Catatan untuk pengaju (wajib kalau mengembalikan atau menolak)</label>
+          <textarea id="pg-note" v-model="decisionNote" class="form-input pg-notes" rows="2" maxlength="1000" />
+        </div>
+
+        <div class="modal-footer">
+          <button v-if="detail.actions.canDuplicate" type="button" class="pill-btn-soft" :disabled="busy" @click="act('duplicate')">Salin</button>
+          <span class="spacer"></span>
+          <template v-if="detail.actions.canDecide">
+            <button type="button" class="pill-btn-soft danger" :disabled="busy" @click="act('reject')">Tolak</button>
+            <button type="button" class="pill-btn-soft" :disabled="busy" @click="act('return')">Kembalikan</button>
+            <button type="button" class="pill-btn-navy" :disabled="busy || (detail.fundProblems?.length ?? 0) > 0" @click="act('approve')">Setujui</button>
+          </template>
+          <template v-else>
+            <button v-if="detail.actions.canEdit" type="button" class="pill-btn-soft" :disabled="busy" @click="detailOpen = false; openForm(detail!)">Ubah</button>
+            <button v-if="detail.actions.canSubmit" type="button" class="pill-btn-navy" :disabled="busy" @click="act('submit')">
+              {{ detail.status === 'DIKEMBALIKAN' ? 'Ajukan Ulang' : 'Ajukan' }}
+            </button>
+          </template>
+        </div>
+      </div>
+    </ModalDialog>
+
+    <!-- Form -->
+    <ModalDialog :open="formOpen" :title="editingId ? 'Ubah Pengajuan' : 'Buat Pengajuan'" maxWidth="980px" @close="formOpen = false">
+      <form class="modal-body" @submit.prevent="saveForm(true)">
+        <AlertBanner v-if="formError" variant="danger" title="Belum bisa disimpan" :message="formError" @dismiss="formError = ''" />
+        <div class="form-row-3">
+          <div v-if="options.units.length > 1" class="field">
+            <label class="form-label" for="pg-unit">Unit</label>
+            <select id="pg-unit" v-model="form.businessUnitId" class="form-input" :disabled="Boolean(editingId)" required>
+              <option value="" disabled>Pilih unit</option>
+              <option v-for="u in options.units" :key="u.id" :value="u.id">{{ u.name }}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="form-label" for="pg-drauk">DRAUK</label>
+            <select id="pg-drauk" v-model="form.budgetId" class="form-input" required>
+              <option v-for="d in options.drauks" :key="d.budgetId" :value="d.budgetId">{{ d.docNumber }}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="form-label" for="pg-date">Dibutuhkan tanggal (opsional)</label>
+            <input id="pg-date" v-model="form.neededDate" class="form-input" type="date" />
+          </div>
+        </div>
+        <p v-if="form.businessUnitId && options.drauks.length === 0" class="note-box info">
+          Unit ini belum punya DRAUK. Minta Bendahara mengimpor DRAUK unit di menu Anggaran.
+        </p>
+        <div class="field">
+          <label class="form-label" for="pg-title">Judul pengajuan</label>
+          <input id="pg-title" v-model="form.title" class="form-input" maxlength="200" required placeholder="Contoh: Kebutuhan operasional Januari" />
+        </div>
+
+        <div class="items">
+          <div class="items-head">
+            <span class="form-label">Item</span>
+            <button type="button" class="link-btn" :disabled="!drauk" @click="form.items.push(emptyItem())">+ Tambah item</button>
+          </div>
+          <div v-for="(i, idx) in form.items" :key="idx" class="item-row">
+            <div class="field span-2">
+              <label class="form-label" :for="`pg-line-${idx}`">Pos DRAUK</label>
+              <select :id="`pg-line-${idx}`" v-model="i.budgetLineId" class="form-input" required :disabled="!drauk">
+                <option value="" disabled>Pilih pos</option>
+                <option v-for="l in drauk?.lines ?? []" :key="l.id" :value="l.id">
+                  {{ l.description }} · sisa {{ formatRupiah(l.available) }}
+                </option>
+              </select>
+            </div>
+            <div class="field span-2">
+              <label class="form-label" :for="`pg-name-${idx}`">Nama item</label>
+              <input :id="`pg-name-${idx}`" v-model="i.name" class="form-input" maxlength="200" required />
+            </div>
+            <div class="field">
+              <label class="form-label" :for="`pg-type-${idx}`">Kategori</label>
+              <select :id="`pg-type-${idx}`" v-model="i.costType" class="form-input">
+                <option v-for="t in COST_TYPES" :key="t.value" :value="t.value">{{ t.label }}</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="form-label" :for="`pg-qty-${idx}`">Jumlah</label>
+              <input :id="`pg-qty-${idx}`" v-model.number="i.quantity" class="form-input" type="number" min="0.01" step="0.01" required />
+            </div>
+            <div class="field">
+              <label class="form-label" :for="`pg-unit-${idx}`">Satuan</label>
+              <input :id="`pg-unit-${idx}`" v-model="i.unit" class="form-input" maxlength="30" placeholder="PKT" />
+            </div>
+            <div class="field">
+              <label class="form-label" :for="`pg-price-${idx}`">Estimasi harga</label>
+              <CurrencyInput :id="`pg-price-${idx}`" v-model="i.unitPrice" :min="0" />
+            </div>
+            <div class="field">
+              <span class="form-label">Total</span>
+              <div class="readonly-box">{{ formatRupiah(itemTotal(i)) }}</div>
+            </div>
+            <div class="field span-3">
+              <label class="form-label" :for="`pg-inote-${idx}`">Keterangan (opsional)</label>
+              <input :id="`pg-inote-${idx}`" v-model="i.note" class="form-input" maxlength="500" />
+            </div>
+            <button v-if="form.items.length > 1" type="button" class="item-remove" :aria-label="`Hapus item ${idx + 1}`" @click="form.items.splice(idx, 1)">×</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="form-label" for="pg-notes">Keterangan pengajuan (opsional)</label>
+          <textarea id="pg-notes" v-model="form.notes" class="form-input pg-notes" rows="2" maxlength="1000" />
+        </div>
+
+        <div v-if="drauk" class="funds-row" :class="{ over: overBudget }">
+          <div><span class="cell-sub">Dana unit tersedia</span><strong>{{ formatRupiah(drauk.funds.available) }}</strong></div>
+          <div><span class="cell-sub">Total pengajuan</span><strong>{{ formatRupiah(formTotal) }}</strong></div>
+          <div><span class="cell-sub">Sisa setelah ini</span><strong>{{ formatRupiah(availableAfter) }}</strong></div>
+        </div>
+        <p v-if="overBudget" class="note-box warn">
+          <template v-if="availableAfter < 0">Total melebihi dana unit yang sudah diterima dari block grant.</template>
+          <template v-if="lineOver.length"> Pos {{ lineOver.join(', ') }} melebihi sisa pagunya.</template>
+          Pengajuan tetap bisa diajukan, tapi Manager Unit baru bisa menyetujui setelah dananya cukup.
+        </p>
+
+        <div class="modal-footer">
+          <button type="button" class="pill-btn-soft" :disabled="busy" @click="formOpen = false">Batal</button>
+          <button type="button" class="pill-btn-soft" :disabled="busy || !drauk" @click="saveForm(false)">Simpan Draft</button>
+          <button type="submit" class="pill-btn-navy" :disabled="busy || !drauk || formTotal <= 0">
+            {{ busy ? 'Menyimpan...' : 'Simpan dan Ajukan' }}
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
+  </div>
+</template>
+
+<style scoped>
+.pg-page { width: 100%; max-width: 1440px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; padding-bottom: 28px; }
+.pg-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+.pg-top > div:first-child { flex: 1; min-width: 240px; }
+.pg-title { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; color: #111827; letter-spacing: -0.025em; }
+.pg-subtitle { margin: 2px 0 0; font-size: 14px; color: #6b7280; line-height: 1.45; max-width: 700px; }
+.pg-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
+.pg-empty { padding: 28px; text-align: center; font-size: 13.5px; color: #6b7280; }
+
+.filter-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.filter-pill { height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid #e5e7eb; background: #fff; color: #374151; font-size: 13px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.filter-pill.active { background: #034693; border-color: #034693; color: #fff; }
+.pill-count { font-size: 11.5px; padding: 1px 7px; border-radius: 999px; background: rgba(0, 0, 0, 0.06); }
+.filter-pill.active .pill-count { background: rgba(255, 255, 255, 0.2); }
+
+.clean-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.clean-table.compact { font-size: 13px; }
+.clean-table th { text-align: left; font-weight: 500; color: #6b7280; font-size: 12px; padding: 9px 12px; border-bottom: 1px solid #eef0f3; background: #fafbfc; }
+.clean-table td { padding: 11px 12px; border-bottom: 1px solid #f3f4f6; color: #111827; vertical-align: middle; }
+.clean-table .col-num { text-align: right; font-variant-numeric: tabular-nums; }
+.clean-table .col-act { text-align: right; }
+.clickable { cursor: pointer; }
+.clickable:hover td { background: #f9fafb; }
+.mono-code { font-variant-numeric: tabular-nums; font-size: 12.5px; font-weight: 500; color: #034693; }
+.cell-main { font-weight: 500; color: #111827; margin-top: 2px; }
+.cell-sub { font-size: 12px; color: #6b7280; }
+
+.tag { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.tag.small { height: 20px; font-size: 11px; margin-left: 4px; }
+.tone-neutral { background: #f3f4f6; color: #374151; }
+.tone-warn { background: #fef3c7; color: #92400e; }
+.tone-info { background: #e0ecfb; color: #034693; }
+.tone-ok { background: #d1fae5; color: #065f46; }
+.tone-bad { background: #fee2e2; color: #991b1b; }
+
+.modal-body { display: flex; flex-direction: column; gap: 14px; }
+.modal-footer { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding-top: 4px; }
+.spacer { flex: 1; }
+.summary-row, .funds-row { display: flex; gap: 28px; flex-wrap: wrap; padding: 12px 14px; border-radius: 10px; background: #f3f6fb; }
+.summary-row > div, .funds-row > div { display: flex; flex-direction: column; gap: 3px; }
+.summary-row strong, .funds-row strong { font-size: 14px; font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; }
+.funds-row.over { background: #fffbeb; }
+.note-box { margin: 0; padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 1.5; }
+.note-box ul { margin: 4px 0 0; padding-left: 18px; }
+.note-box.info { background: #eef4fc; color: #1e3a5f; }
+.note-box.bad { background: #fef2f2; color: #991b1b; }
+.note-box.warn { background: #fffbeb; color: #92400e; }
+.hint-text { margin: 0; font-size: 13px; color: #4b5563; }
+.history ol { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #1f2937; }
+
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.form-row-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.form-label { font-size: 13px; font-weight: 500; color: #374151; }
+.form-input { height: 38px; padding: 0 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 13.5px; color: #111827; background: #fff; outline: none; width: 100%; }
+.form-input:focus { border-color: #034693; box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2); }
+.form-input:disabled { background: #f9fafb; color: #6b7280; }
+.pg-notes { height: auto; padding: 8px 10px; resize: vertical; font-family: inherit; }
+.readonly-box { height: 38px; display: flex; align-items: center; padding: 0 10px; border-radius: 8px; background: #f3f4f6; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.items { display: flex; flex-direction: column; gap: 10px; }
+.items-head { display: flex; justify-content: space-between; align-items: center; }
+.item-row { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 12px; padding: 12px 38px 12px 12px; border: 1px solid #eef0f3; border-radius: 10px; background: #fafbfc; }
+.span-2 { grid-column: span 2; }
+.span-3 { grid-column: span 3; }
+.item-remove { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border: none; background: none; color: #9ca3af; font-size: 18px; cursor: pointer; border-radius: 6px; }
+.item-remove:hover { background: #f3f4f6; color: #b91c1c; }
+.link-btn { background: none; border: none; color: #034693; font-size: 13px; font-weight: 500; cursor: pointer; padding: 0; }
+.link-btn:disabled { color: #9ca3af; cursor: not-allowed; }
+
+.pill-btn-navy, .pill-btn-soft { height: 36px; border-radius: 8px; font-size: 13.5px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.pill-btn-navy { padding: 0 16px; border: 1px solid #034693; background: #034693; color: #fff; }
+.pill-btn-navy:hover:not(:disabled) { background: #023470; }
+.pill-btn-soft { padding: 0 14px; border: 1px solid #e5e7eb; background: #fff; color: #111827; }
+.pill-btn-soft:hover:not(:disabled) { background: #f3f4f6; }
+.pill-btn-soft.small { height: 30px; padding: 0 12px; font-size: 12.5px; }
+.pill-btn-soft.danger { color: #b91c1c; border-color: #fecaca; }
+.pill-btn-navy:disabled, .pill-btn-soft:disabled { opacity: 0.55; cursor: not-allowed; }
+
+@media (max-width: 860px) {
+  .form-row-3, .item-row { grid-template-columns: 1fr; }
+  .span-2, .span-3 { grid-column: auto; }
+}
+</style>
