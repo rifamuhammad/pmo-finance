@@ -17,6 +17,7 @@ import { approvalsRouter } from './modules/approvals/routes.js';
 import { auditRouter } from './modules/audit/routes.js';
 import { blockGrantRouter } from './modules/blockgrant/routes.js';
 import { costRequestRouter } from './modules/costrequest/routes.js';
+import { expenseReportRouter } from './modules/expensereport/routes.js';
 
 export const app = express();
 
@@ -135,5 +136,6 @@ app.use('/api/v1/approvals', approvalsRouter);
 app.use('/api/v1/audit', auditRouter);
 app.use('/api/v1/block-grants', blockGrantRouter);
 app.use('/api/v1/cost-requests', costRequestRouter);
+app.use('/api/v1/expense-reports', expenseReportRouter);
 
 app.use(errorHandler);
