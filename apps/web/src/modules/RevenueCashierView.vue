@@ -43,7 +43,7 @@ const selectedMonth = ref(getLocalMonthIso()); // YYYY-MM (local WIB)
 const searchQuery = ref('');
 const stageFilter = ref('');
 const bhDocFilter = ref<'all' | 'KU' | 'TT' | 'DIRECT'>('all');
-const bhApprovalFilter = ref<'' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'VOID'>('');
+const bhApprovalFilter = ref<'' | 'DRAFT' | 'PENDING_APPROVAL' | 'UNIT_VERIFIED' | 'APPROVED' | 'REJECTED' | 'VOID'>('');
 const bhReconFilter = ref<'' | 'RECONCILED' | 'UNRECONCILED'>('');
 const bhProofFilter = ref<'' | 'HAS_PROOF' | 'NO_PROOF'>('');
 const bhSortBy = ref<'newest' | 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('newest');
@@ -56,7 +56,8 @@ const catalogSection = ref<'services' | 'customers'>('services');
 // Approval / Reminder / Reject / Resubmit / Void Payment Modals
 const approvalBusyId = ref('');
 const rejectModalOpen = ref(false);
-const rejectTargetType = ref<'PAYMENT' | 'INVOICE'>('PAYMENT');
+// FIN-34: 'DAILY' = kembalikan catatan pendapatan harian ke Draft.
+const rejectTargetType = ref<'PAYMENT' | 'INVOICE' | 'DAILY'>('PAYMENT');
 const rejectTargetRow = ref<any>(null);
 const rejectReason = ref('');
 
@@ -120,7 +121,7 @@ function applyRouteQueryFilters() {
     kwPage.value = 1;
   } else if (qTab === 'buku_harian' || qTab === 'buku-harian') {
     activeTab.value = 'buku_harian';
-    bhApprovalFilter.value = ['PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'VOID'].includes(qStatus) ? (qStatus as any) : '';
+    bhApprovalFilter.value = ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'APPROVED', 'REJECTED', 'VOID'].includes(qStatus) ? (qStatus as any) : '';
     bhPage.value = 1;
   }
 }
@@ -157,6 +158,25 @@ const agingData = ref<any>(null);
 // Print Modal
 const printOpen = ref(false);
 const printMode = ref<PrintDocMode>('INVOICE');
+// FIN-34 Verifikasi Pendapatan: Manager Unit verifikasi, Bendahara finalisasi.
+async function advanceDailyRevenue(row: any, action: 'verify' | 'finalize') {
+  approvalBusyId.value = row.id;
+  errorMsg.value = '';
+  feedbackMsg.value = '';
+  try {
+    await apiFetch(`/revenue/daily-revenues/${row.id}/${action}`, { method: 'POST', body: JSON.stringify({}) });
+    feedbackMsg.value =
+      action === 'verify'
+        ? `${row.receiptNumber} terverifikasi. Menunggu finalisasi Bendahara.`
+        : `${row.receiptNumber} Final. Jurnal diposting dan data terkunci.`;
+    await Promise.all([loadAll(), auth.refreshCounters()]);
+  } catch (err: any) {
+    errorMsg.value = err.message || 'Gagal memproses verifikasi.';
+  } finally {
+    approvalBusyId.value = '';
+  }
+}
+
 const printPayload = ref<any>(null);
 
 // Modals
@@ -2059,7 +2079,7 @@ async function remindManager(targetType: 'PAYMENT' | 'INVOICE', row: any) {
   }
 }
 
-function openRejectModal(targetType: 'PAYMENT' | 'INVOICE', row: any) {
+function openRejectModal(targetType: 'PAYMENT' | 'INVOICE' | 'DAILY', row: any) {
   rejectTargetType.value = targetType;
   rejectTargetRow.value = row;
   rejectReason.value = '';
@@ -2075,14 +2095,19 @@ async function submitRejectDocument() {
     const endpoint =
       rejectTargetType.value === 'INVOICE'
         ? `/revenue/customer-invoices/${rejectTargetRow.value.id}/reject`
-        : `/revenue/payments/${rejectTargetRow.value.id}/reject`;
+        : rejectTargetType.value === 'DAILY'
+          ? `/revenue/daily-revenues/${rejectTargetRow.value.id}/${rejectTargetRow.value.approvalStatus === 'UNIT_VERIFIED' ? 'return-by-treasurer' : 'return-by-unit'}`
+          : `/revenue/payments/${rejectTargetRow.value.id}/reject`;
     await apiFetch(endpoint, {
       method: 'POST',
       body: JSON.stringify({ reason: rejectReason.value }),
     });
     const docCode = rejectTargetType.value === 'INVOICE' ? rejectTargetRow.value.docNumber : rejectTargetRow.value.receiptNumber;
     rejectModalOpen.value = false;
-    feedbackMsg.value = `Permintaan revisi untuk ${docCode} telah dikirim ke PIC pembuat.`;
+    feedbackMsg.value =
+      rejectTargetType.value === 'DAILY'
+        ? `${docCode} dikembalikan ke Draft. Staff Unit sudah diberi tahu alasannya.`
+        : `Permintaan revisi untuk ${docCode} telah dikirim ke PIC pembuat.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal mengirim permintaan revisi.';
@@ -2968,6 +2993,20 @@ onMounted(() => {
                   <span class="tag-pill danger">Dibatalkan</span>
                   <div class="cell-sub">{{ item.voidReason || 'Dibatalkan' }}</div>
                 </template>
+                <template v-else-if="item.approvalStatus === 'DRAFT'">
+                  <span class="tag-pill">Draft</span>
+                  <div class="cell-sub desc-single" :title="item.raw.rejectionReason || ''">
+                    {{ item.raw.rejectionReason ? `Dikembalikan: ${item.raw.rejectionReason}` : 'Belum dikirim' }}
+                  </div>
+                </template>
+                <template v-else-if="item.approvalStatus === 'PENDING_APPROVAL' && item.raw.revenueType">
+                  <span class="tag-pill warn-soft">Dikirim</span>
+                  <div class="cell-sub">Menunggu Manager Unit</div>
+                </template>
+                <template v-else-if="item.approvalStatus === 'UNIT_VERIFIED'">
+                  <span class="tag-pill warn-soft">Terverifikasi</span>
+                  <div class="cell-sub">Menunggu Bendahara</div>
+                </template>
                 <template v-else-if="item.approvalStatus === 'PENDING_APPROVAL'">
                   <span class="tag-pill warn-soft">Menunggu Approval</span>
                   <div class="cell-sub">
@@ -3008,6 +3047,32 @@ onMounted(() => {
                     >
                       {{ auth.hasPermission('revenue:submit') ? 'Lengkapi dan Kirim' : 'Lihat Draft' }}
                     </button>
+                  </template>
+                  <template v-else-if="item.status !== 'VOID' && item.raw.revenueType && ['PENDING_APPROVAL', 'UNIT_VERIFIED'].includes(item.approvalStatus)">
+                    <template
+                      v-if="(item.approvalStatus === 'PENDING_APPROVAL' && auth.hasPermission('revenue:verify')) || (item.approvalStatus === 'UNIT_VERIFIED' && auth.hasPermission('revenue:finalize'))"
+                    >
+                      <button type="button" class="mini-action-btn ghost" title="Lihat rincian per sumber dan bukti" @click="openDailyRevenueModal(item.raw.id)">
+                        Tinjau
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-action-btn approve-ok"
+                        :disabled="approvalBusyId === item.raw.id"
+                        :title="item.approvalStatus === 'PENDING_APPROVAL' ? 'Verifikasi dan teruskan ke Bendahara' : 'Finalisasi: jurnal diposting, data terkunci'"
+                        @click="advanceDailyRevenue(item.raw, item.approvalStatus === 'PENDING_APPROVAL' ? 'verify' : 'finalize')"
+                      >
+                        {{ item.approvalStatus === 'PENDING_APPROVAL' ? 'Verifikasi' : 'Finalisasi' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-action-btn ghost-danger"
+                        :disabled="approvalBusyId === item.raw.id"
+                        @click="openRejectModal('DAILY', item.raw)"
+                      >
+                        Kembalikan
+                      </button>
+                    </template>
                   </template>
                   <template v-else-if="item.status !== 'VOID' && item.approvalStatus === 'PENDING_APPROVAL'">
                     <button
@@ -4835,18 +4900,19 @@ onMounted(() => {
     <!-- ==================== MODAL 11: MINTA REVISI / TOLAK DOKUMEN ==================== -->
     <ModalDialog
       :open="rejectModalOpen"
-      :title="rejectTargetType === 'INVOICE' ? 'Minta Revisi Invoice' : 'Minta Revisi Kwitansi'"
+      :title="rejectTargetType === 'INVOICE' ? 'Minta Revisi Invoice' : rejectTargetType === 'DAILY' ? 'Kembalikan ke Draft' : 'Minta Revisi Kwitansi'"
       maxWidth="480px"
       @close="rejectModalOpen = false"
     >
       <form v-if="rejectTargetRow" class="clean-form" @submit.prevent="submitRejectDocument">
         <p class="cell-sub">
           Dokumen <strong>{{ rejectTargetType === 'INVOICE' ? rejectTargetRow.docNumber : rejectTargetRow.receiptNumber }}</strong>
-          akan dikembalikan ke PIC pembuat dengan status <strong>Perlu Revisi</strong> (tombol Cetak tetap terkunci &amp; belum masuk jurnal).
+          <template v-if="rejectTargetType === 'DAILY'">akan dikembalikan ke Staff Unit dengan status <strong>Draft</strong> untuk diperbaiki lalu dikirim ulang.</template>
+          <template v-else>akan dikembalikan ke PIC pembuat dengan status <strong>Perlu Revisi</strong> (tombol Cetak tetap terkunci &amp; belum masuk jurnal).</template>
         </p>
         <div class="field">
           <label>Catatan Revisi / Alasan Penolakan *</label>
-          <input v-model="rejectReason" type="text" class="input" required minlength="4" placeholder="Cth: Nominal/COA belum sesuai bukti transfer" />
+          <input v-model="rejectReason" type="text" class="input" required :minlength="rejectTargetType === 'DAILY' ? 5 : 4" placeholder="Cth: Nominal/COA belum sesuai bukti transfer" />
         </div>
         <div class="modal-foot">
           <button type="button" class="pill-btn-soft" @click="rejectModalOpen = false">Batal</button>

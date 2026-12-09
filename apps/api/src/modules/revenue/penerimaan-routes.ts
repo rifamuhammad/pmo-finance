@@ -378,7 +378,7 @@ async function postOfficialInvoiceRecognitionJournal(
   return null;
 }
 
-async function postDirectReceiptJournal(
+export async function postDirectReceiptJournal(
   tx: any,
   payment: any,
   actor: { userId: string; fullName: string }
@@ -1872,6 +1872,10 @@ penerimaanRouter.post('/payments/:id/approve', requirePermission('payment:approv
       },
     });
     if (!payment) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Data penerimaan tidak ditemukan.');
+    if (payment.revenueType) {
+      // FIN-34: catatan pendapatan harian memakai verifikasi dua level di /revenue/daily-revenues.
+      throw new AppError(409, 'USE_DAILY_REVENUE_VERIFICATION', `Dokumen ${payment.receiptNumber} diverifikasi lewat menu Pendapatan Harian (Manager Unit lalu Bendahara).`);
+    }
     if (payment.status === 'VOID') {
       throw new AppError(409, 'PAYMENT_VOIDED', `Dokumen ${payment.receiptNumber} sudah dibatalkan.`);
     }
@@ -2098,6 +2102,10 @@ penerimaanRouter.post('/payments/:id/reject', requirePermission('payment:approve
     }
     const payment = await prisma.payment.findUnique({ where: { id: req.params.id } });
     if (!payment) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Data penerimaan tidak ditemukan.');
+    if (payment.revenueType) {
+      // FIN-34: catatan pendapatan harian memakai verifikasi dua level di /revenue/daily-revenues.
+      throw new AppError(409, 'USE_DAILY_REVENUE_VERIFICATION', `Dokumen ${payment.receiptNumber} diverifikasi lewat menu Pendapatan Harian (Manager Unit lalu Bendahara).`);
+    }
     if (payment.approvalStatus !== 'PENDING_APPROVAL') {
       throw new AppError(409, 'INVALID_APPROVAL_STATE', `Dokumen ${payment.receiptNumber} tidak sedang menunggu approval.`);
     }

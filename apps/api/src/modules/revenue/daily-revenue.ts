@@ -3,13 +3,21 @@ import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { addMoney, fromCents, toCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
-import { pushNotification, shortActorName, shortUnitCode, formatIdrCompact, compactParts } from '../../shared/notifications.js';
-import { AppError, requirePermission } from '../../middleware/auth.js';
+import {
+  pushNotification,
+  resolveEntityNotifications,
+  shortActorName,
+  shortUnitCode,
+  formatIdrCompact,
+  compactParts,
+} from '../../shared/notifications.js';
+import { AppError, requirePermission, enforceSeparationOfDuties } from '../../middleware/auth.js';
 import { isUnitScopedRole } from '../master/syncRoles.js';
 import { computePtnbhRevenueTax, normalizeTaxScheme, normalizeCollectorProfile } from './tax-engine.js';
 import { savePaymentProofFromDataUrl, loadPaymentProofBinary } from './payment-proof.js';
 import {
   REVENUE_APPROVER_ROLE,
+  postDirectReceiptJournal,
   generateOfficialDocNo,
   getDefaultRevenueCoaForUnit,
   getDefaultTaxSchemeForCoa,
@@ -17,12 +25,15 @@ import {
 } from './penerimaan-routes.js';
 
 /**
- * FIN-30 Input Pendapatan Harian.
+ * FIN-30 Input Pendapatan Harian dan FIN-34 Verifikasi Pendapatan.
  *
  * Satu catatan pendapatan harian = satu Payment (receiptType LANGSUNG, nomor BH) dengan rincian nominal
- * per sumber bayar (PaymentSourceLine). Status: DRAFT > PENDING_APPROVAL (Dikirim).
- * Verifikasi Manager Unit dan finalisasi Bendahara dibangun di FIN-34. Sampai FIN-34 selesai, catatan yang
- * dikirim masuk antrean persetujuan Bendahara yang sudah ada (POST /revenue/payments/:id/approve).
+ * per sumber bayar (PaymentSourceLine).
+ *
+ * Status (approvalStatus):
+ *   DRAFT > PENDING_APPROVAL (Dikirim) > UNIT_VERIFIED (Terverifikasi Manager Unit) > APPROVED (Final)
+ * Dikirim dan Terverifikasi bisa dikembalikan ke DRAFT dengan alasan. Jurnal diposting saat Final.
+ * Data Final terkunci: tidak bisa diubah lewat endpoint mana pun di modul ini.
  */
 export const dailyRevenueRouter = Router();
 
@@ -48,6 +59,14 @@ export const SOURCE_LABEL: Record<RevenueSource, string> = {
 
 const DRAFT = 'DRAFT';
 const SUBMITTED = 'PENDING_APPROVAL';
+const UNIT_VERIFIED = 'UNIT_VERIFIED';
+const FINAL = 'APPROVED';
+
+/**
+ * FIN-34: urutan verifikasi. TODO konfirmasi (pendapatan.md FIN-34): Manager Unit dulu baru Bendahara.
+ * Status yang boleh difinalisasi Bendahara diatur di sini supaya mudah diubah kalau urutannya berbeda.
+ */
+const FINALIZABLE_FROM = UNIT_VERIFIED;
 
 // ---------------------------------------------------------------------------
 // Validasi
@@ -116,7 +135,7 @@ const proofBodySchema = z
 
 const listQuerySchema = z
   .object({
-    status: z.enum([DRAFT, SUBMITTED, 'APPROVED', 'REJECTED']).optional(),
+    status: z.enum([DRAFT, SUBMITTED, UNIT_VERIFIED, FINAL]).optional(),
     revenueType: z.enum(REVENUE_TYPES).optional(),
     dateFrom: dateSchema.optional(),
     dateTo: dateSchema.optional(),
@@ -276,9 +295,32 @@ function serialize(payment: any, proofs: Map<string, any>) {
       proof: proofs.get(l.id) ?? null,
     })),
     receivedByName: payment.receivedByName,
+    unitVerifiedByName: payment.unitVerifiedByName ?? null,
+    unitVerifiedAt: payment.unitVerifiedAt ? payment.unitVerifiedAt.toISOString() : null,
+    approvedByName: payment.approvalStatus === FINAL ? payment.approvedByName ?? null : null,
+    approvedAt: payment.approvalStatus === FINAL && payment.approvedAt ? payment.approvedAt.toISOString() : null,
+    returnReason: payment.approvalStatus === DRAFT ? payment.rejectionReason ?? null : null,
+    returnedByName: payment.approvalStatus === DRAFT ? payment.rejectedByName ?? null : null,
+    journalEntryId: payment.journalEntryId ?? null,
     createdAt: payment.createdAt.toISOString(),
   };
 }
+
+/** FIN-34: notifikasi per user ke Manager Unit di unit yang sama, supaya unit lain tidak ikut menerima. */
+async function notifyUnitManagers(tx: any, businessUnitId: string | null, params: Record<string, unknown>) {
+  if (!businessUnitId) return;
+  const managers = await tx.user.findMany({
+    where: { roleCode: 'UNIT_MANAGER', businessUnitId, isActive: true },
+    select: { id: true },
+  });
+  for (const m of managers) {
+    await pushNotification(tx, { ...params, userId: m.id } as any);
+  }
+}
+
+const reasonSchema = z
+  .object({ reason: z.string().trim().min(5, 'Alasan pengembalian minimal 5 karakter.').max(500) })
+  .strict();
 
 function auditBase(req: Request) {
   return {
@@ -548,14 +590,21 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
     const submitted = await prisma.$transaction(async (tx) => {
       const changed = await tx.payment.updateMany({
         where: { id, approvalStatus: DRAFT },
-        data: { status: SUBMITTED, approvalStatus: SUBMITTED },
+        data: {
+          status: SUBMITTED,
+          approvalStatus: SUBMITTED,
+          rejectedById: null,
+          rejectedByName: null,
+          rejectedAt: null,
+          rejectionReason: null,
+        },
       });
       if (changed.count !== 1) {
         throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
       }
 
-      await pushNotification(tx, {
-        roleCode: REVENUE_APPROVER_ROLE,
+      // FIN-34: verifikasi pertama oleh Manager Unit di unit yang sama.
+      await notifyUnitManagers(tx, payment.businessUnitId, {
         category: 'APPROVAL_REQUIRED',
         title: `Pendapatan Harian ${payment.receiptNumber}`,
         message: compactParts([
@@ -595,6 +644,217 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
     next(err);
   }
 });
+
+// ---------------------------------------------------------------------------
+// FIN-34 Verifikasi Pendapatan
+// ---------------------------------------------------------------------------
+async function reloadDailyRevenue(tx: any, id: string) {
+  return tx.payment.findUniqueOrThrow({
+    where: { id },
+    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true },
+  });
+}
+
+dailyRevenueRouter.post('/:id/verify', requirePermission('revenue:verify'), async (req, res, next) => {
+  try {
+    const id = idSchema.parse(req.params.id);
+    z.object({}).strict().parse(req.body ?? {});
+    const payment = await loadDailyRevenue(req, id);
+    enforceSeparationOfDuties(payment.receivedById, req.user!.userId);
+    if (payment.approvalStatus !== SUBMITTED) {
+      throw new AppError(409, 'INVALID_STATUS', 'Hanya catatan berstatus Dikirim yang bisa diverifikasi Manager Unit.');
+    }
+
+    const verified = await prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const changed = await tx.payment.updateMany({
+        where: { id, approvalStatus: SUBMITTED },
+        data: {
+          status: UNIT_VERIFIED,
+          approvalStatus: UNIT_VERIFIED,
+          unitVerifiedById: req.user!.userId,
+          unitVerifiedByName: req.user!.fullName,
+          unitVerifiedAt: now,
+        },
+      });
+      if (changed.count !== 1) throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
+
+      await resolveEntityNotifications(tx, 'Payment', id);
+      await pushNotification(tx, {
+        roleCode: REVENUE_APPROVER_ROLE,
+        category: 'APPROVAL_REQUIRED',
+        title: `Pendapatan Harian ${payment.receiptNumber}`,
+        message: compactParts([
+          `Diverifikasi ${shortActorName(req.user!.fullName)}`,
+          shortUnitCode(payment.businessUnit?.code),
+          formatIdrCompact(payment.grossAmount),
+          'Menunggu finalisasi',
+        ]),
+        severity: 'INFO',
+        targetUrl: '/revenue?tab=buku_harian&status=UNIT_VERIFIED',
+        entityType: 'Payment',
+        entityId: id,
+        supersedePending: true,
+      });
+
+      await recordAuditLog(
+        {
+          ...auditBase(req),
+          action: 'DAILY_REVENUE_UNIT_VERIFIED',
+          entityId: id,
+          entityCode: payment.receiptNumber,
+          summary: `Pendapatan harian ${payment.receiptNumber} diverifikasi Manager Unit`,
+          beforeData: { status: SUBMITTED },
+          afterData: { status: UNIT_VERIFIED, unitVerifiedByName: req.user!.fullName, unitVerifiedAt: now.toISOString() },
+        },
+        tx as typeof prisma
+      );
+      return reloadDailyRevenue(tx, id);
+    });
+
+    const proofs = await proofMapForLines(verified.sourceLines.map((l: any) => l.id));
+    res.json({ success: true, data: serialize(verified, proofs), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), async (req, res, next) => {
+  try {
+    const id = idSchema.parse(req.params.id);
+    z.object({}).strict().parse(req.body ?? {});
+    const payment = await loadDailyRevenue(req, id);
+    enforceSeparationOfDuties(payment.receivedById, req.user!.userId);
+    if (payment.unitVerifiedById) enforceSeparationOfDuties(payment.unitVerifiedById, req.user!.userId);
+    if (payment.approvalStatus !== FINALIZABLE_FROM) {
+      throw new AppError(409, 'INVALID_STATUS', 'Catatan harus diverifikasi Manager Unit sebelum difinalisasi Bendahara.');
+    }
+
+    const finalized = await prisma.$transaction(async (tx) => {
+      const now = new Date();
+      // Kunci status lebih dulu supaya dua Bendahara tidak memfinalisasi bersamaan.
+      const changed = await tx.payment.updateMany({
+        where: { id, approvalStatus: FINALIZABLE_FROM },
+        data: {
+          status: 'CONFIRMED',
+          approvalStatus: FINAL,
+          approvedById: req.user!.userId,
+          approvedByName: req.user!.fullName,
+          approvedAt: now,
+        },
+      });
+      if (changed.count !== 1) throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
+
+      const journal = await postDirectReceiptJournal(tx, payment, { userId: req.user!.userId, fullName: req.user!.fullName });
+      await tx.payment.update({ where: { id }, data: { journalEntryId: journal.id } });
+
+      await resolveEntityNotifications(tx, 'Payment', id);
+      if (payment.receivedById !== req.user!.userId) {
+        await pushNotification(tx, {
+          userId: payment.receivedById,
+          category: 'APPROVAL_APPROVED',
+          title: `Pendapatan Harian ${payment.receiptNumber}`,
+          message: compactParts([`Difinalisasi ${shortActorName(req.user!.fullName)}`, formatIdrCompact(payment.grossAmount), 'Tercatat di BKU.']),
+          severity: 'INFO',
+          targetUrl: '/revenue?tab=buku_harian',
+          entityType: 'Payment',
+          entityId: id,
+        });
+      }
+
+      await recordAuditLog(
+        {
+          ...auditBase(req),
+          action: 'DAILY_REVENUE_FINALIZED',
+          entityId: id,
+          entityCode: payment.receiptNumber,
+          summary: `Pendapatan harian ${payment.receiptNumber} difinalisasi Bendahara, jurnal ${journal.id}`,
+          beforeData: { status: UNIT_VERIFIED },
+          afterData: { status: FINAL, journalEntryId: journal.id, approvedByName: req.user!.fullName, approvedAt: now.toISOString() },
+        },
+        tx as typeof prisma
+      );
+      return reloadDailyRevenue(tx, id);
+    });
+
+    const proofs = await proofMapForLines(finalized.sourceLines.map((l: any) => l.id));
+    res.json({ success: true, data: serialize(finalized, proofs), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Kembalikan ke Draft dengan alasan. Manager Unit mengembalikan catatan Dikirim (`/return-by-unit`),
+ * Bendahara mengembalikan catatan Terverifikasi (`/return-by-treasurer`). Catatan Final terkunci.
+ */
+function returnHandler(from: string) {
+  return async (req: Request, res: any, next: any) => {
+  try {
+    const id = idSchema.parse(req.params.id);
+    const { reason } = reasonSchema.parse(req.body ?? {});
+    const payment = await loadDailyRevenue(req, id);
+    enforceSeparationOfDuties(payment.receivedById, req.user!.userId);
+    if (payment.approvalStatus === FINAL) throw new AppError(409, 'LOCKED_FINAL', 'Catatan sudah Final dan terkunci.');
+    if (payment.approvalStatus !== from) {
+      throw new AppError(409, 'INVALID_STATUS', 'Catatan tidak bisa dikembalikan pada status ini oleh peran Anda.');
+    }
+
+    const returned = await prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const changed = await tx.payment.updateMany({
+        where: { id, approvalStatus: from },
+        data: {
+          status: DRAFT,
+          approvalStatus: DRAFT,
+          unitVerifiedById: null,
+          unitVerifiedByName: null,
+          unitVerifiedAt: null,
+          rejectedById: req.user!.userId,
+          rejectedByName: req.user!.fullName,
+          rejectedAt: now,
+          rejectionReason: reason,
+        },
+      });
+      if (changed.count !== 1) throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
+
+      await resolveEntityNotifications(tx, 'Payment', id);
+      await pushNotification(tx, {
+        userId: payment.receivedById,
+        category: 'REVISION_REQUIRED',
+        title: `Pendapatan Harian ${payment.receiptNumber}`,
+        message: `${shortActorName(req.user!.fullName)}: "${reason}"`,
+        severity: 'WARNING',
+        targetUrl: '/revenue?tab=buku_harian&status=DRAFT',
+        entityType: 'Payment',
+        entityId: id,
+      });
+
+      await recordAuditLog(
+        {
+          ...auditBase(req),
+          action: 'DAILY_REVENUE_RETURNED',
+          entityId: id,
+          entityCode: payment.receiptNumber,
+          summary: `Pendapatan harian ${payment.receiptNumber} dikembalikan ke Draft: ${reason}`,
+          beforeData: { status: from },
+          afterData: { status: DRAFT, rejectionReason: reason },
+        },
+        tx as typeof prisma
+      );
+      return reloadDailyRevenue(tx, id);
+    });
+
+    const proofs = await proofMapForLines(returned.sourceLines.map((l: any) => l.id));
+    res.json({ success: true, data: serialize(returned, proofs), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+};
+}
+
+dailyRevenueRouter.post('/:id/return-by-unit', requirePermission('revenue:verify'), returnHandler(SUBMITTED));
+dailyRevenueRouter.post('/:id/return-by-treasurer', requirePermission('revenue:finalize'), returnHandler(UNIT_VERIFIED));
 
 // Import CSV: setiap baris menjadi Draft dengan satu sumber. Bukti dilengkapi per catatan sebelum dikirim.
 const importCsvSchema = z

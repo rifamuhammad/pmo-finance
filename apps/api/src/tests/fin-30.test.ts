@@ -208,7 +208,9 @@ describe('FIN-30 Input Pendapatan Harian', () => {
       expect(sent.status).toBe(200);
       expect(sent.body.data.status).toBe('PENDING_APPROVAL');
 
-      const notif = await prisma.notification.count({ where: { entityId: draft.id, roleCode: 'BENDAHARA' } });
+      // FIN-34: notifikasi Kirim ke Manager Unit di unit yang sama.
+      const manager = await prisma.user.findUniqueOrThrow({ where: { email: 'unit.manager@pmoutama.demo.id' } });
+      const notif = await prisma.notification.count({ where: { entityId: draft.id, userId: manager.id } });
       expect(notif).toBeGreaterThan(0);
 
       const auth = { Authorization: `Bearer ${staffTciToken}` };
@@ -267,17 +269,17 @@ describe('FIN-30 Input Pendapatan Harian', () => {
       expect(res.body.error.code).toBe('PAYMENT_DRAFT');
     });
 
-    it('persetujuan Bendahara memecah jurnal: Tunai ke Kas, sisanya ke Bank', async () => {
+    it('finalisasi Bendahara memecah jurnal: Tunai ke Kas, sisanya ke Bank', async () => {
       const draft = await createDraft(staffTciToken, { revenueType: 'INTERNAL_UT' });
       await uploadProof(staffTciToken, draft.id, 'TRANSFER');
       await uploadProof(staffTciToken, draft.id, 'TUNAI');
       const sent = await request(app).post(`${BASE}/${draft.id}/submit`).set('Authorization', `Bearer ${staffTciToken}`).send({});
       expect(sent.status).toBe(200);
 
-      const approved = await request(app)
-        .post(`/api/v1/revenue/payments/${draft.id}/approve`)
-        .set('Authorization', `Bearer ${bendaharaToken}`)
-        .send({});
+      // FIN-34: Manager Unit verifikasi, lalu Bendahara finalisasi (jurnal diposting saat Final).
+      const verified = await request(app).post(`${BASE}/${draft.id}/verify`).set('Authorization', `Bearer ${unitManagerToken}`).send({});
+      expect(verified.status).toBe(200);
+      const approved = await request(app).post(`${BASE}/${draft.id}/finalize`).set('Authorization', `Bearer ${bendaharaToken}`).send({});
       expect(approved.body.error ?? null).toBeNull();
       expect(approved.status).toBe(200);
 

@@ -35,6 +35,13 @@ interface DailyRevenue {
   notes: string | null;
   grossAmount: string;
   lines: Array<{ id: string; source: Source; amount: string; proof: ProofMeta | null }>;
+  // FIN-34
+  unitVerifiedByName: string | null;
+  unitVerifiedAt: string | null;
+  approvedByName: string | null;
+  approvedAt: string | null;
+  returnReason: string | null;
+  returnedByName: string | null;
 }
 
 const props = defineProps<{
@@ -106,10 +113,16 @@ function formatIdr(n: number | string): string {
   return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 2 }).format(Number(n || 0));
 }
 
+function formatTrailTime(iso: string | null): string {
+  if (!iso) return '-';
+  return new Date(iso).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+}
+
 function statusLabel(status: string): string {
   if (status === 'DRAFT') return 'Draft';
   if (status === 'PENDING_APPROVAL') return 'Dikirim';
-  if (status === 'APPROVED') return 'Disetujui';
+  if (status === 'UNIT_VERIFIED') return 'Terverifikasi Manager Unit';
+  if (status === 'APPROVED') return 'Final';
   if (status === 'REJECTED') return 'Ditolak';
   return status;
 }
@@ -277,6 +290,13 @@ async function onSubmit() {
         <span>Unit: <strong>{{ unitName }}</strong></span>
         <span v-if="entry" class="ph-status" :data-status="entry.status">{{ statusLabel(entry.status) }}</span>
       </div>
+      <div v-if="entry?.returnReason" class="ph-alert" role="status">
+        Dikembalikan {{ entry.returnedByName || '' }}: {{ entry.returnReason }}
+      </div>
+      <ul v-if="entry?.unitVerifiedByName || entry?.approvedByName" class="ph-trail">
+        <li v-if="entry.unitVerifiedByName">Diverifikasi {{ entry.unitVerifiedByName }} · {{ formatTrailTime(entry.unitVerifiedAt) }}</li>
+        <li v-if="entry.approvedByName">Difinalisasi {{ entry.approvedByName }} · {{ formatTrailTime(entry.approvedAt) }}. Data terkunci.</li>
+      </ul>
 
       <fieldset class="ph-fieldset" :disabled="!canEdit">
         <legend>Jenis pendapatan <span class="ph-req">*</span></legend>
@@ -370,6 +390,8 @@ async function onSubmit() {
 .ph-status { padding: 2px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: #eef2f7; color: #334155; }
 .ph-status[data-status='DRAFT'] { background: #fff4e0; color: #8a5300; }
 .ph-status[data-status='PENDING_APPROVAL'] { background: #e7f0ff; color: #1d4ed8; }
+.ph-status[data-status='UNIT_VERIFIED'] { background: #ede9fe; color: #5b21b6; }
+.ph-trail { margin: 0; padding-left: 1.1rem; font-size: 0.82rem; color: #475569; }
 .ph-status[data-status='APPROVED'] { background: #e6f6ec; color: #1f7a3d; }
 .ph-status[data-status='REJECTED'] { background: #fdecec; color: #9b1c1c; }
 .ph-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
