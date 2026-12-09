@@ -8,6 +8,7 @@ import ModalDialog from '../components/ModalDialog.vue';
 import AlertBanner from '../components/AlertBanner.vue';
 import CurrencyInput from '../components/CurrencyInput.vue';
 import TablePagination from '../components/TablePagination.vue';
+import BlockGrantReconciliationPanel from './blockgrant/BlockGrantReconciliationPanel.vue';
 
 const auth = useAuthStore();
 
@@ -297,6 +298,8 @@ function formatEntityTypeLabel(type?: string | null): string {
       return 'Kas Kecil GUP';
     case 'Refund':
       return 'Pengembalian Dana';
+    case 'BlockGrant':
+      return 'Dana Block Grant';
     default:
       return type || 'Dokumen';
   }
@@ -391,6 +394,24 @@ watch(
     }
   }
 );
+
+// FIN-23: panel block grant tampil di workspace Pengeluaran untuk role yang boleh melihat block grant.
+const showBlockGrantPanel = computed(
+  () => selectedAccountDomain.value === 'PENGELUARAN' && !!selectedAccountId.value && auth.hasPermission('blockgrant:view')
+);
+
+// Setelah block grant dicocokkan atau dilepas, status mutasi dan ringkasan rekening ikut berubah.
+async function refreshAfterBlockGrantChange() {
+  try {
+    const iRes = await apiFetch('/reconciliation/imports');
+    statementImports.value = iRes.data || [];
+    const list = accountImports.value;
+    selectedImport.value = list.find((x) => x.id === selectedImport.value?.id) || list[0] || null;
+    if (selectedAccountId.value) await fetchAccountSummary(selectedAccountId.value);
+  } catch (err: any) {
+    errorMsg.value = err.message || 'Gagal memuat ulang mutasi bank.';
+  }
+}
 
 async function downloadExcelTemplate() {
   errorMsg.value = '';
@@ -958,6 +979,14 @@ onMounted(loadReconciliation);
       </div>
     </section>
 
+    <!-- FIN-23: Block Grant menunggu rekonsiliasi (Pengeluaran) -->
+    <BlockGrantReconciliationPanel
+      v-if="showBlockGrantPanel && !loading"
+      :bank-account-id="selectedAccountId"
+      :account-label="getFriendlyAccountTitle(selectedAccount)"
+      @changed="refreshAfterBlockGrantChange"
+    />
+
     <!-- Loading State -->
     <StateBanner
       v-if="loading"
@@ -1111,8 +1140,9 @@ onMounted(loadReconciliation);
                 </span>
               </td>
               <td class="col-num nowrap-doc">
+                <span v-if="line.matchedEntityType === 'BlockGrant'" class="cell-sub">Lewat panel Block Grant</span>
                 <button
-                  v-if="selectedImport.status !== 'FINALIZED' && auth.hasPermission('reconciliation:manage')"
+                  v-else-if="selectedImport.status !== 'FINALIZED' && auth.hasPermission('reconciliation:manage')"
                   type="button"
                   class="mini-action-btn"
                   :class="line.matchStatus === 'UNMATCHED' ? 'navy' : 'soft'"
