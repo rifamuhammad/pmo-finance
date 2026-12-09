@@ -16,11 +16,13 @@ import { isUnitScopedRole } from '../master/syncRoles.js';
 import { computePtnbhRevenueTax, normalizeTaxScheme, normalizeCollectorProfile } from './tax-engine.js';
 import { savePaymentProofFromDataUrl, loadPaymentProofBinary } from './payment-proof.js';
 import { deleteStoredFiles } from '../../shared/file-upload.js';
-import { threeWayForPayment, refreshImportCounts } from '../reconciliation/three-way.js';
+import { threeWayForPayment, refreshImportCounts, reconAdjustmentCents } from '../reconciliation/three-way.js';
+import { markDiscrepancyCorrected, acceptedDiscrepancyFor } from './discrepancy.js';
 import {
   REVENUE_APPROVER_ROLE,
   postDirectReceiptJournal,
   postDailyRevenueInvoiceSettlement,
+  postReconAdjustmentJournal,
   generateOfficialDocNo,
   getDefaultRevenueCoaForUnit,
   getDefaultTaxSchemeForCoa,
@@ -575,7 +577,7 @@ dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, 
         await tx.paymentSourceLine.upsert({
           where: { paymentId_source: { paymentId: id, source: line.source } },
           // FIN-32: data diubah, jadi pemeriksaan Tunai oleh Bendahara harus diulang.
-          update: { amount: fromCents(toCents(line.amount)), cashCheckStatus: null, cashCheckNote: null, cashCheckedById: null, cashCheckedByName: null, cashCheckedAt: null },
+          update: { amount: fromCents(toCents(line.amount)), cashCheckStatus: null, cashCheckNote: null, cashCheckedById: null, cashCheckedByName: null, cashCheckedAt: null, mdrFeeAmount: null, mdrRecordedById: null, mdrRecordedByName: null, mdrRecordedAt: null },
           create: { paymentId: id, source: line.source, amount: fromCents(toCents(line.amount)) },
         });
       }
@@ -777,6 +779,22 @@ dailyRevenueRouter.post('/:id/verify', requirePermission('revenue:verify'), asyn
       });
       if (changed.count !== 1) throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
 
+      // FIN-33: selisih yang dikembalikan untuk koreksi menjadi Dikoreksi; pendapatan kembali ke rekonsiliasi Bendahara.
+      const corrected = await markDiscrepancyCorrected(tx, id);
+      if (corrected.length) {
+        await recordAuditLog(
+          {
+            ...auditBase(req),
+            action: 'DISCREPANCY_CORRECTED',
+            entityType: 'RevenueDiscrepancy',
+            entityId: corrected[0],
+            entityCode: payment.receiptNumber,
+            summary: `Pendapatan ${payment.receiptNumber} dikoreksi dan diverifikasi ulang; selisih kembali ke rekonsiliasi Bendahara`,
+          },
+          tx as typeof prisma
+        );
+      }
+
       await resolveEntityNotifications(tx, 'Payment', id);
       await pushNotification(tx, {
         roleCode: REVENUE_APPROVER_ROLE,
@@ -844,8 +862,10 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
       if (changed.count !== 1) throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
 
       // FIN-32: finalisasi hanya kalau rekonsiliasi tiga sumber Cocok. Dicek di dalam transaksi setelah status dikunci.
+      // FIN-33: atau selisihnya sudah diterima Bendahara (Belum Terverifikasi) setelah verifikasi terakhir.
       const recon = await threeWayForPayment(tx, id);
-      if (!recon || recon.result !== 'COCOK') {
+      const accepted = recon && recon.result !== 'COCOK' ? await acceptedDiscrepancyFor(tx, id, payment.unitVerifiedAt) : null;
+      if (!recon || (recon.result !== 'COCOK' && !accepted)) {
         throw new AppError(409, 'RECONCILIATION_NOT_MATCHED', 'Rekonsiliasi tiga sumber belum Cocok. Selesaikan dulu sebelum finalisasi.', {
           reasons: recon?.reasons ?? [],
         });
@@ -856,6 +876,8 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
         ? await postDailyRevenueInvoiceSettlement(tx, payment, actor)
         : await postDirectReceiptJournal(tx, payment, actor);
       await tx.payment.update({ where: { id }, data: { journalEntryId: journal.id } });
+      // FIN-33: potongan MDR dan selisih yang diterima dijurnal terpisah.
+      const adjustment = await postReconAdjustmentJournal(tx, payment, reconAdjustmentCents(recon, Boolean(accepted)), actor);
 
       await resolveEntityNotifications(tx, 'Payment', id);
       if (payment.receivedById !== req.user!.userId) {
@@ -879,7 +901,7 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
           entityCode: payment.receiptNumber,
           summary: `Pendapatan harian ${payment.receiptNumber} difinalisasi Bendahara, jurnal ${journal.id}`,
           beforeData: { status: UNIT_VERIFIED },
-          afterData: { status: FINAL, journalEntryId: journal.id, approvedByName: req.user!.fullName, approvedAt: now.toISOString() },
+          afterData: { status: FINAL, journalEntryId: journal.id, adjustmentJournalId: adjustment?.id ?? null, acceptedDiscrepancy: accepted?.docNumber ?? null, approvedByName: req.user!.fullName, approvedAt: now.toISOString() },
         },
         tx as typeof prisma
       );

@@ -501,6 +501,54 @@ export async function postDirectReceiptJournal(
 }
 
 /**
+ * FIN-33: jurnal penyesuaian rekonsiliasi saat Final (nilai dalam sen).
+ * - MDR dan uang masuk kurang: Beban Administrasi Rekening (590101010300) di debit, Bank di kredit.
+ * - Uang masuk lebih: Bank di debit, Pendapatan Lainnya dari Unit Bisnis (420301090100) di kredit.
+ * Mengembalikan null kalau tidak ada penyesuaian.
+ */
+export async function postReconAdjustmentJournal(
+  tx: any,
+  payment: any,
+  adj: { mdr: bigint; shortfall: bigint; excess: bigint },
+  actor: { userId: string; fullName: string }
+) {
+  if (adj.mdr === 0n && adj.shortfall === 0n && adj.excess === 0n) return null;
+  const bankCoa = await resolveSafeCoa(tx, '110102010100', '1-1120');
+  const feeCoa = await resolveSafeCoa(tx, '590101010300', '5-1500');
+  const otherIncomeCoa = await resolveSafeCoa(tx, '420301090100', '4-9000');
+  const lines: Array<{ accountCode: string; description: string; debit: string; credit: string }> = [];
+  const ref = payment.receiptNumber;
+  if (adj.mdr > 0n) {
+    lines.push({ accountCode: feeCoa, description: `Potongan MDR ${ref}`, debit: fromCents(adj.mdr), credit: '0.00' });
+  }
+  if (adj.shortfall > 0n) {
+    lines.push({ accountCode: feeCoa, description: `Selisih kurang rekonsiliasi ${ref} (Belum Terverifikasi)`, debit: fromCents(adj.shortfall), credit: '0.00' });
+  }
+  if (adj.mdr + adj.shortfall > 0n) {
+    lines.push({ accountCode: bankCoa, description: `Penyesuaian mutasi bank ${ref}`, debit: '0.00', credit: fromCents(adj.mdr + adj.shortfall) });
+  }
+  if (adj.excess > 0n) {
+    lines.push({ accountCode: bankCoa, description: `Selisih lebih mutasi bank ${ref}`, debit: fromCents(adj.excess), credit: '0.00' });
+    lines.push({ accountCode: otherIncomeCoa, description: `Selisih lebih rekonsiliasi ${ref} (Belum Terverifikasi)`, debit: '0.00', credit: fromCents(adj.excess) });
+  }
+  return createOrGetBalancedJournal(
+    {
+      entryDate: new Date(payment.paymentDate),
+      businessUnitId: payment.businessUnitId,
+      sourceType: 'DAILY_REVENUE_RECON_ADJ',
+      sourceId: payment.id,
+      sourceDocNumber: ref,
+      idempotencyKey: `JRN_DAILY_RECON_ADJ_${payment.id}`,
+      description: `Penyesuaian rekonsiliasi pendapatan harian ${ref}`,
+      createdById: actor.userId,
+      createdByName: actor.fullName,
+      lines,
+    },
+    tx
+  );
+}
+
+/**
  * FIN-32: pendapatan harian yang ditautkan ke invoice tidak diakui lagi sebagai pendapatan, karena invoice
  * yang disetujui sudah mencatat Piutang ke Pendapatan. Saat Final dicatat sebagai pelunasan piutang:
  * Kas (porsi Tunai) dan Bank di debit, Piutang di kredit, kelebihan bayar ke utang pengembalian.

@@ -11,6 +11,7 @@ import RevenueCashierView from '../modules/RevenueCashierView.vue';
 import PenerimaanPembukuanView from '../modules/PenerimaanPembukuanView.vue';
 import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
 import RekapSumberBayarView from '../modules/RekapSumberBayarView.vue';
+import SelisihRekonsiliasiView from '../modules/SelisihRekonsiliasiView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
 import AccountingView from '../modules/AccountingView.vue';
@@ -94,6 +95,13 @@ export const router = createRouter({
           name: 'penerimaan-rekap-sumber',
           component: RekapSumberBayarView,
           meta: { title: 'Rekap per Sumber Bayar', permission: 'revenuerecap:view' },
+        },
+        {
+          // FIN-33 Pencatatan Selisih (Bendahara dan Manajer Unit)
+          path: 'penerimaan/selisih',
+          name: 'penerimaan-selisih',
+          component: SelisihRekonsiliasiView,
+          meta: { title: 'Selisih Rekonsiliasi', permission: 'discrepancy:create' },
         },
         {
           path: 'penerimaan/master/:section?',

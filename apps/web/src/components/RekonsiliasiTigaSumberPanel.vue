@@ -21,6 +21,8 @@ interface SourceRow {
   cashCheckNote?: string | null;
   cashCheckedByName?: string | null;
   bank?: { id: string; transactionDate: string; referenceNo: string; description: string; amount: string; difference: string; bankAccountCode: string } | null;
+  mdrFee?: string | null;
+  mdrRecordedByName?: string | null;
 }
 interface Row {
   paymentId: string;
@@ -37,6 +39,7 @@ interface Row {
   invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; difference?: string };
   faktur: { status: Status; invoiceId?: string; nomorFaktur?: string; tanggalFaktur?: string; dpp?: string; ppn?: string };
   sources: SourceRow[];
+  discrepancy: { id: string; docNumber: string; status: string } | null;
 }
 interface Candidate {
   id: string;
@@ -71,6 +74,15 @@ const cashNote = ref('');
 const fakturForm = ref({ nomorFaktur: '', tanggalFaktur: today(), dpp: '', ppn: '' });
 
 const STATUS_LABEL: Record<Status, string> = { COCOK: 'Cocok', SELISIH: 'Selisih', BELUM_ADA: 'Belum ada' };
+// FIN-33
+const DISC_LABEL: Record<string, string> = {
+  SELISIH: 'Menunggu Manajer Unit',
+  DIKONFIRMASI_MU: 'Dikonfirmasi Manajer Unit',
+  DIKOREKSI: 'Dikoreksi',
+  BELUM_TERVERIFIKASI: 'Belum Terverifikasi',
+};
+const discForm = ref({ amount: '', cause: '' });
+const MDR_SOURCES = ['QRIS', 'DEBIT', 'KREDIT'];
 const idr = (v: string | number | undefined) =>
   new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 2 }).format(Number(v || 0));
 
@@ -124,6 +136,7 @@ function openDetail(row: Row) {
   detail.value = row;
   candidates.value = {};
   cashNote.value = '';
+  discForm.value = { amount: '', cause: '' };
   fakturForm.value = {
     nomorFaktur: row.faktur.nomorFaktur || '',
     tanggalFaktur: row.faktur.tanggalFaktur || row.paymentDate,
@@ -206,6 +219,43 @@ async function saveFaktur() {
   if (res) await load();
 }
 
+async function recordMdr(s: SourceRow) {
+  if (!s.bank) return;
+  const fee = (-Number(s.bank.difference)).toFixed(2);
+  const res = await run(() =>
+    apiFetch<Row>(`/reconciliation/three-way/source-lines/${s.id}/mdr`, { method: 'POST', body: JSON.stringify({ feeAmount: fee }) })
+  );
+  if (res) {
+    applyRow(res.data);
+    await load();
+  }
+}
+
+async function removeMdr(s: SourceRow) {
+  const res = await run(() => apiFetch<Row>(`/reconciliation/three-way/source-lines/${s.id}/mdr`, { method: 'DELETE' }));
+  if (res) {
+    applyRow(res.data);
+    await load();
+  }
+}
+
+async function createDiscrepancy() {
+  if (!detail.value) return;
+  const res = await run(
+    () =>
+      apiFetch('/revenue/discrepancies', {
+        method: 'POST',
+        body: JSON.stringify({ paymentId: detail.value!.paymentId, amount: moneyString(discForm.value.amount), cause: discForm.value.cause.trim() }),
+      }),
+    'Selisih dicatat dan dikirim ke Manajer Unit. Lampirkan bukti di menu Selisih Rekonsiliasi.'
+  );
+  if (res) await load();
+}
+
+const canRecordDiscrepancy = computed(
+  () => canEditDetail.value && detail.value?.result === 'SELISIH' && detail.value?.discrepancy?.status !== 'SELISIH'
+);
+
 const canEditDetail = computed(() => Boolean(detail.value && !detail.value.locked && detail.value.status === 'UNIT_VERIFIED'));
 
 onMounted(load);
@@ -275,7 +325,10 @@ onMounted(load);
             </td>
             <td><span class="tw-chip" :data-s="r.invoice.status">{{ r.invoice.docNumber || STATUS_LABEL[r.invoice.status] }}</span></td>
             <td><span class="tw-chip" :data-s="r.faktur.status">{{ STATUS_LABEL[r.faktur.status] }}</span></td>
-            <td><span class="tw-result" :data-r="r.result">{{ r.result === 'COCOK' ? 'Cocok' : 'Selisih' }}</span></td>
+            <td>
+              <span class="tw-result" :data-r="r.result">{{ r.result === 'COCOK' ? 'Cocok' : 'Selisih' }}</span>
+              <div v-if="r.discrepancy" class="tw-muted">{{ DISC_LABEL[r.discrepancy.status] || r.discrepancy.status }}</div>
+            </td>
             <td><button type="button" class="btn btn-sm" @click="openDetail(r)">Periksa</button></td>
           </tr>
         </tbody>
@@ -310,6 +363,15 @@ onMounted(load);
               {{ s.bank.transactionDate }} · {{ s.bank.referenceNo }} · {{ idr(s.bank.amount) }}
               <span v-if="Number(s.bank.difference) !== 0" class="bad">(selisih {{ idr(s.bank.difference) }})</span>
               <button v-if="canEditDetail" type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="unmatchBank(s)">Lepas</button>
+            </div>
+            <div v-if="s.bank && s.mdrFee" class="tw-line">
+              Potongan MDR {{ idr(s.mdrFee) }} dicatat {{ s.mdrRecordedByName }}
+              <button v-if="canEditDetail" type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="removeMdr(s)">Hapus MDR</button>
+            </div>
+            <div v-else-if="s.bank && canEditDetail && MDR_SOURCES.includes(s.source) && Number(s.bank.difference) < 0" class="tw-line">
+              <button type="button" class="btn btn-sm" :disabled="busy" @click="recordMdr(s)">
+                Catat {{ idr(-Number(s.bank.difference)) }} sebagai potongan MDR
+              </button>
             </div>
             <template v-else-if="canEditDetail">
               <button type="button" class="btn btn-sm" :disabled="busy" @click="loadCandidates(s)">Pilih mutasi</button>
@@ -371,6 +433,21 @@ onMounted(load);
             />
           </template>
         </div>
+
+        <h4>4. Selisih</h4>
+        <div class="tw-block">
+          <div v-if="detail.discrepancy" class="tw-line">
+            <span class="doc-code">{{ detail.discrepancy.docNumber }}</span>
+            <span>{{ DISC_LABEL[detail.discrepancy.status] || detail.discrepancy.status }}</span>
+            <RouterLink :to="`/penerimaan/selisih?id=${detail.discrepancy.id}`" class="btn btn-sm btn-ghost">Buka</RouterLink>
+          </div>
+          <form v-if="canRecordDiscrepancy" class="tw-faktur" @submit.prevent="createDiscrepancy">
+            <label>Nominal selisih <input v-model="discForm.amount" type="text" inputmode="decimal" class="input" placeholder="0.00" required /></label>
+            <label class="tw-grow">Penyebab <input v-model="discForm.cause" type="text" class="input" maxlength="1000" required /></label>
+            <button type="submit" class="btn btn-sm btn-danger" :disabled="busy || discForm.cause.trim().length < 5">Catat dan kirim ke Manajer Unit</button>
+          </form>
+          <p v-else-if="!detail.discrepancy" class="tw-muted">Tidak ada selisih tercatat.</p>
+        </div>
       </div>
     </ModalDialog>
   </section>
@@ -403,4 +480,5 @@ onMounted(load);
 .tw-cands li { display: flex; gap: 8px; align-items: center; }
 .tw-faktur { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 .tw-faktur label { display: flex; flex-direction: column; font-size: 0.78rem; gap: 3px; }
+.tw-grow { flex: 1; min-width: 220px; }
 </style>
