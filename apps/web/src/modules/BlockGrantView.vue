@@ -5,7 +5,6 @@
  * Tombol aksi hanya tampilan. Hak akses tetap dicek di server (docs/iterasi-1/security.md).
  */
 import { ref, computed, onMounted } from 'vue';
-import Drawer from 'primevue/drawer';
 import { useAuthStore } from '../stores/auth';
 import { api, ApiClientError } from '../services/api';
 import { formatRupiah, formatDate, formatDateTime } from '../utils/format';
@@ -56,8 +55,8 @@ interface Summary {
 }
 
 const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
-  DRAFT: { label: 'Draft', tone: 'neutral' },
-  MENUNGGU_REKONSILIASI: { label: 'Menunggu Rekonsiliasi', tone: 'warning' },
+  DRAFT: { label: 'Draft', tone: 'muted' },
+  MENUNGGU_REKONSILIASI: { label: 'Menunggu Rekonsiliasi', tone: 'warn' },
 };
 
 const auth = useAuthStore();
@@ -84,7 +83,7 @@ const yearOptions = computed(() => {
 const latestYearTotal = computed(() => summary.value.byYear[0] ?? null);
 
 function statusVisual(status: string) {
-  return STATUS_LABEL[status] ?? { label: status, tone: 'neutral' };
+  return STATUS_LABEL[status] ?? { label: status, tone: 'muted' };
 }
 
 function bankLabel(b: BankAccountOption | null | undefined): string {
@@ -94,6 +93,11 @@ function bankLabel(b: BankAccountOption | null | undefined): string {
 
 function showError(err: unknown) {
   errorMsg.value = err instanceof ApiClientError ? err.message : 'Terjadi kesalahan. Coba lagi beberapa saat.';
+}
+
+function setStatusFilter(status: string) {
+  filterStatus.value = status;
+  loadList();
 }
 
 async function loadList() {
@@ -155,6 +159,7 @@ function openCreate() {
 }
 
 function openEdit(bg: BlockGrant) {
+  detailOpen.value = false;
   formMode.value = 'edit';
   editingId.value = bg.id;
   formError.value = '';
@@ -254,105 +259,111 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="feature-page-container animate-fade-in">
-    <header class="feature-header-card">
-      <div class="header-left-col">
-        <div class="breadcrumb-chip">
-          <span class="chip-dot"></span>
-          <span>Pengeluaran</span>
-        </div>
-        <h1 class="feature-main-heading">Block Grant</h1>
-        <p class="feature-sub-heading">
-          Catat dana block grant yang diterima PMO. Data ini menjadi dasar rekonsiliasi dan alokasi anggaran ke unit.
+  <div class="bg-page">
+    <!-- Top Header -->
+    <div class="bg-top-bar">
+      <div>
+        <h1 class="bg-title">Block Grant</h1>
+        <p class="bg-subtitle">
+          Catat dana block grant yang diterima PMO. Data ini menjadi dasar rekonsiliasi bank dan alokasi anggaran ke unit.
         </p>
       </div>
-      <div class="header-right-actions">
-        <button type="button" class="pill-btn pill-btn-ghost" :disabled="loading" @click="loadList">
-          <i class="pi pi-refresh" :class="{ 'pi-spin': loading }"></i>
-          <span>Muat Ulang</span>
+      <div class="bg-top-actions">
+        <button type="button" class="pill-btn-soft" :disabled="loading" @click="loadList">
+          {{ loading ? 'Memuat...' : 'Muat Ulang' }}
         </button>
-        <button v-if="canManage" type="button" class="pill-btn pill-btn-primary" @click="openCreate">
-          <i class="pi pi-plus"></i>
-          <span>Tambah Block Grant</span>
-        </button>
+        <button v-if="canManage" type="button" class="pill-btn-navy" @click="openCreate">+ Tambah Block Grant</button>
       </div>
-    </header>
+    </div>
 
     <AlertBanner v-if="successMsg" variant="success" title="Berhasil" :message="successMsg" @dismiss="successMsg = ''" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
 
-    <section class="pastel-kpi-grid" aria-label="Ringkasan block grant">
-      <div class="pastel-stat-card">
-        <div class="pastel-icon-box box-amber"><i class="pi pi-wallet"></i></div>
-        <div class="stat-meta">
-          <div class="stat-number">{{ formatRupiah(summary.totalAmount) }}</div>
-          <div class="stat-title">Total dana sesuai filter</div>
+    <!-- KPI -->
+    <section class="kpi-metric-row" aria-label="Ringkasan block grant">
+      <div class="dropx-kpi-card kpi-grad-navy">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Total Dana Block Grant</span>
+          <span class="kpi-icon-box" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M18 10v11"/></svg>
+          </span>
         </div>
+        <div class="kpi-value money">{{ formatRupiah(summary.totalAmount) }}</div>
+        <span class="kpi-foot">
+          {{ latestYearTotal ? `Tahun anggaran ${latestYearTotal.fiscalYear}: ${formatRupiah(latestYearTotal.totalAmount)}` : 'Belum ada dana tercatat' }}
+        </span>
       </div>
-      <div class="pastel-stat-card">
-        <div class="pastel-icon-box box-cyan"><i class="pi pi-calendar"></i></div>
-        <div class="stat-meta">
-          <div class="stat-number">{{ latestYearTotal ? formatRupiah(latestYearTotal.totalAmount) : formatRupiah(0) }}</div>
-          <div class="stat-title">Tahun anggaran {{ latestYearTotal?.fiscalYear ?? '-' }}</div>
+      <div class="dropx-kpi-card kpi-grad-ocean">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Draft</span>
+          <span class="kpi-icon-box" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+          </span>
         </div>
+        <div class="kpi-value">{{ summary.countDraft }}</div>
+        <span class="kpi-foot">Belum diajukan ke rekonsiliasi</span>
       </div>
-      <div class="pastel-stat-card">
-        <div class="pastel-icon-box box-lilac"><i class="pi pi-file-edit"></i></div>
-        <div class="stat-meta">
-          <div class="stat-number">{{ summary.countDraft }}</div>
-          <div class="stat-title">Draft</div>
+      <div class="dropx-kpi-card kpi-grad-amber">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Menunggu Rekonsiliasi</span>
+          <span class="kpi-icon-box" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          </span>
         </div>
-      </div>
-      <div class="pastel-stat-card">
-        <div class="pastel-icon-box box-rose"><i class="pi pi-clock"></i></div>
-        <div class="stat-meta">
-          <div class="stat-number">{{ summary.countMenungguRekonsiliasi }}</div>
-          <div class="stat-title">Menunggu rekonsiliasi</div>
-        </div>
+        <div class="kpi-value">{{ summary.countMenungguRekonsiliasi }}</div>
+        <span class="kpi-foot">Dicocokkan di menu Rekonsiliasi Bank</span>
       </div>
     </section>
 
-    <section class="list-card">
-      <div class="filter-row">
-        <label class="filter-field">
-          <span>Tahun anggaran</span>
-          <select v-model="filterYear" class="erp-select" @change="loadList">
-            <option value="">Semua tahun</option>
-            <option v-for="y in yearOptions" :key="y" :value="String(y)">{{ y }}</option>
-          </select>
-        </label>
-        <label class="filter-field">
-          <span>Status</span>
-          <select v-model="filterStatus" class="erp-select" @change="loadList">
-            <option value="">Semua status</option>
-            <option value="DRAFT">Draft</option>
-            <option value="MENUNGGU_REKONSILIASI">Menunggu Rekonsiliasi</option>
-          </select>
-        </label>
-        <label class="filter-field grow">
-          <span>Cari</span>
-          <input
-            v-model="search"
-            class="erp-input"
-            type="search"
-            placeholder="Nomor, tahap, atau keterangan"
-            maxlength="100"
-            @keyup.enter="loadList"
-          />
-        </label>
+    <!-- Tabel -->
+    <section class="bg-card table-card-flush">
+      <div class="bg-card-head">
+        <div class="card-head-row">
+          <div>
+            <h2 class="card-title">Daftar Block Grant</h2>
+            <span class="card-sub">{{ rows.length }} data sesuai filter</span>
+          </div>
+          <div class="head-controls">
+            <select v-model="filterYear" class="pill-select" aria-label="Filter tahun anggaran" @change="loadList">
+              <option value="">Semua tahun</option>
+              <option v-for="y in yearOptions" :key="y" :value="String(y)">{{ y }}</option>
+            </select>
+            <input
+              v-model="search"
+              class="pill-search-input"
+              type="search"
+              placeholder="Cari nomor, tahap, atau keterangan"
+              maxlength="100"
+              aria-label="Cari block grant"
+              @keyup.enter="loadList"
+            />
+          </div>
+        </div>
+        <div class="filter-pills" role="tablist" aria-label="Filter status">
+          <button type="button" class="filter-pill" :class="{ active: filterStatus === '' }" @click="setStatusFilter('')">Semua</button>
+          <button type="button" class="filter-pill" :class="{ active: filterStatus === 'DRAFT' }" @click="setStatusFilter('DRAFT')">Draft</button>
+          <button
+            type="button"
+            class="filter-pill"
+            :class="{ active: filterStatus === 'MENUNGGU_REKONSILIASI' }"
+            @click="setStatusFilter('MENUNGGU_REKONSILIASI')"
+          >
+            Menunggu Rekonsiliasi
+          </button>
+        </div>
       </div>
 
       <div class="table-wrap">
-        <table class="erp-table bg-table">
+        <table class="clean-table">
           <thead>
             <tr>
               <th>Nomor</th>
-              <th>Tahun</th>
-              <th>Tahap</th>
-              <th>Tanggal terima</th>
-              <th class="num">Nominal</th>
-              <th>Rekening penerima</th>
+              <th>Tahun &amp; Tahap</th>
+              <th>Tanggal Terima</th>
+              <th>Rekening Penerima</th>
+              <th class="col-num">Nominal</th>
               <th>Status</th>
+              <th class="col-num">Aksi</th>
             </tr>
           </thead>
           <tbody>
@@ -362,18 +373,24 @@ onMounted(async () => {
             <tr v-else-if="rows.length === 0">
               <td colspan="7" class="empty-cell">
                 Belum ada block grant.
-                <template v-if="canManage">Klik "Tambah Block Grant" untuk mencatat dana pertama.</template>
+                <template v-if="canManage">Klik "+ Tambah Block Grant" untuk mencatat dana pertama.</template>
               </td>
             </tr>
-            <tr v-for="bg in rows" :key="bg.id" class="clickable-row" tabindex="0" @click="openDetail(bg.id)" @keyup.enter="openDetail(bg.id)">
-              <td class="font-mono">{{ bg.code }}</td>
-              <td>{{ bg.fiscalYear }}</td>
-              <td>{{ bg.stage }}</td>
-              <td>{{ formatDate(bg.receivedDate) }}</td>
-              <td class="num">{{ formatRupiah(bg.amount) }}</td>
-              <td>{{ bankLabel(bg.bankAccount) }}</td>
+            <tr v-for="bg in rows" :key="bg.id">
+              <td><span class="mono-code">{{ bg.code }}</span></td>
               <td>
-                <span class="bg-status" :class="`tone-${statusVisual(bg.status).tone}`">{{ statusVisual(bg.status).label }}</span>
+                <div class="row-main-text">{{ bg.stage }}</div>
+                <div class="cell-sub">Tahun anggaran {{ bg.fiscalYear }}</div>
+              </td>
+              <td>{{ formatDate(bg.receivedDate) }}</td>
+              <td>
+                <div class="row-main-text">{{ bg.bankAccount.bankName }}</div>
+                <div class="cell-sub">{{ bg.bankAccount.accountNumberMasked }}</div>
+              </td>
+              <td class="col-num money amount">{{ formatRupiah(bg.amount) }}</td>
+              <td><span class="tag-pill" :class="statusVisual(bg.status).tone">{{ statusVisual(bg.status).label }}</span></td>
+              <td class="col-num">
+                <button type="button" class="mini-action-btn" @click="openDetail(bg.id)">Detail</button>
               </td>
             </tr>
           </tbody>
@@ -382,21 +399,27 @@ onMounted(async () => {
     </section>
 
     <!-- Detail -->
-    <Drawer v-model:visible="detailOpen" position="right" :style="{ width: '560px', maxWidth: '96vw' }" header="Detail Block Grant">
+    <ModalDialog :open="detailOpen" title="Detail Block Grant" max-width="640px" @close="detailOpen = false">
       <div v-if="detailLoading && !selected" class="empty-cell">Memuat detail...</div>
-      <div v-else-if="selected" class="detail-body">
-        <div class="detail-head">
-          <span class="font-mono code-pill">{{ selected.code }}</span>
-          <span class="bg-status" :class="`tone-${statusVisual(selected.status).tone}`">{{ statusVisual(selected.status).label }}</span>
+      <div v-else-if="selected" class="clean-form">
+        <div class="line-summary-banner">
+          <div>
+            <div class="mono-code">{{ selected.code }}</div>
+            <strong>{{ selected.stage }} &middot; Tahun anggaran {{ selected.fiscalYear }}</strong>
+          </div>
+          <div class="banner-right">
+            <span class="tag-pill" :class="statusVisual(selected.status).tone">{{ statusVisual(selected.status).label }}</span>
+            <div class="banner-amount money">{{ formatRupiah(selected.amount) }}</div>
+          </div>
         </div>
-        <div class="detail-amount">{{ formatRupiah(selected.amount) }}</div>
 
         <dl class="detail-grid">
-          <dt>Tahun anggaran</dt><dd>{{ selected.fiscalYear }}</dd>
-          <dt>Tahap atau termin</dt><dd>{{ selected.stage }}</dd>
           <dt>Tanggal terima</dt><dd>{{ formatDate(selected.receivedDate) }}</dd>
           <dt>Rekening penerima</dt>
-          <dd>{{ bankLabel(selected.bankAccount) }}<br /><span class="muted">a.n. {{ selected.bankAccount.accountHolder }}</span></dd>
+          <dd>
+            {{ selected.bankAccount.bankName }} {{ selected.bankAccount.accountNumberMasked }}
+            <div class="cell-sub">a.n. {{ selected.bankAccount.accountHolder }}</div>
+          </dd>
           <dt>Keterangan</dt><dd>{{ selected.description || '-' }}</dd>
           <dt>Dicatat oleh</dt><dd>{{ selected.createdByName }}, {{ formatDateTime(selected.createdAt) }}</dd>
           <template v-if="selected.updatedByName">
@@ -405,76 +428,86 @@ onMounted(async () => {
           <template v-if="selected.submittedAt">
             <dt>Diajukan ke rekonsiliasi</dt><dd>{{ formatDateTime(selected.submittedAt) }}</dd>
           </template>
-          <dt>Dokumen pendukung</dt><dd class="muted">Upload dokumen menyusul setelah fitur Upload Bukti (FIN-41) tersedia.</dd>
+          <dt>Dokumen pendukung</dt>
+          <dd class="cell-sub">Upload dokumen menyusul setelah fitur Upload Bukti (FIN-41) tersedia.</dd>
         </dl>
 
-        <div v-if="canManage && (selected.canEdit || selected.canSubmit)" class="detail-actions">
-          <button v-if="selected.canEdit" type="button" class="pill-btn pill-btn-ghost" @click="openEdit(selected)">
-            <i class="pi pi-pencil"></i><span>Ubah</span>
-          </button>
-          <button v-if="selected.canSubmit" type="button" class="pill-btn pill-btn-primary" @click="confirmOpen = true">
-            <i class="pi pi-send"></i><span>Ajukan ke Rekonsiliasi</span>
-          </button>
+        <div>
+          <h3 class="section-label">Riwayat</h3>
+          <ul class="history-list">
+            <li v-for="h in history" :key="h.id">
+              <div class="row-main-text">{{ h.summary }}</div>
+              <div class="cell-sub">{{ h.actorName }}, {{ formatDateTime(h.createdAt) }}</div>
+            </li>
+            <li v-if="history.length === 0" class="cell-sub">Belum ada riwayat.</li>
+          </ul>
         </div>
 
-        <h3 class="history-title">Riwayat</h3>
-        <ul class="history-list">
-          <li v-for="h in history" :key="h.id">
-            <div class="history-summary">{{ h.summary }}</div>
-            <div class="muted">{{ h.actorName }}, {{ formatDateTime(h.createdAt) }}</div>
-          </li>
-          <li v-if="history.length === 0" class="muted">Belum ada riwayat.</li>
-        </ul>
+        <div class="modal-foot">
+          <button type="button" class="pill-btn-soft" @click="detailOpen = false">Tutup</button>
+          <template v-if="canManage">
+            <button v-if="selected.canEdit" type="button" class="pill-btn-soft" @click="openEdit(selected)">Ubah</button>
+            <button v-if="selected.canSubmit" type="button" class="pill-btn-navy" @click="detailOpen = false; confirmOpen = true">
+              Ajukan ke Rekonsiliasi
+            </button>
+          </template>
+        </div>
       </div>
-    </Drawer>
+    </ModalDialog>
 
     <!-- Form tambah / ubah -->
-    <ModalDialog :open="formOpen" :title="formMode === 'create' ? 'Tambah Block Grant' : 'Ubah Block Grant'" max-width="560px" @close="formOpen = false">
-      <form class="bg-form" @submit.prevent="saveForm">
-        <AlertBanner v-if="formError" variant="danger" :message="formError" @dismiss="formError = ''" />
-        <div class="form-grid-2">
-          <label class="form-field">
-            <span class="form-label">Tahun anggaran</span>
+    <ModalDialog
+      :open="formOpen"
+      :title="formMode === 'create' ? 'Tambah Block Grant' : 'Ubah Block Grant'"
+      max-width="600px"
+      @close="formOpen = false"
+    >
+      <form class="clean-form" @submit.prevent="saveForm">
+        <AlertBanner v-if="formError" variant="danger" title="Gagal Menyimpan" :message="formError" @dismiss="formError = ''" />
+        <div class="form-row-2">
+          <div class="field">
+            <label for="bg-year">Tahun Anggaran</label>
             <input
+              id="bg-year"
               v-model.number="form.fiscalYear"
-              class="erp-input"
+              class="input"
               type="number"
               min="2020"
               max="2100"
               required
               :disabled="formMode === 'edit'"
             />
-            <span v-if="formMode === 'edit'" class="form-hint">Tahun tidak bisa diubah karena menjadi bagian nomor.</span>
-          </label>
-          <label class="form-field">
-            <span class="form-label">Tahap atau termin</span>
-            <input v-model="form.stage" class="erp-input" type="text" maxlength="100" placeholder="Contoh: Tahap 1" required />
-          </label>
-          <label class="form-field">
-            <span class="form-label">Tanggal terima</span>
-            <input v-model="form.receivedDate" class="erp-input" type="date" required />
-          </label>
-          <label class="form-field">
-            <span class="form-label">Nominal (Rp)</span>
-            <CurrencyInput v-model="form.amount" :min="0" required />
-          </label>
+            <span v-if="formMode === 'edit'" class="cell-sub">Tahun tidak bisa diubah karena menjadi bagian nomor.</span>
+          </div>
+          <div class="field">
+            <label for="bg-stage">Tahap atau Termin</label>
+            <input id="bg-stage" v-model="form.stage" class="input" type="text" maxlength="100" placeholder="Contoh: Tahap 1" required />
+          </div>
+          <div class="field">
+            <label for="bg-date">Tanggal Terima</label>
+            <input id="bg-date" v-model="form.receivedDate" class="input" type="date" required />
+          </div>
+          <div class="field">
+            <label for="bg-amount">Nominal (Rp)</label>
+            <CurrencyInput id="bg-amount" v-model="form.amount" :min="0" required />
+          </div>
         </div>
-        <label class="form-field">
-          <span class="form-label">Rekening penerima</span>
-          <select v-model="form.bankAccountId" class="erp-select" required>
+        <div class="field">
+          <label for="bg-bank">Rekening Penerima</label>
+          <select id="bg-bank" v-model="form.bankAccountId" class="input" required>
             <option value="" disabled>Pilih rekening</option>
             <option v-for="b in bankAccounts" :key="b.id" :value="b.id">
-              {{ b.bankName }} {{ b.accountNumberMasked }} ({{ b.accountHolder }})
+              {{ b.bankName }} {{ b.accountNumberMasked }}
             </option>
           </select>
-        </label>
-        <label class="form-field">
-          <span class="form-label">Keterangan (opsional)</span>
-          <textarea v-model="form.description" class="erp-textarea" rows="3" maxlength="1000"></textarea>
-        </label>
-        <div class="form-actions">
-          <button type="button" class="pill-btn pill-btn-ghost" :disabled="formSaving" @click="formOpen = false">Batal</button>
-          <button type="submit" class="pill-btn pill-btn-primary" :disabled="formSaving">
+        </div>
+        <div class="field">
+          <label for="bg-desc">Keterangan (opsional)</label>
+          <textarea id="bg-desc" v-model="form.description" class="input" rows="3" maxlength="1000"></textarea>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="pill-btn-soft" :disabled="formSaving" @click="formOpen = false">Batal</button>
+          <button type="submit" class="pill-btn-navy" :disabled="formSaving">
             {{ formSaving ? 'Menyimpan...' : formMode === 'create' ? 'Simpan sebagai Draft' : 'Simpan Perubahan' }}
           </button>
         </div>
@@ -482,277 +515,294 @@ onMounted(async () => {
     </ModalDialog>
 
     <!-- Konfirmasi ajukan -->
-    <ModalDialog :open="confirmOpen" title="Ajukan ke Rekonsiliasi" max-width="460px" @close="confirmOpen = false">
-      <p class="confirm-text">
-        Block grant <strong>{{ selected?.code }}</strong> senilai <strong>{{ formatRupiah(selected?.amount ?? 0) }}</strong>
-        akan diajukan ke rekonsiliasi. Data masih bisa diubah sampai rekonsiliasi dimulai.
-      </p>
-      <div class="form-actions">
-        <button type="button" class="pill-btn pill-btn-ghost" :disabled="submitting" @click="confirmOpen = false">Batal</button>
-        <button type="button" class="pill-btn pill-btn-primary" :disabled="submitting" @click="submitToReconciliation">
-          {{ submitting ? 'Mengajukan...' : 'Ajukan' }}
-        </button>
+    <ModalDialog :open="confirmOpen" title="Ajukan ke Rekonsiliasi" max-width="480px" @close="confirmOpen = false">
+      <div class="clean-form">
+        <p class="confirm-text">
+          Block grant <strong>{{ selected?.code }}</strong> senilai <strong>{{ formatRupiah(selected?.amount ?? 0) }}</strong>
+          akan diajukan ke rekonsiliasi. Setelah itu Bendahara mencocokkannya dengan mutasi rekening koran di menu Rekonsiliasi Bank.
+          Data masih bisa diubah sampai rekonsiliasi dimulai.
+        </p>
+        <div class="modal-foot">
+          <button type="button" class="pill-btn-soft" :disabled="submitting" @click="confirmOpen = false">Batal</button>
+          <button type="button" class="pill-btn-navy" :disabled="submitting" @click="submitToReconciliation">
+            {{ submitting ? 'Mengajukan...' : 'Ajukan' }}
+          </button>
+        </div>
       </div>
     </ModalDialog>
   </div>
 </template>
 
 <style scoped>
-.feature-page-container {
+/* Gaya DropX Admin (DESIGN.md), sama dengan halaman Rekonsiliasi Bank. */
+.bg-page {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  background:
-    radial-gradient(circle at 100% 0%, rgba(56, 189, 248, 0.16) 0%, transparent 40%),
-    radial-gradient(circle at 0% 100%, rgba(244, 114, 182, 0.14) 0%, transparent 40%),
-    radial-gradient(circle at 0% 0%, rgba(99, 102, 241, 0.08) 0%, transparent 35%),
-    #edf2f7;
-  padding: 16px 20px 36px;
-  border-radius: 28px;
-  min-height: 100vh;
+  gap: 18px;
+  padding-bottom: 28px;
 }
-.feature-header-card {
+.bg-top-bar {
   display: flex;
+  align-items: flex-start;
   justify-content: space-between;
-  align-items: center;
   flex-wrap: wrap;
   gap: 16px;
-  background: #ffffff;
-  border-radius: 22px;
-  padding: 22px 26px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.9);
 }
-.header-left-col {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  max-width: 680px;
+.bg-top-bar > div:first-child {
+  flex: 1;
+  min-width: 240px;
 }
-.breadcrumb-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: #4f8eff;
-  background: #eff6ff;
-  padding: 3px 10px;
-  border-radius: 999px;
-  width: fit-content;
-}
-.chip-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #4f8eff;
-}
-.feature-main-heading {
-  font-size: 1.45rem;
-  font-weight: 800;
-  color: #0f172a;
-  letter-spacing: -0.02em;
+.bg-title {
   margin: 0;
-  line-height: 1.25;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  color: #111827;
+  letter-spacing: -0.025em;
 }
-.feature-sub-heading {
-  font-size: 0.86rem;
-  color: #64748b;
-  margin: 0;
-  line-height: 1.4;
+.bg-subtitle {
+  margin: 2px 0 0;
+  font-size: 14px;
+  color: #6b7280;
+  line-height: 1.45;
+  max-width: 560px;
 }
-.header-right-actions {
+.bg-top-actions {
   display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.pill-btn {
-  display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 18px;
-  border-radius: 16px;
-  font-size: 0.85rem;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 160ms cubic-bezier(0.16, 1, 0.3, 1);
-  border: none;
-}
-.pill-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-.pill-btn-primary {
-  background: #4f8eff;
-  color: #ffffff;
-  box-shadow: 0 8px 22px rgba(79, 142, 255, 0.42);
-}
-.pill-btn-ghost {
-  background: #f8fafc;
-  color: #1e293b;
-  border: 1px solid #e2e8f0;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.03);
-}
-.pastel-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
-}
-.pastel-stat-card {
-  background: #ffffff;
-  border-radius: 20px;
-  padding: 18px 20px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.9);
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-.pastel-icon-box {
-  width: 52px;
-  height: 52px;
-  border-radius: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 1.25rem;
-  flex-shrink: 0;
-}
-.box-amber { background: #fef3c7; color: #d97706; }
-.box-cyan { background: #e0f2fe; color: #0284c7; }
-.box-rose { background: #ffe4e6; color: #e11d48; }
-.box-lilac { background: #e0e7ff; color: #4f46e5; }
-.stat-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.stat-number {
-  font-size: 1.32rem;
-  font-weight: 800;
-  color: #0f172a;
-  letter-spacing: -0.02em;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-}
-.stat-title {
-  font-size: 0.76rem;
-  color: #64748b;
-  font-weight: 500;
-  margin-top: 3px;
+  flex-wrap: wrap;
 }
 
-.list-card {
+.pill-btn-soft,
+.pill-btn-navy {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+.pill-btn-soft {
+  border: 1px solid #e5e7eb;
   background: #ffffff;
-  border-radius: 22px;
-  padding: 18px 20px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.03);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  color: #111827;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
-.filter-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: flex-end;
+.pill-btn-soft:hover:not(:disabled) { background: #f3f4f6; }
+.pill-btn-navy {
+  padding: 0 16px;
+  border: 1px solid #034693;
+  background: #034693;
+  color: #ffffff;
 }
-.filter-field {
+.pill-btn-navy:hover:not(:disabled) { background: #023470; }
+.pill-btn-soft:disabled,
+.pill-btn-navy:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* KPI */
+.kpi-metric-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.dropx-kpi-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  padding: 20px;
+  color: #ffffff;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 0.76rem;
-  font-weight: 600;
-  color: #64748b;
-  min-width: 170px;
+  box-shadow: 0 4px 14px -4px rgba(17, 24, 39, 0.16);
 }
-.filter-field.grow {
-  flex: 1;
-  min-width: 220px;
+.dropx-kpi-card::before,
+.dropx-kpi-card::after {
+  content: '';
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
 }
-.bg-table .num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
+.dropx-kpi-card::before {
+  width: 126px;
+  height: 126px;
+  right: -28px;
+  top: -28px;
+  background: rgba(255, 255, 255, 0.12);
 }
-.clickable-row {
-  cursor: pointer;
+.dropx-kpi-card::after {
+  width: 96px;
+  height: 96px;
+  right: 26px;
+  bottom: -40px;
+  background: rgba(255, 255, 255, 0.07);
 }
-.clickable-row:hover,
-.clickable-row:focus-visible {
-  background: #f8fafc;
-  outline: none;
-}
-.empty-cell {
-  text-align: center;
-  padding: 28px 12px;
-  color: #64748b;
-}
-.font-mono {
-  font-family: 'Geist Mono', ui-monospace, monospace;
-  font-size: 0.82rem;
-}
-.bg-status {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.tone-neutral { background: var(--status-neutral-bg); color: var(--status-neutral-text); }
-.tone-warning { background: var(--status-warning-bg); color: var(--status-warning-text); }
-.tone-success { background: var(--status-success-bg); color: var(--status-success-text); }
+.kpi-grad-navy { background: linear-gradient(135deg, #0b2144 0%, #034693 100%); }
+.kpi-grad-ocean { background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 55%, #0284c7 100%); }
+.kpi-grad-amber { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
+.kpi-top-row { position: relative; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.kpi-label { font-size: 13px; font-weight: 400; color: rgba(255, 255, 255, 0.9); }
+.kpi-icon-box { width: 38px; height: 38px; border-radius: 8px; background: rgba(255, 255, 255, 0.18); color: #ffffff; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.kpi-value { position: relative; z-index: 1; margin-top: 6px; font-size: clamp(1.25rem, 1.55vw, 1.5rem); line-height: 1.2; font-weight: 700; color: #ffffff; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; }
+.kpi-foot { position: relative; z-index: 1; margin-top: 4px; font-size: 12px; font-weight: 400; color: rgba(255, 255, 255, 0.84); line-height: 1.4; }
 
-.detail-body {
+/* Kartu dan tabel */
+.bg-card {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
+}
+.table-card-flush { padding: 0; overflow: hidden; }
+.bg-card-head {
+  padding: 18px 20px 14px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
-.detail-head {
+.card-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.card-title { margin: 0; font-size: 15px; font-weight: 600; color: #111827; }
+.card-sub { display: block; margin-top: 3px; font-size: 13px; color: #6b7280; }
+.head-controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.pill-select,
+.pill-search-input {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  color: #111827;
+  font-size: 13.5px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  outline: none;
+}
+.pill-search-input { min-width: 260px; }
+.pill-select:focus,
+.pill-search-input:focus {
+  border-color: #034693;
+  box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2);
+}
+.filter-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.filter-pill {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: #6b7280;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.filter-pill:hover:not(.active) { background: #f3f4f6; color: #111827; }
+.filter-pill.active { background: #034693; color: #ffffff; }
+
+.table-wrap { width: 100%; overflow-x: auto; }
+.clean-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.clean-table th {
+  text-align: left;
+  padding: 11px 12px;
+  color: #6b7280;
+  background: #fafafa;
+  font-size: 12px;
+  font-weight: 500;
+  border-top: 1px solid #e5e7eb;
+  border-bottom: 1px solid #e5e7eb;
+  white-space: nowrap;
+}
+.clean-table th:first-child,
+.clean-table td:first-child { padding-left: 20px; }
+.clean-table th:last-child,
+.clean-table td:last-child { padding-right: 20px; }
+.clean-table td {
+  padding: 12px;
+  border-bottom: 1px solid #f3f4f6;
+  vertical-align: middle;
+  color: #111827;
+}
+.clean-table tbody tr:hover td { background: rgba(249, 250, 251, 0.85); }
+.col-num { text-align: right !important; white-space: nowrap; }
+.amount { font-weight: 600; }
+.empty-cell { text-align: center; padding: 32px !important; color: #6b7280; }
+.money { font-variant-numeric: tabular-nums; }
+.mono-code {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 500;
+  color: #034693;
+}
+.row-main-text { font-weight: 500; color: #111827; }
+.cell-sub { font-size: 12px; color: #6b7280; margin-top: 2px; }
+.tag-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 2px 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.tag-pill.ok { background: rgba(16, 185, 129, 0.12); color: #059669; }
+.tag-pill.warn { background: rgba(245, 158, 11, 0.14); color: #d97706; }
+.tag-pill.info { background: rgba(59, 130, 246, 0.12); color: #2563eb; }
+.tag-pill.muted { background: #f3f4f6; color: #4b5563; }
+.tag-pill.danger { background: rgba(239, 68, 68, 0.12); color: #dc2626; }
+.mini-action-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  color: #111827;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.mini-action-btn:hover { background: #f3f4f6; }
+
+/* Modal */
+.clean-form { display: flex; flex-direction: column; gap: 14px; }
+.clean-form .input { height: 46px; min-height: 46px; font-size: 0.9rem; box-sizing: border-box; }
+.clean-form textarea.input { height: auto; min-height: 84px; padding: 10px 12px; }
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.field label { font-size: 0.8rem; font-weight: 600; color: #334155; }
+.form-row-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.line-summary-banner {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e5e7eb;
 }
-.code-pill {
-  background: #eff6ff;
-  color: #1d4ed8;
-  padding: 4px 10px;
-  border-radius: 999px;
-}
-.detail-amount {
-  font-size: 1.6rem;
-  font-weight: 800;
-  color: #0f172a;
-  font-variant-numeric: tabular-nums;
-}
+.banner-right { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.banner-amount { font-size: 18px; font-weight: 700; color: #111827; letter-spacing: -0.02em; }
 .detail-grid {
   display: grid;
   grid-template-columns: 170px 1fr;
-  gap: 8px 12px;
+  gap: 10px 14px;
   margin: 0;
-  font-size: 0.86rem;
+  font-size: 13.5px;
 }
-.detail-grid dt {
-  color: #64748b;
-}
-.detail-grid dd {
-  margin: 0;
-  color: #0f172a;
-}
-.detail-actions {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.history-title {
-  font-size: 0.9rem;
-  font-weight: 700;
-  margin: 8px 0 0;
-}
+.detail-grid dt { color: #6b7280; }
+.detail-grid dd { margin: 0; color: #111827; }
+.section-label { margin: 0 0 8px; font-size: 14.5px; font-weight: 600; color: #111827; letter-spacing: -0.015em; }
 .history-list {
   list-style: none;
   padding: 0;
@@ -760,51 +810,25 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  font-size: 0.84rem;
+  font-size: 13px;
 }
-.history-summary {
-  color: #0f172a;
-}
-.muted {
-  color: #64748b;
-  font-size: 0.8rem;
-}
-
-.bg-form {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.form-grid-2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-}
-.form-actions {
+.modal-foot {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  margin-top: 4px;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid #e5e7eb;
 }
-.confirm-text {
-  margin: 0 0 16px;
-  font-size: 0.9rem;
-  line-height: 1.5;
-  color: #334155;
-}
+.confirm-text { margin: 0; font-size: 14px; line-height: 1.55; color: #374151; }
 
-@media (max-width: 1100px) {
-  .pastel-kpi-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
+@media (max-width: 1023px) {
+  .kpi-metric-row { grid-template-columns: 1fr; }
 }
-@media (max-width: 640px) {
-  .pastel-kpi-grid,
-  .form-grid-2 {
-    grid-template-columns: 1fr;
-  }
-  .detail-grid {
-    grid-template-columns: 1fr;
-  }
+@media (max-width: 680px) {
+  .form-row-2,
+  .detail-grid { grid-template-columns: 1fr; }
+  .pill-search-input { min-width: 0; width: 100%; }
+  .head-controls { width: 100%; }
 }
 </style>
