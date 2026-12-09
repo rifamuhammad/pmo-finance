@@ -58,8 +58,12 @@ Role lain di kode (`SUPER_ADMIN`, `ACCOUNTING`, `TAX_OFFICER`, `AUDITOR`) tidak 
 ## 5. Alur kerja Jira dan GitHub
 
 - Hierarki: Epic FIN-1 (Iterasi 1) > Task sprint (FIN-9 = Sprint 3 Development) > Subtask fitur `[DEV] ...`.
-- Satu tiket [DEV] = satu branch: `feature/<FIN-KEY>-<slug>` dari `main` terbaru, contoh `feature/FIN-22-block-grant`.
-- Dilarang push atau merge langsung ke `main`. Push branch, buka PR ke `main`, pakai template PR.
+- Ada dua branch modul: `pengeluaran` (Syah) dan `penerimaan` (Nafis). Keduanya dibuat dari `main`.
+- Satu tiket [DEV] = satu branch: `feature/<FIN-KEY>-<slug>` dari branch modulnya yang terbaru, contoh `feature/FIN-22-block-grant` dari `pengeluaran`.
+- PR tiket fitur diarahkan ke branch modulnya, bukan ke `main`. Setelah modul siap, branch modul di-PR ke `main`.
+- Tiket Fondasi (FIN-37 sampai FIN-43) dipakai kedua modul, jadi PR-nya langsung ke `main`. Setelah masuk, kedua branch modul menarik `main` (`git merge origin/main`) supaya fondasinya sama.
+- CI (typecheck dan build) berjalan untuk push dan PR ke `main`, `pengeluaran`, dan `penerimaan`.
+- Dilarang push atau merge langsung ke `main` maupun ke branch modul. Selalu lewat PR, pakai template PR.
 - Syah Bintang sebagai PM yang mereview dan memutuskan merge PR. Agent hanya me-merge PR kalau Syah memintanya secara eksplisit untuk PR itu, dan hanya kalau CI hijau tanpa konflik.
 - Commit dan PR tanpa baris co-author atau atribusi agent AI.
 - Status tiket: To Do > In Progress > In Review. Agent berhenti di In Review dan melapor. **Agent tidak pernah memindahkan tiket ke Done.**
