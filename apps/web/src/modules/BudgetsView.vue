@@ -11,12 +11,22 @@ import AlertBanner from '../components/AlertBanner.vue';
 import PaginationControl from '../components/PaginationControl.vue';
 import CurrencyInput from '../components/CurrencyInput.vue';
 import CoaCombobox, { type CoaAccountItem } from '../components/CoaCombobox.vue';
+import BlockGrantAllocationPanel from './blockgrant/BlockGrantAllocationPanel.vue';
+import { useRoute } from 'vue-router';
 
 // PrimeVue official components
 import Drawer from 'primevue/drawer';
 import MeterGroup from 'primevue/metergroup';
 
 const auth = useAuthStore();
+const route = useRoute();
+// FIN-24: tautan dari menu Dana Block Grant membuka form alokasi untuk block grant tertentu.
+const allocateFor = typeof route.query.allocate === 'string' ? route.query.allocate : '';
+
+function onAllocated(docNumber: string) {
+  feedbackMsg.value = `Alokasi ${docNumber} tersimpan dan langsung bisa dipakai unit untuk pengajuan.`;
+  loadMasterAndBudgets();
+}
 
 const loading = ref(true);
 const errorMsg = ref('');
@@ -763,6 +773,13 @@ onMounted(loadMasterAndBudgets);
       title="Peringatan Kontrol Anggaran"
       :message="errorMsg"
       @dismiss="errorMsg = ''"
+    />
+
+    <BlockGrantAllocationPanel
+      v-if="master.businessUnits?.length"
+      :master="master"
+      :open-for="allocateFor"
+      @allocated="onAllocated"
     />
 
     <!-- 4 Pastel Stat Cards (Pure Screenshot Aesthetic: Soft Pastel Icon Boxes + Bold Typography) -->

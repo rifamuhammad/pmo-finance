@@ -19,10 +19,13 @@ import {
   enforceUnitScope,
   enforceSeparationOfDuties,
 } from '../../middleware/auth.js';
+import { blockGrantAllocationRouter, assertWithinBlockGrant } from './blockGrantAllocation.js';
 
 export const budgetRouter = Router();
 
 budgetRouter.use(requireAuth);
+// FIN-24: alokasi dana block grant ke unit. Dipasang sebelum rute /:id.
+budgetRouter.use('/block-grant-allocation', blockGrantAllocationRouter);
 
 function enrichBudget(b: any) {
   const allocated = fromCents(toCents(b.totalAllocated));
@@ -1079,6 +1082,11 @@ budgetRouter.post('/:id/revise', requirePermission('budget:approve'), async (req
 
       const freshLines = await tx.budgetLine.findMany({ where: { budgetId: budget.id } });
       const newTotal = addMoney(...freshLines.map((l) => l.allocatedAmount));
+
+      // FIN-24: revisi alokasi dari block grant tetap tidak boleh melebihi dana block grant.
+      if (budget.blockGrantId) {
+        await assertWithinBlockGrant(tx, budget.blockGrantId, toCents(newTotal), budget.id);
+      }
 
       await tx.budgetRevision.updateMany({
         where: { budgetId: budget.id, version: budget.version },
