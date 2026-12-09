@@ -1,0 +1,449 @@
+<script setup lang="ts">
+/**
+ * Master Data Pengeluaran.
+ * Data acuan yang dipakai alur Pengeluaran (docs/iterasi-1/pengeluaran.md):
+ *  - Unit Bisnis: tujuan alokasi anggaran (FIN-24).
+ *  - Vendor: dipilih Purchasing saat pengadaan (FIN-26).
+ *  - Akun Beban: dipakai Bendahara saat mencatat pengeluaran (FIN-28).
+ *  - Rekening Bank: rekening pengeluaran penerima block grant (FIN-22).
+ * Tahap ini hanya menampilkan data dari endpoint yang sudah ada. Tiap bagian dijaga izinnya sendiri,
+ * dan server tetap memeriksa izin yang sama.
+ */
+import { ref, computed, watch } from 'vue';
+import { useRoute } from 'vue-router';
+import { useAuthStore } from '../stores/auth';
+import { api, ApiClientError } from '../services/api';
+import { formatRupiah } from '../utils/format';
+import AlertBanner from '../components/AlertBanner.vue';
+
+type Section = 'unit' | 'vendor' | 'coa' | 'bank';
+
+const SECTIONS: Record<Section, { title: string; description: string; permission: string }> = {
+  unit: {
+    title: 'Unit Bisnis',
+    description: 'Unit yang menerima alokasi anggaran dari block grant dan mengajukan kebutuhan cost.',
+    permission: 'budget:view',
+  },
+  vendor: {
+    title: 'Vendor',
+    description: 'Rekanan yang dipilih Purchasing saat memproses pengadaan.',
+    permission: 'procurement:view',
+  },
+  coa: {
+    title: 'Akun Beban',
+    description: 'Akun COA yang dipakai Bendahara saat mencatat pengeluaran.',
+    permission: 'accounting:view',
+  },
+  bank: {
+    title: 'Rekening Bank',
+    description: 'Rekening pengeluaran tempat block grant diterima dan tagihan dibayar.',
+    permission: 'reconciliation:view',
+  },
+};
+
+const UNIT_TYPE: Record<string, string> = {
+  REVENUE_CENTER: 'Pusat pendapatan',
+  COST_CENTER: 'Pusat biaya',
+  OPERATIONAL: 'Operasional',
+};
+const VENDOR_STATUS: Record<string, { label: string; tone: string }> = {
+  ACTIVE: { label: 'Aktif', tone: 'ok' },
+  DRAFT: { label: 'Draft', tone: 'muted' },
+  UNDER_REVIEW: { label: 'Ditinjau', tone: 'info' },
+  INACTIVE: { label: 'Nonaktif', tone: 'muted' },
+  BLOCKED: { label: 'Diblokir', tone: 'danger' },
+};
+// Kategori lama dari data seed yang masih berupa kode.
+const VENDOR_CATEGORY: Record<string, string> = {
+  OPERATIONAL_SUPPLIER: 'Pemasok operasional',
+};
+const COA_TYPE: Record<string, string> = {
+  ASSET: 'Aset',
+  LIABILITY: 'Kewajiban',
+  EQUITY: 'Ekuitas',
+  REVENUE: 'Pendapatan',
+  EXPENSE: 'Beban',
+};
+
+const route = useRoute();
+const auth = useAuthStore();
+
+const section = computed<Section>(() => {
+  const s = String(route.params.section || 'unit');
+  return (['unit', 'vendor', 'coa', 'bank'] as const).includes(s as Section) ? (s as Section) : 'unit';
+});
+const meta = computed(() => SECTIONS[section.value]);
+const allowed = computed(() => auth.hasPermission(meta.value.permission));
+
+const loading = ref(false);
+const errorMsg = ref('');
+const search = ref('');
+const coaScope = ref<'EXPENSE' | 'ALL'>('EXPENSE');
+
+const units = ref<any[]>([]);
+const vendors = ref<any[]>([]);
+const accounts = ref<any[]>([]);
+const banks = ref<any[]>([]);
+
+async function load() {
+  errorMsg.value = '';
+  search.value = '';
+  if (!allowed.value) return;
+  loading.value = true;
+  try {
+    if (section.value === 'unit') {
+      const res = await api.get<{ businessUnits: any[] }>('/master/overview');
+      units.value = res.data.businessUnits ?? [];
+    } else if (section.value === 'vendor') {
+      const res = await api.get<any[]>('/procurement/vendors');
+      vendors.value = res.data ?? [];
+    } else if (section.value === 'coa') {
+      const res = await api.get<{ accounts: any[] }>('/accounting/coa');
+      accounts.value = res.data.accounts ?? [];
+    } else {
+      const res = await api.get<any[]>('/reconciliation/bank-accounts');
+      banks.value = (res.data ?? []).filter((b) => b.domain === 'PENGELUARAN');
+    }
+  } catch (err) {
+    errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal memuat data. Coba lagi beberapa saat.';
+  } finally {
+    loading.value = false;
+  }
+}
+
+watch(section, load, { immediate: true });
+
+const q = computed(() => search.value.trim().toLowerCase());
+function hit(...values: unknown[]): boolean {
+  return !q.value || values.some((v) => String(v ?? '').toLowerCase().includes(q.value));
+}
+
+const filteredUnits = computed(() => units.value.filter((u) => hit(u.code, u.name, u.managerName)));
+const filteredVendors = computed(() =>
+  vendors.value.filter((v) => hit(v.code, v.name, v.legalName, v.category, v.taxIdNpwp, v.contactName))
+);
+const expenseCount = computed(() => accounts.value.filter((a) => a.type === 'EXPENSE').length);
+const filteredAccounts = computed(() =>
+  accounts.value.filter((a) => (coaScope.value === 'ALL' || a.type === 'EXPENSE') && hit(a.code, a.name, a.parentCode))
+);
+const filteredBanks = computed(() => banks.value.filter((b) => hit(b.code, b.bankName, b.accountHolder, b.glAccountCode)));
+
+const totalCount = computed(() => {
+  if (section.value === 'unit') return units.value.length;
+  if (section.value === 'vendor') return vendors.value.length;
+  if (section.value === 'coa') return coaScope.value === 'ALL' ? accounts.value.length : expenseCount.value;
+  return banks.value.length;
+});
+
+// Nomor rekening vendor hanya ditampilkan 4 digit terakhir.
+function maskAccount(no: string | null | undefined): string {
+  const digits = String(no ?? '').replace(/\s/g, '');
+  if (digits.length <= 4) return digits || '-';
+  return `•••• ${digits.slice(-4)}`;
+}
+
+const SEARCH_PLACEHOLDER: Record<Section, string> = {
+  unit: 'Cari kode, nama unit, atau manager',
+  vendor: 'Cari nama vendor, kategori, atau NPWP',
+  coa: 'Cari kode atau nama akun',
+  bank: 'Cari bank, atas nama, atau akun GL',
+};
+</script>
+
+<template>
+  <div class="master-page">
+    <div class="top-bar">
+      <div>
+        <h1 class="page-title">{{ meta.title }}</h1>
+        <p class="page-subtitle">{{ meta.description }}</p>
+      </div>
+      <button v-if="allowed" type="button" class="pill-btn-soft" :disabled="loading" @click="load">
+        {{ loading ? 'Memuat...' : 'Muat Ulang' }}
+      </button>
+    </div>
+
+    <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
+
+    <section v-if="!allowed" class="card empty-card">
+      Anda tidak punya akses ke data {{ meta.title.toLowerCase() }}. Hubungi admin bila akses ini dibutuhkan.
+    </section>
+
+    <section v-else class="card table-card">
+      <div class="card-head">
+        <div class="head-left">
+          <span class="count-pill">{{ totalCount }} data</span>
+          <div v-if="section === 'coa'" class="filter-pills" role="group" aria-label="Jenis akun">
+            <button type="button" class="filter-pill" :class="{ active: coaScope === 'EXPENSE' }" @click="coaScope = 'EXPENSE'">
+              Akun beban
+            </button>
+            <button type="button" class="filter-pill" :class="{ active: coaScope === 'ALL' }" @click="coaScope = 'ALL'">
+              Semua akun
+            </button>
+          </div>
+        </div>
+        <input
+          v-model="search"
+          type="search"
+          class="pill-search-input"
+          maxlength="100"
+          :placeholder="SEARCH_PLACEHOLDER[section]"
+          :aria-label="SEARCH_PLACEHOLDER[section]"
+        />
+      </div>
+
+      <div class="table-wrap">
+        <!-- Unit Bisnis -->
+        <table v-if="section === 'unit'" class="clean-table">
+          <thead>
+            <tr>
+              <th>Kode</th>
+              <th>Nama Unit</th>
+              <th>Jenis</th>
+              <th>Manager Unit</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!loading && filteredUnits.length === 0">
+              <td colspan="5" class="empty-cell">Tidak ada unit yang cocok.</td>
+            </tr>
+            <tr v-for="u in filteredUnits" :key="u.id">
+              <td><span class="mono-code">{{ u.code }}</span></td>
+              <td class="row-main-text">{{ u.name }}</td>
+              <td>{{ UNIT_TYPE[u.type] ?? u.type }}</td>
+              <td>{{ u.managerName || '-' }}</td>
+              <td>
+                <span class="tag-pill" :class="u.isActive ? 'ok' : 'muted'">{{ u.isActive ? 'Aktif' : 'Nonaktif' }}</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- Vendor -->
+        <table v-else-if="section === 'vendor'" class="clean-table">
+          <thead>
+            <tr>
+              <th>Vendor</th>
+              <th>Kategori</th>
+              <th>NPWP</th>
+              <th>Kontak</th>
+              <th>Rekening</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!loading && filteredVendors.length === 0">
+              <td colspan="6" class="empty-cell">Tidak ada vendor yang cocok.</td>
+            </tr>
+            <tr v-for="v in filteredVendors" :key="v.id">
+              <td>
+                <div class="row-main-text">{{ v.name }}</div>
+                <div class="cell-sub">
+                  <span class="mono-code">{{ v.code }}</span>
+                  <template v-if="v.legalName && v.legalName !== v.name"> &middot; {{ v.legalName }}</template>
+                </div>
+              </td>
+              <td>{{ VENDOR_CATEGORY[v.category] ?? v.category }}</td>
+              <td class="nowrap">{{ v.taxIdNpwp }}</td>
+              <td>
+                <div>{{ v.contactName }}</div>
+                <div class="cell-sub">{{ v.phone }}</div>
+              </td>
+              <td>
+                <div>{{ v.bankName }} {{ maskAccount(v.bankAccountNo) }}</div>
+                <div class="cell-sub">a.n. {{ v.bankAccountHolder }}</div>
+              </td>
+              <td>
+                <span class="tag-pill" :class="(VENDOR_STATUS[v.status] ?? { tone: 'muted' }).tone">
+                  {{ (VENDOR_STATUS[v.status] ?? { label: v.status }).label }}
+                </span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- Akun beban -->
+        <table v-else-if="section === 'coa'" class="clean-table">
+          <thead>
+            <tr>
+              <th>Kode</th>
+              <th>Nama Akun</th>
+              <th>Jenis</th>
+              <th>Saldo Normal</th>
+              <th>Akun Induk</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!loading && filteredAccounts.length === 0">
+              <td colspan="5" class="empty-cell">Tidak ada akun yang cocok.</td>
+            </tr>
+            <tr v-for="a in filteredAccounts" :key="a.id">
+              <td><span class="mono-code">{{ a.code }}</span></td>
+              <td>
+                <span class="row-main-text">{{ a.name }}</span>
+                <span v-if="a.isControlAccount" class="tag-pill muted inline-tag">Akun induk</span>
+              </td>
+              <td>{{ COA_TYPE[a.type] ?? a.type }}</td>
+              <td>{{ a.normalBalance === 'DEBIT' ? 'Debit' : 'Kredit' }}</td>
+              <td>{{ a.parentCode || '-' }}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- Rekening bank -->
+        <table v-else class="clean-table">
+          <thead>
+            <tr>
+              <th>Rekening</th>
+              <th>Atas Nama</th>
+              <th>Unit</th>
+              <th>Akun GL</th>
+              <th class="col-num">Saldo</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!loading && filteredBanks.length === 0">
+              <td colspan="6" class="empty-cell">Tidak ada rekening pengeluaran yang cocok.</td>
+            </tr>
+            <tr v-for="b in filteredBanks" :key="b.id">
+              <td>
+                <div class="row-main-text">{{ b.bankName }}</div>
+                <div class="cell-sub"><span class="mono-code">{{ b.code }}</span> &middot; {{ b.accountNumberMasked }}</div>
+              </td>
+              <td>{{ b.accountHolder }}</td>
+              <td>{{ b.businessUnit?.name ?? '-' }}</td>
+              <td>{{ b.glAccountCode }}</td>
+              <td class="col-num"><strong>{{ formatRupiah(b.currentBalance) }}</strong></td>
+              <td>
+                <span class="tag-pill" :class="b.isActive ? 'ok' : 'muted'">{{ b.isActive ? 'Aktif' : 'Nonaktif' }}</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+/* Gaya DropX Admin (DESIGN.md), sama dengan Rekonsiliasi Bank. */
+.master-page {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-bottom: 28px;
+}
+.top-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.page-title { margin: 0; font-size: 20px; font-weight: 600; color: #111827; }
+.page-subtitle { margin: 4px 0 0; font-size: 13.5px; color: #6b7280; }
+.card {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
+}
+.empty-card { padding: 24px; font-size: 13.5px; color: #4b5563; }
+.table-card { overflow: hidden; }
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 16px 20px;
+}
+.head-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.count-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  background: #f3f4f6;
+  color: #374151;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.pill-btn-soft {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  color: #111827;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.pill-btn-soft:hover:not(:disabled) { background: #f3f4f6; }
+.pill-btn-soft:disabled { opacity: 0.55; cursor: not-allowed; }
+.filter-pills { display: flex; gap: 6px; }
+.filter-pill {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: #6b7280;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.filter-pill:hover:not(.active) { background: #f3f4f6; color: #111827; }
+.filter-pill.active { background: #034693; color: #ffffff; }
+.pill-search-input {
+  height: 36px;
+  min-width: 280px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid #e5e7eb;
+  font-size: 13.5px;
+  outline: none;
+}
+.pill-search-input:focus { border-color: #034693; box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2); }
+.table-wrap { width: 100%; overflow-x: auto; }
+.clean-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.clean-table th {
+  text-align: left;
+  padding: 11px 20px;
+  color: #6b7280;
+  background: #fafafa;
+  font-size: 12px;
+  font-weight: 500;
+  border-top: 1px solid #e5e7eb;
+  border-bottom: 1px solid #e5e7eb;
+  white-space: nowrap;
+}
+.clean-table td { padding: 12px 20px; border-bottom: 1px solid #f3f4f6; vertical-align: middle; color: #111827; }
+.clean-table tbody tr:last-child td { border-bottom: none; }
+.clean-table tbody tr:hover td { background: rgba(249, 250, 251, 0.85); }
+.col-num { text-align: right !important; white-space: nowrap; }
+.nowrap { white-space: nowrap; }
+.empty-cell { text-align: center; padding: 32px !important; color: #6b7280; }
+.mono-code { font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 500; color: #034693; }
+.row-main-text { font-weight: 500; color: #111827; }
+.cell-sub { font-size: 12px; color: #6b7280; margin-top: 2px; }
+.tag-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 2px 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.tag-pill.ok { background: rgba(16, 185, 129, 0.12); color: #059669; }
+.tag-pill.info { background: rgba(59, 130, 246, 0.12); color: #2563eb; }
+.tag-pill.muted { background: #f3f4f6; color: #4b5563; }
+.tag-pill.danger { background: rgba(239, 68, 68, 0.12); color: #dc2626; }
+.inline-tag { margin-left: 8px; }
+@media (max-width: 680px) {
+  .pill-search-input { min-width: 0; width: 100%; }
+}
+</style>

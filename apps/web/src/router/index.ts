@@ -10,6 +10,7 @@ import ProcurementView from '../modules/ProcurementView.vue';
 import RevenueCashierView from '../modules/RevenueCashierView.vue';
 import PenerimaanPembukuanView from '../modules/PenerimaanPembukuanView.vue';
 import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
+import PengeluaranMasterView from '../modules/PengeluaranMasterView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
 import AccountingView from '../modules/AccountingView.vue';
@@ -90,6 +91,13 @@ export const router = createRouter({
           name: 'penerimaan-laporan',
           component: PenerimaanLaporanView,
           meta: { title: 'Laporan Penerimaan', permission: 'revenue:view' },
+        },
+        {
+          // Izin dicek per bagian di dalam halaman (unit, vendor, akun beban, rekening bank).
+          path: 'pengeluaran/master/:section?',
+          name: 'pengeluaran-master',
+          component: PengeluaranMasterView,
+          meta: { title: 'Master Pengeluaran' },
         },
         {
           path: 'penerimaan/master/:section?',

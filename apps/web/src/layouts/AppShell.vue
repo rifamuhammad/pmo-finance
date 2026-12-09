@@ -68,6 +68,7 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/penerimaan/pembukuan')) return 'rev-pembukuan';
   if (p.startsWith('/penerimaan/laporan')) return 'rev-laporan';
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
+  if (p.startsWith('/pengeluaran/master')) return 'out-master';
   return null;
 }
 
@@ -405,6 +406,23 @@ const sidebarSections = computed<SidebarSection[]>(() => {
       ],
     },
     {
+      id: 'master-pengeluaran',
+      title: 'MASTER DATA',
+      items: [
+        {
+          id: 'out-master',
+          label: 'Master Pengeluaran',
+          icon: 'database',
+          children: [
+            { id: 'out-master-unit', label: 'Unit Bisnis', to: '/pengeluaran/master/unit', icon: 'users', permission: 'budget:view' },
+            { id: 'out-master-vendor', label: 'Vendor', to: '/pengeluaran/master/vendor', icon: 'tag', permission: 'procurement:view' },
+            { id: 'out-master-coa', label: 'Akun Beban', to: '/pengeluaran/master/coa', icon: 'list', permission: 'accounting:view' },
+            { id: 'out-master-bank', label: 'Rekening Bank', to: '/pengeluaran/master/bank', icon: 'card', permission: 'reconciliation:view' },
+          ],
+        },
+      ],
+    },
+    {
       id: 'sistem-out',
       title: 'SISTEM',
       items: [
@@ -501,6 +519,13 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     const sec = String(route.query.section || 'realisasi');
     base.push({ label: 'Laporan' });
     base.push({ label: sec === 'aging' ? 'Aging Piutang' : 'Realisasi RAB' });
+    return base;
+  }
+  if (route.path.startsWith('/pengeluaran/master')) {
+    const sec = String(route.params.section || 'unit');
+    const labels: Record<string, string> = { unit: 'Unit Bisnis', vendor: 'Vendor', coa: 'Akun Beban', bank: 'Rekening Bank' };
+    base.push({ label: 'Master Pengeluaran' });
+    base.push({ label: labels[sec] ?? 'Unit Bisnis' });
     return base;
   }
   if (route.path.startsWith('/penerimaan/master')) {
