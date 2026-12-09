@@ -160,7 +160,6 @@ describe('FIN-33 Pencatatan Selisih', () => {
         email: `uji.fin33.${tag}@pmoutama.demo.id`,
         fullName: 'Manajer Unit ITS Uji',
         passwordHash: tciManager.passwordHash,
-        roleId: tciManager.roleId,
         roleCode: 'UNIT_MANAGER',
         businessUnitId: unitItsId,
         isActive: true,
