@@ -322,6 +322,26 @@ const reasonSchema = z
   .object({ reason: z.string().trim().min(5, 'Alasan pengembalian minimal 5 karakter.').max(500) })
   .strict();
 
+/**
+ * Nomor BH dibuat dengan membaca nomor terbesar lalu menambah satu, jadi dua penyimpanan bersamaan bisa
+ * mendapat nomor yang sama. Kalau bentrok di unique receiptNumber (P2002), seluruh transaksi diulang
+ * sehingga nomor dihitung ulang. Transaksi yang gagal sudah di-rollback, jadi aman diulang.
+ */
+async function withDocNumberRetry<T>(run: () => Promise<T>, attempts = 4): Promise<T> {
+  for (let i = 1; ; i += 1) {
+    try {
+      return await run();
+    } catch (err: any) {
+      const target = err?.meta?.target;
+      const isDocNoClash =
+        err?.code === 'P2002' &&
+        (Array.isArray(target) ? target.includes('receiptNumber') : String(target ?? '').includes('receiptNumber'));
+      if (!isDocNoClash || i >= attempts) throw err;
+      await new Promise((r) => setTimeout(r, 20 * i + Math.floor(Math.random() * 30)));
+    }
+  }
+}
+
 function auditBase(req: Request) {
   return {
     actorId: req.user!.userId,
@@ -441,7 +461,7 @@ dailyRevenueRouter.get('/:id', requirePermission('revenue:view'), async (req, re
 dailyRevenueRouter.post('/', requirePermission('revenue:create'), async (req, res, next) => {
   try {
     const input = dailyRevenueBodySchema.parse(req.body);
-    const created = await prisma.$transaction((tx) => createDailyRevenueDraft(tx, req, input));
+    const created = await withDocNumberRetry(() => prisma.$transaction((tx) => createDailyRevenueDraft(tx, req, input)));
     res.status(201).json({ success: true, data: serialize(created, new Map()), meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
@@ -921,21 +941,23 @@ dailyRevenueRouter.post('/import-csv', requirePermission('revenue:create'), asyn
       throw new AppError(400, 'NO_VALID_ROWS', `Tidak ada baris data. Format kolom: ${CSV_FORMAT}`);
     }
 
-    const created = await prisma.$transaction(
-      async (tx) => {
-        const out: any[] = [];
-        for (const item of inputs) {
-          out.push(
-            await createDailyRevenueDraft(tx, req, item.input, {
-              revenueAccountCode: item.coa,
-              taxScheme: item.scheme,
-              action: 'DAILY_REVENUE_IMPORTED',
-            })
-          );
-        }
-        return out;
-      },
-      { timeout: 60000 }
+    const created = await withDocNumberRetry(() =>
+      prisma.$transaction(
+        async (tx) => {
+          const out: any[] = [];
+          for (const item of inputs) {
+            out.push(
+              await createDailyRevenueDraft(tx, req, item.input, {
+                revenueAccountCode: item.coa,
+                taxScheme: item.scheme,
+                action: 'DAILY_REVENUE_IMPORTED',
+              })
+            );
+          }
+          return out;
+        },
+        { timeout: 60000 }
+      )
     );
 
     res.status(201).json({

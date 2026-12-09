@@ -666,7 +666,8 @@ const parseFileSchema = z.object({
   sheetName: z.string().optional(),
 });
 
-reconciliationRouter.post('/parse-csv', requirePermission('reconciliation:manage'), async (req, res, next) => {
+// FIN-31: hanya Bendahara yang bisa mengunggah mutasi rekening.
+reconciliationRouter.post('/parse-csv', requirePermission('bankstatement:import'), async (req, res, next) => {
   try {
     const parsed = parseCsvSchema.parse(req.body);
     const rows = parseBriStatementContent(parsed.rawContent);
@@ -689,7 +690,8 @@ reconciliationRouter.post('/parse-csv', requirePermission('reconciliation:manage
   }
 });
 
-reconciliationRouter.post('/parse-file', requirePermission('reconciliation:manage'), async (req, res, next) => {
+// FIN-31: hanya Bendahara yang bisa mengunggah mutasi rekening.
+reconciliationRouter.post('/parse-file', requirePermission('bankstatement:import'), async (req, res, next) => {
   try {
     const parsed = parseFileSchema.parse(req.body);
     const fileName = parsed.fileName?.trim() || 'mutasi-rekening-bank.xlsx';
@@ -959,7 +961,8 @@ reconciliationRouter.get('/summary/:bankAccountId', requirePermission('reconcili
 });
 
 // Preview statement rows before committing to database
-reconciliationRouter.post('/preview', requirePermission('reconciliation:manage'), async (req, res, next) => {
+// FIN-31: hanya Bendahara yang bisa mengunggah mutasi rekening.
+reconciliationRouter.post('/preview', requirePermission('bankstatement:import'), async (req, res, next) => {
   try {
     const parsed = previewImportSchema.parse(req.body);
     const analyzed = await analyzeStatementRows(parsed.bankAccountId, parsed.rows);
@@ -986,7 +989,8 @@ reconciliationRouter.post('/preview', requirePermission('reconciliation:manage')
 });
 
 // Commit statement import (skips duplicates safely)
-reconciliationRouter.post('/import', requirePermission('reconciliation:manage'), async (req, res, next) => {
+// FIN-31: hanya Bendahara yang bisa mengunggah mutasi rekening.
+reconciliationRouter.post('/import', requirePermission('bankstatement:import'), async (req, res, next) => {
   try {
     const parsed = previewImportSchema.parse(req.body);
     const analyzed = await analyzeStatementRows(parsed.bankAccountId, parsed.rows);
