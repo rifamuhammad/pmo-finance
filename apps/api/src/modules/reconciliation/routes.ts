@@ -1299,6 +1299,15 @@ reconciliationRouter.post('/lines/:id/match', requirePermission('reconciliation:
       );
     }
 
+    // FIN-23: mutasi yang dicocokkan ke block grant dikelola lewat rekonsiliasi block grant.
+    if (line.matchedEntityType === 'BlockGrant' || parsed.matchedEntityType === 'BlockGrant') {
+      throw new AppError(
+        409,
+        'MANAGED_BY_BLOCK_GRANT',
+        'Mutasi ini dicocokkan dengan block grant. Ubah atau batalkan dari panel Block Grant di halaman ini.'
+      );
+    }
+
     if (parsed.matchStatus === 'EXCEPTION' && (!parsed.exceptionNote || parsed.exceptionNote.trim().length < 4)) {
       throw new AppError(400, 'EXCEPTION_NOTE_REQUIRED', 'Catatan alasan selisih/exception wajib diisi.');
     }

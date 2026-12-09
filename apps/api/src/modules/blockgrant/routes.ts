@@ -1,27 +1,31 @@
-import { Router, type Request } from 'express';
+import { Router } from 'express';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { toNumber, addMoney } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
+import {
+  MODULE,
+  ENTITY_TYPE,
+  STATUS,
+  ALL_STATUSES,
+  EDITABLE_STATUSES,
+  blockGrantInclude,
+  serialize,
+  snapshot,
+  actor,
+  type BlockGrantWithBank,
+} from './shared.js';
+import { blockGrantReconciliationRouter, getMatchedLines } from './reconciliation.js';
 
 /**
- * FIN-22 Block Grant.
- * Bendahara mencatat dana block grant yang diterima PMO. GM PMO dan Manager Keuangan hanya melihat.
- * Status di tiket ini: DRAFT -> MENUNGGU_REKONSILIASI. Status lanjutan dikerjakan di FIN-23.
+ * FIN-22 Block Grant: input, daftar, ubah, ajukan ke rekonsiliasi.
+ * Rekonsiliasi dan approval GM PMO (FIN-23) ada di ./reconciliation.ts.
  * Standar keamanan: docs/iterasi-1/security.md.
  */
 export const blockGrantRouter = Router();
 blockGrantRouter.use(requireAuth);
-
-const MODULE = 'BLOCK_GRANT';
-const STATUS = {
-  DRAFT: 'DRAFT',
-  MENUNGGU_REKONSILIASI: 'MENUNGGU_REKONSILIASI',
-} as const;
-// Data boleh diubah selama belum masuk proses rekonsiliasi (usulan, FIN-22).
-const EDITABLE_STATUSES: string[] = [STATUS.DRAFT, STATUS.MENUNGGU_REKONSILIASI];
 
 const moneySchema = z
   .string()
@@ -49,61 +53,11 @@ const updateSchema = blockGrantInputSchema.partial().strict();
 
 const listQuerySchema = z.object({
   fiscalYear: z.coerce.number().int().min(2020).max(2100).optional(),
-  status: z.enum([STATUS.DRAFT, STATUS.MENUNGGU_REKONSILIASI]).optional(),
+  status: z.enum(ALL_STATUSES).optional(),
   search: z.string().trim().max(100).optional(),
 });
 
 const idParamSchema = z.object({ id: z.string().uuid('ID block grant tidak valid.') });
-
-const blockGrantInclude = {
-  bankAccount: { select: { id: true, code: true, bankName: true, accountNumberMasked: true, accountHolder: true } },
-} satisfies Prisma.BlockGrantInclude;
-
-type BlockGrantWithBank = Prisma.BlockGrantGetPayload<{ include: typeof blockGrantInclude }>;
-
-function serialize(bg: BlockGrantWithBank) {
-  return {
-    id: bg.id,
-    code: bg.code,
-    fiscalYear: bg.fiscalYear,
-    stage: bg.stage,
-    receivedDate: bg.receivedDate.toISOString().slice(0, 10),
-    amount: toNumber(bg.amount),
-    bankAccount: bg.bankAccount,
-    description: bg.description,
-    status: bg.status,
-    canEdit: EDITABLE_STATUSES.includes(bg.status),
-    canSubmit: bg.status === STATUS.DRAFT,
-    createdByName: bg.createdByName,
-    updatedByName: bg.updatedByName,
-    submittedAt: bg.submittedAt,
-    createdAt: bg.createdAt,
-    updatedAt: bg.updatedAt,
-  };
-}
-
-function snapshot(bg: { code: string; fiscalYear: number; stage: string; receivedDate: Date; amount: Prisma.Decimal; bankAccountId: string; description: string | null; status: string }) {
-  return {
-    code: bg.code,
-    fiscalYear: bg.fiscalYear,
-    stage: bg.stage,
-    receivedDate: bg.receivedDate.toISOString().slice(0, 10),
-    amount: bg.amount.toFixed(2),
-    bankAccountId: bg.bankAccountId,
-    description: bg.description,
-    status: bg.status,
-  };
-}
-
-function actor(req: Request) {
-  return {
-    actorId: req.user!.userId,
-    actorName: req.user!.fullName,
-    actorRole: req.user!.roleCode,
-    ipAddress: req.ip ?? null,
-    requestId: req.requestId,
-  };
-}
 
 async function assertActiveBankAccount(tx: Prisma.TransactionClient, bankAccountId: string): Promise<void> {
   const account = await tx.bankAccount.findUnique({ where: { id: bankAccountId }, select: { isActive: true } });
@@ -173,6 +127,10 @@ blockGrantRouter.get('/', requirePermission('blockgrant:view'), async (req, res,
           totalAmount: toNumber(addMoney(...rows.map((r) => r.amount))),
           countDraft: rows.filter((r) => r.status === STATUS.DRAFT).length,
           countMenungguRekonsiliasi: rows.filter((r) => r.status === STATUS.MENUNGGU_REKONSILIASI).length,
+          countBelumSesuai: rows.filter((r) => r.status === STATUS.BELUM_SESUAI).length,
+          countMenungguApproval: rows.filter((r) => r.status === STATUS.SESUAI || r.status === STATUS.MENUNGGU_APPROVAL_GM).length,
+          countDisetujui: rows.filter((r) => r.status === STATUS.DISETUJUI).length,
+          totalDisetujui: toNumber(addMoney(...rows.filter((r) => r.status === STATUS.DISETUJUI).map((r) => r.amount))),
           byYear: [...totalsByYear.entries()]
             .sort((a, b) => b[0] - a[0])
             .map(([fiscalYear, total]) => ({ fiscalYear, totalAmount: toNumber(total) })),
@@ -207,13 +165,20 @@ blockGrantRouter.get('/:id', requirePermission('blockgrant:view'), async (req, r
   try {
     const { id } = idParamSchema.parse(req.params);
     const bg = await findOrThrow(id);
-    const history = await prisma.auditLog.findMany({
-      where: { module: MODULE, entityType: 'BlockGrant', entityId: id },
-      select: { id: true, action: true, actorName: true, actorRole: true, summary: true, createdAt: true },
-      orderBy: { createdAt: 'desc' },
-      take: 50,
+    const [history, matchedLines] = await Promise.all([
+      prisma.auditLog.findMany({
+        where: { module: MODULE, entityType: ENTITY_TYPE, entityId: id },
+        select: { id: true, action: true, actorName: true, actorRole: true, summary: true, createdAt: true },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      }),
+      getMatchedLines(prisma, [id]),
+    ]);
+    res.json({
+      success: true,
+      data: { ...serialize(bg), history, matchedLines: matchedLines.get(id) ?? [] },
+      meta: { requestId: req.requestId },
     });
-    res.json({ success: true, data: { ...serialize(bg), history }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
@@ -252,7 +217,7 @@ blockGrantRouter.post('/', requirePermission('blockgrant:create'), async (req, r
               ...actor(req),
               action: 'BLOCK_GRANT_CREATED',
               module: MODULE,
-              entityType: 'BlockGrant',
+              entityType: ENTITY_TYPE,
               entityId: row.id,
               entityCode: row.code,
               summary: `Mencatat block grant ${row.code} (${row.stage} ${row.fiscalYear}) senilai Rp ${toNumber(row.amount).toLocaleString('id-ID')}`,
@@ -319,7 +284,7 @@ blockGrantRouter.patch('/:id', requirePermission('blockgrant:create'), async (re
           ...actor(req),
           action: 'BLOCK_GRANT_UPDATED',
           module: MODULE,
-          entityType: 'BlockGrant',
+          entityType: ENTITY_TYPE,
           entityId: id,
           entityCode: after.code,
           summary: `Mengubah data block grant ${after.code}`,
@@ -369,7 +334,7 @@ blockGrantRouter.post('/:id/submit', requirePermission('blockgrant:create'), asy
           ...actor(req),
           action: 'BLOCK_GRANT_SUBMITTED',
           module: MODULE,
-          entityType: 'BlockGrant',
+          entityType: ENTITY_TYPE,
           entityId: id,
           entityCode: after.code,
           summary: `Mengajukan block grant ${after.code} ke rekonsiliasi`,
@@ -386,3 +351,6 @@ blockGrantRouter.post('/:id/submit', requirePermission('blockgrant:create'), asy
     next(err);
   }
 });
+
+// FIN-23: rekonsiliasi dengan rekening koran dan approval GM PMO.
+blockGrantRouter.use(blockGrantReconciliationRouter);

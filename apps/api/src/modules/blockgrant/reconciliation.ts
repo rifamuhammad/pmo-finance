@@ -1,0 +1,508 @@
+import { Router, type Request } from 'express';
+import { Prisma } from '@prisma/client';
+import { z } from 'zod';
+import { prisma } from '../../shared/prisma.js';
+import { toCents, toNumber, addMoney } from '../../shared/decimal.js';
+import { recordAuditLog } from '../../shared/audit.js';
+import { pushNotification, compactParts, shortActorName, formatIdrCompact } from '../../shared/notifications.js';
+import { AppError, requirePermission, enforceSeparationOfDuties } from '../../middleware/auth.js';
+import {
+  MODULE,
+  ENTITY_TYPE,
+  STATUS,
+  RECONCILIATION_QUEUE_STATUSES,
+  blockGrantInclude,
+  serialize,
+  actor,
+  type BlockGrantWithBank,
+} from './shared.js';
+
+/**
+ * FIN-23 Rekonsiliasi Block Grant.
+ * Dikerjakan dari menu Rekonsiliasi Bank:
+ *  - Bendahara mencocokkan block grant dengan mutasi uang masuk di rekening penerima.
+ *    Total mutasi sama dengan nominal: Sesuai. Belum ada atau beda: Belum Sesuai, menunggu konfirmasi PUSLAKEU.
+ *  - Bendahara mengajukan hasil Sesuai ke GM PMO.
+ *  - GM PMO menyetujui atau mengembalikan dengan catatan.
+ * Mutasi yang dicocokkan ditandai MATCHED dengan matchedEntityType BlockGrant di tabel mutasi bank,
+ * sehingga di daftar mutasi Rekonsiliasi Bank baris tersebut tampil sudah cocok.
+ * Standar keamanan: docs/iterasi-1/security.md.
+ */
+export const blockGrantReconciliationRouter = Router();
+
+const idParamSchema = z.object({ id: z.string().uuid('ID block grant tidak valid.') });
+
+const reconcileSchema = z
+  .object({
+    lineIds: z
+      .array(z.string().uuid('ID mutasi tidak valid.'))
+      .min(1, 'Pilih minimal satu mutasi bank.')
+      .max(20, 'Maksimal 20 mutasi untuk satu block grant.')
+      .refine((ids) => new Set(ids).size === ids.length, 'Mutasi yang sama dipilih lebih dari sekali.'),
+  })
+  .strict();
+
+const noteSchema = z
+  .object({
+    note: z.string().trim().min(5, 'Catatan minimal 5 karakter.').max(1000, 'Catatan maksimal 1000 karakter.'),
+  })
+  .strict();
+
+const emptyBodySchema = z.object({}).strict();
+
+const queueQuerySchema = z.object({
+  bankAccountId: z.string().uuid().optional(),
+});
+
+// Saran otomatis: mutasi masuk dengan nominal sama, paling dekat dengan tanggal terima.
+const SUGGEST_MAX_DAYS = 45;
+
+const lineSelect = {
+  id: true,
+  importId: true,
+  transactionDate: true,
+  description: true,
+  referenceNo: true,
+  direction: true,
+  amount: true,
+  matchStatus: true,
+  matchedEntityType: true,
+  matchedEntityId: true,
+  statementImport: { select: { importNumber: true, periodLabel: true, status: true } },
+} satisfies Prisma.BankStatementLineSelect;
+
+type LineRow = Prisma.BankStatementLineGetPayload<{ select: typeof lineSelect }>;
+
+function serializeLine(l: LineRow) {
+  return {
+    id: l.id,
+    transactionDate: l.transactionDate.toISOString().slice(0, 10),
+    description: l.description,
+    referenceNo: l.referenceNo,
+    amount: toNumber(l.amount),
+    importNumber: l.statementImport.importNumber,
+    periodLabel: l.statementImport.periodLabel,
+    importFinalized: l.statementImport.status === 'FINALIZED',
+  };
+}
+
+export async function getMatchedLines(
+  db: Prisma.TransactionClient | typeof prisma,
+  blockGrantIds: string[]
+): Promise<Map<string, ReturnType<typeof serializeLine>[]>> {
+  const map = new Map<string, ReturnType<typeof serializeLine>[]>();
+  if (blockGrantIds.length === 0) return map;
+  const lines = await db.bankStatementLine.findMany({
+    where: { matchedEntityType: ENTITY_TYPE, matchedEntityId: { in: blockGrantIds } },
+    select: lineSelect,
+    orderBy: { transactionDate: 'asc' },
+  });
+  for (const l of lines) {
+    const key = l.matchedEntityId!;
+    map.set(key, [...(map.get(key) ?? []), serializeLine(l)]);
+  }
+  return map;
+}
+
+async function loadBlockGrant(db: Prisma.TransactionClient, id: string): Promise<BlockGrantWithBank> {
+  const bg = await db.blockGrant.findUnique({ where: { id }, include: blockGrantInclude });
+  if (!bg) throw new AppError(404, 'BLOCK_GRANT_NOT_FOUND', 'Data block grant tidak ditemukan.');
+  return bg;
+}
+
+/** Ubah status secara atomik: gagal bila status sudah berubah oleh orang lain. */
+async function transition(
+  db: Prisma.TransactionClient,
+  id: string,
+  from: string[],
+  data: Prisma.BlockGrantUpdateManyMutationInput,
+  conflictMessage: string
+): Promise<void> {
+  const result = await db.blockGrant.updateMany({ where: { id, status: { in: from } }, data });
+  if (result.count !== 1) throw new AppError(409, 'INVALID_STATUS', conflictMessage);
+}
+
+/** Hitung ulang jumlah cocok dan belum cocok per batch mutasi, sama seperti modul rekonsiliasi. */
+async function refreshImportCounts(db: Prisma.TransactionClient, importIds: string[]): Promise<void> {
+  for (const importId of new Set(importIds)) {
+    const [total, matched] = await Promise.all([
+      db.bankStatementLine.count({ where: { importId } }),
+      db.bankStatementLine.count({ where: { importId, matchStatus: 'MATCHED' } }),
+    ]);
+    await db.bankStatementImport.update({ where: { id: importId }, data: { matchedCount: matched, unmatchedCount: total - matched } });
+  }
+}
+
+/** Lepas mutasi yang dicocokkan ke block grant. Ditolak bila batch mutasinya sudah difinalisasi. */
+async function releaseLines(db: Prisma.TransactionClient, blockGrantId: string): Promise<number> {
+  const lines = await db.bankStatementLine.findMany({
+    where: { matchedEntityType: ENTITY_TYPE, matchedEntityId: blockGrantId },
+    select: { id: true, importId: true, statementImport: { select: { status: true, importNumber: true } } },
+  });
+  const finalized = lines.find((l) => l.statementImport.status === 'FINALIZED');
+  if (finalized) {
+    throw new AppError(
+      409,
+      'RECONCILIATION_FINALIZED',
+      `Mutasi pada batch ${finalized.statementImport.importNumber} sudah difinalisasi sehingga pencocokan tidak bisa dibatalkan.`
+    );
+  }
+  if (lines.length === 0) return 0;
+  await db.bankStatementLine.updateMany({
+    where: { id: { in: lines.map((l) => l.id) } },
+    data: {
+      matchStatus: 'UNMATCHED',
+      matchedEntityType: null,
+      matchedEntityId: null,
+      matchedDocNumber: null,
+      reconciledById: null,
+      reconciledByName: null,
+      reconciledAt: null,
+    },
+  });
+  await refreshImportCounts(db, lines.map((l) => l.importId));
+  return lines.length;
+}
+
+async function respond(req: Request, res: import('express').Response, id: string) {
+  const bg = await prisma.blockGrant.findUniqueOrThrow({ where: { id }, include: blockGrantInclude });
+  const matched = await getMatchedLines(prisma, [id]);
+  res.json({ success: true, data: { ...serialize(bg), matchedLines: matched.get(id) ?? [] }, meta: { requestId: req.requestId } });
+}
+
+function audit(req: Request, tx: Prisma.TransactionClient, bg: BlockGrantWithBank, action: string, summary: string, before: unknown, after: unknown) {
+  return recordAuditLog(
+    {
+      ...actor(req),
+      action,
+      module: MODULE,
+      entityType: ENTITY_TYPE,
+      entityId: bg.id,
+      entityCode: bg.code,
+      summary,
+      beforeData: before,
+      afterData: after,
+    },
+    tx as typeof prisma
+  );
+}
+
+// -------------------------------------------------------------
+// GET /block-grants/reconciliation/queue : antrean di menu Rekonsiliasi Bank
+// -------------------------------------------------------------
+blockGrantReconciliationRouter.get('/reconciliation/queue', requirePermission('blockgrant:view'), async (req, res, next) => {
+  try {
+    const query = queueQuerySchema.parse(req.query);
+    const rows = await prisma.blockGrant.findMany({
+      where: {
+        status: { in: RECONCILIATION_QUEUE_STATUSES },
+        ...(query.bankAccountId && { bankAccountId: query.bankAccountId }),
+      },
+      include: blockGrantInclude,
+      orderBy: [{ receivedDate: 'asc' }, { code: 'asc' }],
+    });
+    const matched = await getMatchedLines(prisma, rows.map((r) => r.id));
+    res.json({
+      success: true,
+      data: rows.map((r) => ({ ...serialize(r), matchedLines: matched.get(r.id) ?? [] })),
+      meta: { total: rows.length, requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -------------------------------------------------------------
+// GET /block-grants/:id/reconciliation/candidates : mutasi masuk yang bisa dicocokkan, dengan saran otomatis
+// -------------------------------------------------------------
+blockGrantReconciliationRouter.get('/:id/reconciliation/candidates', requirePermission('blockgrant:reconcile'), async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const bg = await loadBlockGrant(prisma, id);
+    const lines = await prisma.bankStatementLine.findMany({
+      where: {
+        bankAccountId: bg.bankAccountId,
+        direction: 'CREDIT',
+        matchStatus: 'UNMATCHED',
+        statementImport: { status: { not: 'FINALIZED' } },
+      },
+      select: lineSelect,
+      orderBy: { transactionDate: 'desc' },
+      take: 300,
+    });
+
+    const target = toCents(bg.amount);
+    const received = bg.receivedDate.getTime();
+    const candidates = lines
+      .map((l) => {
+        const days = Math.round(Math.abs(l.transactionDate.getTime() - received) / 86_400_000);
+        const suggested = toCents(l.amount) === target && days <= SUGGEST_MAX_DAYS;
+        return { ...serializeLine(l), daysFromReceived: days, suggested };
+      })
+      .sort((a, b) => Number(b.suggested) - Number(a.suggested) || a.daysFromReceived - b.daysFromReceived);
+
+    res.json({
+      success: true,
+      data: { blockGrant: serialize(bg), candidates },
+      meta: { total: candidates.length, suggested: candidates.filter((c) => c.suggested).length, requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -------------------------------------------------------------
+// POST /block-grants/:id/reconcile : cocokkan dengan mutasi, hasil Sesuai
+// -------------------------------------------------------------
+blockGrantReconciliationRouter.post('/:id/reconcile', requirePermission('blockgrant:reconcile'), async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const { lineIds } = reconcileSchema.parse(req.body);
+
+    await prisma.$transaction(async (tx) => {
+      const bg = await loadBlockGrant(tx, id);
+      if (bg.status !== STATUS.MENUNGGU_REKONSILIASI && bg.status !== STATUS.BELUM_SESUAI) {
+        throw new AppError(409, 'INVALID_STATUS', 'Hanya block grant yang Menunggu Rekonsiliasi atau Belum Sesuai yang bisa dicocokkan.');
+      }
+
+      const lines = await tx.bankStatementLine.findMany({
+        where: { id: { in: lineIds } },
+        select: { ...lineSelect, bankAccountId: true },
+      });
+      if (lines.length !== lineIds.length) {
+        throw new AppError(404, 'LINE_NOT_FOUND', 'Sebagian mutasi bank yang dipilih tidak ditemukan.');
+      }
+      for (const l of lines) {
+        if (l.bankAccountId !== bg.bankAccountId) {
+          throw new AppError(400, 'WRONG_BANK_ACCOUNT', `Mutasi ${l.referenceNo} bukan dari rekening penerima block grant ini.`);
+        }
+        if (l.direction !== 'CREDIT') {
+          throw new AppError(400, 'NOT_INCOMING', `Mutasi ${l.referenceNo} bukan uang masuk.`);
+        }
+        if (l.statementImport.status === 'FINALIZED') {
+          throw new AppError(409, 'RECONCILIATION_FINALIZED', `Mutasi ${l.referenceNo} ada di batch yang sudah difinalisasi.`);
+        }
+      }
+
+      const total = addMoney(...lines.map((l) => l.amount));
+      if (toCents(total) !== toCents(bg.amount)) {
+        throw new AppError(
+          400,
+          'AMOUNT_MISMATCH',
+          `Total mutasi Rp ${toNumber(total).toLocaleString('id-ID')} tidak sama dengan nominal block grant Rp ${toNumber(bg.amount).toLocaleString('id-ID')}. Tandai Belum Sesuai bila menunggu konfirmasi PUSLAKEU.`,
+          { totalLines: toNumber(total), blockGrantAmount: toNumber(bg.amount) }
+        );
+      }
+
+      // Klaim mutasi secara atomik supaya satu mutasi tidak dipakai dua kali.
+      const now = new Date();
+      const claimed = await tx.bankStatementLine.updateMany({
+        where: { id: { in: lineIds }, matchStatus: 'UNMATCHED' },
+        data: {
+          matchStatus: 'MATCHED',
+          matchedEntityType: ENTITY_TYPE,
+          matchedEntityId: bg.id,
+          matchedDocNumber: bg.code,
+          exceptionNote: null,
+          reconciledById: req.user!.userId,
+          reconciledByName: req.user!.fullName,
+          reconciledAt: now,
+        },
+      });
+      if (claimed.count !== lineIds.length) {
+        throw new AppError(409, 'LINE_ALREADY_MATCHED', 'Sebagian mutasi sudah dicocokkan dengan transaksi lain. Muat ulang daftar mutasi.');
+      }
+      await refreshImportCounts(tx, lines.map((l) => l.importId));
+
+      await transition(
+        tx,
+        id,
+        [STATUS.MENUNGGU_REKONSILIASI, STATUS.BELUM_SESUAI],
+        { status: STATUS.SESUAI, reconciledById: req.user!.userId, reconciledByName: req.user!.fullName, reconciledAt: now, mismatchNote: null },
+        'Status block grant sudah berubah. Muat ulang halaman.'
+      );
+      await audit(
+        req,
+        tx,
+        bg,
+        'BLOCK_GRANT_RECONCILED',
+        `Mencocokkan block grant ${bg.code} dengan ${lines.length} mutasi bank, hasil Sesuai`,
+        { status: bg.status },
+        { status: STATUS.SESUAI, lines: lines.map((l) => ({ referenceNo: l.referenceNo, amount: l.amount.toFixed(2) })) }
+      );
+    });
+
+    await respond(req, res, id);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -------------------------------------------------------------
+// POST /block-grants/:id/mismatch : Belum Sesuai, menunggu konfirmasi PUSLAKEU
+// -------------------------------------------------------------
+blockGrantReconciliationRouter.post('/:id/mismatch', requirePermission('blockgrant:reconcile'), async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const { note } = noteSchema.parse(req.body);
+    await prisma.$transaction(async (tx) => {
+      const bg = await loadBlockGrant(tx, id);
+      await transition(
+        tx,
+        id,
+        [STATUS.MENUNGGU_REKONSILIASI, STATUS.BELUM_SESUAI],
+        { status: STATUS.BELUM_SESUAI, mismatchNote: note, reconciledById: req.user!.userId, reconciledByName: req.user!.fullName, reconciledAt: new Date() },
+        'Hanya block grant yang Menunggu Rekonsiliasi atau Belum Sesuai yang bisa ditandai Belum Sesuai.'
+      );
+      await audit(req, tx, bg, 'BLOCK_GRANT_MISMATCH', `Menandai block grant ${bg.code} Belum Sesuai, menunggu konfirmasi PUSLAKEU`, { status: bg.status }, { status: STATUS.BELUM_SESUAI, note });
+    });
+    await respond(req, res, id);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -------------------------------------------------------------
+// POST /block-grants/:id/unreconcile : batalkan pencocokan sebelum diajukan ke GM PMO
+// -------------------------------------------------------------
+blockGrantReconciliationRouter.post('/:id/unreconcile', requirePermission('blockgrant:reconcile'), async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    emptyBodySchema.parse(req.body ?? {});
+    await prisma.$transaction(async (tx) => {
+      const bg = await loadBlockGrant(tx, id);
+      await transition(
+        tx,
+        id,
+        [STATUS.SESUAI],
+        { status: STATUS.MENUNGGU_REKONSILIASI, reconciledById: null, reconciledByName: null, reconciledAt: null },
+        'Pencocokan hanya bisa dibatalkan saat status Sesuai dan belum diajukan ke GM PMO.'
+      );
+      const released = await releaseLines(tx, id);
+      await audit(req, tx, bg, 'BLOCK_GRANT_UNRECONCILED', `Membatalkan pencocokan block grant ${bg.code} (${released} mutasi dilepas)`, { status: bg.status }, { status: STATUS.MENUNGGU_REKONSILIASI });
+    });
+    await respond(req, res, id);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -------------------------------------------------------------
+// POST /block-grants/:id/request-approval : Sesuai -> Menunggu Approval GM PMO
+// -------------------------------------------------------------
+blockGrantReconciliationRouter.post('/:id/request-approval', requirePermission('blockgrant:reconcile'), async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    emptyBodySchema.parse(req.body ?? {});
+    await prisma.$transaction(async (tx) => {
+      const bg = await loadBlockGrant(tx, id);
+      await transition(
+        tx,
+        id,
+        [STATUS.SESUAI],
+        { status: STATUS.MENUNGGU_APPROVAL_GM, approvalRequestedAt: new Date(), returnNote: null, returnedAt: null },
+        'Hanya block grant berstatus Sesuai yang bisa diajukan ke GM PMO.'
+      );
+      await audit(req, tx, bg, 'BLOCK_GRANT_APPROVAL_REQUESTED', `Mengajukan rekonsiliasi block grant ${bg.code} ke GM PMO`, { status: bg.status }, { status: STATUS.MENUNGGU_APPROVAL_GM });
+      await pushNotification(tx, {
+        roleCode: 'GM_PMO',
+        category: 'APPROVAL_REQUIRED',
+        title: `Rekonsiliasi block grant ${bg.code}`,
+        message: compactParts([`${bg.stage} ${bg.fiscalYear}`, formatIdrCompact(toNumber(bg.amount)), `Diajukan ${shortActorName(req.user!.fullName)}`]),
+        severity: 'WARNING',
+        targetUrl: '/reconciliation',
+        entityType: ENTITY_TYPE,
+        entityId: bg.id,
+        supersedePending: true,
+      });
+    });
+    await respond(req, res, id);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -------------------------------------------------------------
+// POST /block-grants/:id/approve : GM PMO menyetujui
+// -------------------------------------------------------------
+blockGrantReconciliationRouter.post('/:id/approve', requirePermission('blockgrant:approve'), async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    emptyBodySchema.parse(req.body ?? {});
+    await prisma.$transaction(async (tx) => {
+      const bg = await loadBlockGrant(tx, id);
+      // Pemisahan tugas: yang merekonsiliasi dan yang mencatat tidak boleh menyetujui.
+      enforceSeparationOfDuties(bg.reconciledById ?? bg.createdById, req.user!.userId);
+      enforceSeparationOfDuties(bg.createdById, req.user!.userId);
+      await transition(
+        tx,
+        id,
+        [STATUS.MENUNGGU_APPROVAL_GM],
+        { status: STATUS.DISETUJUI, approvedById: req.user!.userId, approvedByName: req.user!.fullName, approvedAt: new Date() },
+        'Hanya block grant yang Menunggu Approval GM PMO yang bisa disetujui.'
+      );
+      await audit(req, tx, bg, 'BLOCK_GRANT_APPROVED', `Menyetujui rekonsiliasi block grant ${bg.code}. Dana siap dialokasikan ke unit.`, { status: bg.status }, { status: STATUS.DISETUJUI });
+      if (bg.reconciledById) {
+        await pushNotification(tx, {
+          userId: bg.reconciledById,
+          category: 'APPROVAL_APPROVED',
+          title: `Block grant ${bg.code} disetujui`,
+          message: compactParts([`${bg.stage} ${bg.fiscalYear}`, formatIdrCompact(toNumber(bg.amount)), 'Siap dialokasikan ke unit']),
+          severity: 'INFO',
+          targetUrl: '/pengeluaran/block-grant',
+          entityType: ENTITY_TYPE,
+          entityId: bg.id,
+        });
+      }
+    });
+    await respond(req, res, id);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -------------------------------------------------------------
+// POST /block-grants/:id/return : GM PMO mengembalikan dengan catatan
+// -------------------------------------------------------------
+blockGrantReconciliationRouter.post('/:id/return', requirePermission('blockgrant:approve'), async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const { note } = noteSchema.parse(req.body);
+    await prisma.$transaction(async (tx) => {
+      const bg = await loadBlockGrant(tx, id);
+      enforceSeparationOfDuties(bg.reconciledById ?? bg.createdById, req.user!.userId);
+      await transition(
+        tx,
+        id,
+        [STATUS.MENUNGGU_APPROVAL_GM],
+        {
+          status: STATUS.MENUNGGU_REKONSILIASI,
+          returnNote: note,
+          returnedAt: new Date(),
+          approvalRequestedAt: null,
+          reconciledById: null,
+          reconciledByName: null,
+          reconciledAt: null,
+        },
+        'Hanya block grant yang Menunggu Approval GM PMO yang bisa dikembalikan.'
+      );
+      const released = await releaseLines(tx, id);
+      await audit(req, tx, bg, 'BLOCK_GRANT_RETURNED', `Mengembalikan rekonsiliasi block grant ${bg.code} ke Bendahara (${released} mutasi dilepas)`, { status: bg.status }, { status: STATUS.MENUNGGU_REKONSILIASI, note });
+      if (bg.reconciledById) {
+        await pushNotification(tx, {
+          userId: bg.reconciledById,
+          category: 'REVISION_REQUIRED',
+          title: `Block grant ${bg.code} dikembalikan`,
+          message: compactParts([note.slice(0, 120), `Oleh ${shortActorName(req.user!.fullName)}`]),
+          severity: 'WARNING',
+          targetUrl: '/reconciliation',
+          entityType: ENTITY_TYPE,
+          entityId: bg.id,
+        });
+      }
+    });
+    await respond(req, res, id);
+  } catch (err) {
+    next(err);
+  }
+});

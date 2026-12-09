@@ -2,6 +2,7 @@
 /**
  * FIN-22 Block Grant.
  * Bendahara mencatat dana block grant yang diterima PMO. GM PMO dan Manager Keuangan hanya melihat.
+ * Rekonsiliasi dan approval GM PMO (FIN-23) dikerjakan di menu Rekonsiliasi Bank. Halaman ini menampilkan statusnya.
  * Tombol aksi hanya tampilan. Hak akses tetap dicek di server (docs/iterasi-1/security.md).
  */
 import { ref, computed, onMounted } from 'vue';
@@ -35,6 +36,14 @@ interface BlockGrant {
   createdByName: string;
   updatedByName: string | null;
   submittedAt: string | null;
+  // FIN-23
+  reconciledByName?: string | null;
+  reconciledAt?: string | null;
+  mismatchNote?: string | null;
+  approvedByName?: string | null;
+  approvedAt?: string | null;
+  returnNote?: string | null;
+  matchedLines?: Array<{ id: string; transactionDate: string; referenceNo: string; amount: number; importNumber: string }>;
   createdAt: string;
   updatedAt: string;
 }
@@ -51,19 +60,51 @@ interface Summary {
   totalAmount: number;
   countDraft: number;
   countMenungguRekonsiliasi: number;
+  countBelumSesuai: number;
+  countMenungguApproval: number;
+  countDisetujui: number;
+  totalDisetujui: number;
   byYear: Array<{ fiscalYear: number; totalAmount: number }>;
 }
 
 const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
   DRAFT: { label: 'Draft', tone: 'muted' },
   MENUNGGU_REKONSILIASI: { label: 'Menunggu Rekonsiliasi', tone: 'warn' },
+  BELUM_SESUAI: { label: 'Belum Sesuai', tone: 'danger' },
+  SESUAI: { label: 'Sesuai', tone: 'ok' },
+  MENUNGGU_APPROVAL_GM: { label: 'Menunggu Approval GM PMO', tone: 'info' },
+  DISETUJUI: { label: 'Disetujui', tone: 'ok' },
 };
+
+const STATUS_FILTERS = [
+  { key: '', label: 'Semua' },
+  { key: 'DRAFT', label: 'Draft' },
+  { key: 'MENUNGGU_REKONSILIASI', label: 'Menunggu Rekonsiliasi' },
+  { key: 'BELUM_SESUAI', label: 'Belum Sesuai' },
+  { key: 'SESUAI', label: 'Sesuai' },
+  { key: 'MENUNGGU_APPROVAL_GM', label: 'Menunggu GM PMO' },
+  { key: 'DISETUJUI', label: 'Disetujui' },
+];
+
+const IN_RECONCILIATION = ['MENUNGGU_REKONSILIASI', 'BELUM_SESUAI', 'SESUAI', 'MENUNGGU_APPROVAL_GM'];
 
 const auth = useAuthStore();
 const canManage = computed(() => auth.hasPermission('blockgrant:create'));
 
 const rows = ref<BlockGrant[]>([]);
-const summary = ref<Summary>({ totalAmount: 0, countDraft: 0, countMenungguRekonsiliasi: 0, byYear: [] });
+const summary = ref<Summary>({
+  totalAmount: 0,
+  countDraft: 0,
+  countMenungguRekonsiliasi: 0,
+  countBelumSesuai: 0,
+  countMenungguApproval: 0,
+  countDisetujui: 0,
+  totalDisetujui: 0,
+  byYear: [],
+});
+const countInReconciliation = computed(
+  () => summary.value.countMenungguRekonsiliasi + summary.value.countBelumSesuai + summary.value.countMenungguApproval
+);
 const bankAccounts = ref<BankAccountOption[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
@@ -305,13 +346,25 @@ onMounted(async () => {
       </div>
       <div class="dropx-kpi-card kpi-grad-amber">
         <div class="kpi-top-row">
-          <span class="kpi-label">Menunggu Rekonsiliasi</span>
+          <span class="kpi-label">Dalam Rekonsiliasi</span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
           </span>
         </div>
-        <div class="kpi-value">{{ summary.countMenungguRekonsiliasi }}</div>
-        <span class="kpi-foot">Dicocokkan di menu Rekonsiliasi Bank</span>
+        <div class="kpi-value">{{ countInReconciliation }}</div>
+        <span class="kpi-foot">
+          {{ summary.countBelumSesuai }} belum sesuai &middot; {{ summary.countMenungguApproval }} menunggu GM PMO
+        </span>
+      </div>
+      <div class="dropx-kpi-card kpi-grad-emerald">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Disetujui GM PMO</span>
+          <span class="kpi-icon-box" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 6 9 17l-5-5"/></svg>
+          </span>
+        </div>
+        <div class="kpi-value">{{ summary.countDisetujui }}</div>
+        <span class="kpi-foot">{{ formatRupiah(summary.totalDisetujui) }} siap dialokasikan</span>
       </div>
     </section>
 
@@ -340,15 +393,15 @@ onMounted(async () => {
           </div>
         </div>
         <div class="filter-pills" role="tablist" aria-label="Filter status">
-          <button type="button" class="filter-pill" :class="{ active: filterStatus === '' }" @click="setStatusFilter('')">Semua</button>
-          <button type="button" class="filter-pill" :class="{ active: filterStatus === 'DRAFT' }" @click="setStatusFilter('DRAFT')">Draft</button>
           <button
+            v-for="f in STATUS_FILTERS"
+            :key="f.key"
             type="button"
             class="filter-pill"
-            :class="{ active: filterStatus === 'MENUNGGU_REKONSILIASI' }"
-            @click="setStatusFilter('MENUNGGU_REKONSILIASI')"
+            :class="{ active: filterStatus === f.key }"
+            @click="setStatusFilter(f.key)"
           >
-            Menunggu Rekonsiliasi
+            {{ f.label }}
           </button>
         </div>
       </div>
@@ -428,6 +481,26 @@ onMounted(async () => {
           <template v-if="selected.submittedAt">
             <dt>Diajukan ke rekonsiliasi</dt><dd>{{ formatDateTime(selected.submittedAt) }}</dd>
           </template>
+          <template v-if="selected.matchedLines && selected.matchedLines.length">
+            <dt>Mutasi bank</dt>
+            <dd>
+              <div v-for="l in selected.matchedLines" :key="l.id">
+                <span class="mono-code">{{ l.referenceNo }}</span> &middot; {{ formatDate(l.transactionDate) }} &middot; {{ formatRupiah(l.amount) }}
+              </div>
+            </dd>
+          </template>
+          <template v-if="selected.reconciledByName">
+            <dt>Direkonsiliasi oleh</dt><dd>{{ selected.reconciledByName }}, {{ formatDateTime(selected.reconciledAt) }}</dd>
+          </template>
+          <template v-if="selected.status === 'BELUM_SESUAI' && selected.mismatchNote">
+            <dt>Catatan belum sesuai</dt><dd>{{ selected.mismatchNote }}</dd>
+          </template>
+          <template v-if="selected.returnNote && selected.status === 'MENUNGGU_REKONSILIASI'">
+            <dt>Dikembalikan GM PMO</dt><dd>{{ selected.returnNote }}</dd>
+          </template>
+          <template v-if="selected.approvedByName">
+            <dt>Disetujui oleh</dt><dd>{{ selected.approvedByName }}, {{ formatDateTime(selected.approvedAt) }}</dd>
+          </template>
           <dt>Dokumen pendukung</dt>
           <dd class="cell-sub">Upload dokumen menyusul setelah fitur Upload Bukti (FIN-41) tersedia.</dd>
         </dl>
@@ -445,6 +518,13 @@ onMounted(async () => {
 
         <div class="modal-foot">
           <button type="button" class="pill-btn-soft" @click="detailOpen = false">Tutup</button>
+          <RouterLink
+            v-if="IN_RECONCILIATION.includes(selected.status) && auth.hasPermission('reconciliation:view')"
+            to="/reconciliation"
+            class="pill-btn-soft link-btn"
+          >
+            Buka Rekonsiliasi Bank
+          </RouterLink>
           <template v-if="canManage">
             <button v-if="selected.canEdit" type="button" class="pill-btn-soft" @click="openEdit(selected)">Ubah</button>
             <button v-if="selected.canSubmit" type="button" class="pill-btn-navy" @click="detailOpen = false; confirmOpen = true">
@@ -607,7 +687,7 @@ onMounted(async () => {
 /* KPI */
 .kpi-metric-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
 }
 .dropx-kpi-card {
@@ -645,6 +725,8 @@ onMounted(async () => {
 .kpi-grad-navy { background: linear-gradient(135deg, #0b2144 0%, #034693 100%); }
 .kpi-grad-ocean { background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 55%, #0284c7 100%); }
 .kpi-grad-amber { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
+.kpi-grad-emerald { background: linear-gradient(135deg, #10b981 0%, #059669 100%); }
+.link-btn { display: inline-flex; align-items: center; text-decoration: none; }
 .kpi-top-row { position: relative; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .kpi-label { font-size: 13px; font-weight: 400; color: rgba(255, 255, 255, 0.9); }
 .kpi-icon-box { width: 38px; height: 38px; border-radius: 8px; background: rgba(255, 255, 255, 0.18); color: #ffffff; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
@@ -822,6 +904,9 @@ onMounted(async () => {
 }
 .confirm-text { margin: 0; font-size: 14px; line-height: 1.55; color: #374151; }
 
+@media (max-width: 1279px) {
+  .kpi-metric-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 1023px) {
   .kpi-metric-row { grid-template-columns: 1fr; }
 }

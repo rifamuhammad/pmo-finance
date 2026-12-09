@@ -1356,27 +1356,38 @@ model HrisPeriodLock {
 }
 
 // FIN-22: dana block grant yang diterima PMO. Titik awal alur Pengeluaran.
-// Status: DRAFT -> MENUNGGU_REKONSILIASI (lanjutan status di FIN-23).
+// Status: DRAFT -> MENUNGGU_REKONSILIASI -> SESUAI / BELUM_SESUAI -> MENUNGGU_APPROVAL_GM -> DISETUJUI (FIN-23).
 model BlockGrant {
-  id            String      @id @default(uuid())
-  code          String      @unique
-  fiscalYear    Int
-  stage         String
-  receivedDate  DateTime
-  amount        Decimal     @db.Decimal(18, 2)
-  bankAccountId String
-  bankAccount   BankAccount @relation(fields: [bankAccountId], references: [id])
-  description   String?
-  status        String      @default("DRAFT")
-  createdById   String
-  createdByName String
-  updatedById   String?
-  updatedByName String?
-  submittedAt   DateTime?
-  submittedById String?
-  isDemoData    Boolean     @default(false)
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
+  id                  String      @id @default(uuid())
+  code                String      @unique
+  fiscalYear          Int
+  stage               String
+  receivedDate        DateTime
+  amount              Decimal     @db.Decimal(18, 2)
+  bankAccountId       String
+  bankAccount         BankAccount @relation(fields: [bankAccountId], references: [id])
+  description         String?
+  status              String      @default("DRAFT")
+  createdById         String
+  createdByName       String
+  updatedById         String?
+  updatedByName       String?
+  submittedAt         DateTime?
+  submittedById       String?
+  // FIN-23: rekonsiliasi dengan rekening koran dan approval GM PMO
+  reconciledById      String?
+  reconciledByName    String?
+  reconciledAt        DateTime?
+  mismatchNote        String?
+  approvalRequestedAt DateTime?
+  approvedById        String?
+  approvedByName      String?
+  approvedAt          DateTime?
+  returnNote          String?
+  returnedAt          DateTime?
+  isDemoData          Boolean     @default(false)
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
 
   @@index([fiscalYear, status])
 }
