@@ -349,6 +349,20 @@ const sidebarSections = computed<SidebarSection[]>(() => {
       title: 'OPERASIONAL',
       items: [
         {
+          id: 'block-grant',
+          label: 'Block Grant',
+          to: '/pengeluaran/block-grant',
+          icon: 'banknote',
+          permission: 'blockgrant:view',
+        },
+        {
+          id: 'reconciliation',
+          label: 'Rekonsiliasi Bank',
+          to: '/reconciliation',
+          icon: 'bank',
+          permission: 'reconciliation:view',
+        },
+        {
           id: 'budgets',
           label: 'Anggaran',
           to: '/budgets',
@@ -374,27 +388,6 @@ const sidebarSections = computed<SidebarSection[]>(() => {
               to: '/petty-cash',
               icon: 'wallet',
               permission: 'procurement:view',
-            },
-          ],
-        },
-        {
-          id: 'out-rekonsiliasi',
-          label: 'Rekonsiliasi Bank',
-          icon: 'bank',
-          children: [
-            {
-              id: 'block-grant',
-              label: 'Block Grant',
-              to: '/pengeluaran/block-grant',
-              icon: 'banknote',
-              permission: 'blockgrant:view',
-            },
-            {
-              id: 'reconciliation',
-              label: 'Mutasi Rekening Koran',
-              to: '/reconciliation',
-              icon: 'arrows',
-              permission: 'reconciliation:view',
             },
           ],
         },
@@ -516,12 +509,6 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   }
   if (route.path === '/reconciliation') {
     base.push({ label: 'Rekonsiliasi Bank' });
-    if (effectiveWorkspace.value === 'PENGELUARAN') base.push({ label: 'Mutasi Rekening Koran' });
-    return base;
-  }
-  if (route.path === '/pengeluaran/block-grant') {
-    base.push({ label: 'Rekonsiliasi Bank' });
-    base.push({ label: 'Block Grant' });
     return base;
   }
   if (route.path === '/penerimaan/pembukuan') {
@@ -922,7 +909,6 @@ onUnmounted(() => {
                         <svg v-else-if="child.icon === 'file-text'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                         <svg v-else-if="child.icon === 'receipt-sub'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>
                         <svg v-else-if="child.icon === 'banknote'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg>
-                        <svg v-else-if="child.icon === 'arrows'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg>
                         <svg v-else-if="child.icon === 'wallet'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>
                         <svg v-else-if="child.icon === 'layers'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
                         <svg v-else-if="child.icon === 'percent'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
@@ -956,6 +942,7 @@ onUnmounted(() => {
                     <svg v-else-if="item.icon === 'bank'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M12 10v11"/><path d="M18 10v11"/></svg>
                     <svg v-else-if="item.icon === 'shield'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                     <svg v-else-if="item.icon === 'check'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                    <svg v-else-if="item.icon === 'banknote'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg>
                     <svg v-else-if="item.icon === 'pie'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg>
                     <svg v-else-if="item.icon === 'book'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
                     <svg v-else-if="item.icon === 'box'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
