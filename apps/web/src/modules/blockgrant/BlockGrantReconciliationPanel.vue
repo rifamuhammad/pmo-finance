@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
- * FIN-23 Rekonsiliasi Block Grant, tampil di menu Rekonsiliasi Bank (workspace Pengeluaran).
- * Bendahara mencocokkan block grant dengan mutasi uang masuk, lalu mengajukan ke GM PMO.
+ * Block Grant di menu Rekonsiliasi Bank (workspace Pengeluaran): satu tempat untuk seluruh alurnya.
+ * FIN-22: Bendahara mencatat dana block grant yang masuk ke rekening ini.
+ * FIN-23: Bendahara mencocokkan block grant dengan mutasi uang masuk, lalu mengajukan ke GM PMO.
  * GM PMO menyetujui atau mengembalikan dengan catatan.
  * Tombol hanya tampilan. Hak akses dan status tetap dicek di server (docs/iterasi-1/security.md).
  */
@@ -11,6 +12,7 @@ import { api, ApiClientError } from '../../services/api';
 import { formatRupiah, formatDate } from '../../utils/format';
 import ModalDialog from '../../components/ModalDialog.vue';
 import AlertBanner from '../../components/AlertBanner.vue';
+import CurrencyInput from '../../components/CurrencyInput.vue';
 
 interface MatchedLine {
   id: string;
@@ -33,7 +35,11 @@ interface QueueItem {
   stage: string;
   receivedDate: string;
   amount: number;
+  description: string | null;
   status: string;
+  canEdit: boolean;
+  approvedByName: string | null;
+  approvedAt: string | null;
   mismatchNote: string | null;
   returnNote: string | null;
   reconciledByName: string | null;
@@ -45,6 +51,8 @@ const props = defineProps<{ bankAccountId: string; accountLabel: string }>();
 const emit = defineEmits<{ (e: 'changed'): void }>();
 
 const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
+  DRAFT: { label: 'Draft', tone: 'muted' },
+  DISETUJUI: { label: 'Disetujui', tone: 'ok' },
   MENUNGGU_REKONSILIASI: { label: 'Menunggu Rekonsiliasi', tone: 'warn' },
   BELUM_SESUAI: { label: 'Belum Sesuai', tone: 'danger' },
   SESUAI: { label: 'Sesuai', tone: 'ok' },
@@ -52,14 +60,16 @@ const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
 };
 
 const FILTERS = [
-  { key: 'ALL', label: 'Semua' },
+  { key: 'ACTIVE', label: 'Perlu Diproses' },
   { key: 'MENUNGGU_REKONSILIASI', label: 'Menunggu Rekonsiliasi' },
   { key: 'BELUM_SESUAI', label: 'Belum Sesuai' },
   { key: 'SESUAI', label: 'Sesuai' },
   { key: 'MENUNGGU_APPROVAL_GM', label: 'Menunggu GM PMO' },
+  { key: 'DISETUJUI', label: 'Disetujui' },
 ] as const;
 
 const auth = useAuthStore();
+const canCreate = computed(() => auth.hasPermission('blockgrant:create'));
 const canReconcile = computed(() => auth.hasPermission('blockgrant:reconcile'));
 const canApprove = computed(() => auth.hasPermission('blockgrant:approve'));
 
@@ -67,15 +77,20 @@ const rows = ref<QueueItem[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
 const successMsg = ref('');
-const statusFilter = ref<string>('ALL');
+const statusFilter = ref<string>('ACTIVE');
+const collapsed = ref(false);
 
-const filteredRows = computed(() =>
-  statusFilter.value === 'ALL' ? rows.value : rows.value.filter((r) => r.status === statusFilter.value)
-);
-
-function countFor(key: string): number {
-  return key === 'ALL' ? rows.value.length : rows.value.filter((r) => r.status === key).length;
+function matchesFilter(r: QueueItem, key: string): boolean {
+  return key === 'ACTIVE' ? r.status !== 'DISETUJUI' : r.status === key;
 }
+const filteredRows = computed(() => rows.value.filter((r) => matchesFilter(r, statusFilter.value)));
+function countFor(key: string): number {
+  return rows.value.filter((r) => matchesFilter(r, key)).length;
+}
+const activeCount = computed(() => countFor('ACTIVE'));
+const approvedTotal = computed(
+  () => rows.value.filter((r) => r.status === 'DISETUJUI').reduce((sum, r) => sum + cents(r.amount), 0) / 100
+);
 
 function statusVisual(status: string) {
   return STATUS_LABEL[status] ?? { label: status, tone: 'muted' };
@@ -92,12 +107,107 @@ async function loadQueue() {
   loading.value = true;
   errorMsg.value = '';
   try {
-    const res = await api.get<QueueItem[]>(`/block-grants/reconciliation/queue?bankAccountId=${encodeURIComponent(props.bankAccountId)}`);
+    const res = await api.get<QueueItem[]>(
+      `/block-grants/reconciliation/queue?scope=all&bankAccountId=${encodeURIComponent(props.bankAccountId)}`
+    );
     rows.value = res.data;
   } catch (err) {
     showError(err);
   } finally {
     loading.value = false;
+  }
+}
+
+// ---------- Tambah / ubah block grant (FIN-22) ----------
+// Rekening penerima mengikuti rekening yang sedang dibuka di halaman Rekonsiliasi Bank.
+const formOpen = ref(false);
+const formMode = ref<'create' | 'edit'>('create');
+const formError = ref('');
+const editingId = ref<string | null>(null);
+const form = ref({ fiscalYear: new Date().getFullYear(), stage: '', receivedDate: '', amount: 0, description: '' });
+
+function openCreate() {
+  formMode.value = 'create';
+  editingId.value = null;
+  formError.value = '';
+  form.value = {
+    fiscalYear: new Date().getFullYear(),
+    stage: '',
+    receivedDate: new Date().toISOString().slice(0, 10),
+    amount: 0,
+    description: '',
+  };
+  formOpen.value = true;
+}
+
+function openEdit(row: QueueItem) {
+  formMode.value = 'edit';
+  editingId.value = row.id;
+  formError.value = '';
+  form.value = {
+    fiscalYear: row.fiscalYear,
+    stage: row.stage,
+    receivedDate: row.receivedDate,
+    amount: row.amount,
+    description: row.description ?? '',
+  };
+  formOpen.value = true;
+}
+
+function validateForm(): string {
+  if (!form.value.stage.trim()) return 'Tahap atau termin wajib diisi.';
+  if (!form.value.receivedDate) return 'Tanggal terima wajib diisi.';
+  if (!form.value.amount || form.value.amount <= 0) return 'Nominal harus lebih dari 0.';
+  return '';
+}
+
+async function saveForm() {
+  formError.value = validateForm();
+  if (formError.value) return;
+  saving.value = true;
+  const payload = {
+    stage: form.value.stage.trim(),
+    receivedDate: form.value.receivedDate,
+    amount: form.value.amount.toFixed(2),
+    description: form.value.description.trim() || null,
+  };
+  try {
+    if (formMode.value === 'create') {
+      const created = await api.post<QueueItem>('/block-grants', {
+        ...payload,
+        fiscalYear: Number(form.value.fiscalYear),
+        bankAccountId: props.bankAccountId,
+      });
+      // Langsung masuk antrean rekonsiliasi. Bila gagal, data tetap tersimpan sebagai Draft.
+      try {
+        await api.post(`/block-grants/${created.data.id}/submit`);
+        successMsg.value = `${created.data.code} tercatat dan siap dicocokkan dengan mutasi bank.`;
+      } catch {
+        successMsg.value = `${created.data.code} tersimpan sebagai Draft. Klik Ajukan untuk mulai rekonsiliasi.`;
+      }
+    } else if (editingId.value) {
+      const res = await api.patch<QueueItem>(`/block-grants/${editingId.value}`, payload);
+      successMsg.value = `Perubahan ${res.data.code} tersimpan.`;
+    }
+    formOpen.value = false;
+    statusFilter.value = 'ACTIVE';
+    collapsed.value = false;
+    await loadQueue();
+  } catch (err) {
+    showError(err, formError);
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function submitDraft(row: QueueItem) {
+  errorMsg.value = '';
+  try {
+    await api.post(`/block-grants/${row.id}/submit`);
+    successMsg.value = `${row.code} siap dicocokkan dengan mutasi bank.`;
+    await loadQueue();
+  } catch (err) {
+    showError(err);
   }
 }
 
@@ -255,7 +365,7 @@ async function afterChange() {
 }
 
 watch(() => props.bankAccountId, () => {
-  statusFilter.value = 'ALL';
+  statusFilter.value = 'ACTIVE';
   loadQueue();
 });
 onMounted(loadQueue);
@@ -267,17 +377,27 @@ defineExpose({ reload: loadQueue });
   <section class="poital-card" aria-label="Rekonsiliasi block grant">
     <div class="card-head-row">
       <div>
-        <h2 class="card-title">Block Grant Menunggu Rekonsiliasi</h2>
+        <button type="button" class="collapse-toggle" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
+          <svg class="chev" :class="{ closed: collapsed }" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          <h2 class="card-title">Block Grant</h2>
+          <span v-if="activeCount" class="tag-pill warn">{{ activeCount }} perlu diproses</span>
+        </button>
         <span class="card-sub">
-          Cocokkan dana block grant dengan mutasi uang masuk di {{ accountLabel }}. Hasil Sesuai diajukan ke GM PMO untuk disetujui.
+          Catat dana block grant yang masuk ke {{ accountLabel }}, cocokkan dengan mutasi bank, lalu ajukan ke GM PMO.
+          <template v-if="approvedTotal > 0">
+            Total disetujui: <strong>{{ formatRupiah(approvedTotal) }}</strong>.
+          </template>
         </span>
       </div>
       <div class="batch-actions">
         <button type="button" class="pill-btn-soft" :disabled="loading" @click="loadQueue">
           {{ loading ? 'Memuat...' : 'Muat Ulang' }}
         </button>
+        <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openCreate">+ Tambah Block Grant</button>
       </div>
     </div>
+
+    <template v-if="!collapsed">
 
     <AlertBanner v-if="successMsg" variant="success" title="Berhasil" :message="successMsg" @dismiss="successMsg = ''" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
@@ -312,7 +432,7 @@ defineExpose({ reload: loadQueue });
             <td colspan="6" class="empty-cell">
               {{
                 rows.length === 0
-                  ? 'Tidak ada block grant yang perlu direkonsiliasi pada rekening ini.'
+                  ? 'Belum ada block grant di rekening ini. Klik Tambah Block Grant saat dana dari UT masuk.'
                   : 'Tidak ada block grant dengan status ini.'
               }}
             </td>
@@ -343,7 +463,12 @@ defineExpose({ reload: loadQueue });
             </td>
             <td class="col-num">
               <div class="row-actions">
-                <template v-if="canReconcile && (row.status === 'MENUNGGU_REKONSILIASI' || row.status === 'BELUM_SESUAI')">
+                <template v-if="canCreate && row.status === 'DRAFT'">
+                  <button type="button" class="mini-action-btn soft" @click="openEdit(row)">Ubah</button>
+                  <button type="button" class="mini-action-btn navy" @click="submitDraft(row)">Ajukan</button>
+                </template>
+                <template v-else-if="canReconcile && (row.status === 'MENUNGGU_REKONSILIASI' || row.status === 'BELUM_SESUAI')">
+                  <button v-if="canCreate && row.canEdit" type="button" class="mini-action-btn soft" @click="openEdit(row)">Ubah</button>
                   <button type="button" class="mini-action-btn navy" @click="openMatch(row)">Cocokkan</button>
                 </template>
                 <template v-else-if="canReconcile && row.status === 'SESUAI'">
@@ -354,6 +479,9 @@ defineExpose({ reload: loadQueue });
                   <button type="button" class="mini-action-btn danger" @click="openNote(row, 'return')">Kembalikan</button>
                   <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'approve')">Setujui</button>
                 </template>
+                <span v-else-if="row.status === 'DISETUJUI'" class="cell-sub">
+                  {{ row.approvedByName }}<br />{{ formatDate(row.approvedAt) }}
+                </span>
                 <span v-else class="cell-sub">
                   {{ row.status === 'MENUNGGU_APPROVAL_GM' ? 'Menunggu GM PMO' : 'Menunggu Bendahara' }}
                 </span>
@@ -363,6 +491,60 @@ defineExpose({ reload: loadQueue });
         </tbody>
       </table>
     </div>
+    </template>
+
+    <!-- Modal: tambah / ubah block grant -->
+    <ModalDialog
+      :open="formOpen"
+      :title="formMode === 'create' ? 'Tambah Block Grant' : 'Ubah Block Grant'"
+      maxWidth="600px"
+      @close="formOpen = false"
+    >
+      <form class="modal-body" @submit.prevent="saveForm">
+        <AlertBanner v-if="formError" variant="danger" title="Gagal Menyimpan" :message="formError" @dismiss="formError = ''" />
+        <div class="form-row-2">
+          <div class="field">
+            <label class="form-label" for="bg-year">Tahun Anggaran</label>
+            <input
+              id="bg-year"
+              v-model.number="form.fiscalYear"
+              class="form-input"
+              type="number"
+              min="2020"
+              max="2100"
+              required
+              :disabled="formMode === 'edit'"
+            />
+          </div>
+          <div class="field">
+            <label class="form-label" for="bg-stage">Tahap atau Termin</label>
+            <input id="bg-stage" v-model="form.stage" class="form-input" type="text" maxlength="100" placeholder="Contoh: Triwulan 1" required />
+          </div>
+          <div class="field">
+            <label class="form-label" for="bg-date">Tanggal Terima</label>
+            <input id="bg-date" v-model="form.receivedDate" class="form-input" type="date" required />
+          </div>
+          <div class="field">
+            <label class="form-label" for="bg-amount">Nominal (Rp)</label>
+            <CurrencyInput id="bg-amount" v-model="form.amount" :min="0" required />
+          </div>
+        </div>
+        <div class="field">
+          <span class="form-label">Rekening Penerima</span>
+          <div class="readonly-box">{{ accountLabel }}</div>
+        </div>
+        <div class="field">
+          <label class="form-label" for="bg-desc">Keterangan (opsional)</label>
+          <textarea id="bg-desc" v-model="form.description" class="form-textarea" rows="3" maxlength="1000" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="pill-btn-soft" :disabled="saving" @click="formOpen = false">Batal</button>
+          <button type="submit" class="pill-btn-navy" :disabled="saving">
+            {{ saving ? 'Menyimpan...' : formMode === 'create' ? 'Simpan' : 'Simpan Perubahan' }}
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
 
     <!-- Modal: cocokkan dengan mutasi bank -->
     <ModalDialog :open="matchOpen" title="Cocokkan Block Grant dengan Mutasi Bank" maxWidth="820px" @close="matchOpen = false">
@@ -678,6 +860,33 @@ defineExpose({ reload: loadQueue });
 }
 .form-textarea:focus { border-color: #034693; box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2); }
 .modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.form-row-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.form-input {
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13.5px;
+  outline: none;
+  box-sizing: border-box;
+}
+.form-input:focus { border-color: #034693; box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2); }
+.form-input:disabled { background: #f9fafb; color: #6b7280; }
+.readonly-box { padding: 10px 12px; border-radius: 8px; background: #f9fafb; border: 1px solid #e5e7eb; font-size: 13.5px; color: #374151; }
+.collapse-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+.chev { color: #6b7280; transition: transform 150ms ease; }
+.chev.closed { transform: rotate(-90deg); }
 
 @media (max-width: 640px) {
   .pill-btn-navy,
@@ -685,5 +894,6 @@ defineExpose({ reload: loadQueue });
   .filter-pill,
   .mini-action-btn { min-height: 40px; }
   .row-actions { flex-wrap: wrap; }
+  .form-row-2 { grid-template-columns: 1fr; }
 }
 </style>

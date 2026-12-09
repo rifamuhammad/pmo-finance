@@ -83,10 +83,10 @@ const staticShortcuts: NavShortcut[] = [
     type: 'MODULE',
     icon: 'pi pi-wallet',
     title: 'Block Grant',
-    subtitle: 'Dana block grant yang diterima PMO',
+    subtitle: 'Catat dan rekonsiliasi dana block grant di Rekonsiliasi Bank',
     badge: 'Block Grant',
     badgeColor: 'emerald',
-    route: '/pengeluaran/block-grant',
+    route: '/reconciliation',
   },
   {
     id: 'm-budgets',

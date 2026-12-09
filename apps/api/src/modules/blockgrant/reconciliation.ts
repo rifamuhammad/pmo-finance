@@ -52,7 +52,12 @@ const emptyBodySchema = z.object({}).strict();
 
 const queueQuerySchema = z.object({
   bankAccountId: z.string().uuid().optional(),
+  // active: Draft sampai Menunggu Approval GM. all: termasuk yang sudah Disetujui (riwayat).
+  scope: z.enum(['active', 'all']).default('active'),
 });
+
+// Riwayat yang sudah Disetujui dibatasi supaya panel tetap ringan.
+const APPROVED_HISTORY_LIMIT = 50;
 
 // Saran otomatis: mutasi masuk dengan nominal sama, paling dekat dengan tanggal terima.
 const SUGGEST_MAX_DAYS = 45;
@@ -188,19 +193,27 @@ function audit(req: Request, tx: Prisma.TransactionClient, bg: BlockGrantWithBan
 }
 
 // -------------------------------------------------------------
-// GET /block-grants/reconciliation/queue : antrean di menu Rekonsiliasi Bank
+// GET /block-grants/reconciliation/queue : daftar block grant di panel menu Rekonsiliasi Bank
 // -------------------------------------------------------------
 blockGrantReconciliationRouter.get('/reconciliation/queue', requirePermission('blockgrant:view'), async (req, res, next) => {
   try {
     const query = queueQuerySchema.parse(req.query);
-    const rows = await prisma.blockGrant.findMany({
-      where: {
-        status: { in: RECONCILIATION_QUEUE_STATUSES },
-        ...(query.bankAccountId && { bankAccountId: query.bankAccountId }),
-      },
+    const accountFilter = query.bankAccountId ? { bankAccountId: query.bankAccountId } : {};
+    const active = await prisma.blockGrant.findMany({
+      where: { status: { in: [STATUS.DRAFT, ...RECONCILIATION_QUEUE_STATUSES] }, ...accountFilter },
       include: blockGrantInclude,
       orderBy: [{ receivedDate: 'asc' }, { code: 'asc' }],
     });
+    const approved =
+      query.scope === 'all'
+        ? await prisma.blockGrant.findMany({
+            where: { status: STATUS.DISETUJUI, ...accountFilter },
+            include: blockGrantInclude,
+            orderBy: [{ approvedAt: 'desc' }],
+            take: APPROVED_HISTORY_LIMIT,
+          })
+        : [];
+    const rows = [...active, ...approved];
     const matched = await getMatchedLines(prisma, rows.map((r) => r.id));
     res.json({
       success: true,
@@ -449,7 +462,7 @@ blockGrantReconciliationRouter.post('/:id/approve', requirePermission('blockgran
           title: `Block grant ${bg.code} disetujui`,
           message: compactParts([`${bg.stage} ${bg.fiscalYear}`, formatIdrCompact(toNumber(bg.amount)), 'Siap dialokasikan ke unit']),
           severity: 'INFO',
-          targetUrl: '/pengeluaran/block-grant',
+          targetUrl: '/reconciliation',
           entityType: ENTITY_TYPE,
           entityId: bg.id,
         });

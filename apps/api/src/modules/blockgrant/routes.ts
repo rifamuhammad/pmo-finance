@@ -20,7 +20,7 @@ import {
 import { blockGrantReconciliationRouter, getMatchedLines } from './reconciliation.js';
 
 /**
- * FIN-22 Block Grant: input, daftar, ubah, ajukan ke rekonsiliasi.
+ * FIN-22 Block Grant: input, daftar, ubah, ajukan ke rekonsiliasi. Tampil sebagai panel di menu Rekonsiliasi Bank.
  * Rekonsiliasi dan approval GM PMO (FIN-23) ada di ./reconciliation.ts.
  * Standar keamanan: docs/iterasi-1/security.md.
  */

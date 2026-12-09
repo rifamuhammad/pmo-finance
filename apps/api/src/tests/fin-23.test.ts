@@ -146,6 +146,7 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     const queue = await request(app).get(`/api/v1/block-grants/reconciliation/queue?bankAccountId=${bankAccountId}`).set(as('gm'));
     expect(queue.status).toBe(200);
     expect(queue.body.data.map((r: any) => r.id)).toContain(bgId);
+    expect((await request(app).get('/api/v1/block-grants/reconciliation/queue?scope=semua').set(as('gm'))).status).toBe(400);
 
     const cand = await request(app).get(`/api/v1/block-grants/${bgId}/reconciliation/candidates`).set(as('bendahara'));
     expect(cand.status).toBe(200);
@@ -271,6 +272,8 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
 
     const queue = await request(app).get(`/api/v1/block-grants/reconciliation/queue?bankAccountId=${bankAccountId}`).set(as('gm'));
     expect(queue.body.data.map((r: any) => r.id)).not.toContain(bgId);
+    const all = await request(app).get(`/api/v1/block-grants/reconciliation/queue?bankAccountId=${bankAccountId}&scope=all`).set(as('gm'));
+    expect(all.body.data.find((r: any) => r.id === bgId)?.status).toBe('DISETUJUI');
   });
 
   it('11. pemisahan tugas: yang merekonsiliasi tidak boleh menyetujui sendiri', async () => {
