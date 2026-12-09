@@ -16,9 +16,11 @@ import { isUnitScopedRole } from '../master/syncRoles.js';
 import { computePtnbhRevenueTax, normalizeTaxScheme, normalizeCollectorProfile } from './tax-engine.js';
 import { savePaymentProofFromDataUrl, loadPaymentProofBinary } from './payment-proof.js';
 import { deleteStoredFiles } from '../../shared/file-upload.js';
+import { threeWayForPayment, refreshImportCounts } from '../reconciliation/three-way.js';
 import {
   REVENUE_APPROVER_ROLE,
   postDirectReceiptJournal,
+  postDailyRevenueInvoiceSettlement,
   generateOfficialDocNo,
   getDefaultRevenueCoaForUnit,
   getDefaultTaxSchemeForCoa,
@@ -106,6 +108,8 @@ const dailyRevenueBodySchema = z
     rincianLabel: z.string().trim().min(2, 'Rincian wajib diisi.').max(120),
     productServiceId: idSchema.optional().nullable(),
     customerId: idSchema.optional().nullable(),
+    // FIN-32: invoice di sistem yang dibayar lewat pendapatan ini (dipilih Staf Unit).
+    customerInvoiceId: idSchema.optional().nullable(),
     externalInvoiceNo: z.string().trim().max(100).optional(),
     referenceNo: z.string().trim().max(100).optional(),
     notes: z.string().trim().max(1000).optional(),
@@ -161,11 +165,25 @@ function requireOwnUnitId(req: Request): string {
 
 const NOT_FOUND = () => new AppError(404, 'DAILY_REVENUE_NOT_FOUND', 'Catatan pendapatan harian tidak ditemukan.');
 
+/** Status invoice yang masih bisa dibayar lewat pendapatan harian. */
+const LINKABLE_INVOICE_STATUSES = ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE', 'SENT'];
+
+/** FIN-32: invoice yang ditautkan harus milik unit yang sama, sudah disetujui, dan belum lunas atau batal. */
+async function loadLinkableInvoice(tx: any, unitId: string, invoiceId: string) {
+  const inv = await tx.customerInvoice.findUnique({ where: { id: invoiceId } });
+  if (!inv || inv.businessUnitId !== unitId) throw new AppError(400, 'INVOICE_NOT_FOUND', 'Invoice tidak ditemukan di unit ini.');
+  if (inv.approvalStatus !== 'APPROVED') throw new AppError(400, 'INVOICE_NOT_APPROVED', `Invoice ${inv.docNumber} belum disetujui.`);
+  if (!LINKABLE_INVOICE_STATUSES.includes(inv.status)) {
+    throw new AppError(400, 'INVOICE_NOT_PAYABLE', `Invoice ${inv.docNumber} berstatus ${inv.status} dan tidak bisa ditautkan.`);
+  }
+  return inv;
+}
+
 /** Ambil catatan pendapatan harian. Data unit lain dibalas 404 supaya tidak memberi petunjuk bahwa datanya ada. */
 async function loadDailyRevenue(req: Request, id: string) {
   const payment = await prisma.payment.findUnique({
     where: { id },
-    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true },
+    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } } },
   });
   if (!payment || !payment.revenueType) throw NOT_FOUND();
   if (isUnitScopedRole(req.user?.roleCode) && payment.businessUnitId !== req.user?.businessUnitId) throw NOT_FOUND();
@@ -190,6 +208,7 @@ async function buildDerivedFields(
   ]);
   if (input.productServiceId && !prod) throw new AppError(400, 'PRODUCT_NOT_FOUND', 'Produk atau layanan tidak ditemukan.');
   if (input.customerId && !customer) throw new AppError(400, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
+  const invoice = input.customerInvoiceId ? await loadLinkableInvoice(tx, unit.id, input.customerInvoiceId) : null;
 
   const grossStr = addMoney(...input.lines.map((l) => l.amount));
   const coaCode = overrides?.revenueAccountCode?.trim() || prod?.revenueAccountCode || getDefaultRevenueCoaForUnit(unit.code);
@@ -227,7 +246,8 @@ async function buildDerivedFields(
     payerName: input.payerName,
     activityTitle: input.activityTitle,
     rincianLabel: input.rincianLabel,
-    customerId: input.customerId || null,
+    customerId: input.customerId || invoice?.customerId || null,
+    customerInvoiceId: invoice?.id ?? null,
     externalInvoiceNo: input.externalInvoiceNo || null,
     notes: input.notes || null,
     revenueType: input.revenueType,
@@ -280,6 +300,8 @@ function serialize(payment: any, proofs: Map<string, any>) {
     activityTitle: payment.activityTitle,
     rincianLabel: payment.rincianLabel,
     customerId: payment.customerId,
+    customerInvoiceId: payment.customerInvoiceId ?? null,
+    invoiceDocNumber: payment.customerInvoice?.docNumber ?? null,
     externalInvoiceNo: payment.externalInvoiceNo,
     referenceNo: payment.referenceNo,
     notes: payment.notes,
@@ -378,7 +400,6 @@ export async function createDailyRevenueDraft(
       receiptNumber,
       receiptType: 'LANGSUNG',
       paymentStage: 'PELUNASAN',
-      customerInvoiceId: null,
       businessUnitId: unit.id,
       referenceNo: input.referenceNo || receiptNumber,
       idempotencyKey: `DAILY_${receiptNumber}_${Date.now()}`,
@@ -431,7 +452,7 @@ dailyRevenueRouter.get('/', requirePermission('revenue:view'), async (req, res, 
       prisma.payment.count({ where }),
       prisma.payment.findMany({
         where,
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } } },
         orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
         skip: (q.page - 1) * q.pageSize,
         take: q.pageSize,
@@ -443,6 +464,46 @@ dailyRevenueRouter.get('/', requirePermission('revenue:view'), async (req, res, 
       success: true,
       data: rows.map((r) => serialize(r, proofs)),
       meta: { page: q.page, pageSize: q.pageSize, total, requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * FIN-32: invoice yang bisa ditautkan ke pendapatan harian. Staf Unit hanya melihat invoice unitnya.
+ */
+const invoiceOptionsQuerySchema = z.object({ businessUnitId: idSchema.optional(), search: z.string().trim().max(60).optional() }).strict();
+
+dailyRevenueRouter.get('/invoice-options', requirePermission('revenue:create'), async (req, res, next) => {
+  try {
+    const q = invoiceOptionsQuerySchema.parse(req.query);
+    const unitId = isUnitScopedRole(req.user!.roleCode) ? req.user!.businessUnitId : q.businessUnitId;
+    if (!unitId) throw new AppError(400, 'UNIT_REQUIRED', 'Pilih unit bisnis terlebih dahulu.');
+    const rows = await prisma.customerInvoice.findMany({
+      where: {
+        businessUnitId: unitId,
+        approvalStatus: 'APPROVED',
+        status: { in: LINKABLE_INVOICE_STATUSES },
+        ...(q.search ? { docNumber: { contains: q.search, mode: 'insensitive' as const } } : {}),
+      },
+      include: { customer: { select: { name: true } } },
+      orderBy: { issueDate: 'desc' },
+      take: 100,
+    });
+    res.json({
+      success: true,
+      data: rows.map((i) => ({
+        id: i.id,
+        docNumber: i.docNumber,
+        customerName: i.customer?.name ?? null,
+        activityTitle: i.activityTitle,
+        issueDate: i.issueDate.toISOString().slice(0, 10),
+        totalAmount: fromCents(toCents(i.totalAmount)),
+        balanceDue: fromCents(toCents(i.balanceDue)),
+        status: i.status,
+      })),
+      meta: { total: rows.length, requestId: req.requestId },
     });
   } catch (err) {
     next(err);
@@ -498,19 +559,30 @@ dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, 
         const proofWhere = { module: 'REVENUE_PAYMENT', documentType: 'PAYMENT_PROOF', entityId: { in: removedIds } };
         orphanKeys = (await tx.fileAttachment.findMany({ where: proofWhere, select: { storageKey: true } })).map((a) => a.storageKey);
         await tx.fileAttachment.deleteMany({ where: proofWhere });
+        // FIN-32: mutasi bank yang tadinya dicocokkan ke sumber yang dibuang dilepas lagi.
+        const releasedImports = await tx.bankStatementLine.findMany({
+          where: { matchedEntityType: 'PaymentSourceLine', matchedEntityId: { in: removedIds } },
+          select: { importId: true },
+        });
+        await tx.bankStatementLine.updateMany({
+          where: { matchedEntityType: 'PaymentSourceLine', matchedEntityId: { in: removedIds } },
+          data: { matchStatus: 'UNMATCHED', matchedEntityType: null, matchedEntityId: null, matchedDocNumber: null, reconciledById: null, reconciledByName: null, reconciledAt: null },
+        });
+        for (const importId of new Set(releasedImports.map((r) => r.importId))) await refreshImportCounts(tx, importId);
         await tx.paymentSourceLine.deleteMany({ where: { id: { in: removedIds } } });
       }
       for (const line of input.lines) {
         await tx.paymentSourceLine.upsert({
           where: { paymentId_source: { paymentId: id, source: line.source } },
-          update: { amount: fromCents(toCents(line.amount)) },
+          // FIN-32: data diubah, jadi pemeriksaan Tunai oleh Bendahara harus diulang.
+          update: { amount: fromCents(toCents(line.amount)), cashCheckStatus: null, cashCheckNote: null, cashCheckedById: null, cashCheckedByName: null, cashCheckedAt: null },
           create: { paymentId: id, source: line.source, amount: fromCents(toCents(line.amount)) },
         });
       }
 
       const after = await tx.payment.findUniqueOrThrow({
         where: { id },
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } } },
       });
       await recordAuditLog(
         {
@@ -661,7 +733,7 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
 
       return tx.payment.findUniqueOrThrow({
         where: { id },
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } } },
       });
     });
 
@@ -677,7 +749,7 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
 async function reloadDailyRevenue(tx: any, id: string) {
   return tx.payment.findUniqueOrThrow({
     where: { id },
-    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true },
+    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } } },
   });
 }
 
@@ -771,7 +843,18 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
       });
       if (changed.count !== 1) throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
 
-      const journal = await postDirectReceiptJournal(tx, payment, { userId: req.user!.userId, fullName: req.user!.fullName });
+      // FIN-32: finalisasi hanya kalau rekonsiliasi tiga sumber Cocok. Dicek di dalam transaksi setelah status dikunci.
+      const recon = await threeWayForPayment(tx, id);
+      if (!recon || recon.result !== 'COCOK') {
+        throw new AppError(409, 'RECONCILIATION_NOT_MATCHED', 'Rekonsiliasi tiga sumber belum Cocok. Selesaikan dulu sebelum finalisasi.', {
+          reasons: recon?.reasons ?? [],
+        });
+      }
+
+      const actor = { userId: req.user!.userId, fullName: req.user!.fullName };
+      const journal = payment.customerInvoiceId
+        ? await postDailyRevenueInvoiceSettlement(tx, payment, actor)
+        : await postDirectReceiptJournal(tx, payment, actor);
       await tx.payment.update({ where: { id }, data: { journalEntryId: journal.id } });
 
       await resolveEntityNotifications(tx, 'Payment', id);
