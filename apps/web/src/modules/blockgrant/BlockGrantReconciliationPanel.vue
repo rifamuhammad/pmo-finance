@@ -62,8 +62,9 @@ const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
   MENUNGGU_APPROVAL_GM: { label: 'Menunggu Konfirmasi GM', tone: 'info' },
 };
 
+// Filter di modal Riwayat.
 const FILTERS = [
-  { key: 'ACTIVE', label: 'Perlu Diproses' },
+  { key: 'ALL', label: 'Semua' },
   { key: 'MENUNGGU_REKONSILIASI', label: 'Menunggu Rekonsiliasi' },
   { key: 'BELUM_SESUAI', label: 'Belum Sesuai' },
   { key: 'SESUAI', label: 'Sesuai' },
@@ -86,20 +87,22 @@ const rows = ref<QueueItem[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
 const successMsg = ref('');
-const statusFilter = ref<string>('ACTIVE');
-const collapsed = ref(false);
+const statusFilter = ref<string>('ALL');
+const historyOpen = ref(false);
 
 function matchesFilter(r: QueueItem, key: string): boolean {
-  return key === 'ACTIVE' ? r.status !== 'DISETUJUI' : r.status === key;
+  return key === 'ALL' || r.status === key;
 }
 const filteredRows = computed(() => rows.value.filter((r) => matchesFilter(r, statusFilter.value)));
 function countFor(key: string): number {
   return rows.value.filter((r) => matchesFilter(r, key)).length;
 }
-const activeCount = computed(() => countFor('ACTIVE'));
-const approvedTotal = computed(
-  () => rows.value.filter((r) => r.status === 'DISETUJUI').reduce((sum, r) => sum + cents(r.amount), 0) / 100
-);
+
+// Panel utama hanya menampilkan yang masih perlu diproses. Yang sudah dikonfirmasi ada di Riwayat.
+const activeRows = computed(() => rows.value.filter((r) => r.status !== 'DISETUJUI'));
+const waitingGmCount = computed(() => rows.value.filter((r) => r.status === 'MENUNGGU_APPROVAL_GM').length);
+const approvedRows = computed(() => rows.value.filter((r) => r.status === 'DISETUJUI'));
+const approvedTotal = computed(() => approvedRows.value.reduce((sum, r) => sum + cents(r.amount), 0) / 100);
 
 function statusVisual(status: string) {
   return STATUS_LABEL[status] ?? { label: status, tone: 'muted' };
@@ -199,8 +202,6 @@ async function saveForm() {
       successMsg.value = `Perubahan ${res.data.code} tersimpan.`;
     }
     formOpen.value = false;
-    statusFilter.value = 'ACTIVE';
-    collapsed.value = false;
     await loadQueue();
   } catch (err) {
     showError(err, formError);
@@ -374,7 +375,7 @@ async function afterChange() {
 }
 
 watch(() => props.bankAccountId, () => {
-  statusFilter.value = 'ACTIVE';
+  statusFilter.value = 'ALL';
   loadQueue();
 });
 onMounted(loadQueue);
@@ -383,130 +384,169 @@ defineExpose({ reload: loadQueue });
 </script>
 
 <template>
-  <section class="poital-card" aria-label="Rekonsiliasi block grant">
-    <div class="card-head-row">
-      <div>
-        <button type="button" class="collapse-toggle" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
-          <svg class="chev" :class="{ closed: collapsed }" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-          <h2 class="card-title">Block Grant</h2>
-          <span v-if="activeCount" class="tag-pill warn">{{ activeCount }} perlu diproses</span>
-        </button>
-        <span class="card-sub">
-          Catat dana block grant yang masuk ke {{ accountLabel }}, cocokkan dengan mutasi bank, lalu minta konfirmasi GM PMO.
-          <template v-if="approvedTotal > 0">
-            Total dikonfirmasi: <strong>{{ formatRupiah(approvedTotal) }}</strong>.
-          </template>
+  <section class="poital-card bg-panel" aria-label="Dana block grant">
+    <div class="bg-head">
+      <div class="bg-head-main">
+        <span class="bg-head-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2" /><circle cx="12" cy="12" r="2.5" /><path d="M6 12h.01M18 12h.01" /></svg>
         </span>
+        <div>
+          <h2 class="card-title">Dana Block Grant</h2>
+          <span class="card-sub">Dana dari UT yang masuk ke rekening ini, dicocokkan dengan mutasi bank lalu dikonfirmasi GM PMO.</span>
+        </div>
       </div>
       <div class="batch-actions">
-        <button type="button" class="pill-btn-soft" :disabled="loading" @click="loadQueue">
-          {{ loading ? 'Memuat...' : 'Muat Ulang' }}
-        </button>
+        <button type="button" class="pill-btn-soft" :disabled="rows.length === 0" @click="historyOpen = true">Riwayat</button>
         <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openCreate">+ Tambah Block Grant</button>
       </div>
     </div>
 
-    <template v-if="!collapsed">
+    <dl class="bg-stats">
+      <div class="bg-stat">
+        <dt>Perlu diproses</dt>
+        <dd :class="{ warn: activeRows.length > 0 }">{{ activeRows.length }}</dd>
+      </div>
+      <div class="bg-stat">
+        <dt>Menunggu konfirmasi GM</dt>
+        <dd>{{ waitingGmCount }}</dd>
+      </div>
+      <div class="bg-stat">
+        <dt>Dikonfirmasi</dt>
+        <dd>
+          {{ formatRupiah(approvedTotal) }}
+          <span class="bg-stat-sub">{{ approvedRows.length }} block grant</span>
+        </dd>
+      </div>
+    </dl>
 
     <AlertBanner v-if="successMsg" variant="success" title="Berhasil" :message="successMsg" @dismiss="successMsg = ''" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
 
-    <div class="filter-pills bg-filter-row">
-      <button
-        v-for="f in FILTERS"
-        :key="f.key"
-        type="button"
-        class="filter-pill"
-        :class="{ active: statusFilter === f.key }"
-        @click="statusFilter = f.key"
-      >
-        {{ f.label }} <span class="pill-count">{{ countFor(f.key) }}</span>
-      </button>
+    <div v-if="loading && rows.length === 0" class="bg-empty">Memuat block grant...</div>
+    <div v-else-if="activeRows.length === 0" class="bg-empty">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></svg>
+      <span v-if="rows.length === 0">
+        Belum ada block grant di rekening ini.<template v-if="canCreate"> Klik Tambah Block Grant saat dana dari UT masuk.</template>
+      </span>
+      <span v-else>Tidak ada yang perlu diproses. Semua block grant sudah dikonfirmasi GM PMO.</span>
     </div>
 
-    <div class="table-wrap">
-      <table class="clean-table">
-        <thead>
-          <tr>
-            <th>Kode &amp; Tahap</th>
-            <th>Tanggal Terima</th>
-            <th class="col-num">Nominal</th>
-            <th>Mutasi Bank</th>
-            <th>Status</th>
-            <th class="col-num">Aksi</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="!loading && filteredRows.length === 0">
-            <td colspan="6" class="empty-cell">
-              {{
-                rows.length === 0
-                  ? 'Belum ada block grant di rekening ini. Klik Tambah Block Grant saat dana dari UT masuk.'
-                  : 'Tidak ada block grant dengan status ini.'
-              }}
-            </td>
-          </tr>
-          <tr v-for="row in filteredRows" :key="row.id">
-            <td>
-              <div class="mono-code">{{ row.code }}</div>
-              <div class="cell-sub">{{ row.stage }} &middot; TA {{ row.fiscalYear }}</div>
-            </td>
-            <td>{{ formatDate(row.receivedDate) }}</td>
-            <td class="col-num"><strong>{{ formatRupiah(row.amount) }}</strong></td>
-            <td>
-              <template v-if="row.matchedLines.length">
-                <div v-for="l in row.matchedLines" :key="l.id" class="cell-sub">
-                  <span class="mono-code">{{ l.referenceNo }}</span> &middot; {{ formatRupiah(l.amount) }}
-                </div>
-              </template>
-              <span v-else class="cell-sub">Belum dicocokkan</span>
-              <div v-if="row.status === 'BELUM_SESUAI' && row.mismatchNote" class="note-line warn">
-                {{ row.mismatchNote }}
-              </div>
-              <div v-if="row.status === 'MENUNGGU_REKONSILIASI' && row.returnNote" class="note-line danger">
-                Dikembalikan GM PMO: {{ row.returnNote }}
-              </div>
-            </td>
-            <td>
-              <span class="tag-pill" :class="statusVisual(row.status).tone">{{ statusVisual(row.status).label }}</span>
-            </td>
-            <td class="col-num">
-              <div class="row-actions">
-                <template v-if="canCreate && row.status === 'DRAFT'">
-                  <button type="button" class="mini-action-btn soft" @click="openEdit(row)">Ubah</button>
-                  <button type="button" class="mini-action-btn navy" @click="submitDraft(row)">Ajukan</button>
-                </template>
-                <template v-else-if="canReconcile && (row.status === 'MENUNGGU_REKONSILIASI' || row.status === 'BELUM_SESUAI')">
-                  <button v-if="canCreate && row.canEdit" type="button" class="mini-action-btn soft" @click="openEdit(row)">Ubah</button>
-                  <button type="button" class="mini-action-btn navy" @click="openMatch(row)">Cocokkan</button>
-                </template>
-                <template v-else-if="canReconcile && row.status === 'SESUAI'">
-                  <button type="button" class="mini-action-btn soft" @click="openConfirm(row, 'unreconcile')">Batalkan</button>
-                  <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'request-approval')">Minta Konfirmasi GM</button>
-                </template>
-                <template v-else-if="canApprove && row.status === 'MENUNGGU_APPROVAL_GM' && !isOwnBlockGrant(row)">
-                  <button type="button" class="mini-action-btn danger" @click="openNote(row, 'return')">Kembalikan</button>
-                  <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'approve')">Konfirmasi</button>
-                </template>
-                <span v-else-if="row.status === 'DISETUJUI'" class="cell-sub">
-                  {{ row.approvedByName }}<br />{{ formatDate(row.approvedAt) }}
-                </span>
-                <span v-else class="cell-sub">
-                  {{
-                    row.status === 'MENUNGGU_APPROVAL_GM'
-                      ? isOwnBlockGrant(row) && canApprove
-                        ? 'Dikonfirmasi GM PMO lain'
-                        : 'Menunggu konfirmasi GM'
-                      : 'Menunggu Bendahara'
-                  }}
-                </span>
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    </template>
+    <ul v-else class="bg-list">
+      <li v-for="row in activeRows" :key="row.id" class="bg-row">
+        <div class="bg-cell">
+          <div class="mono-code">{{ row.code }}</div>
+          <div class="cell-sub">{{ row.stage }} &middot; TA {{ row.fiscalYear }}</div>
+        </div>
+        <div class="bg-cell">
+          <div class="bg-amount">{{ formatRupiah(row.amount) }}</div>
+          <div class="cell-sub">Diterima {{ formatDate(row.receivedDate) }}</div>
+        </div>
+        <div class="bg-cell bg-cell-wide">
+          <template v-if="row.matchedLines.length">
+            <div v-for="l in row.matchedLines" :key="l.id" class="cell-sub">
+              Mutasi <span class="mono-code">{{ l.referenceNo }}</span> &middot; {{ formatRupiah(l.amount) }}
+            </div>
+          </template>
+          <div v-else class="cell-sub">Belum dicocokkan</div>
+          <div v-if="row.status === 'BELUM_SESUAI' && row.mismatchNote" class="note-line warn">{{ row.mismatchNote }}</div>
+          <div v-if="row.status === 'MENUNGGU_REKONSILIASI' && row.returnNote" class="note-line danger">
+            Dikembalikan GM PMO: {{ row.returnNote }}
+          </div>
+        </div>
+        <div class="bg-cell">
+          <span class="tag-pill" :class="statusVisual(row.status).tone">{{ statusVisual(row.status).label }}</span>
+        </div>
+        <div class="bg-cell bg-cell-actions">
+          <template v-if="canCreate && row.status === 'DRAFT'">
+            <button type="button" class="mini-action-btn soft" @click="openEdit(row)">Ubah</button>
+            <button type="button" class="mini-action-btn navy" @click="submitDraft(row)">Ajukan</button>
+          </template>
+          <template v-else-if="canReconcile && (row.status === 'MENUNGGU_REKONSILIASI' || row.status === 'BELUM_SESUAI')">
+            <button v-if="canCreate && row.canEdit" type="button" class="mini-action-btn soft" @click="openEdit(row)">Ubah</button>
+            <button type="button" class="mini-action-btn navy" @click="openMatch(row)">Cocokkan</button>
+          </template>
+          <template v-else-if="canReconcile && row.status === 'SESUAI'">
+            <button type="button" class="mini-action-btn soft" @click="openConfirm(row, 'unreconcile')">Batalkan</button>
+            <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'request-approval')">Minta Konfirmasi GM</button>
+          </template>
+          <template v-else-if="canApprove && row.status === 'MENUNGGU_APPROVAL_GM' && !isOwnBlockGrant(row)">
+            <button type="button" class="mini-action-btn danger" @click="openNote(row, 'return')">Kembalikan</button>
+            <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'approve')">Konfirmasi</button>
+          </template>
+          <span v-else class="cell-sub">
+            {{
+              row.status === 'MENUNGGU_APPROVAL_GM'
+                ? isOwnBlockGrant(row) && canApprove
+                  ? 'Dikonfirmasi GM PMO lain'
+                  : 'Menunggu konfirmasi GM'
+                : 'Menunggu Bendahara'
+            }}
+          </span>
+        </div>
+      </li>
+    </ul>
+
+    <!-- Modal: riwayat seluruh block grant di rekening ini -->
+    <ModalDialog :open="historyOpen" title="Riwayat Block Grant" maxWidth="980px" @close="historyOpen = false">
+      <div class="modal-body">
+        <p class="hint-text">Seluruh block grant di {{ accountLabel }}. Yang sudah dikonfirmasi ditampilkan maksimal 50 terakhir.</p>
+        <div class="filter-pills">
+          <button
+            v-for="f in FILTERS"
+            :key="f.key"
+            type="button"
+            class="filter-pill"
+            :class="{ active: statusFilter === f.key }"
+            @click="statusFilter = f.key"
+          >
+            {{ f.label }} <span class="pill-count">{{ countFor(f.key) }}</span>
+          </button>
+        </div>
+        <div class="table-wrap history-wrap">
+          <table class="clean-table compact">
+            <thead>
+              <tr>
+                <th>Kode &amp; Tahap</th>
+                <th>Tanggal Terima</th>
+                <th class="col-num">Nominal</th>
+                <th>Mutasi Bank</th>
+                <th>Status</th>
+                <th>Dikonfirmasi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="filteredRows.length === 0">
+                <td colspan="6" class="empty-cell">Tidak ada block grant dengan status ini.</td>
+              </tr>
+              <tr v-for="row in filteredRows" :key="row.id">
+                <td>
+                  <div class="mono-code">{{ row.code }}</div>
+                  <div class="cell-sub">{{ row.stage }} &middot; TA {{ row.fiscalYear }}</div>
+                </td>
+                <td>{{ formatDate(row.receivedDate) }}</td>
+                <td class="col-num"><strong>{{ formatRupiah(row.amount) }}</strong></td>
+                <td>
+                  <div v-for="l in row.matchedLines" :key="l.id" class="cell-sub">
+                    <span class="mono-code">{{ l.referenceNo }}</span> &middot; {{ formatRupiah(l.amount) }}
+                  </div>
+                  <span v-if="!row.matchedLines.length" class="cell-sub">-</span>
+                </td>
+                <td>
+                  <span class="tag-pill" :class="statusVisual(row.status).tone">{{ statusVisual(row.status).label }}</span>
+                </td>
+                <td>
+                  <template v-if="row.approvedByName">
+                    <div>{{ row.approvedByName }}</div>
+                    <div class="cell-sub">{{ formatDate(row.approvedAt) }}</div>
+                  </template>
+                  <span v-else class="cell-sub">-</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </ModalDialog>
 
     <!-- Modal: tambah / ubah block grant -->
     <ModalDialog
@@ -751,7 +791,6 @@ defineExpose({ reload: loadQueue });
 .pill-btn-soft:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .filter-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.bg-filter-row { margin: 4px 0 12px; }
 .filter-pill {
   height: 32px;
   padding: 0 12px;
@@ -817,7 +856,6 @@ defineExpose({ reload: loadQueue });
 .tag-pill.muted { background: #f3f4f6; color: #4b5563; }
 .tag-pill.danger { background: rgba(239, 68, 68, 0.12); color: #dc2626; }
 
-.row-actions { display: inline-flex; gap: 6px; justify-content: flex-end; }
 .mini-action-btn {
   height: 28px;
   padding: 0 10px;
@@ -835,7 +873,7 @@ defineExpose({ reload: loadQueue });
 .mini-action-btn.navy:hover { background: #023470; }
 .mini-action-btn.danger { background: rgba(239, 68, 68, 0.1); border-color: transparent; color: #dc2626; }
 
-.note-line { margin-top: 6px; font-size: 12px; padding: 4px 8px; border-radius: 6px; max-width: 320px; }
+.note-line { margin-top: 6px; font-size: 12px; padding: 4px 8px; border-radius: 6px; max-width: 420px; }
 .note-line.warn { background: rgba(245, 158, 11, 0.1); color: #b45309; }
 .note-line.danger { background: rgba(239, 68, 68, 0.08); color: #b91c1c; }
 
@@ -891,25 +929,77 @@ defineExpose({ reload: loadQueue });
 .form-input:focus { border-color: #034693; box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2); }
 .form-input:disabled { background: #f9fafb; color: #6b7280; }
 .readonly-box { padding: 10px 12px; border-radius: 8px; background: #f9fafb; border: 1px solid #e5e7eb; font-size: 13.5px; color: #374151; }
-.collapse-toggle {
+.bg-panel { display: flex; flex-direction: column; gap: 14px; }
+.bg-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.bg-head-main { display: flex; align-items: flex-start; gap: 12px; min-width: 0; flex: 1 1 420px; }
+.bg-head-icon {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 0;
-  border: none;
-  background: none;
-  cursor: pointer;
-  text-align: left;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: rgba(3, 70, 147, 0.08);
+  color: #034693;
 }
-.chev { color: #6b7280; transition: transform 150ms ease; }
-.chev.closed { transform: rotate(-90deg); }
+.bg-stats {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #f9fafb;
+}
+.bg-stat { padding: 10px 16px; }
+.bg-stat + .bg-stat { border-left: 1px solid #e5e7eb; }
+.bg-stat dt { font-size: 12px; color: #6b7280; }
+.bg-stat dd { margin: 4px 0 0; font-size: 16px; font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; }
+.bg-stat dd.warn { color: #d97706; }
+.bg-stat-sub { display: block; font-size: 12px; font-weight: 400; color: #6b7280; }
+.bg-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px dashed #d1d5db;
+  border-radius: 10px;
+  font-size: 13.5px;
+  color: #4b5563;
+}
+.bg-empty svg { flex: none; color: #059669; }
+.bg-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.bg-row {
+  display: grid;
+  /* Lebar kolom tetap supaya semua baris lurus. */
+  grid-template-columns: 190px 170px minmax(0, 1fr) 170px 210px;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #ffffff;
+}
+.bg-row:hover { border-color: #cbd5e1; }
+.bg-cell { min-width: 0; }
+.bg-amount { font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; }
+.bg-cell-actions { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.history-wrap { max-height: 460px; overflow-y: auto; border: 1px solid #e5e7eb; border-radius: 10px; }
+.history-wrap .clean-table th { position: sticky; top: 0; border-top: none; }
+@media (max-width: 1100px) {
+  .bg-row { grid-template-columns: 1fr 1fr; }
+  .bg-cell-wide { grid-column: 1 / -1; }
+  .bg-cell-actions { grid-column: 1 / -1; justify-content: flex-start; }
+}
 
 @media (max-width: 640px) {
   .pill-btn-navy,
   .pill-btn-soft { min-height: 44px; height: auto; }
   .filter-pill,
   .mini-action-btn { min-height: 40px; }
-  .row-actions { flex-wrap: wrap; }
   .form-row-2 { grid-template-columns: 1fr; }
+  .bg-stats { grid-template-columns: 1fr; }
+  .bg-stat + .bg-stat { border-left: none; border-top: 1px solid #e5e7eb; }
+  .bg-row { grid-template-columns: 1fr; }
 }
 </style>
