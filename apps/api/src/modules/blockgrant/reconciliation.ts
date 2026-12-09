@@ -22,8 +22,9 @@ import {
  * Dikerjakan dari menu Rekonsiliasi Bank:
  *  - Bendahara mencocokkan block grant dengan mutasi uang masuk di rekening penerima.
  *    Total mutasi sama dengan nominal: Sesuai. Belum ada atau beda: Belum Sesuai, menunggu konfirmasi PUSLAKEU.
- *  - Bendahara mengajukan hasil Sesuai ke GM PMO.
- *  - GM PMO menyetujui atau mengembalikan dengan catatan.
+ *  - Bendahara mengirim hasil Sesuai ke GM PMO untuk dikonfirmasi.
+ *  - GM PMO mengonfirmasi atau mengembalikan dengan catatan.
+ * Istilah di layar: Konfirmasi, bukan Setujui (FIN-46). Kode status dan permission tetap.
  * Mutasi yang dicocokkan ditandai MATCHED dengan matchedEntityType BlockGrant di tabel mutasi bank,
  * sehingga di daftar mutasi Rekonsiliasi Bank baris tersebut tampil sudah cocok.
  * Standar keamanan: docs/iterasi-1/security.md.
@@ -52,11 +53,11 @@ const emptyBodySchema = z.object({}).strict();
 
 const queueQuerySchema = z.object({
   bankAccountId: z.string().uuid().optional(),
-  // active: Draft sampai Menunggu Approval GM. all: termasuk yang sudah Disetujui (riwayat).
+  // active: Draft sampai Menunggu Konfirmasi GM. all: termasuk yang sudah Dikonfirmasi (riwayat).
   scope: z.enum(['active', 'all']).default('active'),
 });
 
-// Riwayat yang sudah Disetujui dibatasi supaya panel tetap ringan.
+// Riwayat yang sudah Dikonfirmasi dibatasi supaya panel tetap ringan.
 const APPROVED_HISTORY_LIMIT = 50;
 
 // Yang diberi tahu saat block grant Belum Sesuai: pimpinan yang perlu tahu ada dana belum cocok.
@@ -421,7 +422,7 @@ blockGrantReconciliationRouter.post('/:id/unreconcile', requirePermission('block
         id,
         [STATUS.SESUAI],
         { status: STATUS.MENUNGGU_REKONSILIASI, reconciledById: null, reconciledByName: null, reconciledAt: null },
-        'Pencocokan hanya bisa dibatalkan saat status Sesuai dan belum diajukan ke GM PMO.'
+        'Pencocokan hanya bisa dibatalkan saat status Sesuai dan belum dikirim ke GM PMO.'
       );
       const released = await releaseLines(tx, id);
       await audit(req, tx, bg, 'BLOCK_GRANT_UNRECONCILED', `Membatalkan pencocokan block grant ${bg.code} (${released} mutasi dilepas)`, { status: bg.status }, { status: STATUS.MENUNGGU_REKONSILIASI });
@@ -446,14 +447,14 @@ blockGrantReconciliationRouter.post('/:id/request-approval', requirePermission('
         id,
         [STATUS.SESUAI],
         { status: STATUS.MENUNGGU_APPROVAL_GM, approvalRequestedAt: new Date(), returnNote: null, returnedAt: null },
-        'Hanya block grant berstatus Sesuai yang bisa diajukan ke GM PMO.'
+        'Hanya block grant berstatus Sesuai yang bisa dikirim ke GM PMO untuk dikonfirmasi.'
       );
-      await audit(req, tx, bg, 'BLOCK_GRANT_APPROVAL_REQUESTED', `Mengajukan rekonsiliasi block grant ${bg.code} ke GM PMO`, { status: bg.status }, { status: STATUS.MENUNGGU_APPROVAL_GM });
+      await audit(req, tx, bg, 'BLOCK_GRANT_APPROVAL_REQUESTED', `Meminta konfirmasi GM PMO atas rekonsiliasi block grant ${bg.code}`, { status: bg.status }, { status: STATUS.MENUNGGU_APPROVAL_GM });
       await pushNotification(tx, {
         roleCode: 'GM_PMO',
         category: 'APPROVAL_REQUIRED',
-        title: `Rekonsiliasi block grant ${bg.code}`,
-        message: compactParts([`${bg.stage} ${bg.fiscalYear}`, formatIdrCompact(toNumber(bg.amount)), `Diajukan ${shortActorName(req.user!.fullName)}`]),
+        title: `Konfirmasi block grant ${bg.code}`,
+        message: compactParts([`${bg.stage} ${bg.fiscalYear}`, formatIdrCompact(toNumber(bg.amount)), `Dikirim ${shortActorName(req.user!.fullName)}`]),
         severity: 'WARNING',
         targetUrl: '/reconciliation',
         entityType: ENTITY_TYPE,
@@ -484,14 +485,14 @@ blockGrantReconciliationRouter.post('/:id/approve', requirePermission('blockgran
         id,
         [STATUS.MENUNGGU_APPROVAL_GM],
         { status: STATUS.DISETUJUI, approvedById: req.user!.userId, approvedByName: req.user!.fullName, approvedAt: new Date() },
-        'Block grant ini tidak sedang menunggu persetujuan GM PMO.'
+        'Block grant ini tidak sedang menunggu konfirmasi GM PMO.'
       );
-      await audit(req, tx, bg, 'BLOCK_GRANT_APPROVED', `Menyetujui rekonsiliasi block grant ${bg.code}. Dana siap dialokasikan ke unit.`, { status: bg.status }, { status: STATUS.DISETUJUI });
+      await audit(req, tx, bg, 'BLOCK_GRANT_APPROVED', `Mengonfirmasi rekonsiliasi block grant ${bg.code}. Dana siap dialokasikan ke unit.`, { status: bg.status }, { status: STATUS.DISETUJUI });
       if (bg.reconciledById) {
         await pushNotification(tx, {
           userId: bg.reconciledById,
           category: 'APPROVAL_APPROVED',
-          title: `Block grant ${bg.code} disetujui`,
+          title: `Block grant ${bg.code} dikonfirmasi`,
           message: compactParts([`${bg.stage} ${bg.fiscalYear}`, formatIdrCompact(toNumber(bg.amount)), 'Siap dialokasikan ke unit']),
           severity: 'INFO',
           targetUrl: '/reconciliation',
@@ -529,7 +530,7 @@ blockGrantReconciliationRouter.post('/:id/return', requirePermission('blockgrant
           reconciledByName: null,
           reconciledAt: null,
         },
-        'Block grant ini tidak sedang menunggu persetujuan GM PMO.'
+        'Block grant ini tidak sedang menunggu konfirmasi GM PMO.'
       );
       const released = await releaseLines(tx, id);
       await audit(req, tx, bg, 'BLOCK_GRANT_RETURNED', `Mengembalikan rekonsiliasi block grant ${bg.code} ke Bendahara (${released} mutasi dilepas)`, { status: bg.status }, { status: STATUS.MENUNGGU_REKONSILIASI, note });

@@ -2,8 +2,8 @@
 /**
  * Block Grant di menu Rekonsiliasi Bank (workspace Pengeluaran): satu tempat untuk seluruh alurnya.
  * FIN-22: Bendahara mencatat dana block grant yang masuk ke rekening ini.
- * FIN-23: Bendahara mencocokkan block grant dengan mutasi uang masuk, lalu mengajukan ke GM PMO.
- * GM PMO menyetujui atau mengembalikan dengan catatan.
+ * FIN-23: Bendahara mencocokkan block grant dengan mutasi uang masuk, lalu meminta konfirmasi GM PMO.
+ * GM PMO mengonfirmasi atau mengembalikan dengan catatan (FIN-46: istilah Konfirmasi, bukan Setujui).
  * Tombol hanya tampilan. Hak akses dan status tetap dicek di server (docs/iterasi-1/security.md).
  */
 import { ref, computed, watch, onMounted } from 'vue';
@@ -53,11 +53,11 @@ const emit = defineEmits<{ (e: 'changed'): void }>();
 
 const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
   DRAFT: { label: 'Draft', tone: 'muted' },
-  DISETUJUI: { label: 'Disetujui', tone: 'ok' },
+  DISETUJUI: { label: 'Dikonfirmasi', tone: 'ok' },
   MENUNGGU_REKONSILIASI: { label: 'Menunggu Rekonsiliasi', tone: 'warn' },
   BELUM_SESUAI: { label: 'Belum Sesuai', tone: 'danger' },
   SESUAI: { label: 'Sesuai', tone: 'ok' },
-  MENUNGGU_APPROVAL_GM: { label: 'Menunggu GM PMO', tone: 'info' },
+  MENUNGGU_APPROVAL_GM: { label: 'Menunggu Konfirmasi GM', tone: 'info' },
 };
 
 const FILTERS = [
@@ -65,8 +65,8 @@ const FILTERS = [
   { key: 'MENUNGGU_REKONSILIASI', label: 'Menunggu Rekonsiliasi' },
   { key: 'BELUM_SESUAI', label: 'Belum Sesuai' },
   { key: 'SESUAI', label: 'Sesuai' },
-  { key: 'MENUNGGU_APPROVAL_GM', label: 'Menunggu GM PMO' },
-  { key: 'DISETUJUI', label: 'Disetujui' },
+  { key: 'MENUNGGU_APPROVAL_GM', label: 'Menunggu Konfirmasi GM' },
+  { key: 'DISETUJUI', label: 'Dikonfirmasi' },
 ] as const;
 
 const auth = useAuthStore();
@@ -259,7 +259,7 @@ async function saveSesuai() {
   matchError.value = '';
   try {
     await api.post(`/block-grants/${matchTarget.value.id}/reconcile`, { lineIds: selectedLineIds.value });
-    successMsg.value = `${matchTarget.value.code} cocok dengan mutasi bank dan siap diajukan ke GM PMO.`;
+    successMsg.value = `${matchTarget.value.code} cocok dengan mutasi bank dan siap dikirim ke GM PMO untuk dikonfirmasi.`;
     matchOpen.value = false;
     await afterChange();
   } catch (err) {
@@ -309,7 +309,7 @@ async function saveNote() {
   }
 }
 
-// ---------- Konfirmasi: ajukan, setujui, batalkan ----------
+// ---------- Dialog konfirmasi: minta konfirmasi GM, konfirmasi GM, batalkan ----------
 type ConfirmAction = 'request-approval' | 'approve' | 'unreconcile';
 const confirmOpen = ref(false);
 const confirmTarget = ref<QueueItem | null>(null);
@@ -318,16 +318,16 @@ const confirmError = ref('');
 
 const CONFIRM_TEXT: Record<ConfirmAction, { title: string; body: string; button: string; done: string }> = {
   'request-approval': {
-    title: 'Ajukan ke GM PMO',
-    body: 'Hasil rekonsiliasi dikirim ke GM PMO untuk disetujui. Selama menunggu, pencocokan tidak bisa diubah.',
-    button: 'Ajukan',
-    done: 'diajukan ke GM PMO.',
+    title: 'Minta Konfirmasi GM PMO',
+    body: 'Hasil rekonsiliasi dikirim ke GM PMO untuk dikonfirmasi. Selama menunggu, pencocokan tidak bisa diubah.',
+    button: 'Kirim',
+    done: 'dikirim ke GM PMO untuk dikonfirmasi.',
   },
   approve: {
-    title: 'Setujui Rekonsiliasi',
-    body: 'Dana block grant dinyatakan sudah diterima sesuai mutasi bank dan siap dialokasikan ke unit. Data terkunci setelah disetujui.',
-    button: 'Setujui',
-    done: 'disetujui. Dana siap dialokasikan ke unit.',
+    title: 'Konfirmasi Rekonsiliasi',
+    body: 'Dengan mengonfirmasi, dana block grant dinyatakan sudah diterima sesuai mutasi bank dan siap dialokasikan ke unit. Data terkunci setelah dikonfirmasi.',
+    button: 'Konfirmasi',
+    done: 'dikonfirmasi. Dana siap dialokasikan ke unit.',
   },
   unreconcile: {
     title: 'Batalkan Pencocokan',
@@ -384,9 +384,9 @@ defineExpose({ reload: loadQueue });
           <span v-if="activeCount" class="tag-pill warn">{{ activeCount }} perlu diproses</span>
         </button>
         <span class="card-sub">
-          Catat dana block grant yang masuk ke {{ accountLabel }}, cocokkan dengan mutasi bank, lalu ajukan ke GM PMO.
+          Catat dana block grant yang masuk ke {{ accountLabel }}, cocokkan dengan mutasi bank, lalu minta konfirmasi GM PMO.
           <template v-if="approvedTotal > 0">
-            Total disetujui: <strong>{{ formatRupiah(approvedTotal) }}</strong>.
+            Total dikonfirmasi: <strong>{{ formatRupiah(approvedTotal) }}</strong>.
           </template>
         </span>
       </div>
@@ -474,17 +474,17 @@ defineExpose({ reload: loadQueue });
                 </template>
                 <template v-else-if="canReconcile && row.status === 'SESUAI'">
                   <button type="button" class="mini-action-btn soft" @click="openConfirm(row, 'unreconcile')">Batalkan</button>
-                  <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'request-approval')">Ajukan ke GM</button>
+                  <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'request-approval')">Minta Konfirmasi GM</button>
                 </template>
                 <template v-else-if="canApprove && row.status === 'MENUNGGU_APPROVAL_GM'">
                   <button type="button" class="mini-action-btn danger" @click="openNote(row, 'return')">Kembalikan</button>
-                  <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'approve')">Setujui</button>
+                  <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'approve')">Konfirmasi</button>
                 </template>
                 <span v-else-if="row.status === 'DISETUJUI'" class="cell-sub">
                   {{ row.approvedByName }}<br />{{ formatDate(row.approvedAt) }}
                 </span>
                 <span v-else class="cell-sub">
-                  {{ row.status === 'MENUNGGU_APPROVAL_GM' ? 'Menunggu GM PMO' : 'Menunggu Bendahara' }}
+                  {{ row.status === 'MENUNGGU_APPROVAL_GM' ? 'Menunggu konfirmasi GM' : 'Menunggu Bendahara' }}
                 </span>
               </div>
             </td>

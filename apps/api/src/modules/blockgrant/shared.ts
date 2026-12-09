@@ -6,6 +6,7 @@ import { toNumber } from '../../shared/decimal.js';
  * Konstanta dan helper bersama modul Block Grant (FIN-22, FIN-23).
  * Alur status:
  *   DRAFT -> MENUNGGU_REKONSILIASI -> SESUAI -> MENUNGGU_APPROVAL_GM -> DISETUJUI
+ *   (di layar: Menunggu Konfirmasi GM dan Dikonfirmasi, FIN-46)
  *                                   \-> BELUM_SESUAI (menunggu konfirmasi PUSLAKEU) -> dicocokkan ulang
  *   GM PMO mengembalikan: MENUNGGU_APPROVAL_GM -> MENUNGGU_REKONSILIASI
  */

@@ -293,6 +293,12 @@ function cleanLegacyTitleAndMessage(n: {
     needsAction = false;
   }
 
+  // Block grant memakai istilah Konfirmasi, bukan Persetujuan (FIN-46).
+  if (n.entityType === 'BlockGrant') {
+    if (badgeLabel === 'Perlu Persetujuan') badgeLabel = 'Perlu Konfirmasi';
+    else if (badgeLabel === 'Disetujui') badgeLabel = 'Dikonfirmasi';
+  }
+
   // 2. Clean up verbose legacy message phrasing (strip degrees, role brackets, repeated doc no, boilerplate)
   message = message
     .replace(/\s*\((Finance Manager|Operator Penerimaan|GM PMO|Unit Manager|Petugas Kasir|Procurement Officer|Accounting Officer|Tax Officer|Internal Auditor|Super Admin|Manager Divisi [^)]+)\)/gi, '')

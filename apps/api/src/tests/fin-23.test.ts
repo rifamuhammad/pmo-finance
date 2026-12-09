@@ -266,6 +266,12 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     expect(reqApproval.body.data.status).toBe('MENUNGGU_APPROVAL_GM');
     const notif = await prisma.notification.findFirst({ where: { entityId: bgId, roleCode: 'GM_PMO', category: 'APPROVAL_REQUIRED' } });
     expect(notif).toBeTruthy();
+    // Istilah untuk GM PMO: Konfirmasi, bukan Persetujuan (FIN-46).
+    const adminToken = await login('admin@pmoutama.demo.id', 'DemoErp!2026');
+    const list = await request(app).get('/api/v1/reports/notifications').set({ Authorization: `Bearer ${adminToken}` });
+    const card = list.body.data.find((n: any) => n.entityId === bgId && n.roleCode === 'GM_PMO');
+    expect(card.badgeLabel).toBe('Perlu Konfirmasi');
+    expect(card.title).toContain('Konfirmasi block grant');
 
     expect((await request(app).post(`/api/v1/block-grants/${bgId}/return`).set(as('gm')).send({ note: '' })).status).toBe(400);
     const ret = await request(app).post(`/api/v1/block-grants/${bgId}/return`).set(as('gm')).send({ note: 'Lampirkan bukti transfer dari UT dulu' });
@@ -284,6 +290,10 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     expect(approve.status).toBe(200);
     expect(approve.body.data.status).toBe('DISETUJUI');
     expect(approve.body.data.approvedByName).toBe('Tes gm FIN-23');
+    const mine = await request(app).get('/api/v1/reports/notifications').set(as('bendahara'));
+    const done = mine.body.data.find((n: any) => n.entityId === bgId && n.category === 'APPROVAL_APPROVED');
+    expect(done.badgeLabel).toBe('Dikonfirmasi');
+    expect(done.title).toContain('dikonfirmasi');
 
     expect((await request(app).post(`/api/v1/block-grants/${bgId}/approve`).set(as('gm'))).status).toBe(409);
     expect((await request(app).post(`/api/v1/block-grants/${bgId}/unreconcile`).set(as('bendahara'))).status).toBe(409);
