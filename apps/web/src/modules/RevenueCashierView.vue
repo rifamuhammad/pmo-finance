@@ -982,7 +982,8 @@ async function loadAll() {
         ? apiFetch('/revenue/cashier/sessions').catch(() => ({ data: { registers: [], sessions: [], deposits: [] } }))
         : Promise.resolve({ data: { registers: [], sessions: [], deposits: [] } }),
       apiFetch(`/revenue/buku-harian${bhQs}`),
-      apiFetch(`/revenue/aging${agingQs}`),
+      // FIN-35: piutang hanya untuk Manajer Keuangan.
+      auth.hasPermission('receivable:view') ? apiFetch(`/revenue/aging${agingQs}`) : Promise.resolve({ data: null }),
     ]);
 
     businessUnits.value = masterRes.data.businessUnits || [];
@@ -2773,7 +2774,7 @@ onMounted(() => {
 
     <!-- Context-Specific 3-Card KPI Strip: TAGIHAN & INVOICE ONLY -->
     <section v-else-if="activeTab === 'invoices'" class="kpi-metric-row cols-3">
-      <article class="dropx-kpi-card kpi-grad-navy">
+      <article v-if="auth.hasPermission('receivable:view')" class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
           <span class="kpi-label">Total Piutang Terbuka</span>
           <span class="kpi-icon-box" aria-hidden="true">

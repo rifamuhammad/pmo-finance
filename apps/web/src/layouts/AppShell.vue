@@ -251,7 +251,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 label: 'Aging Piutang',
                 to: '/penerimaan/laporan?section=aging',
                 icon: 'clock',
-                permission: 'revenue:view',
+                permission: 'receivable:view',
               },
               {
                 id: 'laporan-rekap-sumber',
