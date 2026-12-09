@@ -725,6 +725,9 @@ async function commitImport() {
     selectedAccountId.value = targetAccId;
     const dupText = res.data.duplicateCount > 0 ? `, ${res.data.duplicateCount} baris duplikat dilewati` : '';
     feedbackMsg.value = `Mutasi ${res.data.importNumber} berhasil disimpan (${res.data.totalLines} baris valid, ${res.data.matchedCount} langsung cocok otomatis${dupText}).`;
+    if (isPengeluaranView.value) {
+      feedbackMsg.value += ' Bila ada block grant yang menunggu, lanjutkan dengan Cocokkan di Dana Block Grant.';
+    }
     await loadReconciliation();
     selectedImport.value = accountImports.value[0] || statementImports.value[0] || null;
   } catch (err: any) {
@@ -1005,7 +1008,9 @@ onMounted(loadReconciliation);
       v-if="showBlockGrantPanel && !loading"
       :bank-account-id="selectedAccountId"
       :account-label="getFriendlyAccountTitle(selectedAccount)"
+      :can-upload="auth.hasPermission('reconciliation:manage')"
       @changed="refreshAfterBlockGrantChange"
+      @upload="openImportModal('upload')"
     />
 
     <!-- Loading State -->

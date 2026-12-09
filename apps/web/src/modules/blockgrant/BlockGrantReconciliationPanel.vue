@@ -50,8 +50,8 @@ interface QueueItem {
   matchedLines: MatchedLine[];
 }
 
-const props = defineProps<{ bankAccountId: string; accountLabel: string }>();
-const emit = defineEmits<{ (e: 'changed'): void }>();
+const props = defineProps<{ bankAccountId: string; accountLabel: string; canUpload?: boolean }>();
+const emit = defineEmits<{ (e: 'changed'): void; (e: 'upload'): void }>();
 
 const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
   DRAFT: { label: 'Draft', tone: 'muted' },
@@ -194,12 +194,20 @@ async function saveForm() {
         bankAccountId: props.bankAccountId,
       });
       // Langsung masuk antrean rekonsiliasi. Bila gagal, data tetap tersimpan sebagai Draft.
+      let submitted = false;
       try {
         await api.post(`/block-grants/${created.data.id}/submit`);
-        successMsg.value = `${created.data.code} tercatat dan siap dicocokkan dengan mutasi bank.`;
+        submitted = true;
+        successMsg.value = `${created.data.code} tercatat. Lanjutkan dengan mencocokkannya ke mutasi bank.`;
       } catch {
         successMsg.value = `${created.data.code} tersimpan sebagai Draft. Klik Ajukan untuk mulai rekonsiliasi.`;
       }
+      formOpen.value = false;
+      await loadQueue();
+      // Langkah berikutnya langsung dibuka supaya Bendahara tidak perlu mencari barisnya.
+      const fresh = rows.value.find((r) => r.id === created.data.id);
+      if (submitted && fresh && canReconcile.value) await openMatch(fresh);
+      return;
     } else if (editingId.value) {
       const res = await api.patch<QueueItem>(`/block-grants/${editingId.value}`, payload);
       successMsg.value = `Perubahan ${res.data.code} tersimpan.`;
@@ -237,6 +245,7 @@ const selectedTotal = computed(() =>
   candidates.value.filter((c) => selectedLineIds.value.includes(c.id)).reduce((sum, c) => sum + cents(c.amount), 0) / 100
 );
 const selisih = computed(() => (matchTarget.value ? (cents(selectedTotal.value) - cents(matchTarget.value.amount)) / 100 : 0));
+const hasSuggestion = computed(() => candidates.value.some((c) => c.suggested));
 const canSaveSesuai = computed(() => selectedLineIds.value.length > 0 && selisih.value === 0);
 
 async function openMatch(row: QueueItem) {
@@ -265,20 +274,35 @@ function toggleLine(id: string) {
     : [...selectedLineIds.value, id];
 }
 
-async function saveSesuai() {
+// Satu tombol: simpan sebagai Sesuai lalu langsung kirim ke GM PMO.
+// Status tetap tercatat berurutan (Sesuai, lalu Menunggu Konfirmasi GM) di audit log.
+async function saveAndSend() {
   if (!matchTarget.value || !canSaveSesuai.value) return;
+  const target = matchTarget.value;
   saving.value = true;
   matchError.value = '';
   try {
-    await api.post(`/block-grants/${matchTarget.value.id}/reconcile`, { lineIds: selectedLineIds.value });
-    successMsg.value = `${matchTarget.value.code} cocok dengan mutasi bank dan siap dikirim ke GM PMO untuk dikonfirmasi.`;
-    matchOpen.value = false;
-    await afterChange();
+    await api.post(`/block-grants/${target.id}/reconcile`, { lineIds: selectedLineIds.value });
   } catch (err) {
     showError(err, matchError);
-  } finally {
     saving.value = false;
+    return;
   }
+  try {
+    await api.post(`/block-grants/${target.id}/request-approval`);
+    successMsg.value = `${target.code} cocok dan sudah dikirim ke GM PMO. GM PMO mendapat notifikasi untuk mengonfirmasi.`;
+  } catch (err) {
+    const reason = err instanceof ApiClientError ? ` (${err.message})` : '';
+    successMsg.value = `${target.code} sudah cocok, tapi belum terkirim ke GM PMO${reason}. Klik Kirim ke GM PMO di barisnya.`;
+  }
+  matchOpen.value = false;
+  saving.value = false;
+  await afterChange();
+}
+
+function goUpload() {
+  matchOpen.value = false;
+  emit('upload');
 }
 
 // ---------- Catatan: Belum Sesuai / Kembalikan ----------
@@ -330,7 +354,7 @@ const confirmError = ref('');
 
 const CONFIRM_TEXT: Record<ConfirmAction, { title: string; body: string; button: string; done: string }> = {
   'request-approval': {
-    title: 'Minta Konfirmasi GM PMO',
+    title: 'Kirim ke GM PMO',
     body: 'Hasil rekonsiliasi dikirim ke GM PMO untuk dikonfirmasi. Selama menunggu, pencocokan tidak bisa diubah.',
     button: 'Kirim',
     done: 'dikirim ke GM PMO untuk dikonfirmasi.',
@@ -464,7 +488,7 @@ defineExpose({ reload: loadQueue });
           </template>
           <template v-else-if="canReconcile && row.status === 'SESUAI'">
             <button type="button" class="mini-action-btn soft" @click="openConfirm(row, 'unreconcile')">Batalkan</button>
-            <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'request-approval')">Minta Konfirmasi GM</button>
+            <button type="button" class="mini-action-btn navy" @click="openConfirm(row, 'request-approval')">Kirim ke GM PMO</button>
           </template>
           <template v-else-if="canApprove && row.status === 'MENUNGGU_APPROVAL_GM' && !isOwnBlockGrant(row)">
             <button type="button" class="mini-action-btn danger" @click="openNote(row, 'return')">Kembalikan</button>
@@ -614,6 +638,14 @@ defineExpose({ reload: loadQueue });
 
         <AlertBanner v-if="matchError" variant="danger" title="Gagal" :message="matchError" @dismiss="matchError = ''" />
 
+        <div v-if="!candidatesLoading && candidates.length > 0 && !hasSuggestion" class="next-box">
+          <div>
+            <strong>Belum ada mutasi masuk sebesar {{ formatRupiah(matchTarget.amount) }}.</strong>
+            <span>Biasanya karena rekening koran yang memuat tanggal dana ini masuk belum diupload.</span>
+          </div>
+          <button v-if="canUpload" type="button" class="pill-btn-navy" @click="goUpload">Upload Rekening Koran</button>
+        </div>
+
         <p class="hint-text">
           Pilih mutasi uang masuk untuk block grant ini. Bila dananya masuk bertahap, pilih semua mutasinya.
           Mutasi dengan nominal sama dan tanggal terdekat ditandai <strong>Disarankan</strong>.
@@ -636,8 +668,11 @@ defineExpose({ reload: loadQueue });
               </tr>
               <tr v-else-if="candidates.length === 0">
                 <td colspan="5" class="empty-cell">
-                  Tidak ada mutasi uang masuk yang bisa dipilih. Upload mutasi rekening koran dulu, atau tandai Belum Sesuai
-                  bila dananya belum masuk.
+                  <div class="empty-next">
+                    <strong>Belum ada mutasi uang masuk di rekening ini.</strong>
+                    <span>Upload rekening koran BTN yang memuat tanggal dana ini masuk, lalu cocokkan lagi.</span>
+                    <button v-if="canUpload" type="button" class="pill-btn-navy" @click="goUpload">Upload Rekening Koran</button>
+                  </div>
                 </td>
               </tr>
               <tr
@@ -676,10 +711,19 @@ defineExpose({ reload: loadQueue });
           </div>
         </div>
 
+        <p class="hint-text">
+          <template v-if="canSaveSesuai">Nominal sudah sama. Setelah dikirim, GM PMO mendapat notifikasi untuk mengonfirmasi.</template>
+          <template v-else-if="candidates.length > 0">
+            Kalau nominalnya memang tidak sama dengan mutasi mana pun, tandai Belum Sesuai dan tulis alasannya.
+          </template>
+          <template v-else>Kalau dananya belum masuk ke rekening, tandai Belum Sesuai dan tulis alasannya.</template>
+        </p>
+
         <div class="modal-footer">
-          <button type="button" class="pill-btn-soft" @click="openNote(matchTarget, 'mismatch')">Tandai Belum Sesuai</button>
-          <button type="button" class="pill-btn-navy" :disabled="!canSaveSesuai || saving" @click="saveSesuai">
-            {{ saving ? 'Menyimpan...' : 'Simpan sebagai Sesuai' }}
+          <button type="button" class="pill-btn-soft" :disabled="saving" @click="matchOpen = false">Nanti Saja</button>
+          <button type="button" class="pill-btn-soft" :disabled="saving" @click="openNote(matchTarget, 'mismatch')">Tandai Belum Sesuai</button>
+          <button type="button" class="pill-btn-navy" :disabled="!canSaveSesuai || saving" @click="saveAndSend">
+            {{ saving ? 'Mengirim...' : 'Cocok, Kirim ke GM PMO' }}
           </button>
         </div>
       </div>
@@ -928,6 +972,24 @@ defineExpose({ reload: loadQueue });
 .readonly-box { padding: 10px 12px; border-radius: 8px; background: #f9fafb; border: 1px solid #e5e7eb; font-size: 13.5px; color: #374151; }
 .bg-panel { display: flex; flex-direction: column; gap: 14px; }
 .bg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.next-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  font-size: 13px;
+  color: #4b5563;
+}
+.next-box > div { display: flex; flex-direction: column; gap: 2px; }
+.next-box strong { color: #92400e; font-weight: 600; }
+.next-box .pill-btn-navy { flex: none; }
+.empty-next { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.empty-next strong { color: #111827; font-weight: 600; }
+.empty-next .pill-btn-navy { margin-top: 6px; }
 .bg-flow { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .bg-flow-step { display: flex; align-items: center; gap: 10px; }
 .bg-flow-num {
