@@ -15,6 +15,7 @@ import { computeWebhookSignature } from '../../shared/security.js';
 import { AppError, requireAuth, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
 import { isUnitScopedRole } from '../master/syncRoles.js';
 import { penerimaanRouter } from './penerimaan-routes.js';
+import { dailyRevenueRouter } from './daily-revenue.js';
 import { computePtnbhRevenueTax } from './tax-engine.js';
 import { savePaymentProofFromDataUrl, getInvoiceProofMap } from './payment-proof.js';
 
@@ -180,6 +181,7 @@ async function resolveRevenueAccounts(tx: any, buCode?: string) {
 
 // Protect all subsequent routes
 revenueRouter.use(requireAuth);
+revenueRouter.use('/daily-revenues', dailyRevenueRouter); // FIN-30
 revenueRouter.use('/', penerimaanRouter);
 
 // 1. CUSTOMERS & PRODUCTS/SERVICES

@@ -53,6 +53,7 @@ export const ITERASI_1_PERMISSION_MAP: Record<string, readonly string[]> = {
   'revenuetarget:view': ['GM_PMO'],
   // FIN-30 Input Pendapatan Harian
   'revenue:create': ['STAFF_UNIT'],
+  'revenue:submit': ['STAFF_UNIT'],
   // FIN-31, FIN-40 Rekening Koran
   'bankstatement:import': ['BENDAHARA'],
   // FIN-32 Rekonsiliasi

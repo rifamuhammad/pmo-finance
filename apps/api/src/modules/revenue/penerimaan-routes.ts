@@ -16,7 +16,7 @@ import { AppError, requirePermission, enforceUnitScope } from '../../middleware/
 import { isUnitScopedRole } from '../master/syncRoles.js';
 
 /** FIN-37: persetujuan dan finalisasi pendapatan dipegang Bendahara (sebelumnya Manager Keuangan). */
-const REVENUE_APPROVER_ROLE = 'BENDAHARA';
+export const REVENUE_APPROVER_ROLE = 'BENDAHARA';
 import {
   computePtnbhRevenueTax,
   normalizeTaxScheme,
@@ -68,7 +68,7 @@ async function resolveSafeCoa(tx: any, preferred: string, fallback: string): Pro
   return fb ? fallback : preferred;
 }
 
-async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM' | 'TT' | 'BH', refDate = new Date()): Promise<string> {
+export async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM' | 'TT' | 'BH', refDate = new Date()): Promise<string> {
   const mm = String(refDate.getMonth() + 1).padStart(2, '0');
   const yyyy = refDate.getFullYear();
   if (kind === 'INV') {
@@ -114,7 +114,7 @@ async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM' | 'TT
   return receiptNumber;
 }
 
-function getDefaultRevenueCoaForUnit(unitCode?: string | null): string {
+export function getDefaultRevenueCoaForUnit(unitCode?: string | null): string {
   if (unitCode === 'BU-MICE') return '420301070200';
   if (unitCode === 'BU-KLINIK') return '420301069900';
   if (unitCode === 'BU-ITS') return '420301040200';
@@ -180,7 +180,7 @@ const DEFAULT_PENERIMAAN_MASTER_CONFIG: PenerimaanMasterConfig = {
   },
 };
 
-function getDefaultTaxSchemeForCoa(coaCode?: string | null, unitCode?: string | null): string {
+export function getDefaultTaxSchemeForCoa(coaCode?: string | null, unitCode?: string | null): string {
   const code = String(coaCode || '').trim();
   if (code.startsWith('42030106') || unitCode === 'BU-KLINIK') return 'BEBAS_PAJAK';
   if (code === '420301070400') return 'PB1_10';
@@ -234,7 +234,7 @@ function inferPreferredMandiriCode(_unitCode?: string | null, _rincianOrTitle?: 
   return 'BNK-MDR-01'; // Rekening tunggal Bank Mandiri Penerimaan (164-00-2022-999-5)
 }
 
-async function resolveDefaultPenerimaanBankAccount(tx: any, unitCode?: string | null, rincianOrTitle?: string | null): Promise<string | null> {
+export async function resolveDefaultPenerimaanBankAccount(tx: any, unitCode?: string | null, rincianOrTitle?: string | null): Promise<string | null> {
   const preferredCode = inferPreferredMandiriCode(unitCode, rincianOrTitle);
   const preferred = await tx.bankAccount.findFirst({ where: { code: preferredCode, isActive: true } });
   if (preferred) return preferred.id;
@@ -399,10 +399,15 @@ async function postDirectReceiptJournal(
     taxAlreadyProcessed: Boolean(payment.taxAlreadyProcessed),
   });
 
-  const cashOrBankCoa =
-    payment.method === 'CASH'
-      ? await resolveSafeCoa(tx, '110101010100', '1-1110')
-      : await resolveSafeCoa(tx, '110102010100', '1-1120');
+  const cashCoa = await resolveSafeCoa(tx, '110101010100', '1-1110');
+  const bankCoa = await resolveSafeCoa(tx, '110102010100', '1-1120');
+  // FIN-30: rincian per sumber. Porsi Tunai didebit ke Kas, sisanya ke Bank.
+  const sourceLines: Array<{ source: string; amount: any }> = await tx.paymentSourceLine.findMany({ where: { paymentId: payment.id } });
+  const cashPortionCents = sourceLines.length > 0
+    ? sourceLines.filter((l) => l.source === 'TUNAI').reduce((sum, l) => sum + toCents(l.amount), 0n)
+    : payment.method === 'CASH' ? toCents(netStr) : 0n;
+  const cashDebitCents = cashPortionCents > toCents(netStr) ? toCents(netStr) : cashPortionCents;
+  const bankDebitCents = toCents(netStr) - cashDebitCents;
   const feeCoa = await resolveSafeCoa(tx, '590101010300', '5-1500');
   const ppnCoa = await resolveSafeCoa(tx, '210202010100', '2-1210');
   const pb1Coa = await resolveSafeCoa(tx, '210203010100', '210202010100');
@@ -413,14 +418,14 @@ async function postDirectReceiptJournal(
       ? await resolveSafeCoa(tx, getDeferredCoaForUnit(unitCode), '210401020900')
       : await resolveSafeCoa(tx, coaCode, '420301090100');
 
-  const jLines: Array<{ accountCode: string; description: string; debit: string; credit: string }> = [
-    {
-      accountCode: cashOrBankCoa,
-      description: `Penerimaan langsung ${payment.receiptNumber} (${payment.payerName || 'Pelanggan'}) - ${payment.rincianLabel || 'Layanan'}`,
-      debit: netStr,
-      credit: '0.00',
-    },
-  ];
+  const debitDesc = `Penerimaan langsung ${payment.receiptNumber} (${payment.payerName || 'Pelanggan'}) - ${payment.rincianLabel || 'Layanan'}`;
+  const jLines: Array<{ accountCode: string; description: string; debit: string; credit: string }> = [];
+  if (cashDebitCents > 0n) {
+    jLines.push({ accountCode: cashCoa, description: `${debitDesc} [Tunai]`, debit: fromCents(cashDebitCents), credit: '0.00' });
+  }
+  if (bankDebitCents > 0n || cashDebitCents === 0n) {
+    jLines.push({ accountCode: bankCoa, description: debitDesc, debit: fromCents(bankDebitCents), credit: '0.00' });
+  }
   if (toCents(feeStr) > 0n) {
     jLines.push({
       accountCode: feeCoa,
@@ -431,7 +436,9 @@ async function postDirectReceiptJournal(
   }
 
   const taxSum = tax.utRemitPpn + tax.utRemitPph42 + tax.utRemitPph23Rate15 + tax.utRemitPph21 + tax.utRemitPb1;
-  const principalCredit = Math.max(0, Math.round(grossNum) - overpayNum - taxSum);
+  // FIN-30: hitung dalam sen supaya nominal berdesimal (mis. 250000.50) tetap seimbang dengan sisi debit.
+  const principalCreditCents = toCents(payment.grossAmount) - toCents(overpayNum) - toCents(taxSum);
+  const principalCredit = Number(fromCents(principalCreditCents > 0n ? principalCreditCents : 0n));
 
   if (principalCredit > 0) {
     jLines.push({
@@ -1670,6 +1677,10 @@ async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directR
 penerimaanRouter.post('/direct-receipts', requirePermission('payment:create'), async (req, res, next) => {
   try {
     const parsed = directReceiptSchema.parse(req.body);
+    if (parsed.receiptType === 'LANGSUNG') {
+      // FIN-30: Buku Harian dicatat per sumber bayar dengan status Draft lewat /revenue/daily-revenues.
+      throw new AppError(400, 'USE_DAILY_REVENUE', 'Pendapatan harian dicatat lewat menu Input Pendapatan Harian (rincian per sumber bayar).');
+    }
     enforceUnitScope(req.user, parsed.businessUnitId);
 
     const payment = await prisma.$transaction((tx) => recordSingleDirectReceipt(tx, parsed, req));
@@ -1708,76 +1719,8 @@ penerimaanRouter.post('/direct-receipts', requirePermission('payment:create'), a
   }
 });
 
-// Bulk CSV/TSV Import for high-frequency daily receipts (Wisma, Laundry, Klinik)
-const importDirectCsvSchema = z.object({
-  businessUnitId: z.string().min(1),
-  rawContent: z.string().min(5, 'Isi file CSV tidak boleh kosong.'),
-  defaultTaxScheme: z.enum(['PB1_10', 'PPN12_PMK131', 'PPN12_PPH4_2', 'PPN12_PPH23', 'PPN12_PPH23_15', 'PPH21_5', 'BEBAS_PAJAK']).default('PB1_10'),
-  defaultRevenueAccountCode: z.string().optional(),
-});
+// FIN-30: import CSV Buku Harian dipindah ke POST /revenue/daily-revenues/import-csv (menghasilkan Draft per sumber).
 
-penerimaanRouter.post('/direct-receipts/import-csv', requirePermission('payment:create'), async (req, res, next) => {
-  try {
-    const parsed = importDirectCsvSchema.parse(req.body);
-    enforceUnitScope(req.user, parsed.businessUnitId);
-
-    const lines = parsed.rawContent
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0 && !l.startsWith('#'));
-    if (lines.length === 0) throw new AppError(400, 'EMPTY_CSV', 'Data CSV kosong.');
-
-    const sep = (lines[0].match(/;/g) || []).length > (lines[0].match(/,/g) || []).length ? ';' : ',';
-    const firstCols = lines[0].toLowerCase();
-    const startIdx = firstCols.includes('tanggal') || firstCols.includes('nama') || firstCols.includes('nominal') ? 1 : 0;
-
-    const createdList: any[] = [];
-    await prisma.$transaction(async (tx) => {
-      for (let i = startIdx; i < lines.length; i++) {
-        const cols = lines[i].split(sep).map((c) => c.trim().replace(/^"|"$/g, ''));
-        if (cols.length < 4) continue;
-        // Expected columns: Tanggal, Nama, Kegiatan, Rincian, Nominal, [COA], [TaxScheme], [NoInvoiceEksternal], [Ref]
-        const [rawDate, payerName, activityTitle, rincianLabel, rawAmt, optCoa, optScheme, optExtInv, optRef] = cols;
-        const cleanAmt = parseFloat((rawAmt || '0').replace(/[^0-9.-]/g, ''));
-        if (!cleanAmt || cleanAmt <= 0) continue;
-
-        const rowPayload = directReceiptSchema.parse({
-          businessUnitId: parsed.businessUnitId,
-          paymentDate: rawDate && /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : new Date().toISOString().slice(0, 10),
-          payerName: payerName || 'Tamu Umum',
-          activityTitle: activityTitle || `Penerimaan Harian ${rincianLabel || 'Unit'}`,
-          rincianLabel: rincianLabel || 'Kamar',
-          revenueAccountCode: optCoa || parsed.defaultRevenueAccountCode,
-          taxScheme: optScheme ? normalizeTaxScheme(optScheme) : parsed.defaultTaxScheme,
-          taxInclusive: true,
-          taxCollectorProfile: 'FP_040_UMUM',
-          grossAmount: cleanAmt,
-          externalInvoiceNo: optExtInv || undefined,
-          referenceNo: optRef || `IMP-BH-${Date.now().toString().slice(-5)}-${i}`,
-          method: 'BANK_TRANSFER',
-          receiptType: 'LANGSUNG',
-          paymentStage: 'PELUNASAN',
-        });
-        const rec = await recordSingleDirectReceipt(tx, rowPayload, req);
-        createdList.push(rec);
-      }
-    });
-
-    if (createdList.length === 0) {
-      throw new AppError(400, 'NO_VALID_ROWS', 'Tidak ada baris valid. Format kolom: Tanggal(YYYY-MM-DD),Nama,Kegiatan,Rincian,Nominal,[COA],[SkemaPajak],[NoInvEksternal]');
-    }
-
-    res.status(201).json({
-      success: true,
-      data: { importedCount: createdList.length, receipts: createdList.map((r) => r.receiptNumber) },
-      meta: { requestId: req.requestId },
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-// Issue an official Kwitansi (KU-001 Pelunasan or KU-UM DP) from an existing plain Buku Harian entry without duplicating amounts/journals
 penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:create'), async (req, res, next) => {
   try {
     const schema = z.object({
@@ -1792,6 +1735,9 @@ penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:
     enforceUnitScope(req.user, existing.businessUnitId);
     if (existing.status === 'VOID') {
       throw new AppError(400, 'PAYMENT_VOID', 'Transaksi yang sudah dibatalkan tidak dapat diterbitkan Kwitansi.');
+    }
+    if (existing.approvalStatus === 'DRAFT') {
+      throw new AppError(409, 'PAYMENT_DRAFT', 'Catatan masih Draft. Kirim catatan dulu sebelum menerbitkan Kwitansi.');
     }
     if (existing.receiptType === 'KUITANSI' || existing.receiptType === 'KUITANSI_UM') {
       throw new AppError(409, 'RECEIPT_ALREADY_ISSUED', `Kwitansi resmi (${existing.receiptNumber}) sudah pernah diterbitkan untuk transaksi ini.`);
@@ -2816,6 +2762,7 @@ async function loadMonthlyBukuHarianData(params: {
       receivedByName: string;
       taxInclusive: boolean;
       paymentProof: { id: string; displayName: string; mimeType: string; sizeBytes: number } | null;
+      revenueType: string | null;
     } = {
       id: p.id,
       createdAt: p.createdAt.toISOString(),
@@ -2899,6 +2846,7 @@ async function loadMonthlyBukuHarianData(params: {
       receivedByName: p.receivedByName || '',
       taxInclusive: p.taxInclusive !== false,
       paymentProof: proofMap.get(p.id) || null,
+      revenueType: p.revenueType || null, // FIN-30: catatan pendapatan harian per sumber
     };
     if (isApprovedConfirmed) {
       rows.push(item);
