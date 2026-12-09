@@ -1,13 +1,14 @@
 # Iterasi 1: Modul Pengeluaran dan Pendapatan
 
-Dokumen ini adalah konteks kerja untuk developer dan agent AI (Claude Code, Antigravity, atau lainnya) yang mengerjakan Sprint 3 Development Iterasi 1. Baca file ini dulu, lalu file modul yang kamu pegang.
+Dokumen ini adalah konteks kerja untuk developer dan agent AI (Claude Code, Antigravity, atau lainnya) yang mengerjakan Sprint 3 Development Iterasi 1. Baca file ini dulu, lalu [security.md](security.md), lalu file modul yang kamu pegang.
 
 | File | Isi | Pemegang |
 |------|-----|----------|
 | [pengeluaran.md](pengeluaran.md) | Modul Pengeluaran: FIN-22 s.d. FIN-28 | Syah Bintang |
 | [pendapatan.md](pendapatan.md) | Modul Pendapatan dan Fondasi bersama: FIN-29 s.d. FIN-41 | Nafis |
+| [security.md](security.md) | Standar keamanan wajib untuk semua tiket [DEV] (FIN-43) | Semua |
 
-Diperbarui: 8 Desember 2026.
+Diperbarui: 9 Desember 2026.
 
 ## 1. Latar belakang
 
