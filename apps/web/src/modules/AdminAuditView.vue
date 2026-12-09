@@ -391,38 +391,36 @@
           </div>
         </section>
 
-        <!-- Attachment Validation Security -->
+        <!-- FIN-41: Lampiran dokumen (file disimpan, jenis dicek dari isi file) -->
         <section class="erp-card">
           <div class="erp-card-header">
             <div>
-              <h3 class="erp-section-title">Validasi Keamanan Lampiran Dokumen Pendukung</h3>
+              <h3 class="erp-section-title">Lampiran Dokumen</h3>
               <p class="erp-subtitle">
-                Memvalidasi tipe MIME (PDF, PNG, JPEG, CSV), ukuran maksimum 10 MB, dan sanitasi nama file penyimpanan.
+                File disimpan di penyimpanan privat. Jenis file dicek dari isinya: JPG, PNG, WebP, atau PDF, maksimal 4 MB.
               </p>
             </div>
           </div>
-          <form class="erp-grid-4" style="margin-top: 12px; align-items: end;" @submit.prevent="submitAttachment">
+          <div class="erp-grid-4" style="margin-top: 12px; align-items: end;">
             <div class="erp-field">
-              <label class="erp-label" for="att-name">Nama File Dokumen</label>
-              <input id="att-name" v-model="attachmentForm.displayName" type="text" class="erp-input" placeholder="Contoh: Berita_Acara_Penerimaan.pdf" required />
-            </div>
-            <div class="erp-field">
-              <label class="erp-label" for="att-mime">Tipe File (MIME)</label>
-              <select id="att-mime" v-model="attachmentForm.mimeType" class="erp-select" required>
-                <option value="application/pdf">application/pdf (PDF)</option>
-                <option value="image/png">image/png (PNG)</option>
-                <option value="image/jpeg">image/jpeg (JPEG)</option>
-                <option value="text/csv">text/csv (CSV)</option>
+              <label class="erp-label" for="att-module">Jenis Dokumen</label>
+              <select id="att-module" v-model="attachmentForm.module" class="erp-select">
+                <option v-for="t in attachmentTargets" :key="t.module" :value="t.module">{{ t.label }}</option>
               </select>
             </div>
-            <div class="erp-field">
-              <label class="erp-label" for="att-entity">Referensi Dokumen</label>
-              <input id="att-entity" v-model="attachmentForm.entityId" type="text" class="erp-input" placeholder="Contoh: PO-2026-0001" required />
+            <div class="erp-field" style="grid-column: span 2;">
+              <label class="erp-label" for="att-entity">ID Dokumen</label>
+              <input id="att-entity" v-model.trim="attachmentForm.entityId" type="text" class="erp-input" placeholder="ID dokumen (UUID)" />
             </div>
-            <button type="submit" class="btn btn-sm" :disabled="submitting">
-              Registrasi Lampiran Aman
-            </button>
-          </form>
+          </div>
+          <div v-if="attachmentForm.module && attachmentForm.entityId" style="margin-top: 12px;">
+            <LampiranPanel
+              :module="attachmentForm.module"
+              :entity-id="attachmentForm.entityId"
+              :document-types="attachmentDocTypes"
+              :can-upload="true"
+            />
+          </div>
         </section>
       </div>
 
@@ -997,6 +995,7 @@ import ModalDialog from '../components/ModalDialog.vue';
 import AlertBanner from '../components/AlertBanner.vue';
 import PaginationControl from '../components/PaginationControl.vue';
 import { usePagination } from '../composables/usePagination';
+import LampiranPanel from '../components/LampiranPanel.vue';
 
 const auth = useAuthStore();
 const activeTab = ref<'roles' | 'users' | 'periods' | 'audit'>('roles');
@@ -1081,13 +1080,28 @@ const userForm = ref({
   password: 'DemoPassword2026!',
 });
 
-const attachmentForm = ref({
-  displayName: 'Berita_Acara_Serah_Terima.pdf',
-  mimeType: 'application/pdf',
-  sizeBytes: 245760,
-  module: 'PROCUREMENT',
-  entityId: 'PO-2026-0001',
+// FIN-41: target lampiran dari server; file diunggah lewat LampiranPanel.
+const attachmentForm = ref({ module: '', entityId: '' });
+const attachmentTargets = ref<Array<{ module: string; label: string; documentTypes: string[] }>>([]);
+const DOC_TYPE_LABEL: Record<string, string> = {
+  SUPPORTING_DOC: 'Dokumen pendukung',
+  QUOTATION: 'Penawaran vendor',
+  INVOICE: 'Tagihan',
+  PAYMENT_PROOF: 'Bukti pembayaran',
+};
+const attachmentDocTypes = computed(() => {
+  const t = attachmentTargets.value.find((x) => x.module === attachmentForm.value.module);
+  return (t?.documentTypes || ['SUPPORTING_DOC']).map((v) => ({ value: v, label: DOC_TYPE_LABEL[v] || v }));
 });
+async function loadAttachmentTargets() {
+  try {
+    const res = await api.get<any>('/reports/attachments/targets');
+    attachmentTargets.value = res.data || [];
+    if (!attachmentForm.value.module && attachmentTargets.value.length) attachmentForm.value.module = attachmentTargets.value[0].module;
+  } catch {
+    attachmentTargets.value = [];
+  }
+}
 
 function isCoreRole(code: string): boolean {
   const core = [
@@ -1479,20 +1493,6 @@ async function submitSettingUpdate() {
   }
 }
 
-async function submitAttachment() {
-  submitting.value = true;
-  actionError.value = '';
-  try {
-    const res = await api.post<any>('/reports/attachments', attachmentForm.value);
-    feedbackMsg.value = `Lampiran "${res.data.displayName}" tervalidasi dan tersimpan dengan storageKey aman (${res.data.storageKey}).`;
-    await loadAuditLogs();
-  } catch (err: any) {
-    actionError.value = err.message || 'Gagal mengunggah metadata lampiran.';
-  } finally {
-    submitting.value = false;
-  }
-}
-
 async function submitCreateUser() {
   submitting.value = true;
   actionError.value = '';
@@ -1511,7 +1511,10 @@ async function submitCreateUser() {
   }
 }
 
-onMounted(loadAll);
+onMounted(() => {
+  loadAll();
+  loadAttachmentTargets();
+});
 </script>
 
 <style scoped>

@@ -9,6 +9,7 @@ import {
   markNotificationReadForUser,
 } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
+import { attachmentsRouter } from '../attachments/routes.js';
 import { isUnitScopedRole } from '../master/syncRoles.js';
 import { queryQwenAiAssistant } from '../../shared/qwen.js';
 
@@ -1524,75 +1525,9 @@ reportsRouter.get('/audit-logs', requirePermission('audit:view'), async (req, re
   }
 });
 
-// Safe File Attachment Metadata Registration (Validating MIME, Extension, and Size Limit)
-const ALLOWED_MIME_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'text/csv'];
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
-
-const attachmentSchema = z.object({
-  displayName: z.string().min(3),
-  mimeType: z.string(),
-  sizeBytes: z.number().int().positive(),
-  module: z.string().min(2),
-  entityId: z.string().min(1),
-  documentType: z.string().default('SUPPORTING_DOC'),
-});
-
-reportsRouter.post('/attachments', async (req, res, next) => {
-  try {
-    const parsed = attachmentSchema.parse(req.body);
-
-    if (!ALLOWED_MIME_TYPES.includes(parsed.mimeType)) {
-      throw new AppError(
-        400,
-        'UNSUPPORTED_FILE_TYPE',
-        `Tipe file "${parsed.mimeType}" ditolak. Hanya mendukung PDF, PNG, JPEG, atau CSV.`
-      );
-    }
-
-    if (parsed.sizeBytes > MAX_UPLOAD_BYTES) {
-      throw new AppError(
-        400,
-        'FILE_TOO_LARGE',
-        `Ukuran file (${(parsed.sizeBytes / 1048576).toFixed(2)} MB) melebihi batas maksimum 10 MB.`
-      );
-    }
-
-    // Never trust user-supplied path in storageKey
-    const safeExt = parsed.displayName.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'bin';
-    const storageKey = `priv_${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${safeExt}`;
-
-    const created = await prisma.fileAttachment.create({
-      data: {
-        displayName: parsed.displayName.replace(/[\\/]/g, '_'),
-        storageKey,
-        mimeType: parsed.mimeType,
-        sizeBytes: parsed.sizeBytes,
-        module: parsed.module,
-        entityId: parsed.entityId,
-        documentType: parsed.documentType,
-        uploadedById: req.user!.userId,
-        uploadedByName: req.user!.fullName,
-      },
-    });
-
-    await recordAuditLog({
-      actorId: req.user!.userId,
-      actorName: req.user!.fullName,
-      actorRole: req.user!.roleCode,
-      action: 'ATTACHMENT_UPLOADED',
-      module: parsed.module,
-      entityType: 'FileAttachment',
-      entityId: created.id,
-      entityCode: created.displayName,
-      summary: `Mengunggah dokumen pendukung "${created.displayName}" (${(created.sizeBytes / 1024).toFixed(1)} KB)`,
-      requestId: req.requestId,
-    });
-
-    res.status(201).json({ success: true, data: created, meta: { requestId: req.requestId } });
-  } catch (err) {
-    next(err);
-  }
-});
+// FIN-41: lampiran umum menyimpan file sungguhan lewat komponen upload bersama. Sebelumnya endpoint ini hanya
+// mencatat data lampiran tanpa file, dan tanpa pengecekan permission.
+reportsRouter.use('/attachments', attachmentsRouter);
 
 // 6. STRATEGIC EVALUATION & NEXT-PERIOD BUDGET CEILING RECOMMENDATION
 reportsRouter.get('/strategy/evaluations', requirePermission('strategy:view'), async (req, res, next) => {
