@@ -68,7 +68,6 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/penerimaan/pembukuan')) return 'rev-pembukuan';
   if (p.startsWith('/penerimaan/laporan')) return 'rev-laporan';
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
-  if (p.startsWith('/procurement') || p.startsWith('/petty-cash')) return 'out-pengadaan';
   return null;
 }
 
@@ -363,26 +362,11 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           permission: 'budget:view',
         },
         {
-          id: 'out-pengadaan',
-          label: 'Pengadaan',
+          id: 'procurement',
+          label: 'Tagihan Langsung',
+          to: '/procurement',
           icon: 'bag',
           permission: 'procurement:view',
-          children: [
-            {
-              id: 'procurement',
-              label: 'Tagihan Langsung',
-              to: '/procurement',
-              icon: 'file-text',
-              permission: 'procurement:view',
-            },
-            {
-              id: 'petty-cash',
-              label: 'Uang Persediaan',
-              to: '/petty-cash',
-              icon: 'wallet',
-              permission: 'procurement:view',
-            },
-          ],
         },
       ],
     },
@@ -666,7 +650,7 @@ async function handleNotificationClick(n: any) {
     if ((dest.startsWith('/revenue') || dest.startsWith('/penerimaan')) && auth.canAccessPenerimaan) {
       auth.setWorkspace('PENERIMAAN');
     } else if (
-      ['/budgets', '/procurement', '/petty-cash', '/approvals', '/accounting', '/assets', '/hris', '/reports'].some((p) =>
+      ['/budgets', '/procurement', '/approvals', '/accounting', '/assets', '/hris', '/reports'].some((p) =>
         dest.startsWith(p)
       ) &&
       auth.canAccessPengeluaran

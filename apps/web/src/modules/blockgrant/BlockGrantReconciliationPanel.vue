@@ -21,6 +21,7 @@ interface MatchedLine {
   referenceNo: string;
   amount: number;
   importNumber: string;
+  periodLabel: string;
 }
 
 interface Candidate extends MatchedLine {
@@ -56,7 +57,7 @@ const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
   MENUNGGU_REKONSILIASI: { label: 'Menunggu Rekonsiliasi', tone: 'warn' },
   BELUM_SESUAI: { label: 'Belum Sesuai', tone: 'danger' },
   SESUAI: { label: 'Sesuai', tone: 'ok' },
-  MENUNGGU_APPROVAL_GM: { label: 'Menunggu Approval GM PMO', tone: 'info' },
+  MENUNGGU_APPROVAL_GM: { label: 'Menunggu GM PMO', tone: 'info' },
 };
 
 const FILTERS = [
@@ -258,7 +259,7 @@ async function saveSesuai() {
   matchError.value = '';
   try {
     await api.post(`/block-grants/${matchTarget.value.id}/reconcile`, { lineIds: selectedLineIds.value });
-    successMsg.value = `${matchTarget.value.code} cocok dengan mutasi bank. Status Sesuai, siap diajukan ke GM PMO.`;
+    successMsg.value = `${matchTarget.value.code} cocok dengan mutasi bank dan siap diajukan ke GM PMO.`;
     matchOpen.value = false;
     await afterChange();
   } catch (err) {
@@ -563,7 +564,7 @@ defineExpose({ reload: loadQueue });
         <AlertBanner v-if="matchError" variant="danger" title="Gagal" :message="matchError" @dismiss="matchError = ''" />
 
         <p class="hint-text">
-          Pilih mutasi uang masuk yang merupakan dana block grant ini. Bisa lebih dari satu bila dana masuk bertahap.
+          Pilih mutasi uang masuk untuk block grant ini. Bila dananya masuk bertahap, pilih semua mutasinya.
           Mutasi dengan nominal sama dan tanggal terdekat ditandai <strong>Disarankan</strong>.
         </p>
 
@@ -574,7 +575,7 @@ defineExpose({ reload: loadQueue });
                 <th></th>
                 <th>Tanggal</th>
                 <th>Keterangan &amp; Ref</th>
-                <th>Batch</th>
+                <th>Periode</th>
                 <th class="col-num">Nominal Masuk</th>
               </tr>
             </thead>
@@ -584,8 +585,8 @@ defineExpose({ reload: loadQueue });
               </tr>
               <tr v-else-if="candidates.length === 0">
                 <td colspan="5" class="empty-cell">
-                  Belum ada mutasi uang masuk yang belum dicocokkan di rekening ini. Upload mutasi rekening koran dulu,
-                  atau tandai Belum Sesuai bila dana belum masuk.
+                  Tidak ada mutasi uang masuk yang bisa dipilih. Upload mutasi rekening koran dulu, atau tandai Belum Sesuai
+                  bila dananya belum masuk.
                 </td>
               </tr>
               <tr
@@ -606,7 +607,7 @@ defineExpose({ reload: loadQueue });
                   </div>
                   <div class="cell-sub mono-code">{{ c.referenceNo }}</div>
                 </td>
-                <td class="cell-sub">{{ c.importNumber }}</td>
+                <td class="cell-sub">{{ c.periodLabel }}</td>
                 <td class="col-num"><strong class="text-pos">+{{ formatRupiah(c.amount) }}</strong></td>
               </tr>
             </tbody>
@@ -627,7 +628,7 @@ defineExpose({ reload: loadQueue });
         <div class="modal-footer">
           <button type="button" class="pill-btn-soft" @click="openNote(matchTarget, 'mismatch')">Tandai Belum Sesuai</button>
           <button type="button" class="pill-btn-navy" :disabled="!canSaveSesuai || saving" @click="saveSesuai">
-            {{ saving ? 'Menyimpan...' : 'Simpan, Sesuai' }}
+            {{ saving ? 'Menyimpan...' : 'Simpan sebagai Sesuai' }}
           </button>
         </div>
       </div>

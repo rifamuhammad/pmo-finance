@@ -155,17 +155,6 @@ const staticShortcuts: NavShortcut[] = [
     route: '/accounting',
   },
   {
-    id: 'm-petty-cash',
-    category: 'Perbendaharaan',
-    type: 'MODULE',
-    icon: 'pi pi-bolt',
-    title: 'Uang Persediaan & SPJ (GUP/TUP)',
-    subtitle: 'Pencairan kas kecil dan pertanggungjawaban nihil',
-    badge: 'Kas Kecil',
-    badgeColor: 'purple',
-    route: '/petty-cash',
-  },
-  {
     id: 'm-assets',
     category: 'Logistik',
     type: 'MODULE',
@@ -322,7 +311,7 @@ const displayedItems = computed(() => {
   }
   if (activeScope.value === 'FINANCE') {
     return staticShortcuts.filter((s) =>
-      ['m-block-grant', 'm-petty-cash', 'm-procurement', 'm-expenses', 'm-revenue', 'm-reconciliation', 'm-accounting', 'm-budgets'].includes(s.id)
+      ['m-block-grant', 'm-procurement', 'm-expenses', 'm-revenue', 'm-reconciliation', 'm-accounting', 'm-budgets'].includes(s.id)
     );
   }
   if (activeScope.value === 'COA') {

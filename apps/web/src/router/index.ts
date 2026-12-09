@@ -15,7 +15,6 @@ import ReconciliationView from '../modules/ReconciliationView.vue';
 import AccountingView from '../modules/AccountingView.vue';
 import ReportsStrategyView from '../modules/ReportsStrategyView.vue';
 import AdminAuditView from '../modules/AdminAuditView.vue';
-import PettyCashView from '../modules/PettyCashView.vue';
 import AssetsView from '../modules/AssetsView.vue';
 import HrisView from '../modules/HrisView.vue';
 
@@ -115,10 +114,9 @@ export const router = createRouter({
           meta: { title: 'Buku Besar', permission: 'accounting:view' },
         },
         {
+          // Uang Persediaan (GUP/TUP) dikelola di luar aplikasi sejak Iterasi 1. Link lama diarahkan ke Tagihan Langsung.
           path: 'petty-cash',
-          name: 'petty-cash',
-          component: PettyCashView,
-          meta: { title: 'Uang Persediaan', permission: 'procurement:view' },
+          redirect: '/procurement',
         },
         {
           path: 'assets',
@@ -150,15 +148,15 @@ export const router = createRouter({
         },
         {
           path: 'tax-submission',
-          redirect: '/petty-cash',
+          redirect: '/procurement',
         },
         {
           path: 'uang-persediaan',
-          redirect: '/petty-cash',
+          redirect: '/procurement',
         },
         {
           path: 'gup',
-          redirect: '/petty-cash',
+          redirect: '/procurement',
         },
         {
           path: 'reports',
