@@ -19,6 +19,7 @@ import {
   enforceUnitScope,
   enforceSeparationOfDuties,
 } from '../../middleware/auth.js';
+import { isUnitScopedRole } from '../master/syncRoles.js';
 
 export const procurementRouter = Router();
 
@@ -134,7 +135,7 @@ procurementRouter.get('/purchase-requests', requirePermission('procurement:view'
   try {
     const { businessUnitId, status, search } = req.query;
     const where: Record<string, unknown> = {};
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    if (req.user!.businessUnitId && isUnitScopedRole(req.user!.roleCode)) {
       where.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       where.businessUnitId = businessUnitId;
@@ -1118,7 +1119,7 @@ procurementRouter.get('/expenses', requirePermission('expense:view'), async (req
   try {
     const { businessUnitId, status, category, search } = req.query;
     const where: Record<string, unknown> = {};
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    if (req.user!.businessUnitId && isUnitScopedRole(req.user!.roleCode)) {
       where.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       where.businessUnitId = businessUnitId;

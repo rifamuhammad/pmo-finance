@@ -19,6 +19,7 @@ import {
   enforceUnitScope,
   enforceSeparationOfDuties,
 } from '../../middleware/auth.js';
+import { isUnitScopedRole } from '../master/syncRoles.js';
 
 export const budgetRouter = Router();
 
@@ -84,7 +85,7 @@ budgetRouter.get('/', requirePermission('budget:view'), async (req, res, next) =
     const { businessUnitId, fiscalPeriodId, status, search } = req.query;
     const where: Record<string, unknown> = {};
 
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    if (req.user!.businessUnitId && isUnitScopedRole(req.user!.roleCode)) {
       where.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       where.businessUnitId = businessUnitId;
@@ -500,7 +501,7 @@ budgetRouter.get('/export/pbi-excel', requirePermission('budget:view'), async (r
   try {
     const { businessUnitId, fiscalPeriodId } = req.query;
     const where: Record<string, unknown> = {};
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    if (req.user!.businessUnitId && isUnitScopedRole(req.user!.roleCode)) {
       where.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       where.businessUnitId = businessUnitId;

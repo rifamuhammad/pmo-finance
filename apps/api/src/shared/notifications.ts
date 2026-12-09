@@ -86,9 +86,10 @@ export function compactParts(parts: Array<string | null | undefined>): string {
 /**
  * Strict role-based audience filter across all 10 ERP roles.
  * - GM_PMO receives only GM-level escalations (Budget, Strategic PR >= 25jt) + personal notifications (no daily Kwitansi spam).
- * - FINANCE_MANAGER receives Finance-level operational approvals (Penerimaan, Expense, PR < 25jt, SPJ, Cashier Discrepancy) + personal.
- * - SUPER_ADMIN monitors Finance + GM queues in addition to personal/system alerts (with isolated per-user read state).
- * - All other 7 roles receive only their personal notifications (userId), exact roleCode notifications, or global system broadcasts.
+ * - FINANCE_MANAGER receives Finance-level operational approvals (Expense, PR < 25jt, SPJ, Cashier Discrepancy) + personal.
+ * - BENDAHARA receives Penerimaan approvals (Invoice, Kwitansi, Tanda Terima) since FIN-37 + personal.
+ * - SUPER_ADMIN monitors Bendahara, Finance + GM queues in addition to personal/system alerts (with isolated per-user read state).
+ * - All other roles receive only their personal notifications (userId), exact roleCode notifications, or global system broadcasts.
  */
 export function buildNotificationAudienceWhere(user: NotificationUserContext): Record<string, unknown> {
   const notifOr: Array<Record<string, unknown>> = [
@@ -98,6 +99,7 @@ export function buildNotificationAudienceWhere(user: NotificationUserContext): R
   ];
 
   if (user.roleCode === 'SUPER_ADMIN') {
+    notifOr.push({ userId: null, roleCode: 'BENDAHARA' });
     notifOr.push({ userId: null, roleCode: 'FINANCE_MANAGER' });
     notifOr.push({ userId: null, roleCode: 'GM_PMO' });
   }

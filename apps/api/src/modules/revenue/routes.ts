@@ -13,6 +13,7 @@ import {
 } from '../../shared/notifications.js';
 import { computeWebhookSignature } from '../../shared/security.js';
 import { AppError, requireAuth, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
+import { isUnitScopedRole } from '../master/syncRoles.js';
 import { penerimaanRouter } from './penerimaan-routes.js';
 import { computePtnbhRevenueTax } from './tax-engine.js';
 import { savePaymentProofFromDataUrl, getInvoiceProofMap } from './payment-proof.js';
@@ -864,7 +865,7 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
   try {
     const { status, businessUnitId, search } = req.query;
     const where: Record<string, unknown> = {};
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    if (req.user!.businessUnitId && isUnitScopedRole(req.user!.roleCode)) {
       where.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       where.businessUnitId = businessUnitId;
@@ -943,7 +944,21 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
 // 3. PAYMENTS & REFUNDS (With Idempotency & Merchant Fee Accounting)
 revenueRouter.get('/payments', requirePermission('payment:view'), async (req, res, next) => {
   try {
+    // FIN-37: role unit hanya melihat pembayaran unitnya. Unit dibaca dari token, bukan dari query.
+    let unitScope = {};
+    if (isUnitScopedRole(req.user!.roleCode)) {
+      const unitId = req.user!.businessUnitId;
+      if (!unitId) throw new AppError(403, 'BUSINESS_UNIT_REQUIRED', 'Akun Anda belum terikat ke unit bisnis.');
+      unitScope = {
+        OR: [
+          { businessUnitId: unitId },
+          { businessUnitId: null, customerInvoice: { businessUnitId: unitId } },
+          { businessUnitId: null, customerInvoiceId: null, cashierSession: { businessUnitId: unitId } },
+        ],
+      };
+    }
     const payments = await prisma.payment.findMany({
+      where: unitScope,
       include: {
         customerInvoice: { include: { customer: true, businessUnit: true } },
         cashierSession: true,
@@ -1170,7 +1185,7 @@ revenueRouter.post('/payments', requirePermission('payment:create'), async (req,
 
       const docLabel = resolvedReceiptType === 'KUITANSI_UM' ? 'Kwitansi DP' : 'Kwitansi';
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: 'BENDAHARA', // FIN-37: persetujuan pendapatan dipegang Bendahara
         category: 'APPROVAL_REQUIRED',
         title: `${docLabel} ${payment.receiptNumber}`,
         message: compactParts([

@@ -13,6 +13,10 @@ import {
   compactParts,
 } from '../../shared/notifications.js';
 import { AppError, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
+import { isUnitScopedRole } from '../master/syncRoles.js';
+
+/** FIN-37: persetujuan dan finalisasi pendapatan dipegang Bendahara (sebelumnya Manager Keuangan). */
+const REVENUE_APPROVER_ROLE = 'BENDAHARA';
 import {
   computePtnbhRevenueTax,
   normalizeTaxScheme,
@@ -819,7 +823,7 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
       });
 
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_REQUIRED',
         title: `Invoice ${inv.docNumber}`,
         message: compactParts([
@@ -1054,7 +1058,7 @@ penerimaanRouter.post('/customer-invoices/:id/reissue', requirePermission('reven
       });
 
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_REQUIRED',
         title: `Invoice ${clone.docNumber}`,
         message: compactParts([
@@ -1288,7 +1292,7 @@ penerimaanRouter.post('/customer-invoices/:id/remind', requirePermission('revenu
       });
 
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_REMINDER',
         title: `Invoice ${inv.docNumber}`,
         message: compactParts([
@@ -1369,7 +1373,7 @@ penerimaanRouter.post('/customer-invoices/:id/resubmit', requirePermission('reve
       });
 
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_RESUBMIT',
         title: `Invoice ${inv.docNumber}`,
         message: compactParts([
@@ -1628,7 +1632,7 @@ async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directR
 
   const docKindLabel = paymentShortDocLabel(parsed.receiptType);
   await pushNotification(tx, {
-    roleCode: 'FINANCE_MANAGER',
+    roleCode: REVENUE_APPROVER_ROLE,
     category: 'APPROVAL_REQUIRED',
     title: `${docKindLabel} ${payment.receiptNumber}`,
     message: compactParts([
@@ -1810,7 +1814,7 @@ penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:
       if (row.approvalStatus === 'PENDING_APPROVAL') {
         const docLabel = paymentShortDocLabel(parsed.receiptType);
         await pushNotification(tx, {
-          roleCode: 'FINANCE_MANAGER',
+          roleCode: REVENUE_APPROVER_ROLE,
           category: 'APPROVAL_REQUIRED',
           title: `${docLabel} ${row.receiptNumber}`,
           message: compactParts([
@@ -2249,7 +2253,7 @@ penerimaanRouter.post('/payments/:id/remind', async (req, res, next) => {
       });
 
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_REMINDER',
         title: `${docLabel} ${payment.receiptNumber}`,
         message: compactParts([
@@ -2363,7 +2367,7 @@ penerimaanRouter.post('/payments/:id/resubmit', requirePermission('payment:creat
 
       const docLabel = paymentShortDocLabel(existing.receiptType);
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_RESUBMIT',
         title: `${docLabel} ${existing.receiptNumber}`,
         message: compactParts([
@@ -2612,7 +2616,7 @@ async function loadMonthlyBukuHarianData(params: {
       };
 
   let scopedUnitId: string | undefined;
-  if (params.user?.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(params.user.roleCode)) {
+  if (params.user?.businessUnitId && isUnitScopedRole(params.user.roleCode)) {
     scopedUnitId = params.user.businessUnitId;
   } else if (params.businessUnitId) {
     scopedUnitId = params.businessUnitId;
@@ -3237,7 +3241,7 @@ async function computeAgingReceivables(params: { businessUnitId?: string; bucket
     status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
     approvalStatus: 'APPROVED',
   };
-  if (params.user?.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(params.user.roleCode)) {
+  if (params.user?.businessUnitId && isUnitScopedRole(params.user.roleCode)) {
     where.businessUnitId = params.user.businessUnitId;
   } else if (params.businessUnitId) {
     where.businessUnitId = params.businessUnitId;

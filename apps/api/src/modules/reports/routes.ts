@@ -9,6 +9,7 @@ import {
   markNotificationReadForUser,
 } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
+import { isUnitScopedRole } from '../master/syncRoles.js';
 import { queryQwenAiAssistant } from '../../shared/qwen.js';
 
 export const reportsRouter = Router();
@@ -24,7 +25,7 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
       : 'monthly';
     const unitFilter: Record<string, unknown> = {};
 
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    if (req.user!.businessUnitId && isUnitScopedRole(req.user!.roleCode)) {
       unitFilter.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       unitFilter.businessUnitId = businessUnitId;
@@ -784,13 +785,11 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
       profileType = 'UNIT_MANAGER';
       const myUnit = businessUnits.find((u) => u.id === req.user!.businessUnitId);
       scopeLabel = myUnit ? `Lingkup Unit: ${myUnit.name}` : 'Lingkup Manager Unit';
-    } else if (roleCode === 'REVENUE_OPERATOR' || roleCode === 'CASHIER') {
+    } else if (roleCode === 'STAFF_UNIT') {
+      // FIN-37: Staff Unit menginput pendapatan harian dan membuat pengajuan cost unitnya.
       profileType = 'REVENUE_OPS';
-      allowedWorkspaces = ['PENERIMAAN'];
-      scopeLabel =
-        roleCode === 'REVENUE_OPERATOR'
-          ? 'Operasional Modul Penerimaan (4 Unit Bisnis)'
-          : 'Operasional Loket & Buku Harian Penerimaan';
+      const myUnit = businessUnits.find((u) => u.id === req.user!.businessUnitId);
+      scopeLabel = myUnit ? `Staff Unit: ${myUnit.name}` : 'Staff Unit';
     } else if (roleCode === 'PROCUREMENT') {
       profileType = 'PROCUREMENT_OPS';
       allowedWorkspaces = ['PENGELUARAN'];
@@ -1766,7 +1765,7 @@ function formatRupiahInt(amount: number): string {
 }
 
 async function buildAiAssistantContext(user: NonNullable<Express.Request['user']>) {
-  const isUnitScoped = Boolean(user.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(user.roleCode));
+  const isUnitScoped = Boolean(user.businessUnitId && isUnitScopedRole(user.roleCode));
   const unitFilter: Record<string, unknown> = {};
   if (isUnitScoped && user.businessUnitId) {
     unitFilter.businessUnitId = user.businessUnitId;

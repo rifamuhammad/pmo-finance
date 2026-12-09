@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { PrismaClient } from '@prisma/client';
 import { hashPassword } from '../apps/api/src/shared/security.js';
+import { CORE_ROLES_PERMISSIONS, RETIRED_ROLES } from '../apps/api/src/modules/master/syncRoles.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -117,237 +118,17 @@ async function main() {
     ],
   });
 
-  // 2. Roles & Granular Permissions
-  const rolesData = [
-    {
-      code: 'SUPER_ADMIN',
-      name: 'Super Admin / System Administrator',
-      description: 'Pengelola penuh master data, role RBAC, otorisasi menu, dan akun pengguna dengan hak akses penuh (*).',
-      approvalLimit: '0.00',
-      permissions: ['*'],
-    },
-    {
-      code: 'GM_PMO',
-      name: 'General Manager PMO UTama',
-      description: 'Pimpinan tertinggi operasional bisnis PMO UTama PTNBH Universitas Terbuka. Menyetujui anggaran tahunan, revisi belanja unit, PR skala besar (> Rp 25 Juta), otorisasi pengeluaran strategis, dan evaluasi strategi ekspansi bisnis.',
-      approvalLimit: '5000000000.00',
-      permissions: [
-        'dashboard:view',
-        'approval:view',
-        'approval:action',
-        'budget:view',
-        'budget:create',
-        'budget:submit',
-        'budget:approve',
-        'procurement:view',
-        'procurement:create',
-        'procurement:approve',
-        'expense:view',
-        'expense:create',
-        'expense:approve',
-        'expense:pay',
-        'revenue:view',
-        'revenue:create',
-        'payment:view',
-        'payment:create',
-        'payment:approve',
-        'cashier:view',
-        'cashier:operate',
-        'reconciliation:view',
-        'reconciliation:manage',
-        'accounting:view',
-        'accounting:manage',
-        'accounting:post',
-        'report:view',
-        'report:export',
-        'strategy:view',
-        'strategy:manage',
-        'audit:view',
-        'admin:view',
-      ],
-    },
-    {
-      code: 'FINANCE_MANAGER',
-      name: 'Finance Manager / Kepala Keuangan PMO',
-      description: 'Pengelola perbendaharaan, likuiditas rekening kas/bank, otorisasi pencairan belanja (< Rp 25 Juta), validasi 3-way matching faktur vendor (AP), kepatuhan perpajakan, dan pelaporan akuntansi PSAK.',
-      approvalLimit: '250000000.00',
-      permissions: [
-        'dashboard:view',
-        'approval:view',
-        'approval:action',
-        'budget:view',
-        'budget:create',
-        'budget:submit',
-        'budget:approve',
-        'procurement:view',
-        'procurement:create',
-        'procurement:approve',
-        'expense:view',
-        'expense:create',
-        'expense:approve',
-        'expense:pay',
-        'revenue:view',
-        'revenue:create',
-        'payment:view',
-        'payment:create',
-        'payment:approve',
-        'cashier:view',
-        'cashier:operate',
-        'reconciliation:view',
-        'reconciliation:manage',
-        'accounting:view',
-        'accounting:manage',
-        'accounting:post',
-        'report:view',
-        'report:export',
-        'strategy:view',
-        'strategy:manage',
-        'audit:view',
-        'admin:view',
-      ],
-    },
-    {
-      code: 'UNIT_MANAGER',
-      name: 'Manager Unit Bisnis (IT, MICE, TCI, Klinik)',
-      description: 'Kepala Unit Pelaksana Bisnis PMO (Divisi IT Solution, Divisi MICE, Divisi TCI, Divisi Klinik Pratama). Bertanggung jawab atas pencapaian pendapatan unit, usulan Rencana Anggaran (RAB), dan belanja kegiatan proyek unit.',
-      approvalLimit: '10000000.00',
-      permissions: [
-        'dashboard:view',
-        'approval:view',
-        'budget:view',
-        'budget:create',
-        'budget:submit',
-        'procurement:view',
-        'procurement:create',
-        'expense:view',
-        'expense:create',
-        'revenue:view',
-        'revenue:create',
-        'payment:view',
-        'payment:create',
-        'report:view',
-      ],
-    },
-    {
-      code: 'PROCUREMENT',
-      name: 'Procurement / Staf Pengadaan',
-      description: 'Pengelola komparasi 3 vendor penawaran, evaluasi kelayakan vendor, penerbitan PO, penerimaan barang/jasa (BAST), dan pencatatan tagihan vendor (AP).',
-      approvalLimit: '15000000.00',
-      permissions: [
-        'dashboard:view',
-        'budget:view',
-        'procurement:view',
-        'procurement:create',
-        'expense:view',
-        'report:view',
-      ],
-    },
-    {
-      code: 'ACCOUNTING',
-      name: 'Accounting / Staf Akuntansi',
-      description: 'Pencatatan faktur vendor (AP), buku besar (GL), jurnal penyesuaian double-entry, analisis umur piutang & utang (AR/AP Aging), penyusutan aset tetap, dan penutupan buku.',
-      approvalLimit: '0.00',
-      permissions: [
-        'dashboard:view',
-        'budget:view',
-        'procurement:view',
-        'expense:view',
-        'revenue:view',
-        'payment:view',
-        'reconciliation:view',
-        'reconciliation:manage',
-        'accounting:view',
-        'accounting:manage',
-        'accounting:post',
-        'report:view',
-        'report:export',
-        'audit:view',
-      ],
-    },
-    {
-      code: 'TAX_OFFICER',
-      name: 'Staf Pajak / Tax Compliance',
-      description: 'Pengecekan faktur PPN masukan (AP) & keluaran (AR), bukti potong PPh 21/23/Final, pembukuan akun kewajiban pajak, dan SPT masa.',
-      approvalLimit: '0.00',
-      permissions: [
-        'dashboard:view',
-        'procurement:view',
-        'expense:view',
-        'revenue:view',
-        'payment:view',
-        'accounting:view',
-        'accounting:manage',
-        'report:view',
-        'report:export',
-      ],
-    },
-    {
-      code: 'REVENUE_OPERATOR',
-      name: 'Operator Penerimaan (Staf PIC Penerimaan)',
-      description: 'Operator harian Modul Penerimaan lintas 4 unit bisnis (MICE, Klinik, IT Solution, TCI): input Buku Harian (Kwitansi, Tanda Terima, Invoice), unggah bukti, pengingat approval ke Manajer Keuangan, rekonsiliasi Bank Mandiri, pembukuan BKU/Pajak, dan laporan penerimaan. Tidak berwenang menyetujui (approve) atau mengakses modul pengeluaran.',
-      approvalLimit: '0.00',
-      permissions: [
-        'dashboard:view',
-        'revenue:view',
-        'revenue:create',
-        'payment:view',
-        'payment:create',
-        'reconciliation:view',
-        'reconciliation:manage',
-        'report:view',
-        'report:export',
-      ],
-    },
-    {
-      code: 'CASHIER',
-      name: 'Petugas Kasir / Loket Layanan',
-      description: 'Operasional buka/tutup loket per shift, penerimaan tunai/EDC/QRIS, cetak kuitansi, dan setoran kas ke bank.',
-      approvalLimit: '0.00',
-      permissions: [
-        'dashboard:view',
-        'revenue:view',
-        'revenue:create',
-        'payment:view',
-        'payment:create',
-        'cashier:view',
-        'cashier:operate',
-      ],
-    },
-    {
-      code: 'AUDITOR',
-      name: 'Internal Auditor / SPI (Satuan Pengawas Internal PTNBH UT)',
-      description: 'Pengawas independen perwakilan Satuan Pengawas Internal (SPI) PTNBH Universitas Terbuka. Bertugas memantau perkembangan bisnis, kepatuhan tata kelola, transparansi keuangan, dan audit kepatuhan anggaran PMO UTama.',
-      approvalLimit: '0.00',
-      permissions: [
-        'dashboard:view',
-        'approval:view',
-        'budget:view',
-        'procurement:view',
-        'expense:view',
-        'revenue:view',
-        'payment:view',
-        'cashier:view',
-        'reconciliation:view',
-        'accounting:view',
-        'report:view',
-        'report:export',
-        'strategy:view',
-        'audit:view',
-        'admin:view',
-      ],
-    },
-  ];
-
-  for (const r of rolesData) {
+  // 2. Roles & Granular Permissions (sumber tunggal: apps/api/src/modules/master/syncRoles.ts, FIN-37)
+  for (const [code, r] of Object.entries(CORE_ROLES_PERMISSIONS)) {
     await prisma.role.upsert({
-      where: { code: r.code },
+      where: { code },
       update: {
         name: r.name,
         description: r.description,
         permissions: r.permissions,
         approvalLimit: r.approvalLimit,
       },
-      create: r,
+      create: { code, ...r },
     });
   }
 
@@ -494,7 +275,7 @@ async function main() {
     ],
   });
 
-  // 4. Users for All 9 Roles (1 Akun per Role, Password: DemoErp!2026)
+  // 4. Users demo (Password: DemoErp!2026). STAFF_UNIT dan UNIT_MANAGER wajib terikat ke satu unit (FIN-37).
   const defaultPassHash = hashPassword('DemoErp!2026');
 
   const usersData = [
@@ -519,6 +300,14 @@ async function main() {
       fullName: 'Siti Rahmawati, SE, Ak (Finance Manager)',
       passwordHash: defaultPassHash,
       roleCode: 'FINANCE_MANAGER',
+      businessUnitId: null,
+      isDemoData: true,
+    },
+    {
+      email: 'bendahara@pmoutama.demo.id',
+      fullName: 'Maya Lestari, SE (Bendahara)',
+      passwordHash: defaultPassHash,
+      roleCode: 'BENDAHARA',
       businessUnitId: null,
       isDemoData: true,
     },
@@ -548,17 +337,17 @@ async function main() {
     },
     {
       email: 'penerimaan@pmoutama.demo.id',
-      fullName: 'Rina Kartika (Operator Penerimaan)',
+      fullName: 'Rina Kartika (Staff Unit IT Solution)',
       passwordHash: defaultPassHash,
-      roleCode: 'REVENUE_OPERATOR',
-      businessUnitId: null,
+      roleCode: 'STAFF_UNIT',
+      businessUnitId: unitItSolution.id,
       isDemoData: true,
     },
     {
       email: 'kasir@pmoutama.demo.id',
-      fullName: 'Dimas Aditya (Petugas Kasir)',
+      fullName: 'Dimas Aditya (Staff Unit TCI)',
       passwordHash: defaultPassHash,
-      roleCode: 'CASHIER',
+      roleCode: 'STAFF_UNIT',
       businessUnitId: unitTci.id,
       isDemoData: true,
     },
@@ -591,6 +380,8 @@ async function main() {
       create: u,
     });
   }
+  // Role lama yang dilebur ke STAFF_UNIT dihapus setelah semua user demo pindah role.
+  await prisma.role.deleteMany({ where: { code: { in: [...RETIRED_ROLES] }, users: { none: {} } } });
 
   // 5. Approval Policies
   await prisma.approvalPolicy.createMany({

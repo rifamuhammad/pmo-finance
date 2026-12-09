@@ -5,6 +5,7 @@ import { hashPassword } from '../../shared/security.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, shortActorName } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
+import { CORE_ROLE_CODES, RETIRED_ROLES, isUnitScopedRole } from './syncRoles.js';
 
 export const masterRouter = Router();
 
@@ -307,7 +308,28 @@ const createUserSchema = z.object({
   password: z.string().min(8),
   roleCode: z.string(),
   businessUnitId: z.string().nullable().optional(),
-});
+}).strict();
+
+/**
+ * FIN-37: STAFF_UNIT dan UNIT_MANAGER wajib terikat ke satu unit aktif. Role lain melihat semua unit,
+ * jadi unitnya dikosongkan supaya pembatasan unit tidak berlaku setengah-setengah.
+ */
+async function resolveUserUnitAssignment(roleCode: string, businessUnitId: string | null | undefined): Promise<string | null> {
+  if (RETIRED_ROLES.includes(roleCode)) {
+    throw new AppError(400, 'ROLE_RETIRED', `Peran ${roleCode} sudah dilebur ke STAFF_UNIT. Pilih peran STAFF_UNIT.`);
+  }
+  const role = await prisma.role.findUnique({ where: { code: roleCode }, select: { code: true } });
+  if (!role) throw new AppError(400, 'ROLE_NOT_FOUND', `Peran ${roleCode} tidak ditemukan.`);
+  if (!isUnitScopedRole(roleCode)) return null;
+  if (!businessUnitId) {
+    throw new AppError(400, 'BUSINESS_UNIT_REQUIRED', `Peran ${roleCode} wajib terikat ke satu unit bisnis.`);
+  }
+  const unit = await prisma.businessUnit.findUnique({ where: { id: businessUnitId }, select: { id: true, isActive: true } });
+  if (!unit || !unit.isActive) {
+    throw new AppError(400, 'BUSINESS_UNIT_INVALID', 'Unit bisnis tidak ditemukan atau sudah nonaktif.');
+  }
+  return unit.id;
+}
 
 masterRouter.post('/users', requirePermission('admin:manage'), async (req, res, next) => {
   try {
@@ -317,13 +339,14 @@ masterRouter.post('/users', requirePermission('admin:manage'), async (req, res, 
       throw new AppError(409, 'USER_EXISTS', `Pengguna dengan email "${parsed.email}" sudah terdaftar.`);
     }
 
+    const businessUnitId = await resolveUserUnitAssignment(parsed.roleCode, parsed.businessUnitId);
     const created = await prisma.user.create({
       data: {
         email: parsed.email.toLowerCase().trim(),
         fullName: parsed.fullName.trim(),
         passwordHash: hashPassword(parsed.password),
         roleCode: parsed.roleCode,
-        businessUnitId: parsed.businessUnitId || null,
+        businessUnitId,
         isDemoData: false,
       },
       include: { role: true, businessUnit: true },
@@ -365,7 +388,7 @@ const updateUserSchema = z.object({
   roleCode: z.string(),
   businessUnitId: z.string().nullable().optional(),
   isActive: z.boolean().default(true),
-});
+}).strict();
 
 masterRouter.put('/users/:id', requirePermission('admin:manage'), async (req, res, next) => {
   try {
@@ -373,12 +396,13 @@ masterRouter.put('/users/:id', requirePermission('admin:manage'), async (req, re
     const existing = await prisma.user.findUnique({ where: { id: req.params.id }, include: { role: true } });
     if (!existing) throw new AppError(404, 'NOT_FOUND', 'Pengguna tidak ditemukan.');
 
+    const businessUnitId = await resolveUserUnitAssignment(parsed.roleCode, parsed.businessUnitId);
     const updated = await prisma.user.update({
       where: { id: existing.id },
       data: {
         fullName: parsed.fullName.trim(),
         roleCode: parsed.roleCode,
-        businessUnitId: parsed.businessUnitId || null,
+        businessUnitId,
         isActive: parsed.isActive,
       },
       include: { role: true, businessUnit: true },
@@ -580,19 +604,7 @@ masterRouter.delete('/roles/:id', requirePermission('admin:manage'), async (req,
     });
     if (!role) throw new AppError(404, 'NOT_FOUND', 'Role tidak ditemukan.');
 
-    const protectedRoles = [
-      'SUPER_ADMIN',
-      'GM_PMO',
-      'FINANCE_MANAGER',
-      'UNIT_MANAGER',
-      'ACCOUNTING',
-      'PROCUREMENT',
-      'REVENUE_OPERATOR',
-      'CASHIER',
-      'AUDITOR',
-      'TAX_OFFICER',
-    ];
-    if (protectedRoles.includes(role.code)) {
+    if (CORE_ROLE_CODES.includes(role.code)) {
       throw new AppError(400, 'PROTECTED_ROLE', `Role inti sistem "${role.code}" tidak dapat dihapus.`);
     }
 
@@ -767,7 +779,7 @@ masterRouter.get('/omnisearch', async (req, res, next) => {
       });
     }
 
-    const isUnitScoped = req.user?.roleCode === 'UNIT_MANAGER' && !!req.user?.businessUnitId;
+    const isUnitScoped = isUnitScopedRole(req.user?.roleCode) && !!req.user?.businessUnitId;
     const unitScopeFilter = isUnitScoped ? { businessUnitId: req.user!.businessUnitId! } : {};
 
     const [

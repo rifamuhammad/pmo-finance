@@ -1097,8 +1097,8 @@ function isCoreRole(code: string): boolean {
     'UNIT_MANAGER',
     'ACCOUNTING',
     'PROCUREMENT',
-    'REVENUE_OPERATOR',
-    'CASHIER',
+    'BENDAHARA',
+    'STAFF_UNIT',
     'AUDITOR',
     'TAX_OFFICER',
   ];
