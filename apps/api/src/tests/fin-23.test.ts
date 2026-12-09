@@ -231,6 +231,22 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     expect(res.body.data.status).toBe('BELUM_SESUAI');
     expect(res.body.data.mismatchNote).toContain('PUSLAKEU');
 
+    // GM PMO dan Manager Keuangan diberi tahu. Ditandai ulang tidak menumpuk peringatan.
+    const again = await request(app).post(url).set(as('bendahara')).send({ note: 'Sudah kirim surat ke PUSLAKEU, menunggu jawaban' });
+    expect(again.status).toBe(200);
+    const alerts = await prisma.notification.findMany({ where: { entityType: 'BlockGrant', entityId: bg2, category: 'COMPLIANCE_ALERT' } });
+    const unread = alerts.filter((n) => !n.isRead);
+    expect(unread.map((n) => n.roleCode).sort()).toEqual(['FINANCE_MANAGER', 'GM_PMO']);
+    expect(unread.every((n) => n.message.includes('menunggu jawaban'))).toBe(true);
+    expect(unread.every((n) => n.targetUrl === '/reconciliation')).toBe(true);
+
+    // Muncul di daftar notifikasi pimpinan sebagai Pengeluaran yang perlu ditinjau.
+    const adminToken = await login('admin@pmoutama.demo.id', 'DemoErp!2026');
+    const list = await request(app).get('/api/v1/reports/notifications').set({ Authorization: `Bearer ${adminToken}` });
+    const card = list.body.data.find((n: any) => n.entityId === bg2 && n.roleCode === 'GM_PMO');
+    expect(card.workspace).toBe('PENGELUARAN');
+    expect(card.needsAction).toBe(true);
+
     // PUSLAKEU mengonfirmasi nominal yang benar 500 juta, Bendahara memperbaiki data.
     const fix = await request(app).patch(`/api/v1/block-grants/${bg2}`).set(as('bendahara')).send({ amount: '500000000.00' });
     expect(fix.status).toBe(200);
@@ -239,6 +255,9 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     expect(ok.status).toBe(200);
     expect(ok.body.data.status).toBe('SESUAI');
     expect(ok.body.data.mismatchNote).toBeNull();
+    // Setelah cocok, peringatan Belum Sesuai otomatis selesai.
+    const open = await prisma.notification.count({ where: { entityType: 'BlockGrant', entityId: bg2, category: 'COMPLIANCE_ALERT', isRead: false } });
+    expect(open).toBe(0);
   });
 
   it('9. ajukan ke GM PMO mengirim notifikasi, GM mengembalikan dengan catatan dan mutasi dilepas', async () => {

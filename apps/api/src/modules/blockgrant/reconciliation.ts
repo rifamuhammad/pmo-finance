@@ -59,6 +59,10 @@ const queueQuerySchema = z.object({
 // Riwayat yang sudah Disetujui dibatasi supaya panel tetap ringan.
 const APPROVED_HISTORY_LIMIT = 50;
 
+// Yang diberi tahu saat block grant Belum Sesuai: pimpinan yang perlu tahu ada dana belum cocok.
+const MISMATCH_ALERT_ROLES = ['GM_PMO', 'FINANCE_MANAGER'] as const;
+const MISMATCH_ALERT_CATEGORY = 'COMPLIANCE_ALERT';
+
 // Saran otomatis: mutasi masuk dengan nominal sama, paling dekat dengan tanggal terima.
 const SUGGEST_MAX_DAYS = 45;
 
@@ -125,6 +129,14 @@ async function transition(
 ): Promise<void> {
   const result = await db.blockGrant.updateMany({ where: { id, status: { in: from } }, data });
   if (result.count !== 1) throw new AppError(409, 'INVALID_STATUS', conflictMessage);
+}
+
+/** Tandai peringatan Belum Sesuai sebagai selesai, dipanggil saat block grant akhirnya cocok. */
+async function resolveMismatchAlerts(db: Prisma.TransactionClient, blockGrantId: string): Promise<void> {
+  await db.notification.updateMany({
+    where: { entityType: ENTITY_TYPE, entityId: blockGrantId, category: MISMATCH_ALERT_CATEGORY, isRead: false },
+    data: { isRead: true },
+  });
 }
 
 /** Hitung ulang jumlah cocok dan belum cocok per batch mutasi, sama seperti modul rekonsiliasi. */
@@ -334,6 +346,7 @@ blockGrantReconciliationRouter.post('/:id/reconcile', requirePermission('blockgr
         { status: STATUS.SESUAI, reconciledById: req.user!.userId, reconciledByName: req.user!.fullName, reconciledAt: now, mismatchNote: null },
         'Status block grant sudah berubah. Muat ulang halaman.'
       );
+      await resolveMismatchAlerts(tx, id);
       await audit(
         req,
         tx,
@@ -368,6 +381,25 @@ blockGrantReconciliationRouter.post('/:id/mismatch', requirePermission('blockgra
         'Hanya block grant yang belum dicocokkan yang bisa ditandai Belum Sesuai.'
       );
       await audit(req, tx, bg, 'BLOCK_GRANT_MISMATCH', `Menandai block grant ${bg.code} Belum Sesuai, menunggu konfirmasi PUSLAKEU`, { status: bg.status }, { status: STATUS.BELUM_SESUAI, note });
+      // GM PMO dan Manager Keuangan diberi tahu. Catatan baru menggantikan peringatan lama untuk block grant yang sama.
+      for (const roleCode of MISMATCH_ALERT_ROLES) {
+        await pushNotification(tx, {
+          roleCode,
+          category: MISMATCH_ALERT_CATEGORY,
+          title: `Block grant ${bg.code} belum sesuai`,
+          message: compactParts([
+            `${bg.stage} ${bg.fiscalYear}`,
+            formatIdrCompact(toNumber(bg.amount)),
+            note.length > 120 ? `${note.slice(0, 117)}...` : note,
+            `Dicatat ${shortActorName(req.user!.fullName)}`,
+          ]),
+          severity: 'WARNING',
+          targetUrl: '/reconciliation',
+          entityType: ENTITY_TYPE,
+          entityId: bg.id,
+          supersedePending: true,
+        });
+      }
     });
     await respond(req, res, id);
   } catch (err) {

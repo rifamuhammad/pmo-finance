@@ -298,7 +298,7 @@ async function saveNote() {
     await api.post(`/block-grants/${noteTarget.value.id}/${path}`, { note: noteText.value.trim() });
     successMsg.value =
       noteMode.value === 'mismatch'
-        ? `${noteTarget.value.code} ditandai Belum Sesuai. Cocokkan lagi setelah ada konfirmasi PUSLAKEU.`
+        ? `${noteTarget.value.code} ditandai Belum Sesuai. GM PMO dan Manager Keuangan sudah diberi tahu.`
         : `${noteTarget.value.code} dikembalikan ke Bendahara untuk dicocokkan ulang.`;
     noteOpen.value = false;
     await afterChange();
@@ -645,6 +645,7 @@ defineExpose({ reload: loadQueue });
         <p class="hint-text">
           <template v-if="noteMode === 'mismatch'">
             Dana {{ noteTarget.code }} belum cocok dengan mutasi bank. Tulis apa yang berbeda dan apa yang sedang ditunggu dari PUSLAKEU.
+            Catatan ini dikirim ke GM PMO dan Manager Keuangan.
           </template>
           <template v-else>
             Tulis alasan pengembalian {{ noteTarget.code }}. Mutasi yang sudah dipasangkan akan dilepas dan Bendahara mencocokkan ulang.
