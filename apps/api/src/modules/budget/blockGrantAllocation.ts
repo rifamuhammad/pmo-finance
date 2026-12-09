@@ -20,7 +20,8 @@ import { draukForYear } from './drauk.js';
  */
 export const blockGrantAllocationRouter = Router();
 
-const UNIT_SCOPED_ROLES = ['UNIT_MANAGER', 'STAFF_UNIT', 'CASHIER'];
+// Role yang melihat semua unit. User lain yang terikat ke satu unit hanya melihat bagian unitnya.
+const GLOBAL_ROLES = ['SUPER_ADMIN', 'GM_PMO', 'FINANCE_MANAGER', 'BENDAHARA', 'ACCOUNTING', 'AUDITOR'];
 type Db = Prisma.TransactionClient | typeof prisma;
 
 const sumCents = (xs: { amount: Prisma.Decimal }[]) => xs.reduce((s, x) => s + toCents(x.amount), 0n);
@@ -89,10 +90,10 @@ const money = (c: bigint) => Number(fromCents(c));
 // -------------------------------------------------------------
 // GET: dana block grant yang sudah dikonfirmasi, DRAUK tahunnya, dan pembagian per unit
 // -------------------------------------------------------------
-blockGrantAllocationRouter.get('/', requirePermission('budget:view'), async (req, res, next) => {
+blockGrantAllocationRouter.get('/', requirePermission('allocation:view'), async (req, res, next) => {
   try {
     const user = req.user!;
-    const unitScoped = Boolean(user.businessUnitId) && UNIT_SCOPED_ROLES.includes(user.roleCode);
+    const unitScoped = Boolean(user.businessUnitId) && !GLOBAL_ROLES.includes(user.roleCode);
 
     const grants = await prisma.blockGrant.findMany({
       where: { status: BG_STATUS.DISETUJUI },
@@ -152,7 +153,7 @@ const allocateSchema = z.object({
     .min(1, 'Isi alokasi minimal satu unit.'),
 });
 
-blockGrantAllocationRouter.post('/', requirePermission('budget:allocate'), async (req, res, next) => {
+blockGrantAllocationRouter.post('/', requirePermission('allocation:create'), async (req, res, next) => {
   try {
     const parsed = allocateSchema.parse(req.body);
     const user = req.user!;

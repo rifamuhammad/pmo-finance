@@ -44,7 +44,7 @@ const props = defineProps<{ master: Master; openFor?: string }>();
 const emit = defineEmits<{ (e: 'allocated', message: string): void }>();
 
 const auth = useAuthStore();
-const canAllocate = computed(() => auth.hasPermission('budget:allocate'));
+const canAllocate = computed(() => auth.hasPermission('allocation:create'));
 
 const loading = ref(true);
 const loadError = ref('');

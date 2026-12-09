@@ -16,8 +16,9 @@ describe('FIN-24 Alokasi Budget Unit sesuai DRAUK', () => {
   const password = `Fin24!${tag}`;
   const fiscalYear = 2092;
   const roles = {
-    bendahara: { code: `TEST_ALK_BENDAHARA_${tag}`, perms: ['budget:view', 'budget:allocate', 'budget:approve'] },
-    viewer: { code: `TEST_ALK_VIEWER_${tag}`, perms: ['budget:view'] },
+    bendahara: { code: `TEST_ALK_BENDAHARA_${tag}`, perms: ['budget:view', 'allocation:view', 'allocation:create', 'budget:approve'] },
+    viewer: { code: `TEST_ALK_VIEWER_${tag}`, perms: ['budget:view', 'allocation:view'] },
+    manager: { code: `TEST_ALK_MANAGER_${tag}`, perms: ['allocation:view'] },
   };
   const email = (k: string) => `fin24.${k}.${tag.toLowerCase()}@test.local`;
   const token: Record<string, string> = {};
@@ -83,6 +84,10 @@ describe('FIN-24 Alokasi Budget Unit sesuai DRAUK', () => {
 
   beforeAll(async () => {
     for (const [k, r] of Object.entries(roles)) {
+      if (k === 'manager') {
+        await prisma.role.create({ data: { code: r.code, name: r.code, description: 'Role sementara tes FIN-24', permissions: r.perms } });
+        continue;
+      }
       await prisma.role.create({ data: { code: r.code, name: r.code, description: 'Role sementara tes FIN-24', permissions: r.perms } });
       await prisma.user.create({
         data: { email: email(k), fullName: `Tes ${k} FIN-24`, passwordHash: hashPassword(password), roleCode: r.code, isDemoData: false },
@@ -97,17 +102,29 @@ describe('FIN-24 Alokasi Budget Unit sesuai DRAUK', () => {
     }
     expect(units.length).toBe(2);
 
+    // Manager unit dengan izin allocation:view (FIN-37), terikat ke unit 1.
     await prisma.user.create({
       data: {
         email: email('manager'),
         fullName: 'Tes manager FIN-24',
+        passwordHash: hashPassword(password),
+        roleCode: roles.manager.code,
+        businessUnitId: units[1].id,
+        isDemoData: false,
+      },
+    });
+    token.manager = await login(email('manager'));
+    // Penerima notifikasi: user UNIT_MANAGER asli di unit 1.
+    await prisma.user.create({
+      data: {
+        email: email('um'),
+        fullName: 'Tes UNIT_MANAGER FIN-24',
         passwordHash: hashPassword(password),
         roleCode: 'UNIT_MANAGER',
         businessUnitId: units[1].id,
         isDemoData: false,
       },
     });
-    token.manager = await login(email('manager'));
 
     periodId = (
       await prisma.fiscalPeriod.create({
@@ -157,7 +174,7 @@ describe('FIN-24 Alokasi Budget Unit sesuai DRAUK', () => {
     await prisma.role.deleteMany({ where: { code: { in: Object.values(roles).map((r) => r.code) } } });
   });
 
-  it('1. Tanpa izin budget:allocate tidak bisa mengimpor DRAUK', async () => {
+  it('1. Tanpa izin allocation:create tidak bisa mengimpor DRAUK', async () => {
     const res = await request(app).post('/api/v1/budgets/drauk/preview').set(as('viewer')).send({ fileBase64: fileOk, fiscalYear });
     expect(res.status).toBe(403);
   });
@@ -290,7 +307,7 @@ describe('FIN-24 Alokasi Budget Unit sesuai DRAUK', () => {
     expect(a.drauk.units).toHaveLength(1);
     expect(a.drauk.units[0].budgetId).toBe(drauk[1]);
     expect(a.drauk.units[0].allocated).toBe(200000);
-    const manager = await prisma.user.findUniqueOrThrow({ where: { email: email('manager') } });
+    const manager = await prisma.user.findUniqueOrThrow({ where: { email: email('um') } });
     const notif = await prisma.notification.count({ where: { entityType: 'Budget', entityId: drauk[1], userId: manager.id } });
     expect(notif).toBeGreaterThan(0);
   });

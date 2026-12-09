@@ -44,10 +44,10 @@ async function loadAccount() {
 // FIN-24: dana yang sudah dikonfirmasi GM PMO tapi belum habis dibagi ke unit.
 type ReadyGrant = { id: string; code: string; stage: string; fiscalYear: number; remaining: number | null };
 const readyToAllocate = ref<ReadyGrant[]>([]);
-const canAllocate = computed(() => auth.hasPermission('budget:allocate'));
+const canAllocate = computed(() => auth.hasPermission('allocation:create'));
 
 async function loadReadyToAllocate() {
-  if (!canAllocate.value) return;
+  if (!canAllocate.value || !auth.hasPermission('allocation:view')) return;
   try {
     const res = await api.get<ReadyGrant[]>('/budgets/block-grant-allocation');
     readyToAllocate.value = (res.data ?? []).filter((g) => (g.remaining ?? 0) > 0);

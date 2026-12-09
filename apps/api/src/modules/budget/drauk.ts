@@ -282,7 +282,7 @@ const summarize = (plan: Awaited<ReturnType<typeof buildImportPlan>>, input: Imp
   errorCount: plan.errors.length,
 });
 
-draukRouter.post('/preview', requirePermission('budget:allocate'), async (req, res, next) => {
+draukRouter.post('/preview', requirePermission('allocation:create'), async (req, res, next) => {
   try {
     const input = importSchema.parse(req.body);
     const plan = await buildImportPlan(input);
@@ -292,7 +292,7 @@ draukRouter.post('/preview', requirePermission('budget:allocate'), async (req, r
   }
 });
 
-draukRouter.post('/import', requirePermission('budget:allocate'), async (req, res, next) => {
+draukRouter.post('/import', requirePermission('allocation:create'), async (req, res, next) => {
   try {
     const input = importSchema.parse(req.body);
     const plan = await buildImportPlan(input);

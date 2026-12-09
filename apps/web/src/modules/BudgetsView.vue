@@ -776,7 +776,7 @@ onMounted(loadMasterAndBudgets);
     />
 
     <BlockGrantAllocationPanel
-      v-if="master.businessUnits?.length"
+      v-if="auth.hasPermission('allocation:view') && master.businessUnits?.length"
       :master="master"
       :open-for="allocateFor"
       @allocated="onAllocated"
