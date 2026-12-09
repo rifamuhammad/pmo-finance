@@ -7,6 +7,7 @@ import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, shortActorName, compactParts } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
+import { blockGrantsBlockingFinalize, blockGrantsForLine, findOpenBlockGrants } from '../blockgrant/monthlyGuard.js';
 
 export const reconciliationRouter = Router();
 
@@ -166,6 +167,7 @@ reconciliationRouter.get('/imports', requirePermission('reconciliation:view'), a
       },
       orderBy: { createdAt: 'desc' },
     });
+    const openBlockGrants = await findOpenBlockGrants(prisma, [...new Set(imports.map((imp) => imp.bankAccountId))]);
 
     res.json({
       success: true,
@@ -173,6 +175,9 @@ reconciliationRouter.get('/imports', requirePermission('reconciliation:view'), a
         ...imp,
         lines: imp.lines.map((l) => ({
           ...l,
+          // Uang masuk yang kemungkinan dana block grant: dikerjakan di Dana Block Grant, bukan di rekonsiliasi bulanan.
+          // Di bulan yang sudah dikunci mutasi tidak bisa dipakai block grant, jadi tidak ditandai.
+          awaitingBlockGrant: imp.status === 'FINALIZED' ? [] : blockGrantsForLine(l, openBlockGrants).map((bg) => bg.code),
           amount: Number(l.amount),
           runningBalance: l.runningBalance !== null ? Number(l.runningBalance) : null,
         })),
@@ -1373,6 +1378,15 @@ reconciliationRouter.post('/imports/:id/finalize', requirePermission('reconcilia
     if (!imp) throw new AppError(404, 'IMPORT_NOT_FOUND', 'Sesi impor rekonsiliasi tidak ditemukan.');
     if (imp.status === 'FINALIZED') {
       throw new AppError(409, 'ALREADY_FINALIZED', 'Sesi rekonsiliasi ini sudah difinalisasi.');
+    }
+    // Mutasi di bulan yang terkunci tidak bisa dipakai block grant lagi, jadi block grant dicocokkan dulu.
+    const blocking = await blockGrantsBlockingFinalize(prisma, imp.id, imp.bankAccountId);
+    if (blocking.length > 0) {
+      throw new AppError(
+        409,
+        'BLOCK_GRANT_NOT_MATCHED',
+        `Bulan ini belum bisa dikunci. Ada uang masuk yang kemungkinan dana ${blocking.join(', ')} dan belum dicocokkan. Cocokkan dulu di menu Dana Block Grant.`
+      );
     }
 
     const updated = await prisma.bankStatementImport.update({

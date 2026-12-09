@@ -68,6 +68,9 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/penerimaan/pembukuan')) return 'rev-pembukuan';
   if (p.startsWith('/penerimaan/laporan')) return 'rev-laporan';
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
+  if (p.startsWith('/pengeluaran/master')) return 'out-master';
+  if (p.startsWith('/pengeluaran/block-grant')) return 'out-recon';
+  if (p.startsWith('/reconciliation') && auth.activeWorkspace === 'PENGELUARAN') return 'out-recon';
   return null;
 }
 
@@ -348,11 +351,13 @@ const sidebarSections = computed<SidebarSection[]>(() => {
       title: 'OPERASIONAL',
       items: [
         {
-          id: 'reconciliation',
+          id: 'out-recon',
           label: 'Rekonsiliasi Bank',
-          to: '/reconciliation',
           icon: 'bank',
-          permission: 'reconciliation:view',
+          children: [
+            { id: 'out-recon-bg', label: 'Dana Block Grant', to: '/pengeluaran/block-grant', icon: 'card', permission: 'blockgrant:view' },
+            { id: 'out-recon-bulanan', label: 'Rekonsiliasi Bulanan', to: '/reconciliation', icon: 'list', permission: 'reconciliation:view' },
+          ],
         },
         {
           id: 'budgets',
@@ -401,6 +406,23 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           to: '/reports',
           icon: 'chart',
           permission: 'report:view',
+        },
+      ],
+    },
+    {
+      id: 'master-pengeluaran',
+      title: 'MASTER DATA',
+      items: [
+        {
+          id: 'out-master',
+          label: 'Master Pengeluaran',
+          icon: 'database',
+          children: [
+            { id: 'out-master-unit', label: 'Unit Bisnis', to: '/pengeluaran/master/unit', icon: 'users', permission: 'budget:view' },
+            { id: 'out-master-vendor', label: 'Vendor', to: '/pengeluaran/master/vendor', icon: 'tag', permission: 'procurement:view' },
+            { id: 'out-master-coa', label: 'Akun Beban', to: '/pengeluaran/master/coa', icon: 'list', permission: 'accounting:view' },
+            { id: 'out-master-bank', label: 'Rekening Bank', to: '/pengeluaran/master/bank', icon: 'card', permission: 'reconciliation:view' },
+          ],
         },
       ],
     },
@@ -486,6 +508,12 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   }
   if (route.path === '/reconciliation') {
     base.push({ label: 'Rekonsiliasi Bank' });
+    if (effectiveWorkspace.value !== 'PENERIMAAN') base.push({ label: 'Rekonsiliasi Bulanan' });
+    return base;
+  }
+  if (route.path === '/pengeluaran/block-grant') {
+    base.push({ label: 'Rekonsiliasi Bank' });
+    base.push({ label: 'Dana Block Grant' });
     return base;
   }
   if (route.path === '/penerimaan/pembukuan') {
@@ -501,6 +529,13 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     const sec = String(route.query.section || 'realisasi');
     base.push({ label: 'Laporan' });
     base.push({ label: sec === 'aging' ? 'Aging Piutang' : 'Realisasi RAB' });
+    return base;
+  }
+  if (route.path.startsWith('/pengeluaran/master')) {
+    const sec = String(route.params.section || 'unit');
+    const labels: Record<string, string> = { unit: 'Unit Bisnis', vendor: 'Vendor', coa: 'Akun Beban', bank: 'Rekening Bank' };
+    base.push({ label: 'Master Pengeluaran' });
+    base.push({ label: labels[sec] ?? 'Unit Bisnis' });
     return base;
   }
   if (route.path.startsWith('/penerimaan/master')) {
