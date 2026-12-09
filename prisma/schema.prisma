@@ -937,6 +937,8 @@ model BankAccount {
   businessUnitId      String
   businessUnit        BusinessUnit @relation(fields: [businessUnitId], references: [id])
   glAccountCode       String       @default("1-1120")
+  /// FIN-40: peruntukan rekening, PENERIMAAN (Pendapatan) atau PENGELUARAN. Ditetapkan pasti, tidak ditebak dari nama.
+  domain              String
   currentBalance      Decimal      @default(0) @db.Decimal(18, 2)
   currency            String       @default("IDR")
   isActive            Boolean      @default(true)

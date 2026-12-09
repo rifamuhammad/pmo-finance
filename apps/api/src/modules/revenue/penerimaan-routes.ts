@@ -238,8 +238,10 @@ export async function resolveDefaultPenerimaanBankAccount(tx: any, unitCode?: st
   const preferredCode = inferPreferredMandiriCode(unitCode, rincianOrTitle);
   const preferred = await tx.bankAccount.findFirst({ where: { code: preferredCode, isActive: true } });
   if (preferred) return preferred.id;
+  // FIN-40: cadangan = rekening aktif yang memang ditetapkan untuk Pendapatan.
   const fallback = await tx.bankAccount.findFirst({
-    where: { OR: [{ code: 'BNK-MDR-01' }, { glAccountCode: '110102010100' }] },
+    where: { domain: 'PENERIMAAN', isActive: true },
+    orderBy: { code: 'asc' },
   });
   return fallback?.id || null;
 }

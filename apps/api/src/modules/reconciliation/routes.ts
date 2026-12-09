@@ -123,17 +123,15 @@ export function parseBriStatementContent(rawText: string) {
   return rows;
 }
 
-function inferBankAccountDomain(account: { code: string; bankName: string; accountHolder: string; glAccountCode: string }): 'PENERIMAAN' | 'PENGELUARAN' {
-  const combined = `${account.code} ${account.bankName} ${account.accountHolder}`.toLowerCase();
-  if (
-    account.glAccountCode === '110102010100' ||
-    account.glAccountCode === '110101020100' ||
-    combined.includes('penerimaan') ||
-    combined.includes('mandiri')
-  ) {
-    return 'PENERIMAAN';
-  }
-  return 'PENGELUARAN';
+/**
+ * FIN-40: peruntukan rekening dibaca dari kolom BankAccount.domain. Sebelumnya ditebak dari nama bank, sehingga
+ * semua rekening Mandiri terbaca sebagai rekening Pendapatan, termasuk rekening Pengeluaran.
+ */
+export const BANK_ACCOUNT_DOMAINS = ['PENERIMAAN', 'PENGELUARAN'] as const;
+export type BankAccountDomain = (typeof BANK_ACCOUNT_DOMAINS)[number];
+
+function bankAccountDomain(account: { domain: string }): BankAccountDomain {
+  return account.domain === 'PENERIMAAN' ? 'PENERIMAAN' : 'PENGELUARAN';
 }
 
 reconciliationRouter.get('/bank-accounts', requirePermission('reconciliation:view'), async (req, res, next) => {
@@ -147,7 +145,7 @@ reconciliationRouter.get('/bank-accounts', requirePermission('reconciliation:vie
       success: true,
       data: accounts.map((a) => ({
         ...a,
-        domain: inferBankAccountDomain(a),
+        domain: bankAccountDomain(a),
         currentBalance: Number(a.currentBalance),
       })),
       meta: { total: accounts.length, requestId: req.requestId },
@@ -740,8 +738,17 @@ reconciliationRouter.post('/parse-file', requirePermission('bankstatement:import
 
 reconciliationRouter.get('/template.xlsx', requirePermission('reconciliation:view'), async (req, res, next) => {
   try {
-    const domain = String(req.query.domain || 'PENERIMAAN').toUpperCase();
-    const accountCode = String(req.query.accountCode || (domain === 'PENGELUARAN' ? 'BNK-BTN-01' : 'BNK-MDR-01')).trim();
+    // FIN-40: kalau rekening dipilih, contoh isi template mengikuti peruntukan rekening itu.
+    const requestedCode = typeof req.query.accountCode === 'string' ? req.query.accountCode.trim() : '';
+    const pickedAccount = requestedCode
+      ? await prisma.bankAccount.findUnique({ where: { code: requestedCode }, select: { domain: true } })
+      : null;
+    const domain = pickedAccount
+      ? bankAccountDomain(pickedAccount)
+      : String(req.query.domain || 'PENERIMAAN').toUpperCase() === 'PENGELUARAN'
+        ? 'PENGELUARAN'
+        : 'PENERIMAAN';
+    const accountCode = requestedCode || (domain === 'PENGELUARAN' ? 'BNK-BTN-01' : 'BNK-MDR-01');
     const now = new Date();
     const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const ymdCompact = todayIso.replace(/-/g, '');
@@ -847,7 +854,7 @@ reconciliationRouter.get('/summary/:bankAccountId', requirePermission('reconcili
     });
 
     let bookBalanceCents = 0n;
-    const isDualMandiriPerAccount = sharedGlCount > 1 && inferBankAccountDomain(bankAccount) === 'PENERIMAAN';
+    const isDualMandiriPerAccount = sharedGlCount > 1 && bankAccountDomain(bankAccount) === 'PENERIMAAN';
     if (isDualMandiriPerAccount) {
       // Separate per-account book balance when Dual Bank Mandiri (999-5 Final & 8989 Kelolaan) share Pertor 310 GL 110102010100
       const [accPayments, accDeposits, accRefunds] = await Promise.all([
@@ -1198,6 +1205,10 @@ reconciliationRouter.post('/imports/:id/auto-match-penerimaan', requirePermissio
     if (!imp) throw new AppError(404, 'IMPORT_NOT_FOUND', 'Sesi impor rekonsiliasi tidak ditemukan.');
     if (imp.status === 'FINALIZED') {
       throw new AppError(409, 'RECONCILIATION_FINALIZED', `Sesi rekonsiliasi ${imp.importNumber} sudah difinalisasi.`);
+    }
+    if (bankAccountDomain(imp.bankAccount) !== 'PENERIMAAN') {
+      // FIN-40: mutasi rekening Pengeluaran tidak dicocokkan ke pembayaran pendapatan.
+      throw new AppError(409, 'NOT_REVENUE_ACCOUNT', `Rekening ${imp.bankAccount.code} adalah rekening Pengeluaran, bukan rekening Pendapatan.`);
     }
 
     const result = await prisma.$transaction(async (tx) => {

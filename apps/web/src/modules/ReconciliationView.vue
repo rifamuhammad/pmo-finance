@@ -101,28 +101,20 @@ const matchForm = ref({
   exceptionNote: '',
 });
 
+/** FIN-40: peruntukan rekening dari server (kolom BankAccount.domain), tidak ditebak dari kode atau nama bank. */
 function getAccountDomain(acc: any): 'PENERIMAAN' | 'PENGELUARAN' {
-  if (acc?.domain === 'PENERIMAAN' || acc?.domain === 'PENGELUARAN') return acc.domain;
-  if (
-    acc?.glAccountCode === '110102010100' ||
-    acc?.glAccountCode === '110101020100' ||
-    String(acc?.code || '').includes('MDR')
-  ) {
-    return 'PENERIMAAN';
-  }
-  return 'PENGELUARAN';
+  return acc?.domain === 'PENERIMAAN' ? 'PENERIMAAN' : 'PENGELUARAN';
 }
 
 function getFriendlyAccountTitle(acc: any): string {
   if (!acc) return 'Rekening Bank PMO';
-  if (acc.code === 'BNK-MDR-01') return 'Bank Mandiri Penerimaan (164-00-2022-999-5)';
-  return acc.bankName;
+  return acc.accountNumberMasked ? `${acc.bankName} (${acc.accountNumberMasked})` : acc.bankName;
 }
 
 function getFriendlyAccountHint(acc: any): string {
   if (!acc) return '';
-  if (acc.code === 'BNK-MDR-01') return 'Rekening Resmi Pendapatan 4 Unit (MICE, Klinik, ITS, TCI)';
-  return acc.accountHolder || 'Rekening Operasional Pengeluaran';
+  const purpose = getAccountDomain(acc) === 'PENERIMAAN' ? 'Rekening Pendapatan' : 'Rekening Pengeluaran';
+  return acc.accountHolder ? `${purpose} · ${acc.accountHolder}` : purpose;
 }
 
 const visibleBankAccounts = computed(() => {
@@ -836,7 +828,7 @@ onMounted(loadReconciliation);
         <p class="recon-subtitle">
           {{
             auth.activeWorkspace === 'PENERIMAAN'
-              ? 'Cocokkan mutasi rekening koran Bank Mandiri Penerimaan (164-00-2022-999-5) dengan transaksi Buku Harian yang sudah disetujui.'
+              ? 'Cocokkan mutasi rekening koran rekening Pendapatan dengan transaksi Buku Harian yang sudah disetujui.'
               : auth.activeWorkspace === 'PENGELUARAN'
                 ? 'Cocokkan mutasi rekening koran Bank Pengeluaran dengan pelunasan pengadaan, kas kecil (GUP/TUP), dan gaji.'
                 : 'Cocokkan mutasi rekening koran bank resmi PMO terhadap catatan Buku Harian dan Buku Besar.'
