@@ -179,7 +179,7 @@ function inferWorkspace(n: { targetUrl: string; entityType: string; category: st
     url.startsWith('/accounting') ||
     url.startsWith('/assets') ||
     url.startsWith('/hris') ||
-    ['Budget', 'PurchaseRequest', 'Expense', 'PettyCashSubmission'].includes(n.entityType)
+    ['Budget', 'PurchaseRequest', 'Expense', 'PettyCashSubmission', 'BlockGrant'].includes(n.entityType)
   ) {
     return 'PENGELUARAN';
   }
