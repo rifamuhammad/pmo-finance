@@ -187,14 +187,12 @@ costRequestRouter.get('/options', requireView, async (req, res, next) => {
             docNumber: d.docNumber,
             fiscalYear: Number(d.fiscalPeriod.code.replace(/\D/g, '')),
             funds: { released: money(funds.released), used: money(funds.used), reserved: money(funds.reserved), available: money(funds.available) },
-            lines: d.lines.map((l) => ({
-              id: l.id,
-              description: l.description,
-              subActivity: l.subActivity,
-              accountCode: l.accountCode,
-              pagu: money(lf.get(l.id)!.pagu),
-              available: money(lf.get(l.id)!.available),
-            })),
+            // Pos yang terhapus di antara dua query (misalnya DRAUK sedang diimpor ulang) dilewati, tidak membuat error.
+            lines: d.lines.flatMap((l) => {
+              const f = lf.get(l.id);
+              if (!f) return [];
+              return [{ id: l.id, description: l.description, subActivity: l.subActivity, accountCode: l.accountCode, pagu: money(f.pagu), available: money(f.available) }];
+            }),
           };
         })
       );

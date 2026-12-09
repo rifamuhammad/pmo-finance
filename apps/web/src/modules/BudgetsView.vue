@@ -11,22 +11,12 @@ import AlertBanner from '../components/AlertBanner.vue';
 import PaginationControl from '../components/PaginationControl.vue';
 import CurrencyInput from '../components/CurrencyInput.vue';
 import CoaCombobox, { type CoaAccountItem } from '../components/CoaCombobox.vue';
-import BlockGrantAllocationPanel from './blockgrant/BlockGrantAllocationPanel.vue';
-import { useRoute } from 'vue-router';
 
 // PrimeVue official components
 import Drawer from 'primevue/drawer';
 import MeterGroup from 'primevue/metergroup';
 
 const auth = useAuthStore();
-const route = useRoute();
-// FIN-24: tautan dari menu Dana Block Grant membuka form alokasi untuk block grant tertentu.
-const allocateFor = typeof route.query.allocate === 'string' ? route.query.allocate : '';
-
-function onAllocated(message: string) {
-  feedbackMsg.value = message;
-  loadMasterAndBudgets();
-}
 
 const loading = ref(true);
 const errorMsg = ref('');
@@ -709,51 +699,25 @@ onMounted(loadMasterAndBudgets);
 
 <template>
   <div class="feature-page-container animate-fade-in">
-    <!-- Top Action Bar (Clean Header + Floating Pill Buttons) -->
-    <header class="feature-header-card">
-      <div class="header-left-col">
-        <div class="breadcrumb-chip">
-          <span class="chip-dot"></span>
-          <span>Perencanaan & Alokasi Modal</span>
-        </div>
-        <h1 class="feature-main-heading">Perencanaan Anggaran & Plafon Belanja</h1>
-        <p class="feature-sub-heading">
-          Kelola alokasi dana RKAP per unit bisnis, kontrol sisa plafon likuiditas, dan lacak komitmen pengadaan.
-        </p>
+    <header class="rev-top-bar">
+      <div>
+        <h1 class="rev-title">Dokumen Anggaran dan Revisi</h1>
+        <p class="rev-subtitle">Semua dokumen anggaran termasuk DRAUK, riwayat revisi Semula-Menjadi, dan ekspor format resmi PBI.</p>
       </div>
-
-      <div class="header-right-actions">
+      <div class="rev-top-actions">
+        <router-link to="/budgets" class="pill-btn-soft">Kembali ke Anggaran</router-link>
+        <button type="button" class="pill-btn-soft" :disabled="loading" @click="loadMasterAndBudgets">Muat Ulang</button>
         <button
           v-if="auth.hasPermission('budget:view')"
           type="button"
-          class="pill-btn pill-btn-emerald"
+          class="pill-btn-soft"
           :disabled="loading || isExporting"
           @click="handleExportPbiExcel()"
-          title="Ekspor Format Resmi PBI Semula-Menjadi (Tabel 60 Kolom)"
         >
-          <i class="pi pi-file-excel" :class="{ 'pi-spin': isExporting }"></i>
-          <span>{{ isExporting ? 'Mengekspor PBI...' : 'Ekspor Format Resmi PBI' }}</span>
+          {{ isExporting ? 'Mengekspor...' : 'Ekspor Format PBI' }}
         </button>
-
-        <button
-          type="button"
-          class="pill-btn pill-btn-ghost"
-          :disabled="loading"
-          @click="loadMasterAndBudgets"
-          title="Muat ulang data anggaran"
-        >
-          <i class="pi pi-refresh" :class="{ 'pi-spin': loading }"></i>
-          <span>Muat Ulang</span>
-        </button>
-
-        <button
-          v-if="auth.hasPermission('budget:create')"
-          type="button"
-          class="pill-btn pill-btn-primary"
-          @click="openCreateBudget"
-        >
-          <i class="pi pi-plus"></i>
-          <span>Buat Draft Anggaran Baru</span>
+        <button v-if="auth.hasPermission('allocation:create')" type="button" class="pill-btn-navy" @click="openCreateBudget">
+          + Buat Draft Anggaran
         </button>
       </div>
     </header>
@@ -775,198 +739,82 @@ onMounted(loadMasterAndBudgets);
       @dismiss="errorMsg = ''"
     />
 
-    <BlockGrantAllocationPanel
-      v-if="auth.hasPermission('allocation:view') && master.businessUnits?.length"
-      :master="master"
-      :open-for="allocateFor"
-      @allocated="onAllocated"
-    />
 
-    <!-- 4 Pastel Stat Cards (Pure Screenshot Aesthetic: Soft Pastel Icon Boxes + Bold Typography) -->
-    <section class="pastel-kpi-grid" aria-label="Ringkasan Plafon Anggaran">
-      <!-- 1. Total Plafon RKAP (Warm Amber Box $) -->
-      <div class="pastel-stat-card">
-        <div class="pastel-icon-box box-amber">
-          <span class="icon-dollar">$</span>
+    <section class="kpi-metric-row" aria-label="Ringkasan dokumen anggaran">
+      <article class="dropx-kpi-card kpi-grad-navy">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Total Pagu</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span>
         </div>
-        <div class="stat-meta">
-          <div class="stat-number">{{ formatRupiah(summaryKpis.totalAllocated) }}</div>
-          <div class="stat-title">Total Plafon RKAP</div>
-          <div class="stat-badge-info badge-amber-sub">
-            <span>{{ budgets.length }} Dokumen Terdaftar</span>
-          </div>
+        <strong class="kpi-value money">{{ formatRupiah(summaryKpis.totalAllocated) }}</strong>
+        <span class="kpi-foot">{{ budgets.length }} dokumen anggaran</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-emerald">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Sisa Pagu Bebas</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="6" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg></span>
         </div>
-      </div>
-
-      <!-- 2. Sisa Plafon Bebas (Cyan Box Credit Card) -->
-      <div class="pastel-stat-card focal-card">
-        <div class="pastel-icon-box box-cyan">
-          <i class="pi pi-credit-card"></i>
+        <strong class="kpi-value money">{{ formatRupiah(summaryKpis.totalAvailable) }}</strong>
+        <span class="kpi-foot">{{ summaryKpis.freePct }}% dari total pagu</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-amber">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Komitmen</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
         </div>
-        <div class="stat-meta">
-          <div class="stat-number text-emerald">{{ formatRupiah(summaryKpis.totalAvailable) }}</div>
-          <div class="stat-title">Sisa Plafon Bebas (Available)</div>
-          <div class="stat-badge-info badge-cyan-sub">
-            <i class="pi pi-check text-xs"></i>
-            <span>{{ summaryKpis.freePct }}% Kapasitas Siap Belanja</span>
-          </div>
+        <strong class="kpi-value money">{{ formatRupiah(summaryKpis.totalCommitted) }}</strong>
+        <span class="kpi-foot">{{ summaryKpis.committedPct }}% dari total pagu</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-ocean">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Realisasi</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg></span>
         </div>
-      </div>
-
-      <!-- 3. Komitmen PO Terikat (Rose Box Lock / Payable) -->
-      <div class="pastel-stat-card">
-        <div class="pastel-icon-box box-rose">
-          <i class="pi pi-lock"></i>
-        </div>
-        <div class="stat-meta">
-          <div class="stat-number">{{ formatRupiah(summaryKpis.totalCommitted) }}</div>
-          <div class="stat-title">Komitmen PO Terikat</div>
-          <div class="stat-badge-info badge-rose-sub">
-            <span>{{ summaryKpis.committedPct }}% Terkunci Vendor</span>
-          </div>
-        </div>
-      </div>
-
-      <!-- 4. Realisasi Beban Aktual (Lilac Box Arrow / Expense) -->
-      <div class="pastel-stat-card">
-        <div class="pastel-icon-box box-lilac">
-          <i class="pi pi-arrow-up-right"></i>
-        </div>
-        <div class="stat-meta">
-          <div class="stat-number">{{ formatRupiah(summaryKpis.totalActual) }}</div>
-          <div class="stat-title">Realisasi Beban Aktual</div>
-          <div class="stat-badge-info badge-lilac-sub">
-            <span>{{ summaryKpis.actualPct }}% Beban Terverifikasi</span>
-          </div>
-        </div>
-      </div>
+        <strong class="kpi-value money">{{ formatRupiah(summaryKpis.totalActual) }}</strong>
+        <span class="kpi-foot">{{ summaryKpis.actualPct }}% dari total pagu</span>
+      </article>
     </section>
 
-    <!-- Filter & Search Toolbar (Floating White Card with Pill Tabs) -->
-    <section class="toolbar-pill-card">
-      <!-- Row 1: Unit Bisnis Filter Pills -->
-      <div class="toolbar-unit-filter-row">
-        <span class="toolbar-unit-label">
-          <i class="pi pi-building text-xs"></i>
-          <span>Unit Bisnis:</span>
-        </span>
-        <div class="toolbar-pill-group">
-          <button
-            type="button"
-            class="filter-pill-btn filter-pill-unit"
-            :class="{ active: unitFilter === 'ALL' }"
-            @click="unitFilter = 'ALL'"
-          >
-            <span>Semua Unit</span>
-          </button>
-
-          <button
-            v-for="u in master.businessUnits"
-            :key="u.id"
-            type="button"
-            class="filter-pill-btn filter-pill-unit"
-            :class="{ active: unitFilter === u.id || unitFilter === u.code }"
-            @click="unitFilter = u.id"
-          >
-            <span>{{ u.code }}</span>
-          </button>
-        </div>
+    <div class="unit-filter-bar">
+      <div class="unit-filter-row" role="tablist" aria-label="Filter unit bisnis">
+        <button type="button" class="unit-pill" :class="{ active: unitFilter === 'ALL' }" @click="unitFilter = 'ALL'">Semua Unit</button>
+        <button
+          v-for="u in master.businessUnits"
+          :key="u.id"
+          type="button"
+          class="unit-pill"
+          :class="{ active: unitFilter === u.id || unitFilter === u.code }"
+          @click="unitFilter = u.id"
+        >
+          {{ u.code.replace('BU-', '') }}
+        </button>
       </div>
-
-      <!-- Row 2: Status Pills + Search Field -->
-      <div class="toolbar-status-search-row">
-        <div class="toolbar-pill-group">
-          <button
-            type="button"
-            class="filter-pill-btn"
-            :class="{ active: statusFilter === '' }"
-            @click="setStatusFilter('')"
-          >
-            <span>Semua Status</span>
-            <span class="pill-badge">{{ statusCounts.ALL }}</span>
-          </button>
-
-          <button
-            type="button"
-            class="filter-pill-btn"
-            :class="{ active: statusFilter === 'APPROVED' }"
-            @click="setStatusFilter('APPROVED')"
-          >
-            <span class="status-dot dot-approved"></span>
-            <span>Disetujui</span>
-            <span class="pill-badge">{{ statusCounts.APPROVED }}</span>
-          </button>
-
-          <button
-            type="button"
-            class="filter-pill-btn"
-            :class="{ active: statusFilter === 'SUBMITTED' }"
-            @click="setStatusFilter('SUBMITTED')"
-          >
-            <span class="status-dot dot-submitted"></span>
-            <span>Menunggu Approval</span>
-            <span class="pill-badge">{{ statusCounts.SUBMITTED }}</span>
-          </button>
-
-          <button
-            type="button"
-            class="filter-pill-btn"
-            :class="{ active: statusFilter === 'DRAFT' }"
-            @click="setStatusFilter('DRAFT')"
-          >
-            <span class="status-dot dot-draft"></span>
-            <span>Draft</span>
-            <span class="pill-badge">{{ statusCounts.DRAFT }}</span>
-          </button>
-
-          <button
-            type="button"
-            class="filter-pill-btn"
-            :class="{ active: statusFilter === 'REVISED' }"
-            @click="setStatusFilter('REVISED')"
-          >
-            <span class="status-dot dot-revised"></span>
-            <span>Direvisi</span>
-            <span class="pill-badge">{{ statusCounts.REVISED }}</span>
-          </button>
-        </div>
-
-        <!-- Search Field with Pill Input -->
-        <div class="toolbar-search-wrap">
-          <i class="pi pi-search search-lens-ico"></i>
-          <input
-            id="bdg-search"
-            v-model="searchQuery"
-            type="text"
-            class="search-pill-input"
-            placeholder="Cari nomor dokumen / judul..."
-            @keyup.enter="loadMasterAndBudgets"
-          />
-          <button
-            v-if="searchQuery"
-            type="button"
-            class="search-clear-btn"
-            title="Hapus filter pencarian"
-            @click="clearSearch"
-          >
-            <i class="pi pi-times"></i>
-          </button>
-        </div>
-      </div>
-    </section>
+    </div>
 
     <!-- Main Data Table: Aesthetic Pure White Card Container -->
     <section class="main-table-card">
       <div class="table-card-top">
         <div class="table-top-left">
-          <h2 class="table-card-title">Daftar Dokumen Anggaran RKAP (Semula - Menjadi)</h2>
-          <span class="table-card-count">{{ filteredBudgets.length }} dari {{ budgets.length }} Dokumen Terdaftar</span>
+          <h2 class="table-card-title">Daftar Dokumen Anggaran (Semula-Menjadi)</h2>
+          <span class="table-card-count">{{ filteredBudgets.length }} dari {{ budgets.length }} dokumen</span>
         </div>
-        <div class="table-card-legend">
-          <span class="legend-unit"><span class="legend-color-dot dot-lilac"></span> Realisasi</span>
-          <span class="legend-unit"><span class="legend-color-dot dot-amber"></span> Komitmen PO</span>
-          <span class="legend-unit"><span class="legend-color-dot dot-emerald"></span> Sisa Bebas</span>
         </div>
+      <div class="doc-filter-bar">
+        <div class="doc-status-pills" role="tablist" aria-label="Filter status dokumen">
+          <button type="button" class="doc-status-pill" :class="{ active: statusFilter === '' }" @click="setStatusFilter('')">Semua ({{ statusCounts.ALL }})</button>
+          <button type="button" class="doc-status-pill" :class="{ active: statusFilter === 'APPROVED' }" @click="setStatusFilter('APPROVED')">Disetujui ({{ statusCounts.APPROVED }})</button>
+          <button type="button" class="doc-status-pill" :class="{ active: statusFilter === 'SUBMITTED' }" @click="setStatusFilter('SUBMITTED')">Menunggu Approval ({{ statusCounts.SUBMITTED }})</button>
+          <button type="button" class="doc-status-pill" :class="{ active: statusFilter === 'DRAFT' }" @click="setStatusFilter('DRAFT')">Draft ({{ statusCounts.DRAFT }})</button>
+          <button type="button" class="doc-status-pill" :class="{ active: statusFilter === 'REVISED' }" @click="setStatusFilter('REVISED')">Direvisi ({{ statusCounts.REVISED }})</button>
+        </div>
+        <input
+          id="bdg-search"
+          v-model="searchQuery"
+          type="search"
+          class="pill-search-input"
+          placeholder="Cari nomor dokumen atau judul"
+          @keyup.enter="loadMasterAndBudgets"
+        />
       </div>
 
       <!-- State Banners -->
@@ -981,8 +829,8 @@ onMounted(loadMasterAndBudgets);
         v-else-if="filteredBudgets.length === 0"
         state="empty"
         title="Belum Ada Dokumen Anggaran"
-        message="Tidak ada dokumen anggaran yang cocok dengan filter aktif. Coba ubah kata kunci atau buat draft anggaran baru."
-        actionLabel="Buat Draft Anggaran"
+        message="Tidak ada dokumen anggaran yang cocok dengan filter aktif. Coba ubah kata kunci atau filter."
+        :actionLabel="auth.hasPermission('allocation:create') ? 'Buat Draft Anggaran' : undefined"
         @action="openCreateBudget"
       />
 
@@ -1013,7 +861,7 @@ onMounted(loadMasterAndBudgets);
               <!-- 1. Nomor Dokumen & Unit -->
               <td>
                 <div class="cell-doc-col">
-                  <span class="doc-code-pill font-mono">{{ b.docNumber }}</span>
+                  <span class="doc-code-pill font-mono" :title="b.docNumber">{{ b.docNumber }}</span>
                   <div class="doc-tags-row">
                     <span class="unit-badge-pill" :class="getUnitBadgeClass(b.businessUnit?.code)">
                       {{ b.businessUnit?.code || 'BU' }}
@@ -3710,4 +3558,209 @@ onMounted(loadMasterAndBudgets);
     align-self: flex-start;
   }
 }
+
+/* ===== Template halaman (disamakan dengan Rekonsiliasi Bulanan dan Realisasi RAB) ===== */
+.feature-page-container { background: none !important; padding: 0 !important; border-radius: 0 !important; box-shadow: none !important; display: flex; flex-direction: column; gap: 16px; }
+.feature-page-container::before, .feature-page-container::after { display: none !important; }
+a.pill-btn-soft { text-decoration: none; display: inline-flex; align-items: center; }
+.rev-top-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.rev-top-bar > div:first-child {
+  flex: 1;
+  min-width: 240px;
+}
+
+.rev-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  color: #111827;
+  letter-spacing: -0.025em;
+}
+
+.rev-subtitle {
+  margin: 2px 0 0;
+  font-size: 14px;
+  color: #6b7280;
+  line-height: 1.45;
+  max-width: 560px;
+}
+
+.rev-top-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pill-month-input,
+.pill-search-input {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  color: #111827;
+  font-size: 13.5px;
+  font-weight: 400;
+  outline: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.pill-month-input:focus,
+.pill-search-input:focus {
+  border-color: #034693;
+  box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2);
+}
+
+.pill-search-input {
+  min-width: 240px;
+}
+
+.pill-btn-navy,
+.pill-btn-soft {
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.pill-btn-navy {
+  background: #034693;
+  border-color: #034693;
+  color: #ffffff;
+}
+.pill-btn-navy:hover:not(:disabled) {
+  background: #023470;
+}
+
+.pill-btn-soft {
+  background: #ffffff;
+  color: #111827;
+  border-color: #e5e7eb;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.pill-btn-soft:hover:not(:disabled) {
+  background: #f3f4f6;
+}
+
+.unit-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.unit-filter-row,
+.recon-toggle-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.unit-pill,
+.recon-pill {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #6b7280;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.unit-pill:hover:not(.active),
+.recon-pill:hover:not(.active) {
+  background: #f3f4f6;
+  color: #111827;
+}
+
+.unit-pill.active,
+.recon-pill.active {
+  background: #034693;
+  color: #ffffff;
+}
+
+.kpi-metric-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.dropx-kpi-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  padding: 20px;
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: none;
+  box-shadow: 0 4px 14px -4px rgba(17, 24, 39, 0.16);
+}
+.dropx-kpi-card::before,
+.dropx-kpi-card::after { content: ''; position: absolute; border-radius: 9999px; pointer-events: none; }
+.dropx-kpi-card::before { width: 124px; height: 124px; right: -28px; top: -28px; background: rgba(255, 255, 255, 0.12); }
+.dropx-kpi-card::after { width: 92px; height: 92px; right: 24px; bottom: -38px; background: rgba(255, 255, 255, 0.07); }
+
+.kpi-grad-navy { background: linear-gradient(135deg, #0b2144 0%, #034693 100%); }
+.kpi-grad-emerald { background: linear-gradient(135deg, #22c55e 0%, #10b981 55%, #059669 100%); }
+.kpi-grad-ocean { background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 55%, #0284c7 100%); }
+.kpi-grad-amber { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
+
+.kpi-metric-row .kpi-top-row { position: relative; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.kpi-metric-row .kpi-label { font-size: 13px; font-weight: 400; color: rgba(255, 255, 255, 0.9); }
+.kpi-metric-row .kpi-icon-box { width: 38px; height: 38px; border-radius: 8px; background: rgba(255, 255, 255, 0.18); color: #ffffff; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.kpi-metric-row .kpi-value { position: relative; z-index: 1; margin-top: 6px; font-size: clamp(1.25rem, 1.55vw, 1.5rem); line-height: 1.2; font-weight: 700; color: #ffffff; letter-spacing: -0.025em; }
+.kpi-metric-row .kpi-foot { position: relative; z-index: 1; margin-top: 4px; font-size: 12px; font-weight: 400; color: rgba(255, 255, 255, 0.84); }
+
+.doc-status-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.doc-status-pill { height: 32px; padding: 0 12px; border-radius: 6px; border: none; background: transparent; color: #6b7280; font-size: 13px; font-weight: 500; cursor: pointer; transition: background 140ms ease, color 140ms ease; }
+.doc-status-pill:hover:not(.active) { background: #f3f4f6; color: #111827; }
+.doc-status-pill.active { background: #034693; color: #ffffff; }
+.pill-search-input { min-width: 260px; }
+.doc-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 4px 0 14px; }
+
+.main-table-card { background: #ffffff !important; border: 1px solid #e5e7eb !important; border-radius: 12px !important; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04) !important; padding: 18px 20px !important; margin: 0 !important; }
+.table-card-top { padding: 0 0 10px !important; border: none !important; }
+.table-card-title { font-size: 16px !important; font-weight: 600 !important; color: #111827 !important; letter-spacing: -0.01em; }
+.table-card-count { background: none !important; padding: 0 !important; font-size: 12.5px !important; font-weight: 400 !important; color: #6b7280 !important; }
+.aesthetic-data-table th { background: #fafbfc !important; color: #6b7280 !important; font-size: 12px !important; font-weight: 500 !important; text-transform: none !important; letter-spacing: 0 !important; padding: 10px 12px !important; border-bottom: 1px solid #eef0f3 !important; }
+.aesthetic-data-table td { padding: 12px !important; border-bottom: 1px solid #f3f4f6 !important; font-size: 13.5px; vertical-align: middle; }
+.aesthetic-data-table .table-row-item:hover td, .aesthetic-data-table .row-active-item td { background: #f9fafb !important; }
+.aesthetic-data-table .font-mono { font-family: inherit !important; }
+.doc-code-pill { background: none !important; border: none !important; padding: 0 !important; font-size: 13.5px !important; font-weight: 500 !important; color: #034693 !important; word-break: break-all; }
+.unit-badge-pill, .version-badge-pill { background: #f3f4f6 !important; color: #4b5563 !important; border: none !important; font-size: 11px !important; font-weight: 500 !important; padding: 1px 6px !important; border-radius: 4px !important; }
+.budget-title-link { font-size: 13.5px !important; font-weight: 500 !important; color: #111827 !important; }
+.amount-number-bold { font-size: 13.5px !important; font-weight: 500 !important; }
+.amount-target-sub, .budget-sub-params { font-size: 12px !important; color: #6b7280 !important; }
+.aesthetic-data-table th[style] { min-width: 0 !important; }
+.aesthetic-data-table { min-width: 0 !important; width: 100%; }
+.table-card-top { margin-bottom: 0 !important; }
+.doc-filter-bar { padding-top: 0; }
+.doc-code-pill { word-break: normal !important; white-space: nowrap; display: block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.aesthetic-data-table td:nth-child(2) { min-width: 200px; }
+/* Kolom Aksi hanya berisi tombol panah yang sama dengan klik baris. */
+.aesthetic-data-table th:last-child, .aesthetic-data-table td:last-child { display: none; }
+.aesthetic-data-table th, .aesthetic-data-table td { padding-left: 10px !important; padding-right: 10px !important; }
+.doc-code-pill { max-width: 150px !important; }
+.budget-sub-params { display: block !important; margin-top: 2px; }
+.budget-sub-params .param-tag, .budget-sub-params .param-divider { display: inline !important; padding: 0 !important; background: none !important; }
+.budget-sub-params .param-divider { margin: 0 4px; }
 </style>

@@ -525,6 +525,11 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     if (effectiveWorkspace.value !== 'PENERIMAAN') base.push({ label: 'Rekonsiliasi Bulanan' });
     return base;
   }
+  if (route.path === '/budgets/dokumen') {
+    base.push({ label: 'Anggaran', to: '/budgets' });
+    base.push({ label: 'Dokumen dan Revisi' });
+    return base;
+  }
   if (route.path === '/pengeluaran/block-grant') {
     base.push({ label: 'Rekonsiliasi Bank' });
     base.push({ label: 'Dana Block Grant' });
