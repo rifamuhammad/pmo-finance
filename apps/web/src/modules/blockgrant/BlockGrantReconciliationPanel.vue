@@ -51,10 +51,7 @@ interface QueueItem {
 }
 
 const props = defineProps<{ bankAccountId: string; accountLabel: string }>();
-const emit = defineEmits<{
-  (e: 'changed'): void;
-  (e: 'summary', value: { needsWork: number; waitingGm: number; confirmed: number }): void;
-}>();
+const emit = defineEmits<{ (e: 'changed'): void }>();
 
 const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
   DRAFT: { label: 'Draft', tone: 'muted' },
@@ -108,12 +105,7 @@ const approvedRows = computed(() => rows.value.filter((r) => r.status === 'DISET
 const approvedTotal = computed(() => approvedRows.value.reduce((sum, r) => sum + cents(r.amount), 0) / 100);
 // Yang masih harus dikerjakan Bendahara, tanpa yang sedang menunggu GM.
 const needsWorkCount = computed(() => activeRows.value.length - waitingGmCount.value);
-// Halaman induk memakai ringkasan ini untuk panduan langkah.
-watch(
-  [needsWorkCount, waitingGmCount, () => approvedRows.value.length],
-  ([needsWork, waitingGm, confirmed]) => emit('summary', { needsWork, waitingGm, confirmed }),
-  { immediate: true }
-);
+
 
 function statusVisual(status: string) {
   return STATUS_LABEL[status] ?? { label: status, tone: 'muted' };
@@ -397,7 +389,17 @@ defineExpose({ reload: loadQueue });
 <template>
   <section class="poital-card bg-panel" aria-label="Dana block grant">
     <div class="bg-head">
-      <ol class="bg-flow" aria-label="Alur block grant">
+      <div>
+        <h2 class="card-title">Dana Block Grant</h2>
+        <span class="card-sub">Dana dari UT yang masuk ke rekening ini.</span>
+      </div>
+      <div class="batch-actions">
+        <button type="button" class="pill-btn-soft" :disabled="rows.length === 0" @click="historyOpen = true">Riwayat</button>
+        <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openCreate">+ Tambah Block Grant</button>
+      </div>
+    </div>
+
+    <ol class="bg-flow" aria-label="Alur block grant">
         <li class="bg-flow-step" :class="{ active: needsWorkCount > 0 }">
           <span class="bg-flow-num">{{ needsWorkCount }}</span>
           <span class="bg-flow-label">Perlu dicocokkan<small>Bendahara</small></span>
@@ -412,12 +414,7 @@ defineExpose({ reload: loadQueue });
           <span class="bg-flow-num">{{ approvedRows.length }}</span>
           <span class="bg-flow-label">Dikonfirmasi<small>{{ formatRupiah(approvedTotal) }}</small></span>
         </li>
-      </ol>
-      <div class="batch-actions">
-        <button type="button" class="pill-btn-soft" :disabled="rows.length === 0" @click="historyOpen = true">Riwayat</button>
-        <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openCreate">+ Tambah Block Grant</button>
-      </div>
-    </div>
+    </ol>
 
     <AlertBanner v-if="successMsg" variant="success" title="Berhasil" :message="successMsg" @dismiss="successMsg = ''" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
