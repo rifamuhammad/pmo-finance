@@ -238,9 +238,8 @@ model Budget {
   fiscalPeriod    FiscalPeriod @relation(fields: [fiscalPeriodId], references: [id])
   fundSourceId    String
   fundSource      FundSource   @relation(fields: [fundSourceId], references: [id])
-  // FIN-24: anggaran yang dialokasikan Bendahara dari dana block grant berstatus Disetujui
-  blockGrantId    String?
-  blockGrant      BlockGrant?  @relation(fields: [blockGrantId], references: [id])
+  // FIN-24: DRAUK unit per tahun anggaran, diimpor dari Excel Semula-Menjadi
+  isDrauk         Boolean      @default(false)
   version         Int          @default(1)
   status          String       @default("DRAFT")
   totalAllocated  Decimal      @default(0) @db.Decimal(18, 2)
@@ -259,8 +258,9 @@ model Budget {
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
 
-  lines     BudgetLine[]
-  revisions BudgetRevision[]
+  lines       BudgetLine[]
+  revisions   BudgetRevision[]
+  allocations BudgetAllocation[]
 
   @@index([businessUnitId, fiscalPeriodId, status])
 }
@@ -319,6 +319,27 @@ model BudgetRevision {
   approvedById      String?
   status            String   @default("APPROVED")
   createdAt         DateTime @default(now())
+}
+
+/// FIN-24: bagian dana block grant satu triwulan yang diterima satu unit, mengikuti DRAUK unit itu.
+model BudgetAllocation {
+  id             String     @id @default(uuid())
+  blockGrantId   String
+  blockGrant     BlockGrant @relation(fields: [blockGrantId], references: [id])
+  budgetId       String
+  budget         Budget     @relation(fields: [budgetId], references: [id], onDelete: Cascade)
+  amount         Decimal    @db.Decimal(18, 2)
+  proposedAmount Decimal    @db.Decimal(18, 2)
+  note           String?
+  createdById    String
+  createdByName  String
+  updatedById    String?
+  updatedByName  String?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  @@unique([blockGrantId, budgetId])
+  @@index([budgetId])
 }
 
 model BudgetCommitment {
@@ -1392,7 +1413,7 @@ model BlockGrant {
   createdAt           DateTime    @default(now())
   updatedAt           DateTime    @updatedAt
 
-  budgets Budget[]
+  allocations BudgetAllocation[]
 
   @@index([fiscalYear, status])
 }

@@ -23,8 +23,8 @@ const route = useRoute();
 // FIN-24: tautan dari menu Dana Block Grant membuka form alokasi untuk block grant tertentu.
 const allocateFor = typeof route.query.allocate === 'string' ? route.query.allocate : '';
 
-function onAllocated(docNumber: string) {
-  feedbackMsg.value = `Alokasi ${docNumber} tersimpan dan langsung bisa dipakai unit untuk pengajuan.`;
+function onAllocated(message: string) {
+  feedbackMsg.value = message;
   loadMasterAndBudgets();
 }
 

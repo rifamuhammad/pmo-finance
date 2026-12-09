@@ -100,9 +100,9 @@ onMounted(() => {
     <div v-for="g in readyToAllocate" :key="g.id" class="bg-next">
       <div>
         <strong>{{ g.code }} sudah dikonfirmasi.</strong>
-        Sisa {{ formatRupiah(g.remaining ?? 0) }} dari {{ g.stage }} {{ g.fiscalYear }} belum dibagi ke unit.
+        Dana {{ g.stage }} {{ g.fiscalYear }} sebesar {{ formatRupiah(g.remaining ?? 0) }} belum dibagi ke unit sesuai DRAUK.
       </div>
-      <button type="button" class="pill-btn-navy" @click="goAllocate(g.id)">Alokasikan ke Unit</button>
+      <button type="button" class="pill-btn-navy" @click="goAllocate(g.id)">Bagi ke Unit</button>
     </div>
 
     <div v-if="loading" class="bg-loading">Memuat rekening...</div>

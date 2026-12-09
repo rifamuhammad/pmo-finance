@@ -66,3 +66,22 @@ Status yang dipakai:
 **Cara aplikasi menangani** (menunggu keputusan): mutasi yang nominalnya sama dengan block grant Belum Sesuai tetap ditandai, jadi bulan belum bisa dikunci sampai urusan PUSLAKEU selesai.
 
 **Pilihan lain:** block grant Belum Sesuai tidak menahan kunci bulan, dan mutasinya dicocokkan di bulan berikutnya. TODO: konfirmasi ke Bendahara.
+
+## 7. Alokasi dana ke unit harus mengikuti DRAUK
+
+**Kenyataannya:** dana block grant tiap triwulan dibagi ke unit sesuai DRAUK (draft rencana anggaran keuangan) masing-masing unit.
+
+**Di requirement:** FIN-24 hanya menyebut "Bendahara mengalokasikan anggaran ke tiap unit", tanpa menyebut DRAUK sebagai acuan.
+
+**Cara aplikasi menangani** (sudah ditangani):
+- Bendahara mengimpor DRAUK dari Excel format Tabel Semula-Menjadi di menu Anggaran. Hasilnya satu dokumen `DRAUK-<tahun>-<unit>` per unit.
+- Saat membagi dana satu triwulan, aplikasi mengusulkan nominal per unit sesuai porsi pagu DRAUK. Bendahara boleh menyesuaikan.
+- Batasnya: total tidak melebihi dana block grant, dan dana yang diterima unit dalam setahun tidak melebihi pagu DRAUK unit itu.
+
+**Data DRAUK yang ada di `docs/` belum lengkap** (menunggu keputusan):
+- `Semula-Menjadi Revisi ke 7 Block Grant PMO_rev wandi.xlsx` (2026): nominal ada (118 pos, Rp 20.157.959.000), tapi tidak ada kolom unit. Kalau diimpor, Bendahara harus memilih satu unit untuk seluruh file.
+- `Tabel Kerja Anggaran Semula-Menjadi PMO 2027 30102026.xlsx` (2027): sudah per unit, tapi harga satuan kosong, jadi pagu semua pos Rp 0.
+- Angka per unit 2027 di catatan KOI-100 berasal dari tarif bawaan script lama, bukan dari file.
+- Prognosis bulanan di file 2026 menumpuk di triwulan III dan IV, sedangkan block grant cair rata per triwulan. Karena itu pembagian memakai porsi pagu, bukan prognosis.
+
+**Fix:** TODO: minta file DRAUK per unit yang sudah lengkap nominalnya ke Bendahara.
