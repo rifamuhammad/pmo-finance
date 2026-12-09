@@ -69,6 +69,8 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/penerimaan/laporan')) return 'rev-laporan';
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
   if (p.startsWith('/pengeluaran/master')) return 'out-master';
+  if (p.startsWith('/pengeluaran/block-grant')) return 'out-recon';
+  if (p.startsWith('/reconciliation') && auth.activeWorkspace === 'PENGELUARAN') return 'out-recon';
   return null;
 }
 
@@ -349,11 +351,13 @@ const sidebarSections = computed<SidebarSection[]>(() => {
       title: 'OPERASIONAL',
       items: [
         {
-          id: 'reconciliation',
+          id: 'out-recon',
           label: 'Rekonsiliasi Bank',
-          to: '/reconciliation',
           icon: 'bank',
-          permission: 'reconciliation:view',
+          children: [
+            { id: 'out-recon-bg', label: 'Dana Block Grant', to: '/pengeluaran/block-grant', icon: 'card', permission: 'blockgrant:view' },
+            { id: 'out-recon-bulanan', label: 'Rekonsiliasi Bulanan', to: '/reconciliation', icon: 'list', permission: 'reconciliation:view' },
+          ],
         },
         {
           id: 'budgets',
@@ -504,6 +508,12 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   }
   if (route.path === '/reconciliation') {
     base.push({ label: 'Rekonsiliasi Bank' });
+    if (effectiveWorkspace.value !== 'PENERIMAAN') base.push({ label: 'Rekonsiliasi Bulanan' });
+    return base;
+  }
+  if (route.path === '/pengeluaran/block-grant') {
+    base.push({ label: 'Rekonsiliasi Bank' });
+    base.push({ label: 'Dana Block Grant' });
     return base;
   }
   if (route.path === '/penerimaan/pembukuan') {

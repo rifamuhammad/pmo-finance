@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { apiFetch, downloadApiBlob } from '../services/api';
 import { formatRupiah, formatDate } from '../utils/format';
@@ -8,7 +9,6 @@ import ModalDialog from '../components/ModalDialog.vue';
 import AlertBanner from '../components/AlertBanner.vue';
 import CurrencyInput from '../components/CurrencyInput.vue';
 import TablePagination from '../components/TablePagination.vue';
-import BlockGrantReconciliationPanel from './blockgrant/BlockGrantReconciliationPanel.vue';
 
 const auth = useAuthStore();
 
@@ -27,7 +27,7 @@ const autoMatching = ref(false);
 const finalizing = ref(false);
 
 // Table filters & pagination
-const lineStatusFilter = ref<'ALL' | 'UNMATCHED' | 'MATCHED' | 'EXCEPTION' | 'NEEDS_REVIEW'>('ALL');
+const lineStatusFilter = ref<'ALL' | 'UNMATCHED' | 'MATCHED' | 'EXCEPTION' | 'NEEDS_REVIEW' | 'AWAITING_BG'>('ALL');
 const lineSearch = ref('');
 const candidateSearch = ref('');
 const reconPage = ref(1);
@@ -162,13 +162,15 @@ const selectedImportStats = computed(() => {
   let unmatched = 0;
   let exception = 0;
   let review = 0;
+  let awaitingBlockGrant = 0;
   for (const l of lines) {
-    if (l.matchStatus === 'MATCHED') matched++;
+    if (isAwaitingBlockGrant(l)) awaitingBlockGrant++;
+    else if (l.matchStatus === 'MATCHED') matched++;
     else if (l.matchStatus === 'EXCEPTION') exception++;
     else if (l.matchStatus === 'NEEDS_REVIEW') review++;
     else unmatched++;
   }
-  return { total: lines.length, matched, unmatched, exception, review };
+  return { total: lines.length, matched, unmatched, exception, review, awaitingBlockGrant };
 });
 
 const previewTotals = computed(() => {
@@ -191,7 +193,10 @@ const filteredStatementLines = computed(() => {
   const lines = selectedImport.value?.lines || [];
   const q = lineSearch.value.trim().toLowerCase();
   return lines.filter((l: any) => {
-    if (lineStatusFilter.value !== 'ALL' && l.matchStatus !== lineStatusFilter.value) return false;
+    if (lineStatusFilter.value === 'AWAITING_BG' && !isAwaitingBlockGrant(l)) return false;
+    if (lineStatusFilter.value !== 'ALL' && lineStatusFilter.value !== 'AWAITING_BG') {
+      if (l.matchStatus !== lineStatusFilter.value || isAwaitingBlockGrant(l)) return false;
+    }
     if (!q) return true;
     return `${l.referenceNo} ${l.description} ${l.matchedDocNumber || ''} ${l.exceptionNote || ''}`
       .toLowerCase()
@@ -394,27 +399,19 @@ watch(
   }
 );
 
-// FIN-23: panel block grant tampil di workspace Pengeluaran untuk role yang boleh melihat block grant.
-const showBlockGrantPanel = computed(
-  () => selectedAccountDomain.value === 'PENGELUARAN' && !!selectedAccountId.value && auth.hasPermission('blockgrant:view')
-);
-
-// Tampilan Pengeluaran dibuat untuk pembaca non-keuangan: panduan langkah dan ringkasan saldo dengan bahasa sehari-hari.
 const isPengeluaranView = computed(() => selectedAccountDomain.value === 'PENGELUARAN');
 
-
-// Setelah block grant dicocokkan atau dilepas, status mutasi dan ringkasan rekening ikut berubah.
-async function refreshAfterBlockGrantChange() {
-  try {
-    const iRes = await apiFetch('/reconciliation/imports');
-    statementImports.value = iRes.data || [];
-    const list = accountImports.value;
-    selectedImport.value = list.find((x) => x.id === selectedImport.value?.id) || list[0] || null;
-    if (selectedAccountId.value) await fetchAccountSummary(selectedAccountId.value);
-  } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal memuat ulang mutasi bank.';
-  }
+// Uang masuk yang kemungkinan dana block grant dikerjakan di menu Dana Block Grant, bukan di rekonsiliasi bulanan.
+// Ditandai server (awaitingBlockGrant), dan bulan tidak bisa dikunci sebelum dicocokkan.
+function isAwaitingBlockGrant(line: any): boolean {
+  return Array.isArray(line?.awaitingBlockGrant) && line.awaitingBlockGrant.length > 0;
 }
+const route = useRoute();
+const router = useRouter();
+// Dibuka dari Dana Block Grant untuk upload rekening koran: setelah upload, kembali ke sana.
+const returnToBlockGrant = computed(() => route.query.from === 'block-grant');
+
+
 
 async function downloadExcelTemplate() {
   errorMsg.value = '';
@@ -725,8 +722,9 @@ async function commitImport() {
     selectedAccountId.value = targetAccId;
     const dupText = res.data.duplicateCount > 0 ? `, ${res.data.duplicateCount} baris duplikat dilewati` : '';
     feedbackMsg.value = `Mutasi ${res.data.importNumber} berhasil disimpan (${res.data.totalLines} baris valid, ${res.data.matchedCount} langsung cocok otomatis${dupText}).`;
-    if (isPengeluaranView.value) {
-      feedbackMsg.value += ' Bila ada block grant yang menunggu, lanjutkan dengan Cocokkan di Dana Block Grant.';
+    if (returnToBlockGrant.value) {
+      await router.push({ path: '/pengeluaran/block-grant', query: { uploaded: res.data.importNumber } });
+      return;
     }
     await loadReconciliation();
     selectedImport.value = accountImports.value[0] || statementImports.value[0] || null;
@@ -843,7 +841,10 @@ async function confirmFinalizeReconciliation() {
   }
 }
 
-onMounted(loadReconciliation);
+onMounted(async () => {
+  await loadReconciliation();
+  if (route.query.upload === '1' && auth.hasPermission('reconciliation:manage')) openImportModal('upload');
+});
 </script>
 
 <template>
@@ -856,7 +857,7 @@ onMounted(loadReconciliation);
             auth.activeWorkspace === 'PENERIMAAN'
               ? 'Rekonsiliasi Bank Mandiri'
               : auth.activeWorkspace === 'PENGELUARAN'
-                ? 'Rekonsiliasi Bank'
+                ? 'Rekonsiliasi Bulanan'
                 : 'Rekonsiliasi Rekening Bank'
           }}
         </h1>
@@ -865,7 +866,7 @@ onMounted(loadReconciliation);
             auth.activeWorkspace === 'PENERIMAAN'
               ? 'Cocokkan mutasi rekening koran Bank Mandiri Penerimaan (164-00-2022-999-5) dengan transaksi Buku Harian yang sudah disetujui.'
               : auth.activeWorkspace === 'PENGELUARAN'
-                ? 'Memastikan uang yang tercatat di aplikasi sama dengan uang yang benar-benar ada di rekening BTN.'
+                ? 'Di akhir bulan, cocokkan semua mutasi rekening koran BTN dengan catatan aplikasi, lalu kunci bulannya.'
                 : 'Cocokkan mutasi rekening koran bank resmi PMO terhadap catatan Buku Harian dan Buku Besar.'
           }}
         </p>
@@ -1003,15 +1004,6 @@ onMounted(loadReconciliation);
       </div>
     </section>
 
-    <!-- FIN-23: Block Grant menunggu rekonsiliasi (Pengeluaran) -->
-    <BlockGrantReconciliationPanel
-      v-if="showBlockGrantPanel && !loading"
-      :bank-account-id="selectedAccountId"
-      :account-label="getFriendlyAccountTitle(selectedAccount)"
-      :can-upload="auth.hasPermission('reconciliation:manage')"
-      @changed="refreshAfterBlockGrantChange"
-      @upload="openImportModal('upload')"
-    />
 
     <!-- Loading State -->
     <StateBanner
@@ -1019,6 +1011,13 @@ onMounted(loadReconciliation);
       state="loading"
       title="Memuat Data Rekonsiliasi Bank"
       message="Mengambil data rekening, riwayat impor mutasi, dan antrean transaksi..."
+    />
+
+    <AlertBanner
+      v-if="!loading && selectedImport && selectedImportStats.awaitingBlockGrant > 0 && selectedImport.status !== 'FINALIZED'"
+      variant="info"
+      title="Ada dana block grant yang belum dicocokkan"
+      :message="`${selectedImportStats.awaitingBlockGrant} uang masuk di bulan ini kemungkinan dana block grant. Cocokkan dulu di menu Dana Block Grant, setelah itu bulan ini bisa dikunci.`"
     />
 
     <!-- Main Content: Imported Bank Statement Lines -->
@@ -1041,6 +1040,9 @@ onMounted(loadReconciliation);
               <strong>{{ selectedImportStats.total }}</strong> mutasi &middot;
               <strong>{{ selectedImportStats.matched }}</strong> sudah cocok &middot;
               <strong>{{ selectedImportStats.unmatched }}</strong> belum cocok
+              <template v-if="selectedImportStats.awaitingBlockGrant > 0">
+                &middot; <strong>{{ selectedImportStats.awaitingBlockGrant }}</strong> menunggu Dana Block Grant
+              </template>
               <template v-if="selectedImportStats.exception > 0">
                 &middot; <strong>{{ selectedImportStats.exception }}</strong> catatan khusus
               </template>
@@ -1104,6 +1106,15 @@ onMounted(loadReconciliation);
               @click="lineStatusFilter = 'EXCEPTION'"
             >
               Catatan Khusus ({{ selectedImportStats.exception }})
+            </button>
+            <button
+              v-if="selectedImportStats.awaitingBlockGrant > 0 || lineStatusFilter === 'AWAITING_BG'"
+              type="button"
+              class="filter-pill"
+              :class="{ active: lineStatusFilter === 'AWAITING_BG' }"
+              @click="lineStatusFilter = 'AWAITING_BG'"
+            >
+              Menunggu Dana Block Grant ({{ selectedImportStats.awaitingBlockGrant }})
             </button>
             <button
               v-if="selectedImportStats.review > 0"
@@ -1175,12 +1186,22 @@ onMounted(loadReconciliation);
                 <span v-else class="cell-sub">-</span>
               </td>
               <td class="nowrap-doc">
-                <span class="tag-pill" :class="getMatchStatusClass(line.matchStatus)">
+                <span v-if="isAwaitingBlockGrant(line)" class="tag-pill info" :title="`Kemungkinan dana ${line.awaitingBlockGrant.join(', ')}`">
+                  Menunggu Dana Block Grant
+                </span>
+                <span v-else class="tag-pill" :class="getMatchStatusClass(line.matchStatus)">
                   {{ formatMatchStatusLabel(line.matchStatus) }}
                 </span>
               </td>
               <td v-if="selectedImport.status !== 'FINALIZED'" class="col-num nowrap-doc">
                 <span v-if="line.matchedEntityType === 'BlockGrant'" class="cell-sub">Lewat Dana Block Grant</span>
+                <router-link
+                  v-else-if="isAwaitingBlockGrant(line) && auth.hasPermission('blockgrant:view')"
+                  to="/pengeluaran/block-grant"
+                  class="mini-action-btn soft link-btn"
+                >
+                  Buka Dana Block Grant
+                </router-link>
                 <button
                   v-else-if="selectedImport.status !== 'FINALIZED' && auth.hasPermission('reconciliation:manage')"
                   type="button"
@@ -1712,6 +1733,7 @@ onMounted(loadReconciliation);
 </template>
 
 <style scoped>
+.link-btn { text-decoration: none; display: inline-flex; align-items: center; }
 .locked-note { margin: 10px 0 0; font-size: 12.5px; color: #6b7280; }
 
 .poital-recon {

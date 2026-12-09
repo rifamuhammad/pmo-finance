@@ -238,7 +238,7 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     const unread = alerts.filter((n) => !n.isRead);
     expect(unread.map((n) => n.roleCode).sort()).toEqual(['FINANCE_MANAGER', 'GM_PMO']);
     expect(unread.every((n) => n.message.includes('menunggu jawaban'))).toBe(true);
-    expect(unread.every((n) => n.targetUrl === '/reconciliation')).toBe(true);
+    expect(unread.every((n) => n.targetUrl === '/pengeluaran/block-grant')).toBe(true);
 
     // Muncul di daftar notifikasi pimpinan sebagai Pengeluaran yang perlu ditinjau.
     const adminToken = await login('admin@pmoutama.demo.id', 'DemoErp!2026');
@@ -328,5 +328,48 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     for (const a of ['BLOCK_GRANT_RECONCILED', 'BLOCK_GRANT_UNRECONCILED', 'BLOCK_GRANT_APPROVAL_REQUESTED', 'BLOCK_GRANT_RETURNED', 'BLOCK_GRANT_APPROVED']) {
       expect(actions, a).toContain(a);
     }
+  });
+
+  it('13. rekonsiliasi bulanan: dana block grant ditandai menunggu, dan bulan tidak bisa dikunci sebelum dicocokkan', async () => {
+    const unit = await prisma.businessUnit.findFirstOrThrow({ select: { id: true } });
+    const accC = await prisma.bankAccount.create({
+      data: { code: `TST-${tag}-C`, bankName: 'Bank Tes C', accountNumberMasked: '000-****-0000', accountHolder: 'PMO Tes FIN-23', businessUnitId: unit.id },
+    });
+    const impC = await prisma.bankStatementImport.create({
+      data: { importNumber: `IMP-${tag}-C`, bankAccountId: accC.id, periodLabel: 'Maret 2091', fileName: 'tes.xlsx', totalLines: 0, importedById: 'test', importedByName: 'Tes' },
+    });
+    await addLine('c-dana', impC.id, accC.id, 'CREDIT', '500000000.00', '2091-03-05');
+    await addLine('c-bayar', impC.id, accC.id, 'DEBIT', '25000.00', '2091-03-06');
+    // Uang masuk lain (misalnya bunga) dengan nominal berbeda bukan dana block grant: tidak ditandai, tidak menahan kunci bulan.
+    await addLine('c-bunga', impC.id, accC.id, 'CREDIT', '1875000.00', '2091-03-07');
+    const id = await createBlockGrant('bendahara', '500000000.00', 'Triwulan tes C', accC.id);
+    const code = (await prisma.blockGrant.findUniqueOrThrow({ where: { id }, select: { code: true } })).code;
+
+    const linesOf = async () => {
+      const res = await request(app).get('/api/v1/reconciliation/imports').set(as('bendahara'));
+      expect(res.status).toBe(200);
+      const imp = res.body.data.find((i: { id: string }) => i.id === impC.id);
+      return Object.fromEntries(imp.lines.map((l: { id: string; awaitingBlockGrant: string[] }) => [l.id, l.awaitingBlockGrant]));
+    };
+    let flags = await linesOf();
+    expect(flags[line['c-dana']]).toEqual([code]);
+    expect(flags[line['c-bayar']]).toEqual([]);
+    expect(flags[line['c-bunga']]).toEqual([]);
+
+    const blocked = await request(app).post(`/api/v1/reconciliation/imports/${impC.id}/finalize`).set(as('bendahara'));
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error.code).toBe('BLOCK_GRANT_NOT_MATCHED');
+    expect(blocked.body.error.message).toContain(code);
+
+    const rec = await request(app).post(`/api/v1/block-grants/${id}/reconcile`).set(as('bendahara')).send({ lineIds: [line['c-dana']] });
+    expect(rec.status).toBe(200);
+    flags = await linesOf();
+    expect(flags[line['c-dana']]).toEqual([]);
+
+    const ok = await request(app).post(`/api/v1/reconciliation/imports/${impC.id}/finalize`).set(as('bendahara'));
+    expect(ok.status).toBe(200);
+
+    await prisma.notification.deleteMany({ where: { entityType: 'BankStatementImport', entityId: impC.id } });
+    await prisma.auditLog.deleteMany({ where: { entityId: impC.id } });
   });
 });

@@ -10,6 +10,7 @@ import ProcurementView from '../modules/ProcurementView.vue';
 import RevenueCashierView from '../modules/RevenueCashierView.vue';
 import PenerimaanPembukuanView from '../modules/PenerimaanPembukuanView.vue';
 import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
+import BlockGrantPage from '../modules/blockgrant/BlockGrantPage.vue';
 import PengeluaranMasterView from '../modules/PengeluaranMasterView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
@@ -58,9 +59,11 @@ export const router = createRouter({
           meta: { title: 'Antrean Persetujuan', permission: 'approval:view' },
         },
         {
-          // Block Grant kini menjadi panel di Rekonsiliasi Bank. Link lama tetap diarahkan ke sana.
+          // Dana Block Grant (per triwulan), dipisah dari Rekonsiliasi Bulanan. Keduanya di bawah menu Rekonsiliasi Bank.
           path: 'pengeluaran/block-grant',
-          redirect: '/reconciliation',
+          name: 'pengeluaran-block-grant',
+          component: BlockGrantPage,
+          meta: { title: 'Dana Block Grant', permission: 'blockgrant:view' },
         },
         {
           path: 'budgets',

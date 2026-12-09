@@ -414,8 +414,8 @@ defineExpose({ reload: loadQueue });
   <section class="poital-card bg-panel" aria-label="Dana block grant">
     <div class="bg-head">
       <div>
-        <h2 class="card-title">Dana Block Grant</h2>
-        <span class="card-sub">Dana dari UT yang masuk ke rekening ini.</span>
+        <h2 class="card-title">Daftar Block Grant</h2>
+        <span class="card-sub">Rekening penerima: {{ accountLabel }}</span>
       </div>
       <div class="batch-actions">
         <button type="button" class="pill-btn-soft" :disabled="rows.length === 0" @click="historyOpen = true">Riwayat</button>
