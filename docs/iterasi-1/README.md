@@ -59,7 +59,9 @@ Role lain di kode (`SUPER_ADMIN`, `ACCOUNTING`, `TAX_OFFICER`, `AUDITOR`) tidak 
 
 - Hierarki: Epic FIN-1 (Iterasi 1) > Task sprint (FIN-9 = Sprint 3 Development) > Subtask fitur `[DEV] ...`.
 - Satu tiket [DEV] = satu branch: `feature/<FIN-KEY>-<slug>` dari `main` terbaru, contoh `feature/FIN-22-block-grant`.
-- Dilarang push atau merge langsung ke `main`. Push branch, buka PR ke `main`, pakai template PR. Manajer yang merge.
+- Dilarang push atau merge langsung ke `main`. Push branch, buka PR ke `main`, pakai template PR.
+- Syah Bintang sebagai PM yang mereview dan memutuskan merge PR. Agent hanya me-merge PR kalau Syah memintanya secara eksplisit untuk PR itu, dan hanya kalau CI hijau tanpa konflik.
+- Commit dan PR tanpa baris co-author atau atribusi agent AI.
 - Status tiket: To Do > In Progress > In Review. Agent berhenti di In Review dan melapor. **Agent tidak pernah memindahkan tiket ke Done.**
 - Saat pindah ke In Review, link PR dan bukti uji wajib ada di komentar tiket.
 - Tulisan di Jira memakai Bahasa Indonesia, kalimat pendek, tanpa tanda pisah panjang, tanpa tanda seru.
