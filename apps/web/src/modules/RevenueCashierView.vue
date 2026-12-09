@@ -12,6 +12,7 @@ import AlertBanner from '../components/AlertBanner.vue';
 import CurrencyInput from '../components/CurrencyInput.vue';
 import TablePagination from '../components/TablePagination.vue';
 import PenerimaanPrintModal, { type PrintDocMode } from '../components/PenerimaanPrintModal.vue';
+import PendapatanHarianModal from '../components/PendapatanHarianModal.vue';
 
 function getLocalTodayIso(): string {
   const d = new Date();
@@ -161,6 +162,21 @@ const printPayload = ref<any>(null);
 // Modals
 type BukuHarianEntryMode = 'BUKU_HARIAN' | 'KWITANSI' | 'INVOICE';
 const entryModalOpen = ref(false);
+// FIN-30: Input Pendapatan Harian (rincian per sumber bayar, Draft lalu Kirim)
+const dailyModalOpen = ref(false);
+const dailyEntryId = ref<string | null>(null);
+function openDailyRevenueModal(entryId: string | null = null) {
+  errorMsg.value = '';
+  feedbackMsg.value = '';
+  dailyEntryId.value = entryId;
+  dailyModalOpen.value = true;
+}
+async function onDailyRevenueSaved(payload: { receiptNumber: string; submitted: boolean }) {
+  feedbackMsg.value = payload.submitted
+    ? `Pendapatan harian ${payload.receiptNumber} dikirim untuk diverifikasi.`
+    : `Draft pendapatan harian ${payload.receiptNumber} tersimpan.`;
+  await Promise.all([loadAll(), auth.refreshCounters()]);
+}
 const entryMode = ref<BukuHarianEntryMode>('BUKU_HARIAN');
 const directPayerSelection = ref<string>('__WALKIN__');
 const issueReceiptModalOpen = ref(false);
@@ -1837,7 +1853,8 @@ function openImportCsvModal() {
   const u = businessUnits.value.find((x) => x.id === defaultUnitId);
   const defs = (u && UNIT_CATALOG_DEFAULTS[u.code]) || UNIT_CATALOG_DEFAULTS['BU-MICE'];
   csvForm.value = {
-    businessUnitId: defaultUnitId,
+    // FIN-30: Staff Unit selalu mengimpor ke unitnya sendiri (server memakai unit dari akun).
+    businessUnitId: auth.user?.businessUnitId || defaultUnitId,
     defaultTaxScheme: defs.taxScheme,
     defaultRevenueAccountCode: defs.coa,
     rawContent: '',
@@ -1849,22 +1866,22 @@ function loadSampleDirectCsv() {
   const today = getLocalTodayIso();
   const u = businessUnits.value.find((x) => x.id === csvForm.value.businessUnitId);
   const unitCode = u?.code || 'BU-MICE';
-  const header = 'Tanggal,Nama,Kegiatan,Rincian,Nominal,COA,SkemaPajak,NoInvEksternal';
+  const header = 'Tanggal,Nama,Kegiatan,Rincian,Nominal,COA,SkemaPajak,NoInvEksternal,Ref,Sumber,Jenis';
   if (unitCode === 'BU-KLINIK') {
     csvForm.value.rawContent = `${header}
-${today},Pasien Rawat Jalan (Budi Santoso),Pemeriksaan Poli Umum Harian,Poli Umum,150000,420301060100,BEBAS_PAJAK,INV-KL-001
-${today},Mandiri Inhealth,Kapitasi Klinik Inhouse Mandiri Inhealth,Kapitasi Inhealth,22500000,420301069900,BEBAS_PAJAK,`;
+${today},Pasien Rawat Jalan (Budi Santoso),Pemeriksaan Poli Umum Harian,Poli Umum,150000,420301060100,BEBAS_PAJAK,INV-KL-001,,TUNAI,EKSTERNAL
+${today},Mandiri Inhealth,Kapitasi Klinik Inhouse Mandiri Inhealth,Kapitasi Inhealth,22500000,420301069900,BEBAS_PAJAK,,,TRANSFER,EKSTERNAL`;
   } else if (unitCode === 'BU-ITS') {
     csvForm.value.rawContent = `${header}
-${today},PT Mitra Solusi Nusantara,Pemeliharaan Sistem Informasi Bulanan,Maintenance & Support,7500000,420301040200,PPN12_PPH23,`;
+${today},PT Mitra Solusi Nusantara,Pemeliharaan Sistem Informasi Bulanan,Maintenance & Support,7500000,420301040200,PPN12_PPH23,,,TRANSFER,EKSTERNAL`;
   } else if (unitCode === 'BU-TCI') {
     csvForm.value.rawContent = `${header}
-${today},BPSDM Daerah,Workshop Pengembangan Kompetensi Batch 1,Pelatihan & Workshop,12000000,420301010200,PPN12_PPH23,
-${today},Peserta Sertifikasi Umum,Uji Kompetensi Nasional,Sertifikasi,2500000,420301030100,PPN12_PPH23,`;
+${today},BPSDM Daerah,Workshop Pengembangan Kompetensi Batch 1,Pelatihan & Workshop,12000000,420301010200,PPN12_PPH23,,,TRANSFER,EKSTERNAL
+${today},Peserta Sertifikasi Umum,Uji Kompetensi Nasional,Sertifikasi,2500000,420301030100,PPN12_PPH23,,,TRANSFER,EKSTERNAL`;
   } else {
     csvForm.value.rawContent = `${header}
-${today},Tamu Wisma (Dodi Permadi),Kegiatan Tamu Umum Wisma,Kamar Wisma,550000,420301070200,PB1_10,
-${today},Ibu Della - Rektorat,Kegiatan Green Laundry Umum,Green Laundry,45000,420301090100,PPN12_PMK131,`;
+${today},Tamu Wisma (Dodi Permadi),Kegiatan Tamu Umum Wisma,Kamar Wisma,550000,420301070200,PB1_10,,,QRIS,EKSTERNAL
+${today},Ibu Della - Rektorat,Kegiatan Green Laundry Umum,Green Laundry,45000,420301090100,PPN12_PMK131,,,TRANSFER,INTERNAL_UT`;
   }
 }
 
@@ -1878,12 +1895,17 @@ async function submitImportCsv() {
   errorMsg.value = '';
   feedbackMsg.value = '';
   try {
-    const res = await apiFetch('/revenue/direct-receipts/import-csv', {
+    // FIN-30: unit diisi server dari akun Staff Unit. Setiap baris menjadi Draft, bukti dilengkapi sebelum dikirim.
+    const res = await apiFetch('/revenue/daily-revenues/import-csv', {
       method: 'POST',
-      body: JSON.stringify(csvForm.value),
+      body: JSON.stringify({
+        rawContent: csvForm.value.rawContent,
+        defaultTaxScheme: csvForm.value.defaultTaxScheme,
+        ...(csvForm.value.defaultRevenueAccountCode ? { defaultRevenueAccountCode: csvForm.value.defaultRevenueAccountCode } : {}),
+      }),
     });
     importCsvModalOpen.value = false;
-    feedbackMsg.value = `${res.data.importedCount} baris penerimaan berhasil diimpor ke Buku Harian.`;
+    feedbackMsg.value = `${res.data.importedCount} baris diimpor sebagai Draft. Lengkapi bukti bayar tiap catatan lalu kirim.`;
     await loadAll();
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal mengimpor CSV Buku Harian.';
@@ -2610,7 +2632,7 @@ onMounted(() => {
           aria-label="Pilih Bulan Periode"
         />
         <button
-          v-if="activeTab === 'buku_harian' && auth.hasPermission('payment:create')"
+          v-if="activeTab === 'buku_harian' && auth.hasPermission('revenue:create')"
           type="button"
           class="pill-btn-soft"
           @click="openImportCsvModal"
@@ -2618,12 +2640,12 @@ onMounted(() => {
           Import CSV
         </button>
         <button
-          v-if="activeTab === 'buku_harian' && (auth.hasPermission('payment:create') || auth.hasPermission('revenue:create'))"
+          v-if="activeTab === 'buku_harian' && auth.hasPermission('revenue:create')"
           type="button"
           class="pill-btn-navy"
-          @click="openBukuHarianModal('BUKU_HARIAN')"
+          @click="openDailyRevenueModal()"
         >
-          + Input Buku Harian
+          + Input Pendapatan Harian
         </button>
         <button
           v-if="activeTab === 'invoices' && auth.hasPermission('revenue:create')"
@@ -2971,13 +2993,23 @@ onMounted(() => {
                     class="row-ico-btn"
                     :class="{ 'has-proof': Boolean(item.raw.paymentProof) }"
                     :title="item.raw.paymentProof ? 'Lihat atau ganti bukti transfer (sudah terlampir)' : 'Unggah bukti transfer'"
-                    @click="openProofModal(item.raw, 'PAYMENT')"
+                    @click="item.raw.revenueType ? openDailyRevenueModal(item.raw.id) : openProofModal(item.raw, 'PAYMENT')"
                   >
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
                     <span v-if="item.raw.paymentProof" class="ico-dot" aria-hidden="true"></span>
                   </button>
 
-                  <template v-if="item.status !== 'VOID' && item.approvalStatus === 'PENDING_APPROVAL'">
+                  <template v-if="item.status !== 'VOID' && item.approvalStatus === 'DRAFT'">
+                    <button
+                      type="button"
+                      class="mini-action-btn soft"
+                      title="Lengkapi rincian dan bukti per sumber, lalu kirim"
+                      @click="openDailyRevenueModal(item.raw.id)"
+                    >
+                      {{ auth.hasPermission('revenue:submit') ? 'Lengkapi dan Kirim' : 'Lihat Draft' }}
+                    </button>
+                  </template>
+                  <template v-else-if="item.status !== 'VOID' && item.approvalStatus === 'PENDING_APPROVAL'">
                     <button
                       v-if="!auth.hasPermission('payment:approve') && (auth.hasPermission('payment:create') || auth.hasPermission('revenue:create'))"
                       type="button"
@@ -3047,7 +3079,7 @@ onMounted(() => {
                   </template>
 
                   <!-- Generate Kwitansi / Invoice directly from plain Buku Harian entry, OR Cetak if already approved Kwitansi -->
-                  <template v-if="item.receiptType === 'LANGSUNG' && item.status !== 'VOID'">
+                  <template v-if="item.receiptType === 'LANGSUNG' && item.status !== 'VOID' && item.approvalStatus !== 'DRAFT'">
                     <button
                       v-if="auth.hasPermission('payment:create')"
                       type="button"
@@ -3573,13 +3605,23 @@ onMounted(() => {
                     class="row-ico-btn"
                     :class="{ 'has-proof': Boolean(item.raw.paymentProof) }"
                     :title="item.raw.paymentProof ? 'Lihat atau ganti bukti transfer' : 'Unggah bukti transfer'"
-                    @click="openProofModal(item.raw, 'PAYMENT')"
+                    @click="item.raw.revenueType ? openDailyRevenueModal(item.raw.id) : openProofModal(item.raw, 'PAYMENT')"
                   >
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
                     <span v-if="item.raw.paymentProof" class="ico-dot" aria-hidden="true"></span>
                   </button>
 
-                  <template v-if="item.status !== 'VOID' && item.approvalStatus === 'PENDING_APPROVAL'">
+                  <template v-if="item.status !== 'VOID' && item.approvalStatus === 'DRAFT'">
+                    <button
+                      type="button"
+                      class="mini-action-btn soft"
+                      title="Lengkapi rincian dan bukti per sumber, lalu kirim"
+                      @click="openDailyRevenueModal(item.raw.id)"
+                    >
+                      {{ auth.hasPermission('revenue:submit') ? 'Lengkapi dan Kirim' : 'Lihat Draft' }}
+                    </button>
+                  </template>
+                  <template v-else-if="item.status !== 'VOID' && item.approvalStatus === 'PENDING_APPROVAL'">
                     <button
                       v-if="!auth.hasPermission('payment:approve') && auth.hasPermission('payment:create')"
                       type="button"
@@ -3637,6 +3679,13 @@ onMounted(() => {
     </section>
 
     <!-- ==================== MODAL 1: INPUT BUKU HARIAN / BUAT INVOICE / BUAT KWITANSI (100% AUTO-FIT) ==================== -->
+    <PendapatanHarianModal
+      :open="dailyModalOpen"
+      :entry-id="dailyEntryId"
+      @close="dailyModalOpen = false"
+      @saved="onDailyRevenueSaved"
+    />
+
     <ModalDialog
       :open="entryModalOpen"
       :title="entryMode === 'INVOICE' ? 'Buat Invoice Baru' : entryMode === 'KWITANSI' ? 'Buat Kwitansi Baru' : 'Input Buku Harian'"
@@ -4273,7 +4322,7 @@ onMounted(() => {
         <div class="form-2col">
           <div class="field">
             <label>Unit Bisnis</label>
-            <select v-model="csvForm.businessUnitId" class="input" required @change="handleCsvUnitChange">
+            <select v-model="csvForm.businessUnitId" class="input" required :disabled="Boolean(auth.user?.businessUnitId)" @change="handleCsvUnitChange">
               <option v-for="u in operationalUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
             </select>
           </div>
@@ -4303,13 +4352,13 @@ onMounted(() => {
         </div>
 
         <div class="field">
-          <label>Isi CSV (Kolom: Tanggal,Nama,Kegiatan,Rincian,Nominal,COA,SkemaPajak,NoInvEksternal)</label>
+          <label>Isi CSV (Kolom: Tanggal,Nama,Kegiatan,Rincian,Nominal,COA,SkemaPajak,NoInvEksternal,Ref,Sumber,Jenis). Sumber: TRANSFER, QRIS, DEBIT, KREDIT, TUNAI. Jenis: EKSTERNAL atau INTERNAL_UT. Setiap baris menjadi Draft.</label>
           <textarea v-model="csvForm.rawContent" rows="7" class="input" required></textarea>
         </div>
 
         <div class="modal-foot">
           <button type="button" class="pill-btn-soft" @click="importCsvModalOpen = false">Batal</button>
-          <button type="submit" class="pill-btn-navy">Impor ke Buku Harian</button>
+          <button type="submit" class="pill-btn-navy">Impor sebagai Draft</button>
         </div>
       </form>
     </ModalDialog>

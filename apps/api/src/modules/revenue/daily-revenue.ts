@@ -1,0 +1,689 @@
+import { Router, type Request } from 'express';
+import { z } from 'zod';
+import { prisma } from '../../shared/prisma.js';
+import { addMoney, fromCents, toCents } from '../../shared/decimal.js';
+import { recordAuditLog } from '../../shared/audit.js';
+import { pushNotification, shortActorName, shortUnitCode, formatIdrCompact, compactParts } from '../../shared/notifications.js';
+import { AppError, requirePermission } from '../../middleware/auth.js';
+import { isUnitScopedRole } from '../master/syncRoles.js';
+import { computePtnbhRevenueTax, normalizeTaxScheme, normalizeCollectorProfile } from './tax-engine.js';
+import { savePaymentProofFromDataUrl, loadPaymentProofBinary } from './payment-proof.js';
+import {
+  REVENUE_APPROVER_ROLE,
+  generateOfficialDocNo,
+  getDefaultRevenueCoaForUnit,
+  getDefaultTaxSchemeForCoa,
+  resolveDefaultPenerimaanBankAccount,
+} from './penerimaan-routes.js';
+
+/**
+ * FIN-30 Input Pendapatan Harian.
+ *
+ * Satu catatan pendapatan harian = satu Payment (receiptType LANGSUNG, nomor BH) dengan rincian nominal
+ * per sumber bayar (PaymentSourceLine). Status: DRAFT > PENDING_APPROVAL (Dikirim).
+ * Verifikasi Manager Unit dan finalisasi Bendahara dibangun di FIN-34. Sampai FIN-34 selesai, catatan yang
+ * dikirim masuk antrean persetujuan Bendahara yang sudah ada (POST /revenue/payments/:id/approve).
+ */
+export const dailyRevenueRouter = Router();
+
+export const REVENUE_SOURCES = ['TRANSFER', 'QRIS', 'DEBIT', 'KREDIT', 'TUNAI'] as const;
+export type RevenueSource = (typeof REVENUE_SOURCES)[number];
+export const REVENUE_TYPES = ['EKSTERNAL', 'INTERNAL_UT'] as const;
+
+const SOURCE_TO_METHOD: Record<RevenueSource, string> = {
+  TRANSFER: 'BANK_TRANSFER',
+  QRIS: 'QRIS',
+  DEBIT: 'EDC_DEBIT',
+  KREDIT: 'EDC_CREDIT',
+  TUNAI: 'CASH',
+};
+
+export const SOURCE_LABEL: Record<RevenueSource, string> = {
+  TRANSFER: 'Transfer',
+  QRIS: 'QRIS',
+  DEBIT: 'Debit',
+  KREDIT: 'Kredit',
+  TUNAI: 'Tunai',
+};
+
+const DRAFT = 'DRAFT';
+const SUBMITTED = 'PENDING_APPROVAL';
+
+// ---------------------------------------------------------------------------
+// Validasi
+// ---------------------------------------------------------------------------
+const idSchema = z.string().trim().min(1).max(64);
+const moneySchema = z
+  .string()
+  .trim()
+  .regex(/^\d{1,15}(\.\d{1,2})?$/, 'Nominal harus angka positif dengan maksimal 2 angka desimal.');
+
+const dateSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Tanggal harus berformat YYYY-MM-DD.')
+  .refine((v) => {
+    const d = new Date(`${v}T00:00:00.000Z`);
+    if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v) return false;
+    const tomorrow = new Date();
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    return d.getUTCFullYear() >= 2020 && d <= tomorrow;
+  }, 'Tanggal tidak valid atau berada di masa depan.');
+
+const lineSchema = z
+  .object({
+    source: z.enum(REVENUE_SOURCES),
+    amount: moneySchema,
+  })
+  .strict();
+
+const dailyRevenueBodySchema = z
+  .object({
+    revenueType: z.enum(REVENUE_TYPES),
+    paymentDate: dateSchema,
+    payerName: z.string().trim().min(2, 'Nama pembayar wajib diisi.').max(200),
+    activityTitle: z.string().trim().min(3, 'Uraian kegiatan wajib diisi.').max(300),
+    rincianLabel: z.string().trim().min(2, 'Rincian wajib diisi.').max(120),
+    productServiceId: idSchema.optional().nullable(),
+    customerId: idSchema.optional().nullable(),
+    externalInvoiceNo: z.string().trim().max(100).optional(),
+    referenceNo: z.string().trim().max(100).optional(),
+    notes: z.string().trim().max(1000).optional(),
+    lines: z.array(lineSchema).min(1, 'Isi minimal satu sumber pembayaran.').max(REVENUE_SOURCES.length),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    const seen = new Set<string>();
+    val.lines.forEach((line, i) => {
+      if (seen.has(line.source)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'source'], message: `Sumber ${line.source} diisi lebih dari sekali.` });
+      }
+      seen.add(line.source);
+      if (toCents(line.amount) <= 0n) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'amount'], message: 'Nominal per sumber harus lebih dari 0.' });
+      }
+    });
+  });
+
+export type DailyRevenueInput = z.infer<typeof dailyRevenueBodySchema>;
+
+const proofBodySchema = z
+  .object({
+    dataUrl: z.string().min(10).max(6 * 1024 * 1024),
+    fileName: z.string().trim().max(140).optional(),
+  })
+  .strict();
+
+const listQuerySchema = z
+  .object({
+    status: z.enum([DRAFT, SUBMITTED, 'APPROVED', 'REJECTED']).optional(),
+    revenueType: z.enum(REVENUE_TYPES).optional(),
+    dateFrom: dateSchema.optional(),
+    dateTo: dateSchema.optional(),
+    businessUnitId: idSchema.optional(),
+    page: z.coerce.number().int().min(1).max(10000).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
+const sourceParamSchema = z.enum(REVENUE_SOURCES);
+
+// ---------------------------------------------------------------------------
+// Helper
+// ---------------------------------------------------------------------------
+function requireOwnUnitId(req: Request): string {
+  const unitId = req.user?.businessUnitId;
+  if (!unitId) {
+    throw new AppError(403, 'BUSINESS_UNIT_REQUIRED', 'Akun Anda belum terikat ke unit bisnis. Hubungi admin.');
+  }
+  return unitId;
+}
+
+const NOT_FOUND = () => new AppError(404, 'DAILY_REVENUE_NOT_FOUND', 'Catatan pendapatan harian tidak ditemukan.');
+
+/** Ambil catatan pendapatan harian. Data unit lain dibalas 404 supaya tidak memberi petunjuk bahwa datanya ada. */
+async function loadDailyRevenue(req: Request, id: string) {
+  const payment = await prisma.payment.findUnique({
+    where: { id },
+    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true },
+  });
+  if (!payment || !payment.revenueType) throw NOT_FOUND();
+  if (isUnitScopedRole(req.user?.roleCode) && payment.businessUnitId !== req.user?.businessUnitId) throw NOT_FOUND();
+  return payment;
+}
+
+function methodForLines(lines: Array<{ source: string }>): string {
+  if (lines.length === 1) return SOURCE_TO_METHOD[lines[0].source as RevenueSource] ?? 'BANK_TRANSFER';
+  return 'MULTI';
+}
+
+/** Hitung semua kolom turunan (total, pajak, metode, rekening) dari input. Dipakai saat buat dan ubah Draft. */
+async function buildDerivedFields(
+  tx: any,
+  unit: { id: string; code: string },
+  input: DailyRevenueInput,
+  overrides?: { revenueAccountCode?: string; taxScheme?: string }
+) {
+  const [prod, customer] = await Promise.all([
+    input.productServiceId ? tx.productService.findUnique({ where: { id: input.productServiceId } }) : null,
+    input.customerId ? tx.customer.findUnique({ where: { id: input.customerId } }) : null,
+  ]);
+  if (input.productServiceId && !prod) throw new AppError(400, 'PRODUCT_NOT_FOUND', 'Produk atau layanan tidak ditemukan.');
+  if (input.customerId && !customer) throw new AppError(400, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
+
+  const grossStr = addMoney(...input.lines.map((l) => l.amount));
+  const coaCode = overrides?.revenueAccountCode?.trim() || prod?.revenueAccountCode || getDefaultRevenueCoaForUnit(unit.code);
+  const taxScheme = normalizeTaxScheme(overrides?.taxScheme || prod?.taxScheme || getDefaultTaxSchemeForCoa(coaCode, unit.code));
+  const taxInclusive = prod ? prod.taxInclusive !== false : true;
+
+  // Jenis pendapatan menentukan profil pemungut pajak, bukan sebaliknya.
+  let collector: string;
+  if (input.revenueType === 'INTERNAL_UT') {
+    collector = 'INTERNAL_UT';
+  } else {
+    const fromCustomer = normalizeCollectorProfile(customer?.taxCollectorProfile || customer?.organizationType || 'FP_040_UMUM');
+    collector = fromCustomer === 'INTERNAL_UT' ? 'FP_040_UMUM' : fromCustomer;
+  }
+
+  const tax = computePtnbhRevenueTax({
+    amountAfterDiscount: Number(grossStr),
+    taxScheme,
+    taxInclusive,
+    taxCollectorProfile: collector,
+    taxAlreadyProcessed: false,
+  });
+
+  const needsBank = input.lines.some((l) => l.source !== 'TUNAI');
+  const bankAccountId = needsBank
+    ? await resolveDefaultPenerimaanBankAccount(tx, unit.code, `${input.rincianLabel} ${input.activityTitle}`)
+    : null;
+
+  const m = (n: number) => fromCents(toCents(n));
+  return {
+    method: methodForLines(input.lines),
+    bankAccountId,
+    paymentDate: new Date(`${input.paymentDate}T00:00:00.000Z`),
+    depositDate: new Date(`${input.paymentDate}T00:00:00.000Z`),
+    payerName: input.payerName,
+    activityTitle: input.activityTitle,
+    rincianLabel: input.rincianLabel,
+    customerId: input.customerId || null,
+    externalInvoiceNo: input.externalInvoiceNo || null,
+    notes: input.notes || null,
+    revenueType: input.revenueType,
+    subCategory: input.revenueType === 'INTERNAL_UT' ? 'Internal UT' : 'Eksternal',
+    revenueAccountCode: coaCode,
+    taxScheme: tax.taxScheme,
+    taxInclusive: tax.taxInclusive,
+    taxCollectorProfile: tax.taxCollectorProfile,
+    brutoDocumentAmount: m(tax.brutoDocumentAmount),
+    nilaiJual: m(tax.nilaiJual),
+    dppPb1: m(tax.dppPb1),
+    dppPpn: m(tax.dppPpn),
+    dppPph: m(tax.dppPph),
+    ppnAmount: m(tax.ppnAmount),
+    pph42Amount: m(tax.pph42Amount),
+    pph23Amount: m(tax.pph23Amount),
+    pph23Rate15Amount: m(tax.pph23Rate15Amount),
+    pph21Amount: m(tax.pph21Amount),
+    pb1Amount: m(tax.pb1Amount),
+    grossAmount: grossStr,
+    feeAmount: '0.00',
+    netAmount: grossStr,
+  };
+}
+
+async function proofMapForLines(lineIds: string[]) {
+  if (lineIds.length === 0) return new Map<string, { id: string; displayName: string; mimeType: string; sizeBytes: number }>();
+  const list = await prisma.fileAttachment.findMany({
+    where: { module: 'REVENUE_PAYMENT', documentType: 'PAYMENT_PROOF', entityId: { in: lineIds } },
+    orderBy: { createdAt: 'desc' },
+  });
+  const map = new Map<string, { id: string; displayName: string; mimeType: string; sizeBytes: number }>();
+  for (const a of list) {
+    if (!map.has(a.entityId)) map.set(a.entityId, { id: a.id, displayName: a.displayName, mimeType: a.mimeType, sizeBytes: a.sizeBytes });
+  }
+  return map;
+}
+
+function serialize(payment: any, proofs: Map<string, any>) {
+  return {
+    id: payment.id,
+    receiptNumber: payment.receiptNumber,
+    status: payment.approvalStatus,
+    revenueType: payment.revenueType,
+    businessUnitId: payment.businessUnitId,
+    businessUnitCode: payment.businessUnit?.code ?? null,
+    businessUnitName: payment.businessUnit?.name ?? null,
+    paymentDate: payment.paymentDate.toISOString().slice(0, 10),
+    payerName: payment.payerName,
+    activityTitle: payment.activityTitle,
+    rincianLabel: payment.rincianLabel,
+    customerId: payment.customerId,
+    externalInvoiceNo: payment.externalInvoiceNo,
+    referenceNo: payment.referenceNo,
+    notes: payment.notes,
+    method: payment.method,
+    revenueAccountCode: payment.revenueAccountCode,
+    taxScheme: payment.taxScheme,
+    grossAmount: fromCents(toCents(payment.grossAmount)),
+    ppnAmount: fromCents(toCents(payment.ppnAmount)),
+    pb1Amount: fromCents(toCents(payment.pb1Amount)),
+    lines: (payment.sourceLines ?? []).map((l: any) => ({
+      id: l.id,
+      source: l.source,
+      amount: fromCents(toCents(l.amount)),
+      proof: proofs.get(l.id) ?? null,
+    })),
+    receivedByName: payment.receivedByName,
+    createdAt: payment.createdAt.toISOString(),
+  };
+}
+
+function auditBase(req: Request) {
+  return {
+    actorId: req.user!.userId,
+    actorName: req.user!.fullName,
+    actorRole: req.user!.roleCode,
+    module: 'REVENUE',
+    entityType: 'Payment',
+    ipAddress: req.ip ?? null,
+    requestId: req.requestId,
+  };
+}
+
+/**
+ * Buat satu Draft pendapatan harian di dalam transaksi. Unit selalu dari token (STAFF_UNIT).
+ * `overrides` hanya dipakai import CSV untuk COA dan skema pajak dari file.
+ */
+export async function createDailyRevenueDraft(
+  tx: any,
+  req: Request,
+  input: DailyRevenueInput,
+  overrides?: { revenueAccountCode?: string; taxScheme?: string; action?: string }
+) {
+  const unitId = requireOwnUnitId(req);
+  const unit = await tx.businessUnit.findUnique({ where: { id: unitId } });
+  if (!unit || !unit.isActive) throw new AppError(400, 'BUSINESS_UNIT_INVALID', 'Unit bisnis tidak ditemukan atau sudah nonaktif.');
+
+  const derived = await buildDerivedFields(tx, unit, input, overrides);
+  const receiptNumber = await generateOfficialDocNo(tx, 'BH', derived.paymentDate);
+
+  const created = await tx.payment.create({
+    data: {
+      ...derived,
+      receiptNumber,
+      receiptType: 'LANGSUNG',
+      paymentStage: 'PELUNASAN',
+      customerInvoiceId: null,
+      businessUnitId: unit.id,
+      referenceNo: input.referenceNo || receiptNumber,
+      idempotencyKey: `DAILY_${receiptNumber}_${Date.now()}`,
+      status: DRAFT,
+      approvalStatus: DRAFT,
+      receivedById: req.user!.userId,
+      receivedByName: req.user!.fullName,
+      isDemoData: false,
+      sourceLines: { create: input.lines.map((l) => ({ source: l.source, amount: fromCents(toCents(l.amount)) })) },
+    },
+    include: { sourceLines: true, businessUnit: true },
+  });
+
+  await recordAuditLog(
+    {
+      ...auditBase(req),
+      action: overrides?.action ?? 'DAILY_REVENUE_CREATED',
+      entityId: created.id,
+      entityCode: created.receiptNumber,
+      summary: `Draft pendapatan harian ${created.receiptNumber} (${unit.code}) sebesar Rp ${Number(derived.grossAmount).toLocaleString('id-ID')}`,
+      afterData: serialize(created, new Map()),
+    },
+    tx
+  );
+  return created;
+}
+
+// ---------------------------------------------------------------------------
+// Endpoint
+// ---------------------------------------------------------------------------
+dailyRevenueRouter.get('/', requirePermission('revenue:view'), async (req, res, next) => {
+  try {
+    const q = listQuerySchema.parse(req.query);
+    const where: any = { revenueType: { not: null } };
+    if (isUnitScopedRole(req.user!.roleCode)) {
+      where.businessUnitId = requireOwnUnitId(req); // query businessUnitId diabaikan untuk role unit
+    } else if (q.businessUnitId) {
+      where.businessUnitId = q.businessUnitId;
+    }
+    if (q.status) where.approvalStatus = q.status;
+    if (q.revenueType) where.revenueType = q.revenueType;
+    if (q.dateFrom || q.dateTo) {
+      where.paymentDate = {
+        ...(q.dateFrom ? { gte: new Date(`${q.dateFrom}T00:00:00.000Z`) } : {}),
+        ...(q.dateTo ? { lte: new Date(`${q.dateTo}T23:59:59.999Z`) } : {}),
+      };
+    }
+
+    const [total, rows] = await Promise.all([
+      prisma.payment.count({ where }),
+      prisma.payment.findMany({
+        where,
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true },
+        orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
+        skip: (q.page - 1) * q.pageSize,
+        take: q.pageSize,
+      }),
+    ]);
+    const proofs = await proofMapForLines(rows.flatMap((r) => r.sourceLines.map((l) => l.id)));
+
+    res.json({
+      success: true,
+      data: rows.map((r) => serialize(r, proofs)),
+      meta: { page: q.page, pageSize: q.pageSize, total, requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+dailyRevenueRouter.get('/:id', requirePermission('revenue:view'), async (req, res, next) => {
+  try {
+    const payment = await loadDailyRevenue(req, idSchema.parse(req.params.id));
+    const proofs = await proofMapForLines(payment.sourceLines.map((l) => l.id));
+    res.json({ success: true, data: serialize(payment, proofs), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+dailyRevenueRouter.post('/', requirePermission('revenue:create'), async (req, res, next) => {
+  try {
+    const input = dailyRevenueBodySchema.parse(req.body);
+    const created = await prisma.$transaction((tx) => createDailyRevenueDraft(tx, req, input));
+    res.status(201).json({ success: true, data: serialize(created, new Map()), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, res, next) => {
+  try {
+    const id = idSchema.parse(req.params.id);
+    const input = dailyRevenueBodySchema.parse(req.body);
+    const before = await loadDailyRevenue(req, id);
+    if (before.approvalStatus !== DRAFT) {
+      throw new AppError(409, 'NOT_DRAFT', 'Hanya catatan berstatus Draft yang bisa diubah.');
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const unit = before.businessUnit!;
+      const derived = await buildDerivedFields(tx, unit, input);
+      const changed = await tx.payment.updateMany({
+        where: { id, approvalStatus: DRAFT },
+        data: { ...derived, referenceNo: input.referenceNo || before.receiptNumber },
+      });
+      if (changed.count !== 1) {
+        throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
+      }
+
+      const keep = new Set(input.lines.map((l) => l.source));
+      const removed = before.sourceLines.filter((l) => !keep.has(l.source as RevenueSource));
+      if (removed.length > 0) {
+        const removedIds = removed.map((l) => l.id);
+        await tx.fileAttachment.deleteMany({ where: { module: 'REVENUE_PAYMENT', documentType: 'PAYMENT_PROOF', entityId: { in: removedIds } } });
+        await tx.paymentSourceLine.deleteMany({ where: { id: { in: removedIds } } });
+      }
+      for (const line of input.lines) {
+        await tx.paymentSourceLine.upsert({
+          where: { paymentId_source: { paymentId: id, source: line.source } },
+          update: { amount: fromCents(toCents(line.amount)) },
+          create: { paymentId: id, source: line.source, amount: fromCents(toCents(line.amount)) },
+        });
+      }
+
+      const after = await tx.payment.findUniqueOrThrow({
+        where: { id },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true },
+      });
+      await recordAuditLog(
+        {
+          ...auditBase(req),
+          action: 'DAILY_REVENUE_UPDATED',
+          entityId: id,
+          entityCode: after.receiptNumber,
+          summary: `Draft pendapatan harian ${after.receiptNumber} diubah`,
+          beforeData: serialize(before, new Map()),
+          afterData: serialize(after, new Map()),
+        },
+        tx as typeof prisma
+      );
+      return after;
+    });
+
+    const proofs = await proofMapForLines(updated.sourceLines.map((l) => l.id));
+    res.json({ success: true, data: serialize(updated, proofs), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+dailyRevenueRouter.post('/:id/lines/:source/proof', requirePermission('revenue:create'), async (req, res, next) => {
+  try {
+    const id = idSchema.parse(req.params.id);
+    const source = sourceParamSchema.parse(req.params.source);
+    const body = proofBodySchema.parse(req.body);
+    const payment = await loadDailyRevenue(req, id);
+    if (payment.approvalStatus !== DRAFT) {
+      throw new AppError(409, 'NOT_DRAFT', 'Bukti hanya bisa diunggah selama catatan berstatus Draft.');
+    }
+    const line = payment.sourceLines.find((l) => l.source === source);
+    if (!line) throw new AppError(404, 'SOURCE_LINE_NOT_FOUND', `Sumber ${SOURCE_LABEL[source]} tidak ada di catatan ini.`);
+
+    const proof = await savePaymentProofFromDataUrl({
+      paymentId: line.id,
+      receiptNumber: `${payment.receiptNumber}-${source}`,
+      dataUrl: body.dataUrl,
+      fileName: body.fileName,
+      uploadedById: req.user!.userId,
+      uploadedByName: req.user!.fullName,
+    });
+
+    await recordAuditLog({
+      ...auditBase(req),
+      action: 'DAILY_REVENUE_PROOF_UPLOADED',
+      entityId: payment.id,
+      entityCode: payment.receiptNumber,
+      summary: `Bukti ${SOURCE_LABEL[source]} diunggah untuk ${payment.receiptNumber}`,
+      afterData: { source, attachmentId: proof.id, displayName: proof.displayName, mimeType: proof.mimeType, sizeBytes: proof.sizeBytes },
+    });
+
+    res.status(201).json({ success: true, data: { source, proof }, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+dailyRevenueRouter.get('/:id/lines/:source/proof', requirePermission('revenue:view'), async (req, res, next) => {
+  try {
+    const id = idSchema.parse(req.params.id);
+    const source = sourceParamSchema.parse(req.params.source);
+    const payment = await loadDailyRevenue(req, id);
+    const line = payment.sourceLines.find((l) => l.source === source);
+    if (!line) throw new AppError(404, 'SOURCE_LINE_NOT_FOUND', `Sumber ${SOURCE_LABEL[source]} tidak ada di catatan ini.`);
+    const { attachment, buffer } = await loadPaymentProofBinary(line.id);
+    res.setHeader('Content-Type', attachment.mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${attachment.displayName.replace(/"/g, '')}"`);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(buffer);
+  } catch (err) {
+    next(err);
+  }
+});
+
+dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), async (req, res, next) => {
+  try {
+    const id = idSchema.parse(req.params.id);
+    z.object({}).strict().parse(req.body ?? {});
+    const payment = await loadDailyRevenue(req, id);
+    if (payment.approvalStatus !== DRAFT) {
+      throw new AppError(409, 'NOT_DRAFT', 'Hanya catatan berstatus Draft yang bisa dikirim.');
+    }
+    if (payment.sourceLines.length === 0) {
+      throw new AppError(400, 'SOURCE_LINES_REQUIRED', 'Isi minimal satu sumber pembayaran.');
+    }
+
+    // Keputusan 9 Desember 2026: bukti bayar wajib untuk semua sumber, termasuk Tunai.
+    const proofs = await proofMapForLines(payment.sourceLines.map((l) => l.id));
+    const missing = payment.sourceLines.filter((l) => !proofs.has(l.id)).map((l) => l.source);
+    if (missing.length > 0) {
+      throw new AppError(
+        400,
+        'PROOF_REQUIRED',
+        `Bukti bayar belum diunggah untuk sumber: ${missing.map((s) => SOURCE_LABEL[s as RevenueSource] ?? s).join(', ')}.`,
+        { missingSources: missing }
+      );
+    }
+
+    const submitted = await prisma.$transaction(async (tx) => {
+      const changed = await tx.payment.updateMany({
+        where: { id, approvalStatus: DRAFT },
+        data: { status: SUBMITTED, approvalStatus: SUBMITTED },
+      });
+      if (changed.count !== 1) {
+        throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
+      }
+
+      await pushNotification(tx, {
+        roleCode: REVENUE_APPROVER_ROLE,
+        category: 'APPROVAL_REQUIRED',
+        title: `Pendapatan Harian ${payment.receiptNumber}`,
+        message: compactParts([
+          `Dikirim ${shortActorName(req.user!.fullName)}`,
+          shortUnitCode(payment.businessUnit?.code),
+          payment.revenueType === 'INTERNAL_UT' ? 'Internal UT' : 'Eksternal',
+          formatIdrCompact(payment.grossAmount),
+        ]),
+        severity: 'INFO',
+        targetUrl: '/revenue?tab=buku_harian&status=PENDING_APPROVAL',
+        entityType: 'Payment',
+        entityId: payment.id,
+        supersedePending: true,
+      });
+
+      await recordAuditLog(
+        {
+          ...auditBase(req),
+          action: 'DAILY_REVENUE_SUBMITTED',
+          entityId: id,
+          entityCode: payment.receiptNumber,
+          summary: `Pendapatan harian ${payment.receiptNumber} dikirim untuk diverifikasi`,
+          beforeData: { status: DRAFT },
+          afterData: { status: SUBMITTED },
+        },
+        tx as typeof prisma
+      );
+
+      return tx.payment.findUniqueOrThrow({
+        where: { id },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true },
+      });
+    });
+
+    res.json({ success: true, data: serialize(submitted, proofs), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Import CSV: setiap baris menjadi Draft dengan satu sumber. Bukti dilengkapi per catatan sebelum dikirim.
+const importCsvSchema = z
+  .object({
+    rawContent: z.string().min(5, 'Isi file CSV tidak boleh kosong.').max(2 * 1024 * 1024),
+    defaultTaxScheme: z
+      .enum(['PB1_10', 'PPN12_PMK131', 'PPN12_PPH4_2', 'PPN12_PPH23', 'PPN12_PPH23_15', 'PPH21_5', 'BEBAS_PAJAK'])
+      .default('PB1_10'),
+    defaultRevenueAccountCode: z.string().trim().max(40).optional(),
+  })
+  .strict();
+
+const CSV_FORMAT =
+  'Tanggal(YYYY-MM-DD),Nama,Kegiatan,Rincian,Nominal,[COA],[SkemaPajak],[NoInvEksternal],[Ref],[Sumber: TRANSFER/QRIS/DEBIT/KREDIT/TUNAI],[Jenis: EKSTERNAL/INTERNAL_UT]';
+
+dailyRevenueRouter.post('/import-csv', requirePermission('revenue:create'), async (req, res, next) => {
+  try {
+    const parsed = importCsvSchema.parse(req.body);
+    requireOwnUnitId(req);
+
+    const lines = parsed.rawContent
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith('#'));
+    if (lines.length === 0) throw new AppError(400, 'EMPTY_CSV', 'Data CSV kosong.');
+
+    const sep = (lines[0].match(/;/g) || []).length > (lines[0].match(/,/g) || []).length ? ';' : ',';
+    const header = lines[0].toLowerCase();
+    const startIdx = header.includes('tanggal') || header.includes('nama') || header.includes('nominal') ? 1 : 0;
+
+    const rowErrors: Array<{ row: number; message: string }> = [];
+    const inputs: Array<{ row: number; input: DailyRevenueInput; coa?: string; scheme: string }> = [];
+    for (let i = startIdx; i < lines.length; i++) {
+      const cols = lines[i].split(sep).map((c) => c.trim().replace(/^"|"$/g, ''));
+      const [rawDate, payerName, activityTitle, rincianLabel, rawAmt, optCoa, optScheme, optExtInv, optRef, optSource, optType] = cols;
+      const amount = (rawAmt || '').replace(/[^0-9.-]/g, '');
+      const candidate = dailyRevenueBodySchema.safeParse({
+        revenueType: (optType || 'EKSTERNAL').toUpperCase(),
+        paymentDate: (rawDate || '').slice(0, 10),
+        payerName: payerName || 'Tamu Umum',
+        activityTitle: activityTitle || `Penerimaan Harian ${rincianLabel || 'Unit'}`,
+        rincianLabel: rincianLabel || 'Layanan',
+        externalInvoiceNo: optExtInv || undefined,
+        referenceNo: optRef || undefined,
+        lines: [{ source: (optSource || 'TRANSFER').toUpperCase(), amount }],
+      });
+      if (!candidate.success) {
+        rowErrors.push({ row: i + 1, message: candidate.error.issues.map((x) => x.message).join('; ') });
+        continue;
+      }
+      inputs.push({
+        row: i + 1,
+        input: candidate.data,
+        coa: optCoa || parsed.defaultRevenueAccountCode,
+        scheme: optScheme ? normalizeTaxScheme(optScheme) : parsed.defaultTaxScheme,
+      });
+    }
+
+    // Baris rusak membuat seluruh import ditolak, supaya tidak ada import setengah jadi.
+    if (rowErrors.length > 0) {
+      throw new AppError(400, 'INVALID_CSV_ROWS', `Ada ${rowErrors.length} baris tidak valid. Format kolom: ${CSV_FORMAT}`, { rows: rowErrors });
+    }
+    if (inputs.length === 0) {
+      throw new AppError(400, 'NO_VALID_ROWS', `Tidak ada baris data. Format kolom: ${CSV_FORMAT}`);
+    }
+
+    const created = await prisma.$transaction(
+      async (tx) => {
+        const out: any[] = [];
+        for (const item of inputs) {
+          out.push(
+            await createDailyRevenueDraft(tx, req, item.input, {
+              revenueAccountCode: item.coa,
+              taxScheme: item.scheme,
+              action: 'DAILY_REVENUE_IMPORTED',
+            })
+          );
+        }
+        return out;
+      },
+      { timeout: 60000 }
+    );
+
+    res.status(201).json({
+      success: true,
+      data: { importedCount: created.length, receipts: created.map((r) => r.receiptNumber) },
+      meta: { requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});

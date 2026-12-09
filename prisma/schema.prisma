@@ -280,21 +280,21 @@ model BudgetLine {
   activityName      String?
   subActivity       String?
   detailDescription String?
-  kelompokPagu      String?    @default("Layanan Dasar")
+  kelompokPagu      String?  @default("Layanan Dasar")
   fte               String?
-  vol1              Decimal?   @default(1) @db.Decimal(10, 2)
-  satuan1           String?    @default("Unit")
-  vol2              Decimal?   @default(1) @db.Decimal(10, 2)
+  vol1              Decimal? @default(1) @db.Decimal(10, 2)
+  satuan1           String?  @default("Unit")
+  vol2              Decimal? @default(1) @db.Decimal(10, 2)
   satuan2           String?
-  vol3              Decimal?   @default(1) @db.Decimal(10, 2)
+  vol3              Decimal? @default(1) @db.Decimal(10, 2)
   satuan3           String?
-  vol4              Decimal?   @default(1) @db.Decimal(10, 2)
+  vol4              Decimal? @default(1) @db.Decimal(10, 2)
   satuan4           String?
-  totalVolume       Decimal?   @default(1) @db.Decimal(12, 2)
-  unitPrice         Decimal?   @default(0) @db.Decimal(18, 2)
-  semulaAmount      Decimal?   @default(0) @db.Decimal(18, 2)
-  pergeseranAmount  Decimal?   @default(0) @db.Decimal(18, 2)
-  menjadiAmount     Decimal?   @default(0) @db.Decimal(18, 2)
+  totalVolume       Decimal? @default(1) @db.Decimal(12, 2)
+  unitPrice         Decimal? @default(0) @db.Decimal(18, 2)
+  semulaAmount      Decimal? @default(0) @db.Decimal(18, 2)
+  pergeseranAmount  Decimal? @default(0) @db.Decimal(18, 2)
+  menjadiAmount     Decimal? @default(0) @db.Decimal(18, 2)
   alasanRevisi      String?
 
   commitments      BudgetCommitment[]
@@ -319,15 +319,15 @@ model BudgetRevision {
 }
 
 model BudgetCommitment {
-  id               String     @id @default(uuid())
-  budgetLineId     String
-  budgetLine       BudgetLine @relation(fields: [budgetLineId], references: [id])
-  sourceType       String
-  sourceId         String
-  sourceDocNumber  String
-  amount           Decimal    @db.Decimal(18, 2)
-  status           String     @default("RESERVED")
-  createdAt        DateTime   @default(now())
+  id              String     @id @default(uuid())
+  budgetLineId    String
+  budgetLine      BudgetLine @relation(fields: [budgetLineId], references: [id])
+  sourceType      String
+  sourceId        String
+  sourceDocNumber String
+  amount          Decimal    @db.Decimal(18, 2)
+  status          String     @default("RESERVED")
+  createdAt       DateTime   @default(now())
 
   @@index([sourceType, sourceId])
 }
@@ -356,10 +356,10 @@ model Vendor {
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 
-  quotations     VendorQuotation[]
-  purchaseOrders PurchaseOrder[]
-  vendorInvoices VendorInvoice[]
-  expenses       Expense[]
+  quotations           VendorQuotation[]
+  purchaseOrders       PurchaseOrder[]
+  vendorInvoices       VendorInvoice[]
+  expenses             Expense[]
   pettyCashSubmissions PettyCashSubmission[]
 }
 
@@ -623,35 +623,35 @@ model ProductPriceHistory {
 }
 
 model SalesOrder {
-  id             String       @id @default(uuid())
-  docNumber      String       @unique
-  customerId     String
-  customer       Customer     @relation(fields: [customerId], references: [id])
-  businessUnitId String
-  businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
-  activityTitle  String?
-  activityDate   String?
-  contractRef    String?
-  orderDate      DateTime     @default(now())
-  dueDate        DateTime
-  terms          String       @default("NET 14")
+  id                   String       @id @default(uuid())
+  docNumber            String       @unique
+  customerId           String
+  customer             Customer     @relation(fields: [customerId], references: [id])
+  businessUnitId       String
+  businessUnit         BusinessUnit @relation(fields: [businessUnitId], references: [id])
+  activityTitle        String?
+  activityDate         String?
+  contractRef          String?
+  orderDate            DateTime     @default(now())
+  dueDate              DateTime
+  terms                String       @default("NET 14")
   subtotal             Decimal      @db.Decimal(18, 2)
   discountAmount       Decimal      @default(0) @db.Decimal(18, 2)
   serviceChargePercent Decimal      @default(0) @db.Decimal(5, 2)
   serviceChargeAmount  Decimal      @default(0) @db.Decimal(18, 2)
   taxAmount            Decimal      @db.Decimal(18, 2)
   totalAmount          Decimal      @db.Decimal(18, 2)
-  status         String       @default("CONFIRMED")
-  deliveryStatus String       @default("PENDING")
-  deliveredAt    DateTime?
-  deliveredBy    String?
-  deliveryNotes  String?
-  notes          String?
-  createdById    String
-  createdByName  String
-  isDemoData     Boolean      @default(true)
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
+  status               String       @default("CONFIRMED")
+  deliveryStatus       String       @default("PENDING")
+  deliveredAt          DateTime?
+  deliveredBy          String?
+  deliveryNotes        String?
+  notes                String?
+  createdById          String
+  createdByName        String
+  isDemoData           Boolean      @default(true)
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
 
   lines            SalesOrderLine[]
   customerInvoices CustomerInvoice[]
@@ -826,10 +826,28 @@ model Payment {
   receivedById        String
   receivedByName      String
   notes               String?
+  /// FIN-30: jenis pendapatan EKSTERNAL atau INTERNAL_UT. Null untuk data lama sebelum FIN-30.
+  revenueType         String?
   isDemoData          Boolean          @default(true)
   createdAt           DateTime         @default(now())
 
-  refunds Refund[]
+  refunds     Refund[]
+  sourceLines PaymentSourceLine[]
+}
+
+/// FIN-30: rincian nominal pendapatan harian per sumber bayar. Bukti bayar disimpan di FileAttachment
+/// (module REVENUE_PAYMENT, documentType PAYMENT_PROOF, entityId = id baris ini).
+model PaymentSourceLine {
+  id        String   @id @default(uuid())
+  paymentId String
+  payment   Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  /// TRANSFER, QRIS, DEBIT, KREDIT, TUNAI
+  source    String
+  amount    Decimal  @db.Decimal(18, 2)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([paymentId, source])
 }
 
 model Refund {
@@ -971,15 +989,15 @@ model BankStatementLine {
 }
 
 model ChartOfAccount {
-  id                String   @id @default(uuid())
-  code              String   @unique
-  name              String
-  type              String
-  normalBalance     String
-  parentCode        String?
-  isControlAccount  Boolean  @default(false)
-  isActive          Boolean  @default(true)
-  createdAt         DateTime @default(now())
+  id               String   @id @default(uuid())
+  code             String   @unique
+  name             String
+  type             String
+  normalBalance    String
+  parentCode       String?
+  isControlAccount Boolean  @default(false)
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
 
   journalLines JournalLine[]
 }
@@ -1018,8 +1036,8 @@ model JournalEntry {
   isDemoData      Boolean      @default(true)
   createdAt       DateTime     @default(now())
 
-  lines               JournalLine[]
-  assetDepreciations  AssetDepreciation[]
+  lines              JournalLine[]
+  assetDepreciations AssetDepreciation[]
 
   @@index([fiscalPeriodId, status])
   @@index([sourceType, sourceId])
@@ -1062,8 +1080,8 @@ model FixedAsset {
   businessUnitId          String
   businessUnit            BusinessUnit @relation(fields: [businessUnitId], references: [id])
   ownershipStatus         String       @default("PMO_OWNED") // PMO_OWNED, PBI_UT_LOAN, RENTAL, EXTERNAL_LOAN
-  lenderName              String?      // e.g. "Pusat Bisnis dan Investasi (PBI) Universitas Terbuka"
-  loanDocNumber           String?      // Nomor BAST / Surat Peminjaman
+  lenderName              String? // e.g. "Pusat Bisnis dan Investasi (PBI) Universitas Terbuka"
+  loanDocNumber           String? // Nomor BAST / Surat Peminjaman
   loanDate                DateTime?
   loanReturnDate          DateTime?
   picPerson               String?      @default("Mas Wildan")
@@ -1085,34 +1103,34 @@ model FixedAsset {
   createdAt               DateTime     @default(now())
   updatedAt               DateTime     @default(now()) @updatedAt
 
-  expenditures   AssetExpenditure[]
-  depreciations  AssetDepreciation[]
+  expenditures  AssetExpenditure[]
+  depreciations AssetDepreciation[]
 
   @@index([businessUnitId, ownershipStatus])
 }
 
 model AssetDepreciation {
-  id                  String       @id @default(uuid())
+  id                  String        @id @default(uuid())
   assetId             String
-  asset               FixedAsset   @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  asset               FixedAsset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
   periodYear          Int
   periodMonth         Int
-  depreciationDate    DateTime     @db.Date
-  cutoffApplied       Boolean      @default(true)
-  acquisitionDate     DateTime     @db.Date
-  depreciableCost     Decimal      @db.Decimal(18, 2)
-  monthlyDepreciation Decimal      @db.Decimal(18, 2)
-  priorAccumulated    Decimal      @db.Decimal(18, 2)
-  depreciationAmount  Decimal      @db.Decimal(18, 2)
-  endingAccumulated   Decimal      @db.Decimal(18, 2)
-  endingBookValue     Decimal      @db.Decimal(18, 2)
+  depreciationDate    DateTime      @db.Date
+  cutoffApplied       Boolean       @default(true)
+  acquisitionDate     DateTime      @db.Date
+  depreciableCost     Decimal       @db.Decimal(18, 2)
+  monthlyDepreciation Decimal       @db.Decimal(18, 2)
+  priorAccumulated    Decimal       @db.Decimal(18, 2)
+  depreciationAmount  Decimal       @db.Decimal(18, 2)
+  endingAccumulated   Decimal       @db.Decimal(18, 2)
+  endingBookValue     Decimal       @db.Decimal(18, 2)
   journalEntryId      String?
   journalEntry        JournalEntry? @relation(fields: [journalEntryId], references: [id])
-  coaDebit            String       @default("520901030100")
-  coaCredit           String       @default("120307020100")
-  status              String       @default("POSTED")
+  coaDebit            String        @default("520901030100")
+  coaCredit           String        @default("120307020100")
+  status              String        @default("POSTED")
   notes               String?
-  createdAt           DateTime     @default(now())
+  createdAt           DateTime      @default(now())
 
   @@unique([assetId, periodYear, periodMonth])
   @@index([periodYear, periodMonth])
@@ -1129,7 +1147,7 @@ model AssetExpenditure {
   currentBookValue    Decimal    @db.Decimal(18, 2)
   ratioPercent        Decimal    @db.Decimal(8, 2)
   isCapitalized       Boolean
-  accountingTreatment String     // CAPITALIZED_TO_ASSET or EXPENSED_TO_MAINTENANCE
+  accountingTreatment String // CAPITALIZED_TO_ASSET or EXPENSED_TO_MAINTENANCE
   coaDebit            String
   coaCredit           String     @default("110102010300")
   additionalMonths    Int        @default(0)
@@ -1169,12 +1187,12 @@ model StrategicEvaluation {
 }
 
 model PettyCashSubmission {
-  id                  String            @id @default(uuid())
-  submissionNo        String            @unique
-  type                String            @default("GUP") // GUP or TUP_NIHIL
-  year                Int               @default(2026)
+  id                  String          @id @default(uuid())
+  submissionNo        String          @unique
+  type                String          @default("GUP") // GUP or TUP_NIHIL
+  year                Int             @default(2026)
   businessUnitId      String?
-  businessUnit        BusinessUnit?     @relation(fields: [businessUnitId], references: [id])
+  businessUnit        BusinessUnit?   @relation(fields: [businessUnitId], references: [id])
   applicantName       String
   applicantUnit       String
   applicantPhone      String
@@ -1185,26 +1203,26 @@ model PettyCashSubmission {
   coaName             String
   activityDescription String
   vendorId            String?
-  vendor              Vendor?           @relation(fields: [vendorId], references: [id])
+  vendor              Vendor?         @relation(fields: [vendorId], references: [id])
   vendorName          String
   vendorTaxId         String
   vendorIdentityName  String
-  isSaveVendor        Boolean           @default(false)
+  isSaveVendor        Boolean         @default(false)
   transactionDate     DateTime
-  paymentMethod       String            @default("TRANSFER_BANK")
-  transactionType     String            @default("Transaksi Baru")
-  territoryType       String            @default("Dalam Negeri")
-  totalTransaction    Decimal           @db.Decimal(18, 2)
-  nonTaxableAmount    Decimal           @default(0) @db.Decimal(18, 2)
-  taxableAmount       Decimal           @default(0) @db.Decimal(18, 2)
+  paymentMethod       String          @default("TRANSFER_BANK")
+  transactionType     String          @default("Transaksi Baru")
+  territoryType       String          @default("Dalam Negeri")
+  totalTransaction    Decimal         @db.Decimal(18, 2)
+  nonTaxableAmount    Decimal         @default(0) @db.Decimal(18, 2)
+  taxableAmount       Decimal         @default(0) @db.Decimal(18, 2)
   taxType             String
   taxDetail           String
-  dppPpn              Decimal           @default(0) @db.Decimal(18, 2)
-  dppPph              Decimal           @default(0) @db.Decimal(18, 2)
-  taxRatePercent      Decimal           @default(0) @db.Decimal(5, 2)
-  pphAmount           Decimal           @default(0) @db.Decimal(18, 2)
-  ppnAmount           Decimal           @default(0) @db.Decimal(18, 2)
-  netDisbursement     Decimal           @default(0) @db.Decimal(18, 2)
+  dppPpn              Decimal         @default(0) @db.Decimal(18, 2)
+  dppPph              Decimal         @default(0) @db.Decimal(18, 2)
+  taxRatePercent      Decimal         @default(0) @db.Decimal(5, 2)
+  pphAmount           Decimal         @default(0) @db.Decimal(18, 2)
+  ppnAmount           Decimal         @default(0) @db.Decimal(18, 2)
+  netDisbursement     Decimal         @default(0) @db.Decimal(18, 2)
   taxFormulas         Json?
   invoiceDocNo        String
   invoiceDocDate      DateTime
@@ -1212,7 +1230,7 @@ model PettyCashSubmission {
   receiptUtDocNo      String?
   receiptUtDocDate    DateTime?
   receiptUtDocFile    String?
-  status              String            @default("SUBMITTED") // DRAFT, SUBMITTED, TAX_VERIFIED, APPROVED, DISBURSED, REJECTED
+  status              String          @default("SUBMITTED") // DRAFT, SUBMITTED, TAX_VERIFIED, APPROVED, DISBURSED, REJECTED
   rejectionReason     String?
   verifiedTaxBy       String?
   verifiedTaxAt       DateTime?
@@ -1220,8 +1238,8 @@ model PettyCashSubmission {
   approvedAt          DateTime?
   disbursedAt         DateTime?
   journalEntryId      String?
-  createdAt           DateTime          @default(now())
-  updatedAt           DateTime          @updatedAt
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
   items               PettyCashItem[]
 
   @@index([businessUnitId, status])
@@ -1241,30 +1259,30 @@ model PettyCashItem {
 }
 
 model Employee {
-  id                     String       @id @default(uuid())
-  nip                    String       @unique // e.g. "PMO-2026-001"
-  nik                    String       // NIK KTP 16 digit
-  fullName               String
-  email                  String?
-  phone                  String?
-  businessUnitId         String?
-  businessUnit           BusinessUnit? @relation(fields: [businessUnitId], references: [id])
-  department             String       // e.g. "Divisi MICE", "Divisi TCI", "Operasional PMO"
-  position               String       // e.g. "Event Coordinator", "Instruktur Pelatihan", "Staff Keuangan"
-  employmentStatus       String       @default("PERMANENT") // PERMANENT, CONTRACT, INTERN, PART_TIME
-  joinDate               DateTime
-  baseSalary             Decimal      @default(0) @db.Decimal(18, 2)
-  positionAllowance      Decimal      @default(0) @db.Decimal(18, 2)
-  transportAllowance     Decimal      @default(0) @db.Decimal(18, 2)
-  bankName               String       @default("Bank Mandiri")
-  bankAccountNo          String?
-  bankAccountHolder      String?
-  npwp                   String?
-  bpjsKesehatanNo        String?
-  bpjsKetenagakerjaanNo  String?
-  status                 String       @default("ACTIVE") // ACTIVE, ON_LEAVE, RESIGNED
-  createdAt              DateTime     @default(now())
-  updatedAt              DateTime     @default(now()) @updatedAt
+  id                    String        @id @default(uuid())
+  nip                   String        @unique // e.g. "PMO-2026-001"
+  nik                   String // NIK KTP 16 digit
+  fullName              String
+  email                 String?
+  phone                 String?
+  businessUnitId        String?
+  businessUnit          BusinessUnit? @relation(fields: [businessUnitId], references: [id])
+  department            String // e.g. "Divisi MICE", "Divisi TCI", "Operasional PMO"
+  position              String // e.g. "Event Coordinator", "Instruktur Pelatihan", "Staff Keuangan"
+  employmentStatus      String        @default("PERMANENT") // PERMANENT, CONTRACT, INTERN, PART_TIME
+  joinDate              DateTime
+  baseSalary            Decimal       @default(0) @db.Decimal(18, 2)
+  positionAllowance     Decimal       @default(0) @db.Decimal(18, 2)
+  transportAllowance    Decimal       @default(0) @db.Decimal(18, 2)
+  bankName              String        @default("Bank Mandiri")
+  bankAccountNo         String?
+  bankAccountHolder     String?
+  npwp                  String?
+  bpjsKesehatanNo       String?
+  bpjsKetenagakerjaanNo String?
+  status                String        @default("ACTIVE") // ACTIVE, ON_LEAVE, RESIGNED
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @default(now()) @updatedAt
 
   attendances Attendance[]
   salarySlips SalarySlip[]
@@ -1277,7 +1295,7 @@ model EmployeeContract {
   id             String    @id @default(uuid())
   employeeId     String
   employee       Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  contractNumber String    // e.g. "SK/PMO/PUT-PK/2026/014"
+  contractNumber String // e.g. "SK/PMO/PUT-PK/2026/014"
   contractType   String    @default("PUT_PK") // PUT_PK, PKWT, KONSULTAN_AHLI, MAGANG
   startDate      DateTime  @db.Date
   endDate        DateTime  @db.Date
@@ -1310,26 +1328,26 @@ model Attendance {
 }
 
 model SalarySlip {
-  id                String    @id @default(uuid())
-  slipNumber        String    @unique // e.g. "PAY/PMO/2026/10/001"
-  employeeId        String
-  employee          Employee  @relation(fields: [employeeId], references: [id])
-  periodMonth       Int
-  periodYear        Int
-  baseSalary        Decimal   @db.Decimal(18, 2)
-  allowanceTotal    Decimal   @default(0) @db.Decimal(18, 2)
-  overtimeAmount    Decimal   @default(0) @db.Decimal(18, 2)
-  deductionAbsence  Decimal   @default(0) @db.Decimal(18, 2)
-  deductionBpjs     Decimal   @default(0) @db.Decimal(18, 2)
-  deductionPph21    Decimal   @default(0) @db.Decimal(18, 2)
-  grossSalary       Decimal   @db.Decimal(18, 2)
-  netSalary         Decimal   @db.Decimal(18, 2)
-  status            String    @default("DRAFT") // DRAFT, APPROVED, PAID
-  paymentDate       DateTime?
-  paymentMethod     String    @default("TRANSFER_BANK")
-  journalNumber     String?
-  notes             String?
-  createdAt         DateTime  @default(now())
+  id               String    @id @default(uuid())
+  slipNumber       String    @unique // e.g. "PAY/PMO/2026/10/001"
+  employeeId       String
+  employee         Employee  @relation(fields: [employeeId], references: [id])
+  periodMonth      Int
+  periodYear       Int
+  baseSalary       Decimal   @db.Decimal(18, 2)
+  allowanceTotal   Decimal   @default(0) @db.Decimal(18, 2)
+  overtimeAmount   Decimal   @default(0) @db.Decimal(18, 2)
+  deductionAbsence Decimal   @default(0) @db.Decimal(18, 2)
+  deductionBpjs    Decimal   @default(0) @db.Decimal(18, 2)
+  deductionPph21   Decimal   @default(0) @db.Decimal(18, 2)
+  grossSalary      Decimal   @db.Decimal(18, 2)
+  netSalary        Decimal   @db.Decimal(18, 2)
+  status           String    @default("DRAFT") // DRAFT, APPROVED, PAID
+  paymentDate      DateTime?
+  paymentMethod    String    @default("TRANSFER_BANK")
+  journalNumber    String?
+  notes            String?
+  createdAt        DateTime  @default(now())
 
   @@index([periodYear, periodMonth, status])
 }
@@ -1353,6 +1371,3 @@ model HrisPeriodLock {
   @@unique([periodYear, periodMonth, businessUnitId])
   @@index([periodYear, periodMonth, isLocked])
 }
-
-
-

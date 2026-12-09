@@ -132,6 +132,7 @@ Diturunkan dari use case FIN-17 dan FIN-18. Nama final ditetapkan di FIN-37. Kal
 | FIN-28 | `expense:view`, `expense:export` | BENDAHARA, GM_PMO, FINANCE_MANAGER, UNIT_MANAGER (unit sendiri) |
 | FIN-29 | `revenuetarget:create` | GM_PMO |
 | FIN-30 | `revenue:create` | STAFF_UNIT (unit sendiri) |
+| FIN-30 | `revenue:submit` | STAFF_UNIT (unit sendiri) |
 | FIN-31, FIN-40 | `bankstatement:import` | BENDAHARA |
 | FIN-32 | `revenue:reconcile` | BENDAHARA |
 | FIN-33 | `discrepancy:create` | BENDAHARA, UNIT_MANAGER (unit sendiri) |
