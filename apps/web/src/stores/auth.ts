@@ -108,6 +108,7 @@ export const useAuthStore = defineStore('auth', () => {
   const canAccessPengeluaran = computed<boolean>(() => {
     if (!user.value) return false;
     return (
+      hasPermission('blockgrant:view') ||
       hasPermission('budget:view') ||
       hasPermission('procurement:view') ||
       hasPermission('expense:view') ||

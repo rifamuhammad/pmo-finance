@@ -15,6 +15,7 @@ import { assetRouter } from './modules/assets/routes.js';
 import { hrisRouter } from './modules/hris/routes.js';
 import { approvalsRouter } from './modules/approvals/routes.js';
 import { auditRouter } from './modules/audit/routes.js';
+import { blockGrantRouter } from './modules/blockgrant/routes.js';
 
 export const app = express();
 
@@ -131,5 +132,6 @@ app.use('/api/v1/assets', assetRouter);
 app.use('/api/v1/hris', hrisRouter);
 app.use('/api/v1/approvals', approvalsRouter);
 app.use('/api/v1/audit', auditRouter);
+app.use('/api/v1/block-grants', blockGrantRouter);
 
 app.use(errorHandler);

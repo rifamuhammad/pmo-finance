@@ -349,6 +349,13 @@ const sidebarSections = computed<SidebarSection[]>(() => {
       title: 'OPERASIONAL',
       items: [
         {
+          id: 'block-grant',
+          label: 'Block Grant',
+          to: '/pengeluaran/block-grant',
+          icon: 'wallet',
+          permission: 'blockgrant:view',
+        },
+        {
           id: 'budgets',
           label: 'Anggaran',
           to: '/budgets',
