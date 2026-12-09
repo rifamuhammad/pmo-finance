@@ -46,10 +46,33 @@ coverage/
 tmp/
 temp/
 
-# AI Tooling & Local Agent Rules
+# AI Tooling & Local Agent Rules (CAU / Claude Code, Antigravity)
 .archify/
 .agents/
 .agent/
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.gemini/
+docs/superpowers/
+
+# Private keys & credentials
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+service-account*.json
+
+# Local databases
+*.sqlite
+*.sqlite3
+*.db
+
+# Editor swap & backup files
+*.swp
+*.swo
+*~
 
 # Verification dumps & browser check outputs
 docs/*.json
