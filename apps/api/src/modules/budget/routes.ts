@@ -21,6 +21,7 @@ import {
 } from '../../middleware/auth.js';
 import { blockGrantAllocationRouter, releasedCentsForBudget } from './blockGrantAllocation.js';
 import { draukRouter } from './drauk.js';
+import { nextDocNumber } from '../../shared/docNumber.js';
 
 export const budgetRouter = Router();
 
@@ -656,8 +657,10 @@ budgetRouter.post('/', requirePermission('budget:create'), async (req, res, next
     }
 
     const totalAllocated = addMoney(...parsed.lines.map((l) => l.allocatedAmount));
-    const count = await prisma.budget.count();
-    const docNumber = `BDG-${period.code}-${String(count + 1).padStart(3, '0')}`;
+    // Nomor dari nomor terbesar yang ada, bukan jumlah baris, supaya tidak bentrok setelah ada dokumen yang dihapus.
+    const prefix = `BDG-${period.code}-`;
+    const existing = await prisma.budget.findMany({ where: { docNumber: { startsWith: prefix } }, select: { docNumber: true } });
+    const docNumber = nextDocNumber(existing.map((b) => b.docNumber), prefix, 3);
 
     const created = await prisma.budget.create({
       data: {

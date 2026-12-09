@@ -6,6 +6,7 @@ import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { AppError, requireAuth, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
 import { DRAUK_ACTIVE_STATUSES } from '../budget/drauk.js';
+import { nextDocNumber, withDocNumberRetry } from '../../shared/docNumber.js';
 import {
   CR_STATUS,
   EDITABLE_STATUSES as EDITABLE,
@@ -253,11 +254,13 @@ costRequestRouter.post('/', requirePermission('costrequest:create'), async (req,
     const { budget, items, totalCents } = await resolveBody(user, body);
     const year = new Date().getFullYear();
 
-    const created = await prisma.$transaction(async (tx) => {
-      const count = await tx.costRequest.count({ where: { docNumber: { startsWith: `PGJ-${year}-` } } });
+    const created = await withDocNumberRetry(() =>
+      prisma.$transaction(async (tx) => {
+      const prefix = `PGJ-${year}-`;
+      const existing = await tx.costRequest.findMany({ where: { docNumber: { startsWith: prefix } }, select: { docNumber: true } });
       const cr = await tx.costRequest.create({
         data: {
-          docNumber: `PGJ-${year}-${String(count + 1).padStart(4, '0')}`,
+          docNumber: nextDocNumber(existing.map((c) => c.docNumber), prefix, 4),
           businessUnitId: budget.businessUnitId,
           budgetId: budget.id,
           title: body.title,
@@ -271,7 +274,8 @@ costRequestRouter.post('/', requirePermission('costrequest:create'), async (req,
       });
       await audit(tx, user, req.requestId, cr, 'COST_REQUEST_CREATED', `Membuat draft pengajuan ${cr.docNumber} senilai ${rp(totalCents)}`);
       return cr;
-    });
+    })
+    );
     res.status(201).json({ success: true, data: serialize(await loadOrThrow(prisma, created.id, user), user), meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
@@ -338,11 +342,13 @@ costRequestRouter.post('/:id/duplicate', requirePermission('costrequest:create')
     const user = req.user!;
     const src = await loadOrThrow(prisma, req.params.id, user);
     const year = new Date().getFullYear();
-    const created = await prisma.$transaction(async (tx) => {
-      const count = await tx.costRequest.count({ where: { docNumber: { startsWith: `PGJ-${year}-` } } });
+    const created = await withDocNumberRetry(() =>
+      prisma.$transaction(async (tx) => {
+      const prefix = `PGJ-${year}-`;
+      const existing = await tx.costRequest.findMany({ where: { docNumber: { startsWith: prefix } }, select: { docNumber: true } });
       const cr = await tx.costRequest.create({
         data: {
-          docNumber: `PGJ-${year}-${String(count + 1).padStart(4, '0')}`,
+          docNumber: nextDocNumber(existing.map((c) => c.docNumber), prefix, 4),
           businessUnitId: src.businessUnitId,
           budgetId: src.budgetId,
           title: src.title,
@@ -366,7 +372,8 @@ costRequestRouter.post('/:id/duplicate', requirePermission('costrequest:create')
       });
       await audit(tx, user, req.requestId, cr, 'COST_REQUEST_CREATED', `Membuat draft ${cr.docNumber} dari salinan ${src.docNumber}`);
       return cr;
-    });
+    })
+    );
     res.status(201).json({ success: true, data: serialize(await loadOrThrow(prisma, created.id, user), user), meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
