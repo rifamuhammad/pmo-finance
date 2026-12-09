@@ -78,6 +78,17 @@ const staticShortcuts: NavShortcut[] = [
     route: '/approvals',
   },
   {
+    id: 'm-block-grant',
+    category: 'Pengeluaran',
+    type: 'MODULE',
+    icon: 'pi pi-wallet',
+    title: 'Block Grant',
+    subtitle: 'Dana block grant yang diterima PMO',
+    badge: 'Block Grant',
+    badgeColor: 'emerald',
+    route: '/pengeluaran/block-grant',
+  },
+  {
     id: 'm-budgets',
     category: 'Anggaran',
     type: 'MODULE',
@@ -284,6 +295,7 @@ const displayedItems = computed(() => {
           i.category?.includes('SPJ') ||
           i.category?.includes('Pengadaan') ||
           i.category?.includes('Anggaran') ||
+          i.category?.includes('Pengeluaran') ||
           i.category?.includes('Jurnal') ||
           i.category?.includes('Bagan Akun') ||
           i.category?.includes('Akuntansi')
@@ -310,7 +322,7 @@ const displayedItems = computed(() => {
   }
   if (activeScope.value === 'FINANCE') {
     return staticShortcuts.filter((s) =>
-      ['m-petty-cash', 'm-procurement', 'm-expenses', 'm-revenue', 'm-reconciliation', 'm-accounting', 'm-budgets'].includes(s.id)
+      ['m-block-grant', 'm-petty-cash', 'm-procurement', 'm-expenses', 'm-revenue', 'm-reconciliation', 'm-accounting', 'm-budgets'].includes(s.id)
     );
   }
   if (activeScope.value === 'COA') {

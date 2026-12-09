@@ -924,6 +924,7 @@ model BankAccount {
   deposits         CashDeposit[]
   statementImports BankStatementImport[]
   statementLines   BankStatementLine[]
+  blockGrants      BlockGrant[]
 }
 
 model BankStatementImport {
@@ -1354,5 +1355,28 @@ model HrisPeriodLock {
   @@index([periodYear, periodMonth, isLocked])
 }
 
+// FIN-22: dana block grant yang diterima PMO. Titik awal alur Pengeluaran.
+// Status: DRAFT -> MENUNGGU_REKONSILIASI (lanjutan status di FIN-23).
+model BlockGrant {
+  id            String      @id @default(uuid())
+  code          String      @unique
+  fiscalYear    Int
+  stage         String
+  receivedDate  DateTime
+  amount        Decimal     @db.Decimal(18, 2)
+  bankAccountId String
+  bankAccount   BankAccount @relation(fields: [bankAccountId], references: [id])
+  description   String?
+  status        String      @default("DRAFT")
+  createdById   String
+  createdByName String
+  updatedById   String?
+  updatedByName String?
+  submittedAt   DateTime?
+  submittedById String?
+  isDemoData    Boolean     @default(false)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
 
-
+  @@index([fiscalYear, status])
+}
