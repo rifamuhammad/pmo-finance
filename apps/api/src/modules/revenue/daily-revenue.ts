@@ -15,6 +15,7 @@ import { AppError, requirePermission, enforceSeparationOfDuties } from '../../mi
 import { isUnitScopedRole } from '../master/syncRoles.js';
 import { computePtnbhRevenueTax, normalizeTaxScheme, normalizeCollectorProfile } from './tax-engine.js';
 import { savePaymentProofFromDataUrl, loadPaymentProofBinary } from './payment-proof.js';
+import { deleteStoredFiles } from '../../shared/file-upload.js';
 import {
   REVENUE_APPROVER_ROLE,
   postDirectReceiptJournal,
@@ -477,6 +478,8 @@ dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, 
       throw new AppError(409, 'NOT_DRAFT', 'Hanya catatan berstatus Draft yang bisa diubah.');
     }
 
+    // FIN-41: file bukti sumber yang dibuang dihapus dari penyimpanan setelah transaksi berhasil.
+    let orphanKeys: string[] = [];
     const updated = await prisma.$transaction(async (tx) => {
       const unit = before.businessUnit!;
       const derived = await buildDerivedFields(tx, unit, input);
@@ -492,7 +495,9 @@ dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, 
       const removed = before.sourceLines.filter((l) => !keep.has(l.source as RevenueSource));
       if (removed.length > 0) {
         const removedIds = removed.map((l) => l.id);
-        await tx.fileAttachment.deleteMany({ where: { module: 'REVENUE_PAYMENT', documentType: 'PAYMENT_PROOF', entityId: { in: removedIds } } });
+        const proofWhere = { module: 'REVENUE_PAYMENT', documentType: 'PAYMENT_PROOF', entityId: { in: removedIds } };
+        orphanKeys = (await tx.fileAttachment.findMany({ where: proofWhere, select: { storageKey: true } })).map((a) => a.storageKey);
+        await tx.fileAttachment.deleteMany({ where: proofWhere });
         await tx.paymentSourceLine.deleteMany({ where: { id: { in: removedIds } } });
       }
       for (const line of input.lines) {
@@ -523,6 +528,7 @@ dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, 
     });
 
     const proofs = await proofMapForLines(updated.sourceLines.map((l) => l.id));
+    deleteStoredFiles('payment-proofs', orphanKeys);
     res.json({ success: true, data: serialize(updated, proofs), meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
