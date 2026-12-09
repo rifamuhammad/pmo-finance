@@ -19,13 +19,15 @@ import {
   enforceUnitScope,
   enforceSeparationOfDuties,
 } from '../../middleware/auth.js';
-import { blockGrantAllocationRouter, assertWithinBlockGrant } from './blockGrantAllocation.js';
+import { blockGrantAllocationRouter, releasedCentsForBudget } from './blockGrantAllocation.js';
+import { draukRouter } from './drauk.js';
 
 export const budgetRouter = Router();
 
 budgetRouter.use(requireAuth);
 // FIN-24: alokasi dana block grant ke unit. Dipasang sebelum rute /:id.
 budgetRouter.use('/block-grant-allocation', blockGrantAllocationRouter);
+budgetRouter.use('/drauk', draukRouter);
 
 function enrichBudget(b: any) {
   const allocated = fromCents(toCents(b.totalAllocated));
@@ -1083,9 +1085,17 @@ budgetRouter.post('/:id/revise', requirePermission('budget:approve'), async (req
       const freshLines = await tx.budgetLine.findMany({ where: { budgetId: budget.id } });
       const newTotal = addMoney(...freshLines.map((l) => l.allocatedAmount));
 
-      // FIN-24: revisi alokasi dari block grant tetap tidak boleh melebihi dana block grant.
-      if (budget.blockGrantId) {
-        await assertWithinBlockGrant(tx, budget.blockGrantId, toCents(newTotal), budget.id);
+      // FIN-24: pagu DRAUK tidak boleh direvisi di bawah dana block grant yang sudah diterima unit.
+      if (budget.isDrauk) {
+        // Termasuk alokasi yang belum dicek Manager Unit: dananya sudah dibagikan Bendahara.
+        const releasedCents = await releasedCentsForBudget(tx, budget.id, { includeUnchecked: true });
+        if (toCents(newTotal) < releasedCents) {
+          throw new AppError(
+            409,
+            'REVISION_BELOW_RELEASED',
+            `Pagu DRAUK tidak bisa di bawah dana block grant yang sudah diterima unit (Rp ${Number(fromCents(releasedCents)).toLocaleString('id-ID')}).`
+          );
+        }
       }
 
       await tx.budgetRevision.updateMany({

@@ -7,117 +7,153 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, formatIdrCompact, compactParts, shortActorName } from '../../shared/notifications.js';
 import { AppError, requirePermission } from '../../middleware/auth.js';
 import { STATUS as BG_STATUS } from '../blockgrant/shared.js';
+import { draukForYear } from './drauk.js';
 
 /**
- * FIN-24 Alokasi Budget Unit.
- * Bendahara membagi dana block grant yang sudah Dikonfirmasi GM PMO ke tiap unit bisnis.
- * Satu alokasi = satu dokumen Budget berstatus APPROVED yang terhubung ke block grant,
- * jadi pengajuan dan pengadaan (FIN-25, FIN-26) memakai mata anggaran yang sama seperti sebelumnya.
- * Aturan: total alokasi satu block grant tidak boleh melebihi nominal block grant.
+ * FIN-24 Alokasi Budget Unit, mengikuti DRAUK.
+ * Dana block grant satu triwulan yang sudah dikonfirmasi GM PMO dibagi ke unit sesuai porsi pagu DRAUK tiap unit.
+ * Aplikasi menghitung usulan, Bendahara boleh menyesuaikan, dengan tiga batas:
+ *   1. total alokasi satu block grant <= dana block grant;
+ *   2. total dana yang diterima satu unit dalam setahun <= pagu DRAUK unit itu;
+ *   3. dana yang sudah diterima unit tidak boleh dikurangi di bawah yang sudah terpakai.
+ * Dana yang sudah diterima unit (released) menjadi batas pengajuan cost (FIN-25).
  */
 export const blockGrantAllocationRouter = Router();
 
-export const FUND_SOURCE_CODE = 'FS-BLOCK-GRANT';
-// Alokasi yang ditolak tidak lagi memakai dana block grant.
-const RELEASED_STATUSES = ['REJECTED'];
-const UNIT_SCOPED_ROLES = ['UNIT_MANAGER', 'STAFF_UNIT', 'CASHIER'];
-
+// Role yang melihat semua unit. User lain yang terikat ke satu unit hanya melihat bagian unitnya.
+const GLOBAL_ROLES = ['SUPER_ADMIN', 'GM_PMO', 'FINANCE_MANAGER', 'BENDAHARA', 'ACCOUNTING', 'AUDITOR'];
 type Db = Prisma.TransactionClient | typeof prisma;
 
-/** Total alokasi yang sudah memakai dana block grant, dalam sen. */
-export async function allocatedCentsForBlockGrant(db: Db, blockGrantId: string, excludeBudgetId?: string): Promise<bigint> {
-  const budgets = await db.budget.findMany({
-    where: {
-      blockGrantId,
-      status: { notIn: RELEASED_STATUSES },
-      ...(excludeBudgetId ? { id: { not: excludeBudgetId } } : {}),
-    },
-    select: { totalAllocated: true },
-  });
-  return budgets.reduce((sum, b) => sum + toCents(b.totalAllocated), 0n);
+const hasPermission = (u: { permissions?: string[] }, p: string) => Boolean(u.permissions?.includes('*') || u.permissions?.includes(p));
+const sumCents = (xs: { amount: Prisma.Decimal }[]) => xs.reduce((s, x) => s + toCents(x.amount), 0n);
+
+export const UNIT_STATUS = { MENUNGGU: 'MENUNGGU', DITERIMA: 'DITERIMA', DIKEMBALIKAN: 'DIKEMBALIKAN' } as const;
+
+/**
+ * Total dana block grant yang sudah diterima satu dokumen DRAUK, setelah dicek dan diterima Manager Unit.
+ * Batas pengajuan cost unit (FIN-25).
+ */
+export async function releasedCentsForBudget(db: Db, budgetId: string, opts: { includeUnchecked?: boolean } = {}): Promise<bigint> {
+  const where: Prisma.BudgetAllocationWhereInput = opts.includeUnchecked ? { budgetId } : { budgetId, unitStatus: UNIT_STATUS.DITERIMA };
+  return sumCents(await db.budgetAllocation.findMany({ where, select: { amount: true } }));
 }
 
-/** Kunci baris block grant supaya dua alokasi bersamaan tidak bisa melewati batas dana. */
-export async function lockBlockGrant(tx: Prisma.TransactionClient, blockGrantId: string) {
-  await tx.$queryRaw`SELECT id FROM "BlockGrant" WHERE id = ${blockGrantId} FOR UPDATE`;
-}
-
-function exceedMessage(code: string, remainingCents: bigint, requestedCents: bigint) {
-  const remaining = Number(fromCents(remainingCents < 0n ? 0n : remainingCents)).toLocaleString('id-ID');
-  const requested = Number(fromCents(requestedCents)).toLocaleString('id-ID');
-  return `Alokasi Rp ${requested} melebihi sisa dana ${code}. Sisa yang bisa dialokasikan Rp ${remaining}.`;
-}
-
-export async function assertWithinBlockGrant(
-  tx: Prisma.TransactionClient,
-  blockGrantId: string,
-  newTotalCents: bigint,
-  excludeBudgetId?: string
-) {
-  await lockBlockGrant(tx, blockGrantId);
-  const bg = await tx.blockGrant.findUnique({ where: { id: blockGrantId }, select: { code: true, amount: true } });
-  if (!bg) throw new AppError(404, 'BLOCK_GRANT_NOT_FOUND', 'Block grant tidak ditemukan.');
-  const used = await allocatedCentsForBlockGrant(tx, blockGrantId, excludeBudgetId);
-  const remaining = toCents(bg.amount) - used;
-  if (newTotalCents > remaining) {
-    throw new AppError(409, 'ALLOCATION_EXCEEDS_BLOCK_GRANT', exceedMessage(bg.code, remaining, newTotalCents));
+/**
+ * Usulan pembagian sesuai porsi pagu DRAUK. Pembulatan ke rupiah memakai sisa terbesar supaya totalnya pas.
+ * Tiap unit dibatasi sisa pagunya; kelebihannya dibagi lagi ke unit yang masih punya ruang.
+ */
+export function proposeByDrauk(danaCents: bigint, units: { key: string; paguCents: bigint; roomCents: bigint }[]) {
+  const result = new Map<string, bigint>(units.map((u) => [u.key, 0n]));
+  let remaining = danaCents;
+  let open = units.filter((u) => u.roomCents > 0n && u.paguCents > 0n);
+  while (remaining >= 100n && open.length > 0) {
+    const totalPagu = open.reduce((s, u) => s + u.paguCents, 0n);
+    const rupiah = remaining / 100n;
+    const shares = open.map((u) => {
+      const exact = rupiah * u.paguCents;
+      return { u, base: exact / totalPagu, rest: exact % totalPagu };
+    });
+    let leftover = rupiah - shares.reduce((s, x) => s + x.base, 0n);
+    shares.sort((a, b) => (b.rest > a.rest ? 1 : b.rest < a.rest ? -1 : 0));
+    let progressed = 0n;
+    for (const sh of shares) {
+      let add = sh.base + (leftover > 0n ? 1n : 0n);
+      if (leftover > 0n) leftover -= 1n;
+      const room = (sh.u.roomCents - (result.get(sh.u.key)! - 0n)) / 100n;
+      if (add > room) add = room;
+      if (add > 0n) {
+        result.set(sh.u.key, result.get(sh.u.key)! + add * 100n);
+        progressed += add * 100n;
+      }
+    }
+    remaining -= progressed;
+    open = open.filter((u) => result.get(u.key)! < u.roomCents);
+    if (progressed === 0n) break;
   }
+  return result;
 }
 
+async function buildSummary(db: Db, bg: { id: string; code: string; fiscalYear: number; amount: Prisma.Decimal }) {
+  const drauks = await draukForYear(db, bg.fiscalYear);
+  const danaCents = toCents(bg.amount);
+  const units = drauks.map((d) => {
+    const paguCents = toCents(d.totalAllocated);
+    const thisAlloc = d.allocations.find((a) => a.blockGrantId === bg.id);
+    const otherCents = sumCents(d.allocations.filter((a) => a.blockGrantId !== bg.id));
+    const usedCents = toCents(d.totalCommitted) + toCents(d.totalActual);
+    return { d, paguCents, thisAlloc, otherCents, usedCents, roomCents: paguCents - otherCents };
+  });
+  const totalPaguCents = units.reduce((s, u) => s + u.paguCents, 0n);
+  const proposal = proposeByDrauk(
+    danaCents,
+    units.map((u) => ({ key: u.d.id, paguCents: u.paguCents, roomCents: u.roomCents > 0n ? u.roomCents : 0n }))
+  );
+  const allocatedCents = units.reduce((s, u) => s + (u.thisAlloc ? toCents(u.thisAlloc.amount) : 0n), 0n);
+  return { drauks, units, totalPaguCents, proposal, danaCents, allocatedCents };
+}
+
+const money = (c: bigint) => Number(fromCents(c));
+
 // -------------------------------------------------------------
-// GET: ringkasan dana block grant dan alokasinya per unit
+// GET: dana block grant yang sudah dikonfirmasi, DRAUK tahunnya, dan pembagian per unit
 // -------------------------------------------------------------
-blockGrantAllocationRouter.get('/', requirePermission('budget:view'), async (req, res, next) => {
+blockGrantAllocationRouter.get('/', requirePermission('allocation:view'), async (req, res, next) => {
   try {
     const user = req.user!;
-    const unitScoped = Boolean(user.businessUnitId) && UNIT_SCOPED_ROLES.includes(user.roleCode);
+    const unitScoped = Boolean(user.businessUnitId) && !GLOBAL_ROLES.includes(user.roleCode);
 
     const grants = await prisma.blockGrant.findMany({
       where: { status: BG_STATUS.DISETUJUI },
       orderBy: [{ fiscalYear: 'desc' }, { receivedDate: 'desc' }],
-      include: {
-        budgets: {
-          where: unitScoped ? { businessUnitId: user.businessUnitId! } : undefined,
-          include: { businessUnit: { select: { id: true, code: true, name: true } } },
-          orderBy: { createdAt: 'asc' },
-        },
-      },
     });
 
-    const data = await Promise.all(
-      grants.map(async (g) => {
-        const allocatedCents = await allocatedCentsForBlockGrant(prisma, g.id);
-        const amountCents = toCents(g.amount);
-        return {
-          id: g.id,
-          code: g.code,
-          fiscalYear: g.fiscalYear,
-          stage: g.stage,
-          receivedDate: g.receivedDate.toISOString().slice(0, 10),
-          approvedAt: g.approvedAt,
-          // Manager Unit hanya melihat anggaran unitnya, bukan total dana seluruh PMO.
-          amount: unitScoped ? null : toNumber(g.amount),
-          allocated: unitScoped ? null : Number(fromCents(allocatedCents)),
-          remaining: unitScoped ? null : Number(fromCents(amountCents - allocatedCents)),
-          allocations: g.budgets.map((b) => {
-            const allocated = toCents(b.totalAllocated);
-            const used = toCents(b.totalCommitted) + toCents(b.totalActual);
-            return {
-              budgetId: b.id,
-              docNumber: b.docNumber,
-              title: b.title,
-              status: b.status,
-              businessUnit: b.businessUnit,
-              allocated: Number(fromCents(allocated)),
-              used: Number(fromCents(used)),
-              available: Number(fromCents(allocated - used)),
-              createdByName: b.createdByName,
-              createdAt: b.createdAt,
-            };
-          }),
-        };
-      })
-    );
+    const data = [];
+    for (const g of grants) {
+      const s = await buildSummary(prisma, g);
+      const units = s.units
+        .filter((u) => !unitScoped || u.d.businessUnitId === user.businessUnitId)
+        .map((u) => ({
+          budgetId: u.d.id,
+          docNumber: u.d.docNumber,
+          businessUnit: u.d.businessUnit,
+          pagu: money(u.paguCents),
+          share: s.totalPaguCents > 0n ? Number((u.paguCents * 10000n) / s.totalPaguCents) / 100 : 0,
+          receivedOther: money(u.otherCents),
+          room: money(u.roomCents > 0n ? u.roomCents : 0n),
+          used: money(u.usedCents),
+          proposed: money(s.proposal.get(u.d.id) ?? 0n),
+          allocated: u.thisAlloc ? toNumber(u.thisAlloc.amount) : null,
+          allocationId: u.thisAlloc?.id ?? null,
+          unitStatus: u.thisAlloc?.unitStatus ?? null,
+          unitNote: u.thisAlloc?.unitNote ?? null,
+          unitDecidedByName: u.thisAlloc?.unitDecidedByName ?? null,
+          // Manager Unit unit ini bisa menerima atau mengembalikan alokasi yang menunggu dicek.
+          canDecide:
+            u.thisAlloc?.unitStatus === UNIT_STATUS.MENUNGGU &&
+            toCents(u.thisAlloc.amount) > 0n &&
+            hasPermission(user, 'allocation:view') &&
+            Boolean(user.businessUnitId) &&
+            user.businessUnitId === u.d.businessUnitId,
+        }));
+      data.push({
+        id: g.id,
+        code: g.code,
+        fiscalYear: g.fiscalYear,
+        stage: g.stage,
+        receivedDate: g.receivedDate.toISOString().slice(0, 10),
+        // Manager Unit hanya melihat bagian unitnya, bukan total dana PMO.
+        amount: unitScoped ? null : money(s.danaCents),
+        allocated: unitScoped ? null : money(s.allocatedCents),
+        remaining: unitScoped ? null : money(s.danaCents - s.allocatedCents),
+        isAllocated: s.units.some((u) => u.thisAlloc),
+        returnedCount: unitScoped ? 0 : s.units.filter((u) => u.thisAlloc?.unitStatus === UNIT_STATUS.DIKEMBALIKAN).length,
+        drauk: {
+          available: s.drauks.length > 0,
+          totalPagu: unitScoped ? null : money(s.totalPaguCents),
+          units,
+        },
+      });
+    }
 
     res.json({ success: true, data, meta: { requestId: req.requestId } });
   } catch (err) {
@@ -126,165 +162,223 @@ blockGrantAllocationRouter.get('/', requirePermission('budget:view'), async (req
 });
 
 // -------------------------------------------------------------
-// POST: Bendahara mengalokasikan dana block grant ke satu unit
+// POST: Bendahara menyimpan pembagian dana satu block grant ke unit-unit
 // -------------------------------------------------------------
 const allocateSchema = z.object({
-  blockGrantId: z.string().min(1, 'Pilih block grant sumber dana.'),
-  businessUnitId: z.string().min(1, 'Pilih unit bisnis.'),
-  title: z.string().trim().max(200).optional(),
-  notes: z.string().trim().max(1000).optional(),
-  lines: z
-    .array(
-      z.object({
-        costCenterId: z.string().min(1, 'Pilih cost center.'),
-        accountCode: z.string().min(2, 'Pilih akun.'),
-        category: z.enum(['CAPEX', 'OPEX', 'MODAL_KERJA', 'PENGADAAN', 'PEGAWAI', 'PAJAK']),
-        description: z.string().trim().min(3, 'Uraian minimal 3 karakter.'),
-        allocatedAmount: z.number().positive('Nominal alokasi harus lebih dari 0.'),
-      })
-    )
-    .min(1, 'Isi minimal 1 mata anggaran.'),
+  blockGrantId: z.string().min(1, 'Pilih block grant.'),
+  note: z.string().trim().max(1000).optional(),
+  allocations: z
+    .array(z.object({ budgetId: z.string().min(1), amount: z.number().min(0, 'Nominal tidak boleh negatif.') }))
+    .min(1, 'Isi alokasi minimal satu unit.'),
 });
 
-blockGrantAllocationRouter.post('/', requirePermission('budget:allocate'), async (req, res, next) => {
+blockGrantAllocationRouter.post('/', requirePermission('allocation:create'), async (req, res, next) => {
   try {
     const parsed = allocateSchema.parse(req.body);
     const user = req.user!;
-
-    const [bg, unit, costCenters] = await Promise.all([
-      prisma.blockGrant.findUnique({ where: { id: parsed.blockGrantId } }),
-      prisma.businessUnit.findUnique({ where: { id: parsed.businessUnitId } }),
-      prisma.costCenter.findMany({ where: { id: { in: parsed.lines.map((l) => l.costCenterId) } } }),
-    ]);
-    if (!bg) throw new AppError(404, 'BLOCK_GRANT_NOT_FOUND', 'Block grant tidak ditemukan.');
-    if (bg.status !== BG_STATUS.DISETUJUI) {
-      throw new AppError(
-        409,
-        'BLOCK_GRANT_NOT_CONFIRMED',
-        `Block grant ${bg.code} belum dikonfirmasi GM PMO, jadi belum bisa dialokasikan ke unit.`
-      );
+    if (new Set(parsed.allocations.map((a) => a.budgetId)).size !== parsed.allocations.length) {
+      throw new AppError(400, 'DUPLICATE_UNIT', 'Satu unit hanya boleh muncul sekali.');
     }
-    if (!unit) throw new AppError(404, 'UNIT_NOT_FOUND', 'Unit bisnis tidak ditemukan.');
-    for (const l of parsed.lines) {
-      const cc = costCenters.find((c) => c.id === l.costCenterId);
-      if (!cc) throw new AppError(404, 'COST_CENTER_NOT_FOUND', 'Cost center tidak ditemukan.');
-      if (cc.businessUnitId !== unit.id) {
-        throw new AppError(400, 'COST_CENTER_OTHER_UNIT', `Cost center ${cc.code} bukan milik ${unit.name}.`);
+
+    const changed = await prisma.$transaction(async (tx) => {
+      // Kunci baris block grant supaya dua penyimpanan bersamaan tidak bisa melewati batas dana.
+      await tx.$queryRaw`SELECT id FROM "BlockGrant" WHERE id = ${parsed.blockGrantId} FOR UPDATE`;
+      const bg = await tx.blockGrant.findUnique({ where: { id: parsed.blockGrantId } });
+      if (!bg) throw new AppError(404, 'BLOCK_GRANT_NOT_FOUND', 'Block grant tidak ditemukan.');
+      if (bg.status !== BG_STATUS.DISETUJUI) {
+        throw new AppError(409, 'BLOCK_GRANT_NOT_CONFIRMED', `Block grant ${bg.code} belum dikonfirmasi GM PMO, jadi belum bisa dialokasikan.`);
       }
-    }
 
-    const periodCode = `FY-${bg.fiscalYear}`;
-    const period = await prisma.fiscalPeriod.findUnique({ where: { code: periodCode } });
-    if (!period) throw new AppError(404, 'PERIOD_NOT_FOUND', `Tahun buku ${periodCode} belum ada di master periode.`);
-    if (period.isClosed) throw new AppError(409, 'PERIOD_CLOSED', `Tahun buku ${periodCode} sudah ditutup.`);
+      const s = await buildSummary(tx, bg);
+      if (s.drauks.length === 0) {
+        throw new AppError(409, 'DRAUK_NOT_FOUND', `DRAUK ${bg.fiscalYear} belum diimpor. Impor DRAUK unit dulu sebelum membagi dana.`);
+      }
 
-    const totalCents = parsed.lines.reduce((sum, l) => sum + toCents(l.allocatedAmount), 0n);
-    const totalAllocated = fromCents(totalCents);
-    const now = new Date();
-
-    const created = await prisma.$transaction(async (tx) => {
-      await assertWithinBlockGrant(tx, bg.id, totalCents);
-
-      const fundSource = await tx.fundSource.upsert({
-        where: { code: FUND_SOURCE_CODE },
-        update: {},
-        create: {
-          code: FUND_SOURCE_CODE,
-          name: 'Dana Block Grant UT',
-          type: 'BLOCK_GRANT',
-          description: 'Dana block grant per triwulan yang dialokasikan Bendahara ke unit (FIN-24).',
-        },
+      let totalCents = 0n;
+      const plan = parsed.allocations.map((a) => {
+        const u = s.units.find((x) => x.d.id === a.budgetId);
+        if (!u) throw new AppError(400, 'NOT_DRAUK', `Dokumen yang dipilih bukan DRAUK ${bg.fiscalYear}.`);
+        const amountCents = toCents(a.amount);
+        totalCents += amountCents;
+        const unitName = u.d.businessUnit.name;
+        if (amountCents > u.roomCents) {
+          throw new AppError(
+            409,
+            'ALLOCATION_EXCEEDS_DRAUK',
+            `Alokasi ${unitName} melebihi pagu DRAUK. Sisa pagu yang belum diterima Rp ${money(u.roomCents > 0n ? u.roomCents : 0n).toLocaleString('id-ID')}.`
+          );
+        }
+        if (u.otherCents + amountCents < u.usedCents) {
+          throw new AppError(
+            409,
+            'ALLOCATION_BELOW_USED',
+            `Dana ${unitName} sudah terpakai Rp ${money(u.usedCents).toLocaleString('id-ID')}, jadi alokasinya tidak bisa dikurangi sebanyak itu.`
+          );
+        }
+        return { u, amountCents, proposedCents: s.proposal.get(u.d.id) ?? 0n };
       });
 
-      const count = await tx.budget.count({ where: { docNumber: { startsWith: `ALK-${bg.code}-` } } });
-      const docNumber = `ALK-${bg.code}-${String(count + 1).padStart(2, '0')}`;
+      // Unit yang tidak dikirim tetap memakai alokasi lamanya.
+      const untouched = s.units.filter((u) => u.thisAlloc && !plan.some((p) => p.u.d.id === u.d.id));
+      totalCents += untouched.reduce((sum, u) => sum + toCents(u.thisAlloc!.amount), 0n);
+      if (totalCents > s.danaCents) {
+        throw new AppError(
+          409,
+          'ALLOCATION_EXCEEDS_BLOCK_GRANT',
+          `Total alokasi Rp ${money(totalCents).toLocaleString('id-ID')} melebihi dana ${bg.code} Rp ${money(s.danaCents).toLocaleString('id-ID')}.`
+        );
+      }
 
-      const budget = await tx.budget.create({
-        data: {
-          docNumber,
-          title: parsed.title || `Alokasi ${bg.stage} ${bg.fiscalYear} untuk ${unit.name}`,
-          businessUnitId: unit.id,
-          fiscalPeriodId: period.id,
-          fundSourceId: fundSource.id,
-          blockGrantId: bg.id,
-          version: 1,
-          // Alokasi oleh Bendahara langsung berlaku. Use case FIN-18 tidak punya approval alokasi.
-          status: 'APPROVED',
-          totalAllocated,
-          totalCommitted: '0.00',
-          totalActual: '0.00',
-          notes: parsed.notes || null,
-          isDemoData: false,
-          createdById: user.userId,
-          createdByName: user.fullName,
-          approvedById: user.userId,
-          approvedByName: user.fullName,
-          approvedAt: now,
-          lines: {
-            create: parsed.lines.map((l) => {
-              const amount = fromCents(toCents(l.allocatedAmount));
-              return {
-                costCenterId: l.costCenterId,
-                accountCode: l.accountCode,
-                category: l.category,
-                description: l.description,
-                allocatedAmount: amount,
-                semulaAmount: amount,
-                menjadiAmount: amount,
-                unitPrice: amount,
-              };
-            }),
+      const results: { unitId: string; unitCode: string; budgetId: string; amountCents: bigint; changed: boolean }[] = [];
+      for (const p of plan) {
+        const before = p.u.thisAlloc ? toCents(p.u.thisAlloc.amount) : null;
+        // Alokasi yang dikembalikan Manager Unit tetap dikirim ulang meski nominalnya sama.
+        if (before === p.amountCents && p.u.thisAlloc?.unitStatus !== UNIT_STATUS.DIKEMBALIKAN) continue;
+        if (p.amountCents === 0n && before === null) continue;
+        await tx.budgetAllocation.upsert({
+          where: { blockGrantId_budgetId: { blockGrantId: bg.id, budgetId: p.u.d.id } },
+          create: {
+            blockGrantId: bg.id,
+            budgetId: p.u.d.id,
+            amount: fromCents(p.amountCents),
+            proposedAmount: fromCents(p.proposedCents),
+            note: parsed.note || null,
+            createdById: user.userId,
+            createdByName: user.fullName,
           },
-        },
-      });
-
-      await recordAuditLog(
-        {
-          actorId: user.userId,
-          actorName: user.fullName,
-          actorRole: user.roleCode,
-          action: 'BUDGET_ALLOCATED_FROM_BLOCK_GRANT',
-          module: 'BUDGET',
-          entityType: 'Budget',
-          entityId: budget.id,
-          entityCode: budget.docNumber,
-          summary: `Mengalokasikan Rp ${Number(totalAllocated).toLocaleString('id-ID')} dari ${bg.code} ke ${unit.name}`,
-          afterData: { blockGrantCode: bg.code, businessUnit: unit.code, totalAllocated, lines: parsed.lines.length },
-          requestId: req.requestId,
-        },
-        tx as any
-      );
-
-      const managers = await tx.user.findMany({
-        where: { roleCode: 'UNIT_MANAGER', businessUnitId: unit.id, isActive: true },
-        select: { id: true },
-      });
-      for (const m of managers) {
-        await pushNotification(tx, {
-          userId: m.id,
-          category: 'SYSTEM_INFO',
-          title: `Anggaran ${unit.code} dari ${bg.code}`,
-          message: compactParts([
-            `${bg.stage} ${bg.fiscalYear}`,
-            formatIdrCompact(Number(totalAllocated)),
-            `Dialokasikan ${shortActorName(user.fullName)}`,
-          ]),
-          severity: 'INFO',
-          targetUrl: '/budgets',
-          entityType: 'Budget',
-          entityId: budget.id,
+          update: {
+            amount: fromCents(p.amountCents),
+            note: parsed.note || null,
+            updatedById: user.userId,
+            updatedByName: user.fullName,
+            // Nominal berubah: Manager Unit mengecek ulang.
+            unitStatus: UNIT_STATUS.MENUNGGU,
+            unitNote: null,
+            unitDecidedById: null,
+            unitDecidedByName: null,
+            unitDecidedAt: null,
+          },
         });
+        await recordAuditLog(
+          {
+            actorId: user.userId,
+            actorName: user.fullName,
+            actorRole: user.roleCode,
+            action: before === null ? 'BUDGET_ALLOCATED_FROM_BLOCK_GRANT' : 'BUDGET_ALLOCATION_CHANGED',
+            module: 'BUDGET',
+            entityType: 'Budget',
+            entityId: p.u.d.id,
+            entityCode: p.u.d.docNumber,
+            summary: `Alokasi ${bg.code} untuk ${p.u.d.businessUnit.name}: Rp ${money(p.amountCents).toLocaleString('id-ID')} (usulan DRAUK Rp ${money(p.proposedCents).toLocaleString('id-ID')})`,
+            beforeData: before === null ? undefined : { amount: fromCents(before) },
+            afterData: { blockGrantCode: bg.code, amount: fromCents(p.amountCents), proposed: fromCents(p.proposedCents) },
+            requestId: req.requestId,
+          },
+          tx as any
+        );
+        results.push({ unitId: p.u.d.businessUnitId, unitCode: p.u.d.businessUnit.code, budgetId: p.u.d.id, amountCents: p.amountCents, changed: true });
       }
 
-      return budget;
+      for (const r of results) {
+        if (r.amountCents === 0n) continue;
+        const managers = await tx.user.findMany({
+          where: { roleCode: 'UNIT_MANAGER', businessUnitId: r.unitId, isActive: true },
+          select: { id: true },
+        });
+        for (const m of managers) {
+          await pushNotification(tx, {
+            userId: m.id,
+            category: 'APPROVAL_REQUIRED',
+            title: `Cek dana ${bg.stage} ${bg.fiscalYear} untuk ${r.unitCode}`,
+            message: compactParts([formatIdrCompact(money(r.amountCents)), 'Terima atau kembalikan ke Bendahara', `Dialokasikan ${shortActorName(user.fullName)}`]),
+            severity: 'INFO',
+            targetUrl: '/budgets',
+            entityType: 'Budget',
+            entityId: r.budgetId,
+            supersedePending: true,
+          });
+        }
+      }
+      return results.length;
     });
 
-    res.status(201).json({
-      success: true,
-      data: { id: created.id, docNumber: created.docNumber, totalAllocated: Number(totalAllocated) },
-      meta: { requestId: req.requestId },
-    });
+    res.status(201).json({ success: true, data: { changed }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
 });
+
+// -------------------------------------------------------------
+// POST /:allocationId/accept | /:allocationId/return
+// Manager Unit mengecek alokasi untuk unitnya. Kalau tidak sesuai, dikembalikan ke Bendahara dengan catatan.
+// -------------------------------------------------------------
+const unitDecisionSchema = z.object({ note: z.string().trim().max(1000).optional() });
+
+for (const kind of ['accept', 'return'] as const) {
+  blockGrantAllocationRouter.post(`/:allocationId/${kind}`, requirePermission('allocation:view'), async (req, res, next) => {
+    try {
+      const user = req.user!;
+      const { note } = unitDecisionSchema.parse(req.body ?? {});
+      if (kind === 'return' && (!note || note.length < 5)) {
+        throw new AppError(400, 'NOTE_REQUIRED', 'Tulis apa yang tidak sesuai, minimal 5 karakter.');
+      }
+      const result = await prisma.$transaction(async (tx) => {
+        const alloc = await tx.budgetAllocation.findUnique({
+          where: { id: req.params.allocationId },
+          include: { budget: { include: { businessUnit: { select: { code: true, name: true } } } }, blockGrant: true },
+        });
+        if (!alloc) throw new AppError(404, 'ALLOCATION_NOT_FOUND', 'Alokasi tidak ditemukan.');
+        if (!user.businessUnitId || user.businessUnitId !== alloc.budget.businessUnitId) {
+          throw new AppError(403, 'CROSS_UNIT_FORBIDDEN', 'Hanya Manager Unit dari unit ini yang bisa mengecek alokasinya.');
+        }
+        if (alloc.unitStatus !== UNIT_STATUS.MENUNGGU) {
+          throw new AppError(409, 'INVALID_STATE', 'Alokasi ini sudah dicek. Muat ulang halaman.');
+        }
+        const status = kind === 'accept' ? UNIT_STATUS.DITERIMA : UNIT_STATUS.DIKEMBALIKAN;
+        const updated = await tx.budgetAllocation.update({
+          where: { id: alloc.id },
+          data: { unitStatus: status, unitNote: note || null, unitDecidedById: user.userId, unitDecidedByName: user.fullName, unitDecidedAt: new Date() },
+        });
+        const amount = `Rp ${toNumber(alloc.amount).toLocaleString('id-ID')}`;
+        await recordAuditLog(
+          {
+            actorId: user.userId,
+            actorName: user.fullName,
+            actorRole: user.roleCode,
+            action: kind === 'accept' ? 'BUDGET_ALLOCATION_ACCEPTED' : 'BUDGET_ALLOCATION_RETURNED',
+            module: 'BUDGET',
+            entityType: 'Budget',
+            entityId: alloc.budgetId,
+            entityCode: alloc.budget.docNumber,
+            summary:
+              kind === 'accept'
+                ? `Menerima alokasi ${alloc.blockGrant.code} untuk ${alloc.budget.businessUnit.name}: ${amount}`
+                : `Mengembalikan alokasi ${alloc.blockGrant.code} untuk ${alloc.budget.businessUnit.name} ke Bendahara: ${note}`,
+            requestId: req.requestId,
+          },
+          tx as any
+        );
+        await tx.notification.updateMany({
+          where: { entityType: 'Budget', entityId: alloc.budgetId, userId: user.userId, category: 'APPROVAL_REQUIRED', isRead: false },
+          data: { isRead: true },
+        });
+        if (kind === 'return') {
+          await pushNotification(tx, {
+            roleCode: 'BENDAHARA',
+            category: 'REVISION_REQUIRED',
+            title: `Alokasi ${alloc.budget.businessUnit.code} dikembalikan`,
+            message: compactParts([`${alloc.blockGrant.stage} ${alloc.blockGrant.fiscalYear}`, amount, note ?? null, `Oleh ${shortActorName(user.fullName)}`]),
+            severity: 'WARNING',
+            targetUrl: `/budgets?allocate=${alloc.blockGrantId}`,
+            entityType: 'BlockGrant',
+            entityId: alloc.blockGrantId,
+          });
+        }
+        return updated;
+      });
+      res.json({ success: true, data: { id: result.id, unitStatus: result.unitStatus }, meta: { requestId: req.requestId } });
+    } catch (err) {
+      next(err);
+    }
+  });
+}
