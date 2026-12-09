@@ -12,6 +12,7 @@ import PenerimaanPembukuanView from '../modules/PenerimaanPembukuanView.vue';
 import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
 import BlockGrantPage from '../modules/blockgrant/BlockGrantPage.vue';
 import CostRequestPage from '../modules/costrequest/CostRequestPage.vue';
+import ExpenseReportPage from '../modules/expensereport/ExpenseReportPage.vue';
 import PengeluaranMasterView from '../modules/PengeluaranMasterView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
@@ -72,6 +73,13 @@ export const router = createRouter({
           name: 'pengeluaran-pengajuan',
           component: CostRequestPage,
           meta: { title: 'Pengajuan Cost', permission: 'costrequest:view' },
+        },
+        {
+          // FIN-28: ringkasan DRAUK terhadap realisasi dan riwayat pengeluaran.
+          path: 'pengeluaran/laporan',
+          name: 'pengeluaran-laporan',
+          component: ExpenseReportPage,
+          meta: { title: 'Riwayat dan Laporan', permission: 'expense:view' },
         },
         {
           path: 'budgets',
