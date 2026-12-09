@@ -148,9 +148,9 @@ describe('FIN-25 Pengajuan Cost', () => {
         },
       })
     ).id;
-    // Unit A sudah menerima Rp 800.000 dari block grant triwulan 1.
+    // Unit A sudah menerima Rp 800.000 dari block grant triwulan 1, dan Manager Unit sudah menerimanya (FIN-24).
     await prisma.budgetAllocation.create({
-      data: { blockGrantId: bgId, budgetId, amount: new Prisma.Decimal('800000'), proposedAmount: new Prisma.Decimal('800000'), createdById: 'test', createdByName: 'Tes' },
+      data: { blockGrantId: bgId, budgetId, amount: new Prisma.Decimal('800000'), proposedAmount: new Prisma.Decimal('800000'), unitStatus: 'DITERIMA', createdById: 'test', createdByName: 'Tes' },
     });
   });
 
