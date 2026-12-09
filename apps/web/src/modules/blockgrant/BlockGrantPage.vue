@@ -11,6 +11,7 @@ import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
 import AlertBanner from '../../components/AlertBanner.vue';
 import BlockGrantReconciliationPanel from './BlockGrantReconciliationPanel.vue';
+import { formatRupiah } from '../../utils/format';
 
 type BankAccount = { id: string; code: string; bankName: string; accountNumberMasked: string; domain?: string };
 
@@ -40,6 +41,25 @@ async function loadAccount() {
   }
 }
 
+// FIN-24: dana yang sudah dikonfirmasi GM PMO tapi belum habis dibagi ke unit.
+type ReadyGrant = { id: string; code: string; stage: string; fiscalYear: number; remaining: number | null };
+const readyToAllocate = ref<ReadyGrant[]>([]);
+const canAllocate = computed(() => auth.hasPermission('budget:allocate'));
+
+async function loadReadyToAllocate() {
+  if (!canAllocate.value) return;
+  try {
+    const res = await api.get<ReadyGrant[]>('/budgets/block-grant-allocation');
+    readyToAllocate.value = (res.data ?? []).filter((g) => (g.remaining ?? 0) > 0);
+  } catch {
+    readyToAllocate.value = [];
+  }
+}
+
+function goAllocate(id: string) {
+  router.push({ path: '/budgets', query: { allocate: id } });
+}
+
 function goUpload() {
   router.push({ path: '/reconciliation', query: { upload: '1', from: 'block-grant' } });
 }
@@ -49,7 +69,10 @@ function dismissUploaded() {
   router.replace({ path: route.path });
 }
 
-onMounted(loadAccount);
+onMounted(() => {
+  loadAccount();
+  loadReadyToAllocate();
+});
 </script>
 
 <template>
@@ -74,6 +97,14 @@ onMounted(loadAccount);
     />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
 
+    <div v-for="g in readyToAllocate" :key="g.id" class="bg-next">
+      <div>
+        <strong>{{ g.code }} sudah dikonfirmasi.</strong>
+        Sisa {{ formatRupiah(g.remaining ?? 0) }} dari {{ g.stage }} {{ g.fiscalYear }} belum dibagi ke unit.
+      </div>
+      <button type="button" class="pill-btn-navy" @click="goAllocate(g.id)">Alokasikan ke Unit</button>
+    </div>
+
     <div v-if="loading" class="bg-loading">Memuat rekening...</div>
     <BlockGrantReconciliationPanel
       v-else-if="account"
@@ -81,6 +112,7 @@ onMounted(loadAccount);
       :account-label="accountLabel"
       :can-upload="canUpload"
       @upload="goUpload"
+      @changed="loadReadyToAllocate"
     />
   </div>
 </template>
@@ -113,4 +145,30 @@ onMounted(loadAccount);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 .pill-btn-soft:hover { background: #f3f4f6; }
+.bg-next {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border: 1px solid #c7d7ee;
+  border-radius: 10px;
+  background: #f3f6fb;
+  font-size: 13.5px;
+  color: #1f2937;
+}
+.bg-next strong { font-weight: 600; color: #034693; }
+.pill-btn-navy {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 1px solid #034693;
+  background: #034693;
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.pill-btn-navy:hover { background: #023470; }
 </style>
