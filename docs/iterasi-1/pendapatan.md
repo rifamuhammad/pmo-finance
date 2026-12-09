@@ -90,7 +90,7 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Ubah:** satu metode bayar per catatan menjadi rincian nominal per sumber (Transfer, QRIS, Debit, Kredit, Tunai); kartu EDC dipisah jadi Debit dan Kredit; catatan diberi status Draft dulu, bukan langsung menunggu approval; penanda Internal UT yang lewat profil pajak diubah menjadi pilihan jenis pendapatan Eksternal atau Internal UT.
 - **Tambah:** input oleh Staff Unit dengan unit terisi otomatis.
 - **Titik mulai:** `POST /revenue/direct-receipts` di `penerimaan-routes.ts`, model `Payment`, `RevenueCashierView.vue` tab Buku Harian.
-- **TODO:** bukti bayar wajib untuk semua sumber termasuk Tunai.
+- **Keputusan (9 Desember 2026):** bukti bayar wajib untuk semua sumber, termasuk Tunai.
 
 ### FIN-31 Pemeriksaan Rekening dan Rekap Pembayaran
 
@@ -137,6 +137,55 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Aturan:** laporan hanya menghitung data Final (usulan). Target tidak ditampilkan di laporan harian dan mingguan (usulan).
 - **TODO:** Manager Unit perlu akses laporan unitnya atau tidak.
 
-## 6. Di luar cakupan Iterasi 1
+## 6. Tambahan hasil meeting 8 Desember 2026
+
+Poin ini belum ada di diagram FIN-16 dan FIN-17. Sesuai aturan README bagian 5, perubahan requirement dicatat sebagai tiket `[CR]` dulu sebelum dikerjakan. Rincian bertanda (usulan) berasal dari tafsiran catatan meeting, bukan keputusan.
+
+### 6.1 Pengingat data yang belum selesai
+
+Tujuan: data pendapatan cepat selesai sampai Final.
+
+- Sistem mengirim pengingat untuk data yang belum diverifikasi, belum direkonsiliasi, atau masih perlu perbaikan.
+- Pengingat dikirim ke orang yang harus bertindak dan orang yang perlu tahu.
+- Penerima per kondisi (usulan):
+
+| Kondisi | Harus bertindak | Perlu tahu |
+|---------|-----------------|------------|
+| Draft belum dikirim | Staff Unit pembuat | Manager Unit |
+| Dikirim, belum diverifikasi Manager Unit | Manager Unit | Bendahara |
+| Terverifikasi, belum direkonsiliasi atau difinalisasi | Bendahara | Manager Keuangan |
+| Selisih menunggu penjelasan atau koreksi | Manager Unit, Staff Unit pembuat | Bendahara |
+
+- **Titik mulai:** `apps/api/src/shared/notifications.ts`. Terkait FIN-33 dan FIN-34.
+- **TODO:** jadwal pengingat (harian atau H-n sebelum deadline); kanal (notifikasi di aplikasi saja atau juga email).
+
+### 6.2 Deadline dan penguncian (fungsi Outstanding)
+
+- Setiap data yang belum selesai punya batas waktu penyelesaian.
+- Lewat batas waktu, data dikunci. Data terkunci tidak bisa diubah, diverifikasi, atau direkonsiliasi.
+- Data terkunci hanya bisa dibuka oleh GM PMO lewat fungsi Outstanding.
+- Pembukaan kunci wajib menyertakan alasan, dicatat di audit log, dan memberi batas waktu baru (usulan).
+- Permission baru diusulkan `revenue:unlock` untuk GM_PMO. Nama final ditetapkan di FIN-37.
+- **Terkait:** FIN-34 (status dan penguncian), FIN-37 (permission).
+- **TODO:** lama deadline dan dihitung dari kapan (tanggal transaksi, akhir hari, atau akhir bulan); deadline sama untuk semua tahap atau per tahap; isi daftar Outstanding untuk GM PMO.
+
+### 6.3 Kwitansi diterbitkan setelah dana masuk
+
+- Kwitansi tidak diterbitkan sebelum dana benar-benar masuk ke rekening.
+- Tujuan: menghindari kwitansi untuk pembayaran yang baru masuk besoknya atau tidak real time.
+- Kode sekarang: `POST /payments/:id/issue-receipt` di `penerimaan-routes.ts` bisa menerbitkan kwitansi selama status bukan VOID, termasuk saat masih menunggu approval. Ini perlu diubah.
+- **TODO:** "dana masuk" berarti sudah cocok dengan mutasi rekening koran (FIN-32) atau cukup sudah Final; aturan untuk pembayaran Tunai.
+- **Catatan cakupan:** Kwitansi tercatat di luar cakupan Iterasi 1 (bagian 7). Poin ini membuatnya masuk cakupan, jadi perlu `[CR]`.
+
+### 6.4 Catatan di invoice untuk berita transfer
+
+- Bagian catatan di invoice diisi teks: "Mohon untuk berita menggunakan kode".
+- Tujuan: pembayar menulis kode di berita transfer, supaya mutasi bank mudah dicocokkan saat rekonsiliasi (FIN-32).
+- Usulan: kode yang dimaksud adalah nomor invoice, dan teks catatan diisi otomatis.
+- **Titik mulai:** model `CustomerInvoice`, cetak di `apps/web/src/components/PenerimaanPrintModal.vue` (`data.notes`).
+- **TODO:** redaksi final kalimat dan kode yang dipakai (nomor invoice, kode unit, atau kode khusus); auto match di FIN-32 membaca kode dari berita transfer atau tidak.
+- **Catatan cakupan:** Invoice tercatat di luar cakupan Iterasi 1 (bagian 7). Perlu `[CR]`.
+
+## 7. Di luar cakupan Iterasi 1
 
 Modul lain yang ada di kode (Tagihan, Invoice, Kwitansi, sesi kasir, petty cash, aset, HRIS, AI assistant) tidak masuk use case Iterasi 1. Jangan diubah kecuali terdampak perubahan role di FIN-37. Kalau terdampak, pastikan tetap jalan dan catat di PR.
