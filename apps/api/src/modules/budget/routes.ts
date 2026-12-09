@@ -673,7 +673,8 @@ const createBudgetSchema = z.object({
     .min(1, 'Anggaran wajib memiliki minimal 1 baris mata anggaran.'),
 });
 
-budgetRouter.post('/', requirePermission('budget:create'), async (req, res, next) => {
+// FIN-24: anggaran unit dibuat Bendahara dari DRAUK, bukan disusun unit dari bawah. Izinnya sama dengan alokasi.
+budgetRouter.post('/', requirePermission('allocation:create'), async (req, res, next) => {
   try {
     const parsed = createBudgetSchema.parse(req.body);
     enforceUnitScope(req.user, parsed.businessUnitId);

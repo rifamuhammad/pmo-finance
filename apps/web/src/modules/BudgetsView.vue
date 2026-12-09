@@ -738,7 +738,7 @@ onMounted(loadMasterAndBudgets);
         </button>
 
         <button
-          v-if="auth.hasPermission('budget:create')"
+          v-if="auth.hasPermission('allocation:create')"
           type="button"
           class="pill-btn pill-btn-primary"
           @click="openCreateBudget"
@@ -966,8 +966,8 @@ onMounted(loadMasterAndBudgets);
         v-else-if="filteredBudgets.length === 0"
         state="empty"
         title="Belum Ada Dokumen Anggaran"
-        message="Tidak ada dokumen anggaran yang cocok dengan filter aktif. Coba ubah kata kunci atau buat draft anggaran baru."
-        actionLabel="Buat Draft Anggaran"
+        message="Tidak ada dokumen anggaran yang cocok dengan filter aktif. Coba ubah kata kunci atau filter."
+        :actionLabel="auth.hasPermission('allocation:create') ? 'Buat Draft Anggaran' : undefined"
         @action="openCreateBudget"
       />
 
