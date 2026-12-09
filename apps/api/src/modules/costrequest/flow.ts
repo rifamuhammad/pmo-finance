@@ -1,0 +1,373 @@
+import type { Prisma } from '@prisma/client';
+import { prisma } from '../../shared/prisma.js';
+import { toCents, fromCents } from '../../shared/decimal.js';
+import { recordAuditLog } from '../../shared/audit.js';
+import { pushNotification, formatIdrCompact, compactParts, shortActorName } from '../../shared/notifications.js';
+import { AppError, enforceUnitScope, enforceSeparationOfDuties } from '../../middleware/auth.js';
+import { releasedCentsForBudget } from '../budget/blockGrantAllocation.js';
+
+/**
+ * Alur pengajuan sampai pencatatan pengeluaran, satu dokumen dari awal sampai selesai (disepakati Syah, 9 Des 2026):
+ *
+ *   Staff Unit ─► Manager Unit ─► Purchasing ─► Cost Control ─► GM PMO ─► Bendahara
+ *   mengajukan    setuju unit     vendor dan    terima atau     sahkan     setujui pembelian,
+ *                                 harga final   kembalikan      (DRAUK)    bayar, dan catat
+ *
+ * Tahap 1 dan 2 dikerjakan di FIN-25. Tahap Purchasing, Cost Control, dan GM PMO milik FIN-26,
+ * tahap Bendahara milik FIN-27. Keduanya memakai transitionCostRequest() dari file ini supaya status,
+ * izin, dan pergerakan dana tetap satu aturan.
+ *
+ * Pergerakan dana:
+ * - Disetujui Manager Unit sampai sebelum disahkan GM: dana DIPESAN (dihitung dari status, tidak disimpan).
+ * - Disahkan GM: dipindah jadi KOMITMEN (committedAmount di pos, totalCommitted di DRAUK).
+ * - Dicatat Bendahara: komitmen pindah jadi REALISASI (actualAmount, totalActual).
+ * - Ditolak atau dikembalikan: pesanan atau komitmen dilepas.
+ */
+
+export const CR_STATUS = {
+  DRAFT: 'DRAFT',
+  DIAJUKAN: 'DIAJUKAN',
+  DIKEMBALIKAN: 'DIKEMBALIKAN',
+  DISETUJUI_UNIT: 'DISETUJUI_UNIT',
+  MENUNGGU_CC: 'MENUNGGU_CC',
+  MENUNGGU_GM: 'MENUNGGU_GM',
+  MENUNGGU_BENDAHARA: 'MENUNGGU_BENDAHARA',
+  SELESAI: 'SELESAI',
+  DITOLAK: 'DITOLAK',
+} as const;
+export type CrStatus = (typeof CR_STATUS)[keyof typeof CR_STATUS];
+
+export const EDITABLE_STATUSES: string[] = [CR_STATUS.DRAFT, CR_STATUS.DIKEMBALIKAN];
+/** Dana dipesan selama pengajuan berada di tahap ini. */
+export const RESERVING_STATUSES: string[] = [CR_STATUS.DISETUJUI_UNIT, CR_STATUS.MENUNGGU_CC, CR_STATUS.MENUNGGU_GM];
+/** Dana sudah menjadi komitmen DRAUK. */
+export const COMMITTED_STATUSES: string[] = [CR_STATUS.MENUNGGU_BENDAHARA];
+
+/** Urutan tahap untuk ditampilkan di layar. */
+export const STAGES = [
+  { key: 'PENGAJUAN', label: 'Pengajuan', actor: 'Staff Unit', statuses: [CR_STATUS.DRAFT, CR_STATUS.DIKEMBALIKAN] },
+  { key: 'UNIT', label: 'Persetujuan Unit', actor: 'Manager Unit', statuses: [CR_STATUS.DIAJUKAN] },
+  { key: 'PENGADAAN', label: 'Pengadaan', actor: 'Purchasing', statuses: [CR_STATUS.DISETUJUI_UNIT] },
+  { key: 'CC', label: 'Cost Control', actor: 'Cost Control', statuses: [CR_STATUS.MENUNGGU_CC] },
+  { key: 'GM', label: 'Pengesahan', actor: 'GM PMO', statuses: [CR_STATUS.MENUNGGU_GM] },
+  { key: 'BENDAHARA', label: 'Pembelian dan Pencatatan', actor: 'Bendahara', statuses: [CR_STATUS.MENUNGGU_BENDAHARA] },
+] as const;
+
+export type CrAction =
+  | 'submit'
+  | 'unit_approve'
+  | 'unit_return'
+  | 'unit_reject'
+  | 'procure_submit'
+  | 'procure_return'
+  | 'cc_accept'
+  | 'cc_return'
+  | 'gm_ratify'
+  | 'gm_return'
+  | 'gm_reject'
+  | 'finalize'
+  | 'bendahara_return';
+
+type FundEffect = 'commit' | 'realize' | 'uncommit';
+interface Transition {
+  from: string[];
+  to: CrStatus;
+  permission: string;
+  /** Hanya pembuat pengajuan. Kalau tidak, pembuat justru dilarang (pemisahan tugas). */
+  creatorOnly?: boolean;
+  /** Manager Unit hanya untuk unitnya sendiri. */
+  unitScoped?: boolean;
+  noteRequired?: 'return' | 'reject';
+  /** Tolak kalau dana unit atau sisa pagu pos tidak cukup. */
+  fundCheck?: boolean;
+  effect?: FundEffect;
+  returnedTo?: 'STAFF' | 'PURCHASING';
+  audit: string;
+  label: string;
+}
+
+export const TRANSITIONS: Record<CrAction, Transition> = {
+  submit: { from: EDITABLE_STATUSES, to: CR_STATUS.DIAJUKAN, permission: 'costrequest:submit', creatorOnly: true, audit: 'COST_REQUEST_SUBMITTED', label: 'Mengajukan' },
+  unit_approve: { from: [CR_STATUS.DIAJUKAN], to: CR_STATUS.DISETUJUI_UNIT, permission: 'costrequest:approve', unitScoped: true, fundCheck: true, audit: 'COST_REQUEST_APPROVED', label: 'Menyetujui' },
+  unit_return: { from: [CR_STATUS.DIAJUKAN], to: CR_STATUS.DIKEMBALIKAN, permission: 'costrequest:approve', unitScoped: true, noteRequired: 'return', returnedTo: 'STAFF', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan' },
+  unit_reject: { from: [CR_STATUS.DIAJUKAN], to: CR_STATUS.DITOLAK, permission: 'costrequest:approve', unitScoped: true, noteRequired: 'reject', audit: 'COST_REQUEST_REJECTED', label: 'Menolak' },
+  procure_submit: { from: [CR_STATUS.DISETUJUI_UNIT], to: CR_STATUS.MENUNGGU_CC, permission: 'procurement:submit', fundCheck: true, audit: 'COST_REQUEST_PROCURED', label: 'Meneruskan ke Cost Control' },
+  procure_return: { from: [CR_STATUS.DISETUJUI_UNIT], to: CR_STATUS.DIKEMBALIKAN, permission: 'procurement:submit', noteRequired: 'return', returnedTo: 'STAFF', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke pengaju' },
+  cc_accept: { from: [CR_STATUS.MENUNGGU_CC], to: CR_STATUS.MENUNGGU_GM, permission: 'procurement:control', audit: 'COST_REQUEST_CC_ACCEPTED', label: 'Menerima' },
+  cc_return: { from: [CR_STATUS.MENUNGGU_CC], to: CR_STATUS.DISETUJUI_UNIT, permission: 'procurement:control', noteRequired: 'return', returnedTo: 'PURCHASING', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke Purchasing' },
+  gm_ratify: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.MENUNGGU_BENDAHARA, permission: 'procurement:approve', fundCheck: true, effect: 'commit', audit: 'COST_REQUEST_RATIFIED', label: 'Mengesahkan' },
+  gm_return: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.DISETUJUI_UNIT, permission: 'procurement:approve', noteRequired: 'return', returnedTo: 'PURCHASING', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke Purchasing' },
+  gm_reject: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.DITOLAK, permission: 'procurement:approve', noteRequired: 'reject', audit: 'COST_REQUEST_REJECTED', label: 'Menolak' },
+  finalize: { from: [CR_STATUS.MENUNGGU_BENDAHARA], to: CR_STATUS.SELESAI, permission: 'procurement:finalize', effect: 'realize', audit: 'COST_REQUEST_COMPLETED', label: 'Menyetujui pembelian dan mencatat' },
+  bendahara_return: { from: [CR_STATUS.MENUNGGU_BENDAHARA], to: CR_STATUS.DISETUJUI_UNIT, permission: 'procurement:finalize', noteRequired: 'return', returnedTo: 'PURCHASING', effect: 'uncommit', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke Purchasing' },
+};
+
+export const ENTITY_TYPE = 'CostRequest';
+const MODULE = 'COST_REQUEST';
+const TARGET_URL = '/pengeluaran/pengajuan';
+
+type Db = Prisma.TransactionClient | typeof prisma;
+type Cat = Parameters<typeof pushNotification>[1]['category'];
+type User = NonNullable<Express.Request['user']>;
+const rp = (c: bigint) => `Rp ${Number(fromCents(c)).toLocaleString('id-ID')}`;
+export const hasPermission = (u: User, p: string) => Boolean(u.permissions?.includes('*') || u.permissions?.includes(p));
+
+// -------------------------------------------------------------
+// Dana
+// -------------------------------------------------------------
+async function reservedItems(db: Db, where: Prisma.CostRequestItemWhereInput, excludeRequestId?: string) {
+  return db.costRequestItem.findMany({
+    where: {
+      ...where,
+      costRequest: { status: { in: RESERVING_STATUSES }, ...(excludeRequestId ? { id: { not: excludeRequestId } } : {}) },
+    },
+    select: { budgetLineId: true, totalAmount: true },
+  });
+}
+
+/** Dana unit untuk satu DRAUK: diterima dari block grant, terpakai (komitmen dan realisasi), dipesan, dan tersedia. */
+export async function unitFunds(db: Db, budgetId: string, excludeRequestId?: string) {
+  const budget = await db.budget.findUniqueOrThrow({ where: { id: budgetId }, select: { totalCommitted: true, totalActual: true } });
+  const released = await releasedCentsForBudget(db, budgetId);
+  const used = toCents(budget.totalCommitted) + toCents(budget.totalActual);
+  const reserved = (await reservedItems(db, { budgetLine: { budgetId } }, excludeRequestId)).reduce((s, i) => s + toCents(i.totalAmount), 0n);
+  return { released, used, reserved, available: released - used - reserved };
+}
+
+/** Sisa pagu tiap pos DRAUK, setelah terpakai dan dipesan. */
+export async function lineFunds(db: Db, lineIds: string[], excludeRequestId?: string) {
+  const lines = await db.budgetLine.findMany({ where: { id: { in: lineIds } } });
+  const reserved = await reservedItems(db, { budgetLineId: { in: lineIds } }, excludeRequestId);
+  const map = new Map<string, { pagu: bigint; used: bigint; reserved: bigint; available: bigint }>();
+  for (const l of lines) {
+    const res = reserved.filter((r) => r.budgetLineId === l.id).reduce((s, r) => s + toCents(r.totalAmount), 0n);
+    const used = toCents(l.committedAmount) + toCents(l.actualAmount);
+    const pagu = toCents(l.allocatedAmount);
+    map.set(l.id, { pagu, used, reserved: res, available: pagu - used - res });
+  }
+  return map;
+}
+
+interface CrForFunds {
+  id: string;
+  budgetId: string;
+  items: { budgetLineId: string; totalAmount: Prisma.Decimal }[];
+}
+
+/** Cek kecukupan dana untuk pengajuan ini (pengajuan itu sendiri tidak ikut dihitung). Kosong kalau cukup. */
+export async function fundProblems(db: Db, cr: CrForFunds) {
+  const problems: string[] = [];
+  const total = cr.items.reduce((s, i) => s + toCents(i.totalAmount), 0n);
+  const unit = await unitFunds(db, cr.budgetId, cr.id);
+  if (total > unit.available) {
+    problems.push(`Total ${rp(total)} melebihi dana unit yang tersedia ${rp(unit.available > 0n ? unit.available : 0n)}.`);
+  }
+  const perLine = perLineCents(cr.items);
+  const lines = await lineFunds(db, [...perLine.keys()], cr.id);
+  const lineRows = await db.budgetLine.findMany({ where: { id: { in: [...perLine.keys()] } }, select: { id: true, description: true } });
+  for (const [lineId, amount] of perLine) {
+    const f = lines.get(lineId);
+    if (f && amount > f.available) {
+      const name = lineRows.find((l) => l.id === lineId)?.description ?? 'pos DRAUK';
+      problems.push(`Pos "${name}" hanya tersisa ${rp(f.available > 0n ? f.available : 0n)}, diajukan ${rp(amount)}.`);
+    }
+  }
+  return problems;
+}
+
+function perLineCents(items: CrForFunds['items']) {
+  const per = new Map<string, bigint>();
+  for (const i of items) per.set(i.budgetLineId, (per.get(i.budgetLineId) ?? 0n) + toCents(i.totalAmount));
+  return per;
+}
+
+/** Pindahkan dana di pos dan DRAUK sesuai efek transisi. */
+async function applyFundEffect(db: Db, cr: CrForFunds, effect: FundEffect) {
+  const per = perLineCents(cr.items);
+  let total = 0n;
+  for (const [lineId, cents] of per) {
+    total += cents;
+    const amount = fromCents(cents);
+    const data =
+      effect === 'commit'
+        ? { committedAmount: { increment: amount } }
+        : effect === 'uncommit'
+          ? { committedAmount: { decrement: amount } }
+          : { committedAmount: { decrement: amount }, actualAmount: { increment: amount } };
+    await db.budgetLine.update({ where: { id: lineId }, data });
+  }
+  const amount = fromCents(total);
+  const data =
+    effect === 'commit'
+      ? { totalCommitted: { increment: amount } }
+      : effect === 'uncommit'
+        ? { totalCommitted: { decrement: amount } }
+        : { totalCommitted: { decrement: amount }, totalActual: { increment: amount } };
+  await db.budget.update({ where: { id: cr.budgetId }, data });
+}
+
+// -------------------------------------------------------------
+// Transisi
+// -------------------------------------------------------------
+export interface TransitionInput {
+  user: User;
+  id: string;
+  action: CrAction;
+  note?: string;
+  /** Nomor referensi, misalnya nomor bukti bayar saat Bendahara mencatat (FIN-27). */
+  ref?: string;
+  requestId?: string;
+}
+
+/**
+ * Pindahkan pengajuan ke tahap berikutnya. Dipakai FIN-25, FIN-26, dan FIN-27.
+ * Kalau dipanggil di dalam transaksi (misalnya FIN-26 mengubah harga final lalu meneruskan), kirim `db` transaksinya.
+ */
+export async function transitionCostRequest(input: TransitionInput, db?: Prisma.TransactionClient) {
+  if (!db) return prisma.$transaction((tx) => runTransition(tx, input));
+  return runTransition(db, input);
+}
+
+async function runTransition(tx: Prisma.TransactionClient, { user, id, action, note, ref, requestId }: TransitionInput) {
+  const t = TRANSITIONS[action];
+  if (!hasPermission(user, t.permission)) throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk tahap ini.');
+
+  // Kunci DRAUK supaya dua persetujuan bersamaan tidak bisa melewati dana unit.
+  const head = await tx.costRequest.findUnique({ where: { id }, select: { budgetId: true } });
+  if (!head) throw new AppError(404, 'COST_REQUEST_NOT_FOUND', 'Pengajuan tidak ditemukan.');
+  await tx.$queryRaw`SELECT id FROM "Budget" WHERE id = ${head.budgetId} FOR UPDATE`;
+  const cr = await tx.costRequest.findUniqueOrThrow({
+    where: { id },
+    include: { items: true, businessUnit: { select: { code: true } } },
+  });
+
+  if (!t.from.includes(cr.status)) {
+    throw new AppError(409, 'INVALID_STATE', 'Pengajuan ini tidak sedang berada di tahap tersebut. Muat ulang halaman.');
+  }
+  if (t.creatorOnly) {
+    if (cr.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat pengajuan yang bisa melakukan ini.');
+  } else {
+    enforceSeparationOfDuties(cr.createdById, user.userId);
+  }
+  if (t.unitScoped) enforceUnitScope(user, cr.businessUnitId);
+  const cleanNote = note?.trim() || undefined;
+  if (t.noteRequired && (!cleanNote || cleanNote.length < 5)) {
+    throw new AppError(
+      400,
+      'NOTE_REQUIRED',
+      t.noteRequired === 'return' ? 'Tulis apa yang perlu diperbaiki, minimal 5 karakter.' : 'Tulis alasan penolakan, minimal 5 karakter.'
+    );
+  }
+
+  const problems = action === 'submit' || t.fundCheck ? await fundProblems(tx, cr) : [];
+  if (t.fundCheck && problems.length) {
+    throw new AppError(409, 'COST_REQUEST_EXCEEDS_FUNDS', `Belum bisa diteruskan. ${problems.join(' ')}`);
+  }
+  if (t.effect) await applyFundEffect(tx, cr, t.effect);
+
+  const now = new Date();
+  const data: Prisma.CostRequestUpdateInput = { status: t.to };
+  if (action === 'submit') {
+    Object.assign(data, {
+      submittedAt: now,
+      overBudgetAtSubmit: problems.length > 0,
+      returnNote: null,
+      returnedTo: null,
+      // Estimasi Staff yang terakhir diajukan. Harga final Purchasing nanti mengubah totalAmount saja.
+      estimatedAmount: cr.totalAmount,
+    });
+  } else {
+    Object.assign(data, {
+      decidedById: user.userId,
+      decidedByName: user.fullName,
+      decidedAt: now,
+      returnNote: t.returnedTo ? cleanNote : null,
+      returnedTo: t.returnedTo ?? null,
+      rejectReason: t.noteRequired === 'reject' ? cleanNote : null,
+    });
+  }
+  if (action === 'finalize') Object.assign(data, { completedAt: now, completedRef: ref ?? null });
+  const updated = await tx.costRequest.update({ where: { id }, data });
+
+  const resubmit = action === 'submit' && cr.status === CR_STATUS.DIKEMBALIKAN;
+  await recordAuditLog(
+    {
+      actorId: user.userId,
+      actorName: user.fullName,
+      actorRole: user.roleCode,
+      action: resubmit ? 'COST_REQUEST_RESUBMITTED' : t.audit,
+      module: MODULE,
+      entityType: ENTITY_TYPE,
+      entityId: cr.id,
+      entityCode: cr.docNumber,
+      summary: `${resubmit ? 'Mengajukan ulang' : t.label} ${cr.docNumber}${cleanNote ? `: ${cleanNote}` : ''}`,
+      beforeData: { status: cr.status } as any,
+      afterData: { status: t.to, problems, ref } as any,
+      requestId,
+    },
+    tx as any
+  );
+
+  await notifyNext(tx, cr, updated.status, user, cleanNote, problems.length > 0);
+  return { updated, problems };
+}
+
+/** Tandai notifikasi "menunggu" yang lama sebagai dibaca, lalu kabari pihak tahap berikutnya. */
+async function notifyNext(
+  tx: Prisma.TransactionClient,
+  cr: { id: string; docNumber: string; title: string; totalAmount: Prisma.Decimal; createdById: string; createdByName: string; businessUnitId: string; businessUnit: { code: string } },
+  status: string,
+  actor: User,
+  note: string | undefined,
+  overBudget: boolean
+) {
+  await tx.notification.updateMany({
+    where: { entityType: ENTITY_TYPE, entityId: cr.id, category: { in: ['APPROVAL_REQUIRED', 'PROCUREMENT_READY'] }, isRead: false },
+    data: { isRead: true },
+  });
+  const base = { targetUrl: TARGET_URL, entityType: ENTITY_TYPE, entityId: cr.id };
+  const amount = formatIdrCompact(Number(cr.totalAmount));
+  const by = `Oleh ${shortActorName(actor.fullName)}`;
+  const toRole = (roleCode: string, title: string, category: Cat = 'APPROVAL_REQUIRED') =>
+    pushNotification(tx, { ...base, roleCode, category, title, message: compactParts([cr.businessUnit.code, cr.title, amount]), severity: 'INFO' });
+  const toCreator = (title: string, category: Cat, severity: 'INFO' | 'WARNING' = 'INFO') =>
+    pushNotification(tx, { ...base, userId: cr.createdById, category, title, message: compactParts([cr.title, note ?? null, by]), severity });
+
+  switch (status) {
+    case CR_STATUS.DIAJUKAN: {
+      const managers = await tx.user.findMany({ where: { roleCode: 'UNIT_MANAGER', businessUnitId: cr.businessUnitId, isActive: true }, select: { id: true } });
+      for (const m of managers) {
+        await pushNotification(tx, {
+          ...base,
+          userId: m.id,
+          category: 'APPROVAL_REQUIRED',
+          title: `Pengajuan ${cr.docNumber} menunggu persetujuan`,
+          message: compactParts([cr.title, amount, overBudget ? 'Melebihi dana tersedia' : null, `Dari ${shortActorName(cr.createdByName)}`]),
+          severity: overBudget ? 'WARNING' : 'INFO',
+          supersedePending: true,
+        });
+      }
+      return;
+    }
+    case CR_STATUS.DISETUJUI_UNIT:
+      if (note) {
+        await toRole('PROCUREMENT', `Pengajuan ${cr.docNumber} dikembalikan ke Purchasing`, 'REVISION_REQUIRED');
+      } else {
+        await toRole('PROCUREMENT', `Pengajuan ${cr.docNumber} siap diproses`, 'PROCUREMENT_READY');
+        await toCreator(`Pengajuan ${cr.docNumber} disetujui Manager Unit`, 'APPROVAL_APPROVED');
+      }
+      return;
+    case CR_STATUS.MENUNGGU_CC:
+      return void (await toRole('COST_CONTROL', `Pengadaan ${cr.docNumber} menunggu Cost Control`));
+    case CR_STATUS.MENUNGGU_GM:
+      return void (await toRole('GM_PMO', `Pengadaan ${cr.docNumber} menunggu pengesahan`));
+    case CR_STATUS.MENUNGGU_BENDAHARA:
+      return void (await toRole('BENDAHARA', `Pengadaan ${cr.docNumber} siap dibayar dan dicatat`));
+    case CR_STATUS.SELESAI:
+      return void (await toCreator(`Pengajuan ${cr.docNumber} sudah dibeli dan dicatat`, 'APPROVAL_APPROVED'));
+    case CR_STATUS.DIKEMBALIKAN:
+      return void (await toCreator(`Pengajuan ${cr.docNumber} dikembalikan`, 'REVISION_REQUIRED'));
+    case CR_STATUS.DITOLAK:
+      return void (await toCreator(`Pengajuan ${cr.docNumber} ditolak`, 'REVISION_REQUIRED', 'WARNING'));
+  }
+}

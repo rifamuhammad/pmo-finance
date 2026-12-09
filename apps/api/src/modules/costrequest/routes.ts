@@ -1,0 +1,374 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import type { Prisma } from '@prisma/client';
+import { prisma } from '../../shared/prisma.js';
+import { toCents, fromCents } from '../../shared/decimal.js';
+import { recordAuditLog } from '../../shared/audit.js';
+import { AppError, requireAuth, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
+import { DRAUK_ACTIVE_STATUSES } from '../budget/drauk.js';
+import {
+  CR_STATUS,
+  EDITABLE_STATUSES as EDITABLE,
+  ENTITY_TYPE,
+  STAGES,
+  TRANSITIONS,
+  type CrAction,
+  fundProblems,
+  hasPermission,
+  lineFunds,
+  transitionCostRequest,
+  unitFunds,
+} from './flow.js';
+
+/**
+ * FIN-25 Pengajuan Cost.
+ * Staff Unit mengajukan kebutuhan biaya dari pos DRAUK unitnya. Manager Unit menyetujui, mengembalikan untuk revisi,
+ * atau menolak. Tahap sesudahnya (Purchasing, Cost Control, GM PMO, Bendahara) memakai alur di flow.ts.
+ *
+ * Batas dana: dana block grant yang sudah diterima unit (FIN-24), dikurangi komitmen, realisasi, dan pengajuan
+ * yang dananya sedang dipesan. Saat diajukan, kelebihan hanya ditandai. Saat disetujui, kelebihan ditolak.
+ */
+export const costRequestRouter = Router();
+costRequestRouter.use(requireAuth);
+
+const COST_TYPES = ['FIXED', 'VARIABLE'] as const;
+// Role yang melihat pengajuan semua unit. User lain yang terikat ke unit hanya melihat unitnya.
+const GLOBAL_ROLES = ['SUPER_ADMIN', 'GM_PMO', 'FINANCE_MANAGER', 'BENDAHARA', 'PROCUREMENT', 'COST_CONTROL', 'ACCOUNTING', 'AUDITOR'];
+const MODULE = 'COST_REQUEST';
+// Pihak tahap lanjutan juga perlu membuka pengajuan.
+const VIEW_PERMISSIONS = ['costrequest:view', 'procurement:view', 'procurement:control'];
+
+type Db = Prisma.TransactionClient | typeof prisma;
+type User = NonNullable<Express.Request['user']>;
+const money = (c: bigint) => Number(fromCents(c));
+const rp = (c: bigint) => `Rp ${money(c).toLocaleString('id-ID')}`;
+const requireView = (req: Express.Request, _res: unknown, next: (e?: unknown) => void) =>
+  next(VIEW_PERMISSIONS.some((p) => hasPermission(req.user!, p)) ? undefined : new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk membuka pengajuan.'));
+const isUnitScoped = (u: User) => Boolean(u.businessUnitId) && !GLOBAL_ROLES.includes(u.roleCode);
+
+// -------------------------------------------------------------
+// Bantuan umum
+// -------------------------------------------------------------
+const include = {
+  businessUnit: { select: { id: true, code: true, name: true } },
+  budget: { select: { id: true, docNumber: true, title: true } },
+  items: { include: { budgetLine: { select: { id: true, description: true, subActivity: true, accountCode: true } } } },
+} satisfies Prisma.CostRequestInclude;
+
+type CrFull = Prisma.CostRequestGetPayload<{ include: typeof include }>;
+
+function serialize(cr: CrFull, user: User) {
+  const isCreator = cr.createdById === user.userId;
+  const can = (p: string) => user.permissions?.includes('*') || user.permissions?.includes(p);
+  return {
+    ...cr,
+    totalAmount: Number(cr.totalAmount),
+    items: cr.items.map((i) => ({
+      ...i,
+      quantity: Number(i.quantity),
+      unitPrice: Number(i.unitPrice),
+      totalAmount: Number(i.totalAmount),
+    })),
+    actions: {
+      canEdit: EDITABLE.includes(cr.status) && isCreator && Boolean(can('costrequest:create')),
+      canSubmit: EDITABLE.includes(cr.status) && isCreator && Boolean(can('costrequest:submit')),
+      canDecide: cr.status === CR_STATUS.DIAJUKAN && !isCreator && Boolean(can('costrequest:approve')),
+      canDuplicate: Boolean(can('costrequest:create')),
+    },
+    stage: STAGES.findIndex((st) => (st.statuses as readonly string[]).includes(cr.status)),
+    estimatedAmount: Number(cr.estimatedAmount),
+  };
+}
+
+async function loadOrThrow(db: Db, id: string, user: User) {
+  const cr = await db.costRequest.findUnique({ where: { id }, include });
+  if (!cr) throw new AppError(404, 'COST_REQUEST_NOT_FOUND', 'Pengajuan tidak ditemukan.');
+  if (isUnitScoped(user)) enforceUnitScope(user, cr.businessUnitId);
+  return cr;
+}
+
+async function audit(db: Db, user: User, requestId: string | undefined, cr: { id: string; docNumber: string }, action: string, summary: string, afterData?: unknown) {
+  await recordAuditLog(
+    {
+      actorId: user.userId,
+      actorName: user.fullName,
+      actorRole: user.roleCode,
+      action,
+      module: MODULE,
+      entityType: ENTITY_TYPE,
+      entityId: cr.id,
+      entityCode: cr.docNumber,
+      summary,
+      afterData: afterData as any,
+      requestId,
+    },
+    db as any
+  );
+}
+
+// -------------------------------------------------------------
+// Validasi isi pengajuan
+// -------------------------------------------------------------
+const itemSchema = z.object({
+  budgetLineId: z.string().min(1, 'Pilih pos DRAUK.'),
+  name: z.string().trim().min(2, 'Nama item minimal 2 karakter.').max(200),
+  costType: z.enum(COST_TYPES, { errorMap: () => ({ message: 'Pilih Fixed Cost atau Variable Cost.' }) }),
+  quantity: z.number().positive('Jumlah harus lebih dari 0.'),
+  unit: z.string().trim().max(30).optional(),
+  unitPrice: z.number().positive('Estimasi harga harus lebih dari 0.'),
+  note: z.string().trim().max(500).optional(),
+});
+const bodySchema = z.object({
+  budgetId: z.string().min(1, 'Pilih DRAUK unit.'),
+  title: z.string().trim().min(4, 'Judul pengajuan minimal 4 karakter.').max(200),
+  neededDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  notes: z.string().trim().max(1000).optional(),
+  items: z.array(itemSchema).min(1, 'Isi minimal satu item.').max(100),
+});
+
+async function resolveBody(user: User, body: z.infer<typeof bodySchema>) {
+  const budget = await prisma.budget.findUnique({ where: { id: body.budgetId }, include: { lines: { select: { id: true } } } });
+  if (!budget || !budget.isDrauk || !DRAUK_ACTIVE_STATUSES.includes(budget.status)) {
+    throw new AppError(400, 'NOT_DRAUK', 'Pengajuan harus memakai DRAUK unit yang aktif.');
+  }
+  enforceUnitScope(user, budget.businessUnitId);
+  if (user.businessUnitId && isUnitScoped(user) && user.businessUnitId !== budget.businessUnitId) {
+    throw new AppError(403, 'CROSS_UNIT_FORBIDDEN', 'Anda hanya bisa mengajukan untuk unit Anda sendiri.');
+  }
+  const lineIds = new Set(budget.lines.map((l) => l.id));
+  const items = body.items.map((i) => {
+    if (!lineIds.has(i.budgetLineId)) throw new AppError(400, 'LINE_NOT_IN_DRAUK', `Item "${i.name}" memakai pos yang bukan milik DRAUK ini.`);
+    const priceCents = toCents(i.unitPrice);
+    // Total dihitung server: jumlah x harga, dibulatkan ke sen.
+    const totalCents = BigInt(Math.round(i.quantity * Number(priceCents)));
+    return {
+      budgetLineId: i.budgetLineId,
+      name: i.name,
+      costType: i.costType,
+      quantity: String(i.quantity),
+      unit: i.unit || null,
+      unitPrice: fromCents(priceCents),
+      totalAmount: fromCents(totalCents),
+      note: i.note || null,
+      totalCents,
+    };
+  });
+  const totalCents = items.reduce((s, i) => s + i.totalCents, 0n);
+  return { budget, items: items.map(({ totalCents: _t, ...rest }) => rest), totalCents };
+}
+
+// -------------------------------------------------------------
+// Rute
+// -------------------------------------------------------------
+costRequestRouter.get('/options', requireView, async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const requested = typeof req.query.businessUnitId === 'string' ? req.query.businessUnitId : '';
+    const unitId = isUnitScoped(user) ? user.businessUnitId! : requested;
+
+    const units = isUnitScoped(user)
+      ? await prisma.businessUnit.findMany({ where: { id: unitId }, select: { id: true, code: true, name: true } })
+      : await prisma.businessUnit.findMany({ select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } });
+
+    let drauks: unknown[] = [];
+    if (unitId) {
+      const docs = await prisma.budget.findMany({
+        where: { isDrauk: true, status: { in: DRAUK_ACTIVE_STATUSES }, businessUnitId: unitId },
+        include: { fiscalPeriod: { select: { code: true } }, lines: { orderBy: { description: 'asc' } } },
+        orderBy: { fiscalPeriod: { code: 'desc' } },
+      });
+      drauks = await Promise.all(
+        docs.map(async (d) => {
+          const funds = await unitFunds(prisma, d.id);
+          const lf = await lineFunds(prisma, d.lines.map((l) => l.id));
+          return {
+            budgetId: d.id,
+            docNumber: d.docNumber,
+            fiscalYear: Number(d.fiscalPeriod.code.replace(/\D/g, '')),
+            funds: { released: money(funds.released), used: money(funds.used), reserved: money(funds.reserved), available: money(funds.available) },
+            lines: d.lines.map((l) => ({
+              id: l.id,
+              description: l.description,
+              subActivity: l.subActivity,
+              accountCode: l.accountCode,
+              pagu: money(lf.get(l.id)!.pagu),
+              available: money(lf.get(l.id)!.available),
+            })),
+          };
+        })
+      );
+    }
+    res.json({ success: true, data: { units, businessUnitId: unitId || null, drauks }, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+costRequestRouter.get('/', requireView, async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const where: Prisma.CostRequestWhereInput = {};
+    if (isUnitScoped(user)) where.businessUnitId = user.businessUnitId!;
+    else if (typeof req.query.businessUnitId === 'string' && req.query.businessUnitId) where.businessUnitId = req.query.businessUnitId;
+    if (typeof req.query.status === 'string' && req.query.status) where.status = req.query.status;
+    const rows = await prisma.costRequest.findMany({ where, include, orderBy: [{ updatedAt: 'desc' }], take: 300 });
+    res.json({ success: true, data: rows.map((r) => serialize(r, user)), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+costRequestRouter.get('/:id', requireView, async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const cr = await loadOrThrow(prisma, req.params.id, user);
+    const [history, funds, problems] = await Promise.all([
+      prisma.auditLog.findMany({
+        where: { entityType: ENTITY_TYPE, entityId: cr.id },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true, action: true, summary: true, actorName: true, createdAt: true },
+      }),
+      unitFunds(prisma, cr.budgetId, cr.id),
+      [CR_STATUS.DIAJUKAN, CR_STATUS.DISETUJUI_UNIT, CR_STATUS.MENUNGGU_GM].includes(cr.status as never) ? fundProblems(prisma, cr) : Promise.resolve([]),
+    ]);
+    res.json({
+      success: true,
+      data: {
+        ...serialize(cr, user),
+        history,
+        funds: { released: money(funds.released), used: money(funds.used), reserved: money(funds.reserved), available: money(funds.available) },
+        fundProblems: problems,
+      },
+      meta: { requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+costRequestRouter.post('/', requirePermission('costrequest:create'), async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const body = bodySchema.parse(req.body);
+    const { budget, items, totalCents } = await resolveBody(user, body);
+    const year = new Date().getFullYear();
+
+    const created = await prisma.$transaction(async (tx) => {
+      const count = await tx.costRequest.count({ where: { docNumber: { startsWith: `PGJ-${year}-` } } });
+      const cr = await tx.costRequest.create({
+        data: {
+          docNumber: `PGJ-${year}-${String(count + 1).padStart(4, '0')}`,
+          businessUnitId: budget.businessUnitId,
+          budgetId: budget.id,
+          title: body.title,
+          neededDate: body.neededDate ? new Date(`${body.neededDate}T00:00:00.000Z`) : null,
+          notes: body.notes || null,
+          totalAmount: fromCents(totalCents),
+          createdById: user.userId,
+          createdByName: user.fullName,
+          items: { create: items },
+        },
+      });
+      await audit(tx, user, req.requestId, cr, 'COST_REQUEST_CREATED', `Membuat draft pengajuan ${cr.docNumber} senilai ${rp(totalCents)}`);
+      return cr;
+    });
+    res.status(201).json({ success: true, data: serialize(await loadOrThrow(prisma, created.id, user), user), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+costRequestRouter.put('/:id', requirePermission('costrequest:create'), async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const cr = await loadOrThrow(prisma, req.params.id, user);
+    if (cr.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat pengajuan yang bisa mengubahnya.');
+    if (!EDITABLE.includes(cr.status)) throw new AppError(409, 'INVALID_STATE', 'Pengajuan yang sudah diajukan atau diputuskan tidak bisa diubah.');
+    const body = bodySchema.parse(req.body);
+    const { budget, items, totalCents } = await resolveBody(user, body);
+    if (budget.businessUnitId !== cr.businessUnitId) throw new AppError(400, 'UNIT_CHANGED', 'Unit pengajuan tidak bisa diganti.');
+
+    await prisma.$transaction(async (tx) => {
+      await tx.costRequestItem.deleteMany({ where: { costRequestId: cr.id } });
+      await tx.costRequest.update({
+        where: { id: cr.id },
+        data: {
+          budgetId: budget.id,
+          title: body.title,
+          neededDate: body.neededDate ? new Date(`${body.neededDate}T00:00:00.000Z`) : null,
+          notes: body.notes || null,
+          totalAmount: fromCents(totalCents),
+          items: { create: items },
+        },
+      });
+      await audit(tx, user, req.requestId, cr, 'COST_REQUEST_UPDATED', `Mengubah pengajuan ${cr.docNumber}, total ${rp(totalCents)}`);
+    });
+    res.json({ success: true, data: serialize(await loadOrThrow(prisma, cr.id, user), user), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const decisionSchema = z.object({ note: z.string().trim().max(1000).optional() });
+
+/** Aksi tahap Pengajuan dan Persetujuan Unit. Tahap lanjutan dipasang di modul FIN-26 dan FIN-27. */
+const ROUTE_ACTIONS: Record<string, CrAction> = { submit: 'submit', approve: 'unit_approve', return: 'unit_return', reject: 'unit_reject' };
+
+for (const [path, action] of Object.entries(ROUTE_ACTIONS)) {
+  costRequestRouter.post(`/:id/${path}`, requirePermission(TRANSITIONS[action].permission), async (req, res, next) => {
+    try {
+      const user = req.user!;
+      await loadOrThrow(prisma, req.params.id, user);
+      const { note } = decisionSchema.parse(req.body ?? {});
+      const { updated, problems } = await transitionCostRequest({ user, id: req.params.id, action, note, requestId: req.requestId });
+      res.json({
+        success: true,
+        data: { ...serialize(await loadOrThrow(prisma, updated.id, user), user), fundProblems: problems },
+        meta: { requestId: req.requestId },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+}
+
+/** Salin pengajuan, misalnya fixed cost yang diajukan ulang tiap bulan. */
+costRequestRouter.post('/:id/duplicate', requirePermission('costrequest:create'), async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const src = await loadOrThrow(prisma, req.params.id, user);
+    const year = new Date().getFullYear();
+    const created = await prisma.$transaction(async (tx) => {
+      const count = await tx.costRequest.count({ where: { docNumber: { startsWith: `PGJ-${year}-` } } });
+      const cr = await tx.costRequest.create({
+        data: {
+          docNumber: `PGJ-${year}-${String(count + 1).padStart(4, '0')}`,
+          businessUnitId: src.businessUnitId,
+          budgetId: src.budgetId,
+          title: src.title,
+          notes: src.notes,
+          totalAmount: src.totalAmount,
+          createdById: user.userId,
+          createdByName: user.fullName,
+          items: {
+            create: src.items.map((i) => ({
+              budgetLineId: i.budgetLineId,
+              name: i.name,
+              costType: i.costType,
+              quantity: i.quantity,
+              unit: i.unit,
+              unitPrice: i.unitPrice,
+              totalAmount: i.totalAmount,
+              note: i.note,
+            })),
+          },
+        },
+      });
+      await audit(tx, user, req.requestId, cr, 'COST_REQUEST_CREATED', `Membuat draft ${cr.docNumber} dari salinan ${src.docNumber}`);
+      return cr;
+    });
+    res.status(201).json({ success: true, data: serialize(await loadOrThrow(prisma, created.id, user), user), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});

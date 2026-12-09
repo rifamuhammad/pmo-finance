@@ -37,6 +37,7 @@ model BusinessUnit {
   strategicEvaluations StrategicEvaluation[]
   pettyCashSubmissions PettyCashSubmission[]
   employees            Employee[]
+  costRequests         CostRequest[]
 }
 
 model CostCenter {
@@ -258,9 +259,10 @@ model Budget {
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
 
-  lines       BudgetLine[]
-  revisions   BudgetRevision[]
-  allocations BudgetAllocation[]
+  lines        BudgetLine[]
+  revisions    BudgetRevision[]
+  allocations  BudgetAllocation[]
+  costRequests CostRequest[]
 
   @@index([businessUnitId, fiscalPeriodId, status])
 }
@@ -303,6 +305,7 @@ model BudgetLine {
   commitments      BudgetCommitment[]
   purchaseRequests PurchaseRequest[]
   expenses         Expense[]
+  costRequestItems CostRequestItem[]
 }
 
 model BudgetRevision {
@@ -347,6 +350,62 @@ model BudgetAllocation {
 
   @@unique([blockGrantId, budgetId])
   @@index([budgetId])
+}
+
+/// FIN-25: pengajuan kebutuhan cost oleh Staff Unit, disetujui Manager Unit, lalu diteruskan ke Purchasing.
+model CostRequest {
+  id                 String       @id @default(uuid())
+  docNumber          String       @unique
+  businessUnitId     String
+  businessUnit       BusinessUnit @relation(fields: [businessUnitId], references: [id])
+  budgetId           String
+  budget             Budget       @relation(fields: [budgetId], references: [id])
+  title              String
+  neededDate         DateTime?
+  notes              String?
+  status             String       @default("DRAFT")
+  totalAmount        Decimal      @default(0) @db.Decimal(18, 2)
+  // Diisi saat diajukan: total pengajuan melebihi dana unit yang tersedia (peringatan untuk Manager Unit).
+  overBudgetAtSubmit Boolean      @default(false)
+  createdById        String
+  createdByName      String
+  submittedAt        DateTime?
+  decidedById        String?
+  decidedByName      String?
+  decidedAt          DateTime?
+  returnNote         String?
+  rejectReason       String?
+  // Total estimasi Staff saat terakhir diajukan. totalAmount bisa berubah saat Purchasing mengisi harga final (FIN-26).
+  estimatedAmount    Decimal      @default(0) @db.Decimal(18, 2)
+  // Tahap terakhir yang mengembalikan pengajuan: STAFF (ke pengaju) atau PURCHASING.
+  returnedTo         String?
+  // Diisi saat Bendahara menyetujui pembelian dan mencatat pengeluaran (FIN-27).
+  completedAt        DateTime?
+  completedRef       String?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  items CostRequestItem[]
+
+  @@index([businessUnitId, status])
+  @@index([budgetId, status])
+}
+
+model CostRequestItem {
+  id            String      @id @default(uuid())
+  costRequestId String
+  costRequest   CostRequest @relation(fields: [costRequestId], references: [id], onDelete: Cascade)
+  budgetLineId  String
+  budgetLine    BudgetLine  @relation(fields: [budgetLineId], references: [id])
+  name          String
+  costType      String
+  quantity      Decimal     @db.Decimal(12, 2)
+  unit          String?
+  unitPrice     Decimal     @db.Decimal(18, 2)
+  totalAmount   Decimal     @db.Decimal(18, 2)
+  note          String?
+
+  @@index([budgetLineId])
 }
 
 model BudgetCommitment {

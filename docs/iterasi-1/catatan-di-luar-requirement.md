@@ -85,3 +85,19 @@ Status yang dipakai:
 - Prognosis bulanan di file 2026 menumpuk di triwulan III dan IV, sedangkan block grant cair rata per triwulan. Karena itu pembagian memakai porsi pagu, bukan prognosis.
 
 **Fix:** TODO: minta file DRAUK per unit yang sudah lengkap nominalnya ke Bendahara.
+
+## 8. Alur pengajuan sampai pencatatan disatukan
+
+**Kenyataannya:** satu kebutuhan unit berjalan berurutan dari Staff Unit sampai Bendahara. Syah menetapkan alurnya pada 9 Desember 2026: Staff Unit, Manager Unit, Purchasing, Cost Control, GM PMO, lalu Bendahara yang menyetujui pembelian sekaligus mencatat pengeluaran.
+
+**Di requirement:** `pengeluaran.md` menulis approval pengadaan oleh Manager Keuangan dan GM PMO, lalu Bendahara. Cost Control belum ada sebagai tahap maupun role. Activity diagram Pengeluaran tidak punya persetujuan Manager Unit untuk pengajuan.
+
+**Cara aplikasi menangani** (sudah ditangani di FIN-25, tahap lanjutan dipasang di FIN-26 dan FIN-27):
+- Pengajuan adalah satu dokumen dengan status per tahap. Aturan tahap, izin, dan dana ada di `apps/api/src/modules/costrequest/flow.ts`.
+- Dana dipesan saat disetujui Manager Unit, menjadi komitmen saat disahkan GM PMO, dan menjadi realisasi saat dicatat Bendahara. Ditolak atau dikembalikan melepas dana.
+- Masalah isi kebutuhan dikembalikan ke Staff Unit. Masalah vendor atau harga dikembalikan ke Purchasing.
+- Fixed cost tetap lewat pengajuan. Untuk yang berulang tiap bulan, Staff Unit memakai tombol Salin.
+
+**Perlu disiapkan di FIN-37:** role baru `COST_CONTROL` dengan izin `procurement:control` dan `procurement:view`. Purchasing, GM PMO, dan Bendahara memakai izin `procurement:*` yang sudah ada di `security.md`.
+
+**Fix:** TODO: konfirmasi ke atasan apakah Manager Keuangan tetap ikut menyetujui pengadaan atau sudah digantikan Cost Control.

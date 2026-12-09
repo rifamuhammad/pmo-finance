@@ -367,6 +367,13 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           permission: 'budget:view',
         },
         {
+          id: 'out-pengajuan',
+          label: 'Pengajuan Cost',
+          to: '/pengeluaran/pengajuan',
+          icon: 'receipt',
+          permission: 'costrequest:view',
+        },
+        {
           id: 'procurement',
           label: 'Tagihan Langsung',
           to: '/procurement',
