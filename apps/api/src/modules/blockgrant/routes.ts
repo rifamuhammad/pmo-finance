@@ -275,7 +275,7 @@ blockGrantRouter.patch('/:id', requirePermission('blockgrant:create'), async (re
         },
       });
       if (result.count !== 1) {
-        throw new AppError(409, 'BLOCK_GRANT_LOCKED', 'Block grant sudah masuk proses rekonsiliasi dan tidak bisa diubah lagi.');
+        throw new AppError(409, 'BLOCK_GRANT_LOCKED', 'Block grant ini sudah dicocokkan dengan mutasi bank, jadi datanya tidak bisa diubah.');
       }
 
       const after = await tx.blockGrant.findUniqueOrThrow({ where: { id }, include: blockGrantInclude });
@@ -309,7 +309,7 @@ blockGrantRouter.post('/:id/submit', requirePermission('blockgrant:create'), asy
   try {
     const { id } = idParamSchema.parse(req.params);
     if (req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0) {
-      throw new AppError(400, 'VALIDATION_ERROR', 'Pengajuan rekonsiliasi tidak menerima data tambahan.');
+      throw new AppError(400, 'VALIDATION_ERROR', 'Permintaan ini tidak memerlukan data tambahan.');
     }
 
     const submitted = await prisma.$transaction(async (tx) => {
@@ -326,7 +326,7 @@ blockGrantRouter.post('/:id/submit', requirePermission('blockgrant:create'), asy
         },
       });
       if (result.count !== 1) {
-        throw new AppError(409, 'INVALID_STATUS', 'Hanya block grant berstatus Draft yang bisa diajukan ke rekonsiliasi.');
+        throw new AppError(409, 'INVALID_STATUS', 'Block grant ini sudah diajukan sebelumnya. Muat ulang halaman.');
       }
       const after = await tx.blockGrant.findUniqueOrThrow({ where: { id }, include: blockGrantInclude });
       await recordAuditLog(

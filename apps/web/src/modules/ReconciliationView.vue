@@ -227,9 +227,8 @@ const entityTypeOptions = computed(() => {
     ];
   }
   return [
-    { value: 'Expense', label: 'Pengeluaran Tagihan Vendor (LS)' },
-    { value: 'PettyCashSubmission', label: 'Pencairan Uang Persediaan / Kas Kecil (GUP)' },
-    { value: 'Refund', label: 'Pengembalian Dana (Refund)' },
+    { value: 'Expense', label: 'Tagihan Langsung ke vendor' },
+    { value: 'Refund', label: 'Pengembalian dana' },
   ];
 });
 
@@ -295,7 +294,7 @@ function formatEntityTypeLabel(type?: string | null): string {
     case 'Expense':
       return 'Tagihan Vendor';
     case 'PettyCashSubmission':
-      return 'Kas Kecil GUP';
+      return 'Uang Persediaan (data lama)';
     case 'Refund':
       return 'Pengembalian Dana';
     case 'BlockGrant':
@@ -859,7 +858,7 @@ onMounted(loadReconciliation);
             auth.activeWorkspace === 'PENERIMAAN'
               ? 'Cocokkan mutasi rekening koran Bank Mandiri Penerimaan (164-00-2022-999-5) dengan transaksi Buku Harian yang sudah disetujui.'
               : auth.activeWorkspace === 'PENGELUARAN'
-                ? 'Cocokkan mutasi rekening koran Bank Pengeluaran dengan pelunasan pengadaan, kas kecil (GUP/TUP), dan gaji.'
+                ? 'Cocokkan mutasi rekening koran BTN dengan block grant yang masuk dan tagihan yang sudah dibayar.'
                 : 'Cocokkan mutasi rekening koran bank resmi PMO terhadap catatan Buku Harian dan Buku Besar.'
           }}
         </p>
@@ -1140,7 +1139,7 @@ onMounted(loadReconciliation);
                 </span>
               </td>
               <td class="col-num nowrap-doc">
-                <span v-if="line.matchedEntityType === 'BlockGrant'" class="cell-sub">Lewat panel Block Grant</span>
+                <span v-if="line.matchedEntityType === 'BlockGrant'" class="cell-sub">Diatur di panel Block Grant</span>
                 <button
                   v-else-if="selectedImport.status !== 'FINALIZED' && auth.hasPermission('reconciliation:manage')"
                   type="button"

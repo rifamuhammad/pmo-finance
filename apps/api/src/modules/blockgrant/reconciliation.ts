@@ -149,7 +149,7 @@ async function releaseLines(db: Prisma.TransactionClient, blockGrantId: string):
     throw new AppError(
       409,
       'RECONCILIATION_FINALIZED',
-      `Mutasi pada batch ${finalized.statementImport.importNumber} sudah difinalisasi sehingga pencocokan tidak bisa dibatalkan.`
+      `Mutasi di ${finalized.statementImport.importNumber} sudah dikunci, jadi pencocokan tidak bisa dibatalkan.`
     );
   }
   if (lines.length === 0) return 0;
@@ -275,7 +275,7 @@ blockGrantReconciliationRouter.post('/:id/reconcile', requirePermission('blockgr
     await prisma.$transaction(async (tx) => {
       const bg = await loadBlockGrant(tx, id);
       if (bg.status !== STATUS.MENUNGGU_REKONSILIASI && bg.status !== STATUS.BELUM_SESUAI) {
-        throw new AppError(409, 'INVALID_STATUS', 'Hanya block grant yang Menunggu Rekonsiliasi atau Belum Sesuai yang bisa dicocokkan.');
+        throw new AppError(409, 'INVALID_STATUS', 'Block grant ini sudah dicocokkan. Muat ulang halaman.');
       }
 
       const lines = await tx.bankStatementLine.findMany({
@@ -293,7 +293,7 @@ blockGrantReconciliationRouter.post('/:id/reconcile', requirePermission('blockgr
           throw new AppError(400, 'NOT_INCOMING', `Mutasi ${l.referenceNo} bukan uang masuk.`);
         }
         if (l.statementImport.status === 'FINALIZED') {
-          throw new AppError(409, 'RECONCILIATION_FINALIZED', `Mutasi ${l.referenceNo} ada di batch yang sudah difinalisasi.`);
+          throw new AppError(409, 'RECONCILIATION_FINALIZED', `Mutasi ${l.referenceNo} sudah dikunci dan tidak bisa dipakai lagi.`);
         }
       }
 
@@ -302,7 +302,7 @@ blockGrantReconciliationRouter.post('/:id/reconcile', requirePermission('blockgr
         throw new AppError(
           400,
           'AMOUNT_MISMATCH',
-          `Total mutasi Rp ${toNumber(total).toLocaleString('id-ID')} tidak sama dengan nominal block grant Rp ${toNumber(bg.amount).toLocaleString('id-ID')}. Tandai Belum Sesuai bila menunggu konfirmasi PUSLAKEU.`,
+          `Total mutasi yang dipilih Rp ${toNumber(total).toLocaleString('id-ID')}, sedangkan nominal block grant Rp ${toNumber(bg.amount).toLocaleString('id-ID')}. Pilih mutasi lain, atau tandai Belum Sesuai bila masih menunggu konfirmasi PUSLAKEU.`,
           { totalLines: toNumber(total), blockGrantAmount: toNumber(bg.amount) }
         );
       }
@@ -323,7 +323,7 @@ blockGrantReconciliationRouter.post('/:id/reconcile', requirePermission('blockgr
         },
       });
       if (claimed.count !== lineIds.length) {
-        throw new AppError(409, 'LINE_ALREADY_MATCHED', 'Sebagian mutasi sudah dicocokkan dengan transaksi lain. Muat ulang daftar mutasi.');
+        throw new AppError(409, 'LINE_ALREADY_MATCHED', 'Sebagian mutasi sudah dipakai untuk transaksi lain. Muat ulang daftar mutasi.');
       }
       await refreshImportCounts(tx, lines.map((l) => l.importId));
 
@@ -365,7 +365,7 @@ blockGrantReconciliationRouter.post('/:id/mismatch', requirePermission('blockgra
         id,
         [STATUS.MENUNGGU_REKONSILIASI, STATUS.BELUM_SESUAI],
         { status: STATUS.BELUM_SESUAI, mismatchNote: note, reconciledById: req.user!.userId, reconciledByName: req.user!.fullName, reconciledAt: new Date() },
-        'Hanya block grant yang Menunggu Rekonsiliasi atau Belum Sesuai yang bisa ditandai Belum Sesuai.'
+        'Hanya block grant yang belum dicocokkan yang bisa ditandai Belum Sesuai.'
       );
       await audit(req, tx, bg, 'BLOCK_GRANT_MISMATCH', `Menandai block grant ${bg.code} Belum Sesuai, menunggu konfirmasi PUSLAKEU`, { status: bg.status }, { status: STATUS.BELUM_SESUAI, note });
     });
@@ -452,7 +452,7 @@ blockGrantReconciliationRouter.post('/:id/approve', requirePermission('blockgran
         id,
         [STATUS.MENUNGGU_APPROVAL_GM],
         { status: STATUS.DISETUJUI, approvedById: req.user!.userId, approvedByName: req.user!.fullName, approvedAt: new Date() },
-        'Hanya block grant yang Menunggu Approval GM PMO yang bisa disetujui.'
+        'Block grant ini tidak sedang menunggu persetujuan GM PMO.'
       );
       await audit(req, tx, bg, 'BLOCK_GRANT_APPROVED', `Menyetujui rekonsiliasi block grant ${bg.code}. Dana siap dialokasikan ke unit.`, { status: bg.status }, { status: STATUS.DISETUJUI });
       if (bg.reconciledById) {
@@ -497,7 +497,7 @@ blockGrantReconciliationRouter.post('/:id/return', requirePermission('blockgrant
           reconciledByName: null,
           reconciledAt: null,
         },
-        'Hanya block grant yang Menunggu Approval GM PMO yang bisa dikembalikan.'
+        'Block grant ini tidak sedang menunggu persetujuan GM PMO.'
       );
       const released = await releaseLines(tx, id);
       await audit(req, tx, bg, 'BLOCK_GRANT_RETURNED', `Mengembalikan rekonsiliasi block grant ${bg.code} ke Bendahara (${released} mutasi dilepas)`, { status: bg.status }, { status: STATUS.MENUNGGU_REKONSILIASI, note });

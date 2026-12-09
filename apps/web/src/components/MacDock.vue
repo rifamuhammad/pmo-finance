@@ -145,17 +145,6 @@ const dockItems = computed<DockItem[]>(() => [
     domains: ['ALL', 'PENGELUARAN'],
   },
   {
-    id: 'petty-cash',
-    name: 'Uang Persediaan & Pajak (e-Tax)',
-    route: '/petty-cash',
-    permission: 'procurement:view',
-    gradient: 'linear-gradient(135deg, #b45309, #78350f)',
-    icon: 'petty-cash',
-    badge: 'GUP',
-    badgeColor: '#d97706',
-    domains: ['ALL', 'PENGELUARAN'],
-  },
-  {
     id: 'assets',
     name: 'Inventaris & Aset PMO',
     route: '/assets',
@@ -407,12 +396,6 @@ function handleItemClick(item: DockItem) {
             </svg>
 
             <!-- 8b. Petty Cash & Uang Persediaan -->
-            <svg v-else-if="item.icon === 'petty-cash'" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-              <polyline points="14 2 14 8 20 8"></polyline>
-              <line x1="9" y1="15" x2="15" y2="15"></line>
-              <line x1="12" y1="12" x2="12" y2="18"></line>
-            </svg>
 
             <!-- 8c. Assets PMO & PBI UT -->
             <svg v-else-if="item.icon === 'assets'" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">

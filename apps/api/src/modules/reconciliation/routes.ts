@@ -200,7 +200,7 @@ const previewImportSchema = z.object({
 });
 
 async function analyzeStatementRows(bankAccountId: string, rows: Array<z.infer<typeof statementRowSchema>>) {
-  const [payments, deposits, expenses, pettyCash, refunds, existingLines, alreadyMatchedPaymentLines] = await Promise.all([
+  const [payments, deposits, expenses, refunds, existingLines, alreadyMatchedPaymentLines] = await Promise.all([
     prisma.payment.findMany({
       where: {
         status: 'CONFIRMED',
@@ -211,7 +211,6 @@ async function analyzeStatementRows(bankAccountId: string, rows: Array<z.infer<t
     }),
     prisma.cashDeposit.findMany({ where: { status: 'VERIFIED', bankAccountId } }),
     prisma.expense.findMany({ where: { status: { in: ['PAID', 'POSTED'] } } }),
-    prisma.pettyCashSubmission.findMany({ where: { status: { in: ['APPROVED', 'DISBURSED', 'SETTLED', 'CLOSED'] } } }),
     prisma.refund.findMany({ where: { status: 'PROCESSED' } }),
     prisma.bankStatementLine.findMany({ where: { bankAccountId }, select: { fingerprint: true } }),
     prisma.bankStatementLine.findMany({
@@ -289,29 +288,17 @@ async function analyzeStatementRows(bankAccountId: string, rows: Array<z.infer<t
           suggestedDocNumber = matchedExpense.docNumber;
           matchStatus = 'MATCHED';
         } else {
-          const matchedPettyCash = pettyCash.find(
-            (pc) =>
-              (pc.submissionNo && pc.submissionNo.toUpperCase() === row.referenceNo.trim().toUpperCase()) ||
-              toCents(pc.netDisbursement) === toCents(amountStr) ||
-              toCents(pc.totalTransaction) === toCents(amountStr)
+          // Uang Persediaan (GUP/TUP) dikelola di luar aplikasi, jadi tidak lagi disarankan di sini.
+          const matchedRefund = refunds.find(
+            (r) =>
+              (r.refundNumber && r.refundNumber.toUpperCase() === row.referenceNo.trim().toUpperCase()) ||
+              toCents(r.amount) === toCents(amountStr)
           );
-          if (matchedPettyCash) {
-            suggestedEntityType = 'PettyCashSubmission';
-            suggestedEntityId = matchedPettyCash.id;
-            suggestedDocNumber = matchedPettyCash.submissionNo;
+          if (matchedRefund) {
+            suggestedEntityType = 'Refund';
+            suggestedEntityId = matchedRefund.id;
+            suggestedDocNumber = matchedRefund.refundNumber;
             matchStatus = 'MATCHED';
-          } else {
-            const matchedRefund = refunds.find(
-              (r) =>
-                (r.refundNumber && r.refundNumber.toUpperCase() === row.referenceNo.trim().toUpperCase()) ||
-                toCents(r.amount) === toCents(amountStr)
-            );
-            if (matchedRefund) {
-              suggestedEntityType = 'Refund';
-              suggestedEntityId = matchedRefund.id;
-              suggestedDocNumber = matchedRefund.refundNumber;
-              matchStatus = 'MATCHED';
-            }
           }
         }
       }
@@ -1304,7 +1291,7 @@ reconciliationRouter.post('/lines/:id/match', requirePermission('reconciliation:
       throw new AppError(
         409,
         'MANAGED_BY_BLOCK_GRANT',
-        'Mutasi ini dicocokkan dengan block grant. Ubah atau batalkan dari panel Block Grant di halaman ini.'
+        'Mutasi ini dipakai untuk block grant. Ubah atau batalkan dari panel Block Grant di halaman ini.'
       );
     }
 
