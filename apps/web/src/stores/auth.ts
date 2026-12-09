@@ -18,6 +18,40 @@ export interface UserProfile {
 
 export type FinanceWorkspace = 'GATEWAY' | 'PENERIMAAN' | 'PENGELUARAN';
 
+/** Nama peran Iterasi 1 yang dipakai di tampilan (sesuai use case diagram). */
+const ROLE_DISPLAY_NAME: Record<string, string> = {
+  GM_PMO: 'GM PMO',
+  FINANCE_MANAGER: 'Manajer Keuangan',
+  BENDAHARA: 'Bendahara',
+  UNIT_MANAGER: 'Manajer Unit',
+  STAFF_UNIT: 'Staf Unit',
+  PROCUREMENT: 'Staf Pengadaan',
+};
+const UNIT_ROLE_CODES = ['UNIT_MANAGER', 'STAFF_UNIT'];
+
+/** "BU-TCI" menjadi "TCI". Kalau kode tidak ada, pakai nama unit. */
+function shortUnitName(code?: string | null, name?: string | null): string {
+  if (code && code !== 'ALL') return code.replace(/^BU-/, '');
+  return name || '';
+}
+
+/**
+ * Nama peran untuk tampilan. Peran unit ditulis bersama unitnya, misalnya "Manajer Unit TCI" atau
+ * "Staf Unit TCI", karena hak aksesnya terbatas ke unit itu.
+ */
+export function formatRoleLabel(params: {
+  roleCode?: string | null;
+  roleName?: string | null;
+  businessUnitCode?: string | null;
+  businessUnitName?: string | null;
+}): string {
+  const code = params.roleCode || '';
+  const base = ROLE_DISPLAY_NAME[code] || params.roleName || code || 'Pengguna';
+  if (!UNIT_ROLE_CODES.includes(code)) return base;
+  const unit = shortUnitName(params.businessUnitCode, params.businessUnitName);
+  return unit ? `${base} ${unit}` : base;
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(localStorage.getItem('pmo_erp_token'));
   const user = ref<UserProfile | null>(
@@ -43,9 +77,7 @@ export const useAuthStore = defineStore('auth', () => {
     return user.value?.roleCode || '';
   });
 
-  const effectiveRoleName = computed(() => {
-    return user.value?.roleName || user.value?.roleCode || 'Pengguna';
-  });
+  const effectiveRoleName = computed(() => formatRoleLabel(user.value ?? {}));
 
   const effectivePermissions = computed<string[]>(() => {
     return user.value?.permissions || [];
@@ -118,7 +150,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   function setWorkspace(ws: FinanceWorkspace): boolean {
     if (ws === 'PENERIMAAN' && !canAccessPenerimaan.value) {
-      triggerAccessDenied('Ruang Kerja Penerimaan');
+      triggerAccessDenied('Ruang Kerja Pendapatan');
       return false;
     }
     if (ws === 'PENGELUARAN' && !canAccessPengeluaran.value) {

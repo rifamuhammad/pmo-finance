@@ -56,8 +56,8 @@ describe('FIN-34 Verifikasi Pendapatan', () => {
   const finalize = (id: string, token: string, body: object = {}) => request(app).post(`${BASE}/${id}/finalize`).set(auth(token)).send(body);
 
   beforeAll(async () => {
-    staffTciToken = await loginAs('kasir@pmoutama.demo.id');
-    staffItsToken = await loginAs('penerimaan@pmoutama.demo.id');
+    staffTciToken = await loginAs('staf.tci@pmoutama.demo.id');
+    staffItsToken = await loginAs('staf.its@pmoutama.demo.id');
     unitManagerToken = await loginAs('unit.manager@pmoutama.demo.id');
     bendaharaToken = await loginAs('bendahara@pmoutama.demo.id');
     financeToken = await loginAs('finance@pmoutama.demo.id');

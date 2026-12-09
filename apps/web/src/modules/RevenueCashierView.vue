@@ -43,7 +43,10 @@ const selectedMonth = ref(getLocalMonthIso()); // YYYY-MM (local WIB)
 const searchQuery = ref('');
 const stageFilter = ref('');
 const bhDocFilter = ref<'all' | 'KU' | 'TT' | 'DIRECT'>('all');
-const bhApprovalFilter = ref<'' | 'DRAFT' | 'PENDING_APPROVAL' | 'UNIT_VERIFIED' | 'APPROVED' | 'REJECTED' | 'VOID'>('');
+// WAIT_UNIT dan WAIT_TREASURER memisahkan antrean menurut siapa yang harus bertindak.
+const bhApprovalFilter = ref<
+  '' | 'DRAFT' | 'PENDING_APPROVAL' | 'UNIT_VERIFIED' | 'WAIT_UNIT' | 'WAIT_TREASURER' | 'APPROVED' | 'REJECTED' | 'VOID'
+>('');
 const bhReconFilter = ref<'' | 'RECONCILED' | 'UNRECONCILED'>('');
 const bhProofFilter = ref<'' | 'HAS_PROOF' | 'NO_PROOF'>('');
 const bhSortBy = ref<'newest' | 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('newest');
@@ -91,7 +94,7 @@ function openReviewModal(targetType: 'PAYMENT' | 'INVOICE', row: any) {
 const pageTitle = computed(() => {
   if (activeTab.value === 'invoices') return 'Daftar Invoice';
   if (activeTab.value === 'kwitansi') return 'Daftar Kwitansi';
-  return 'Buku Harian Penerimaan';
+  return 'Buku Harian Pendapatan';
 });
 
 const pageSubtitle = computed(() => {
@@ -121,7 +124,7 @@ function applyRouteQueryFilters() {
     kwPage.value = 1;
   } else if (qTab === 'buku_harian' || qTab === 'buku-harian') {
     activeTab.value = 'buku_harian';
-    bhApprovalFilter.value = ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'APPROVED', 'REJECTED', 'VOID'].includes(qStatus) ? (qStatus as any) : '';
+    bhApprovalFilter.value = ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'WAIT_UNIT', 'WAIT_TREASURER', 'APPROVED', 'REJECTED', 'VOID'].includes(qStatus) ? (qStatus as any) : '';
     bhPage.value = 1;
   }
 }
@@ -175,6 +178,12 @@ async function advanceDailyRevenue(row: any, action: 'verify' | 'finalize') {
   } finally {
     approvalBusyId.value = '';
   }
+}
+
+/** Kode unit singkat untuk keterangan status, misalnya "TCI". */
+function unitShort(item: any): string {
+  const code = item?.unitCode || item?.raw?.businessUnitCode || item?.raw?.businessUnit?.code || '';
+  return String(code).replace(/^BU-/, '');
 }
 
 const printPayload = ref<any>(null);
@@ -985,7 +994,7 @@ async function loadAll() {
     bukuHarianData.value = bhRes.data;
     agingData.value = agingRes.data;
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal memuat data modul Penerimaan.';
+    errorMsg.value = err.message || 'Gagal memuat data modul Pendapatan.';
   } finally {
     loading.value = false;
   }
@@ -1050,15 +1059,27 @@ const cashInRows = computed(() =>
   }))
 );
 
+/** Catatan pendapatan harian yang menunggu verifikasi Manajer Unit (FIN-34). */
+function isWaitingUnitManager(e: any): boolean {
+  return e.status !== 'VOID' && e.approvalStatus === 'PENDING_APPROVAL' && Boolean(e.raw?.revenueType);
+}
+/** Menunggu Bendahara: pendapatan harian yang sudah diverifikasi, atau Kwitansi/TT lama yang diajukan. */
+function isWaitingTreasurer(e: any): boolean {
+  if (e.status === 'VOID') return false;
+  return e.approvalStatus === 'UNIT_VERIFIED' || (e.approvalStatus === 'PENDING_APPROVAL' && !e.raw?.revenueType);
+}
+
 const cashInCounts = computed(() => {
   const all = cashInRows.value.length;
   const kwitansi = cashInRows.value.filter((e: any) => e.receiptType === 'KUITANSI' || e.receiptType === 'KUITANSI_UM').length;
   const tandaTerima = cashInRows.value.filter((e: any) => e.receiptType === 'TANDA_TERIMA').length;
   const langsung = cashInRows.value.filter((e: any) => e.receiptType === 'LANGSUNG').length;
   const pendingApproval = cashInRows.value.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === 'PENDING_APPROVAL').length;
+  const waitUnit = cashInRows.value.filter((e: any) => isWaitingUnitManager(e)).length;
+  const waitTreasurer = cashInRows.value.filter((e: any) => isWaitingTreasurer(e)).length;
   const rejected = cashInRows.value.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === 'REJECTED').length;
   const approved = cashInRows.value.filter((e: any) => e.status === 'CONFIRMED' && e.approvalStatus === 'APPROVED').length;
-  return { all, kwitansi, tandaTerima, langsung, pendingApproval, rejected, approved };
+  return { all, kwitansi, tandaTerima, langsung, pendingApproval, waitUnit, waitTreasurer, rejected, approved };
 });
 
 const invPendingApprovalCount = computed(
@@ -1120,6 +1141,10 @@ const visibleBukuHarian = computed(() => {
 
   if (bhApprovalFilter.value === 'VOID') {
     list = list.filter((e: any) => e.status === 'VOID');
+  } else if (bhApprovalFilter.value === 'WAIT_UNIT') {
+    list = list.filter(isWaitingUnitManager);
+  } else if (bhApprovalFilter.value === 'WAIT_TREASURER') {
+    list = list.filter(isWaitingTreasurer);
   } else if (bhApprovalFilter.value) {
     list = list.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === bhApprovalFilter.value);
   }
@@ -1670,7 +1695,7 @@ async function submitIssueReceiptFromBh() {
     const isApproved = res.data?.approvalStatus === 'APPROVED';
     feedbackMsg.value = isApproved
       ? `Kwitansi resmi ${res.data.receiptNumber} berhasil diterbitkan dari Buku Harian dan langsung siap dicetak.`
-      : `Kwitansi resmi ${res.data.receiptNumber} berhasil diterbitkan. Tombol Cetak aktif setelah disetujui Manajer Keuangan.`;
+      : `Kwitansi resmi ${res.data.receiptNumber} berhasil diterbitkan. Tombol Cetak aktif setelah disetujui Bendahara.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     issueReceiptError.value = err.message || 'Gagal menerbitkan Kwitansi dari Buku Harian.';
@@ -1761,7 +1786,7 @@ async function submitCreateInvoice() {
     activeAgingBucket.value = '';
     invSortBy.value = 'newest';
     invPage.value = 1;
-    feedbackMsg.value = `Invoice ${res.data.docNumber} diajukan & notifikasi terkirim ke Manajer Keuangan. Tombol Cetak aktif setelah disetujui.`;
+    feedbackMsg.value = `Invoice ${res.data.docNumber} diajukan & notifikasi terkirim ke Bendahara. Tombol Cetak aktif setelah disetujui.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     modalErrorMsg.value = err.message || 'Gagal menerbitkan invoice.';
@@ -1816,7 +1841,7 @@ async function submitDirectReceipt() {
     const effectiveRincian =
       directForm.value.rincianLabel?.trim() ||
       directForm.value.activityTitle?.trim() ||
-      'Penerimaan Unit';
+      'Pendapatan Unit';
     const res = await apiFetch('/revenue/direct-receipts', {
       method: 'POST',
       body: JSON.stringify({
@@ -1851,8 +1876,8 @@ async function submitDirectReceipt() {
       selectedMonth.value = savedMonth;
     }
     feedbackMsg.value = isPlainBh
-      ? `Catatan Buku Harian ${res.data.receiptNumber} tersimpan & menunggu persetujuan Manajer Keuangan.`
-      : `Kwitansi ${res.data.receiptNumber} tersimpan & menunggu persetujuan Manajer Keuangan sebelum dicetak.`;
+      ? `Catatan Buku Harian ${res.data.receiptNumber} tersimpan & menunggu persetujuan Bendahara.`
+      : `Kwitansi ${res.data.receiptNumber} tersimpan & menunggu persetujuan Bendahara sebelum dicetak.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     modalErrorMsg.value = err.message || 'Gagal mencatat penerimaan buku harian.';
@@ -1984,7 +2009,7 @@ async function submitPayment() {
     if (savedMonth && /^\d{4}-\d{2}$/.test(savedMonth) && savedMonth !== selectedMonth.value) {
       selectedMonth.value = savedMonth;
     }
-    feedbackMsg.value = `Kwitansi pembayaran ${res.data.payment.receiptNumber} diajukan & menunggu persetujuan Manajer Keuangan sebelum dicetak.`;
+    feedbackMsg.value = `Kwitansi pembayaran ${res.data.payment.receiptNumber} diajukan & menunggu persetujuan Bendahara sebelum dicetak.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal mencatat pembayaran invoice.';
@@ -2019,7 +2044,7 @@ async function reissueInvoice(inv: any) {
   feedbackMsg.value = '';
   try {
     const res = await apiFetch(`/revenue/customer-invoices/${inv.id}/reissue`, { method: 'POST' });
-    feedbackMsg.value = `Invoice baru ${res.data.docNumber} diajukan ulang & menunggu persetujuan Manajer Keuangan.`;
+    feedbackMsg.value = `Invoice baru ${res.data.docNumber} diajukan ulang & menunggu persetujuan Bendahara.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal menerbitkan ulang invoice.';
@@ -2049,7 +2074,7 @@ async function approveDocument(targetType: 'PAYMENT' | 'INVOICE', row: any) {
         : `/revenue/payments/${row.id}/approve`;
     await apiFetch(endpoint, { method: 'POST' });
     const docCode = targetType === 'INVOICE' ? row.docNumber : row.receiptNumber;
-    feedbackMsg.value = `${docCode} disetujui Manajer Keuangan. Jurnal telah diposting & tombol Cetak kini aktif.`;
+    feedbackMsg.value = `${docCode} disetujui Bendahara. Jurnal telah diposting & tombol Cetak kini aktif.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal menyetujui dokumen.';
@@ -2070,7 +2095,7 @@ async function remindManager(targetType: 'PAYMENT' | 'INVOICE', row: any) {
     const res = await apiFetch(endpoint, { method: 'POST', body: JSON.stringify({}) });
     const docCode = targetType === 'INVOICE' ? row.docNumber : row.receiptNumber;
     const cnt = res.data?.reminderCount || 1;
-    feedbackMsg.value = `Pengingat approval ke-${cnt} untuk ${docCode} berhasil dikirim ke notifikasi Manajer Keuangan.`;
+    feedbackMsg.value = `Pengingat approval ke-${cnt} untuk ${docCode} berhasil dikirim ke notifikasi Bendahara.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal mengirim pengingat approval.';
@@ -2158,7 +2183,7 @@ async function submitResubmitDocument() {
     await apiFetch(endpoint, { method: 'POST', body: JSON.stringify(payload) });
     const docCode = isInv ? resubmitTargetRow.value.docNumber : resubmitTargetRow.value.receiptNumber;
     resubmitModalOpen.value = false;
-    feedbackMsg.value = `${docCode} berhasil direvisi & diajukan ulang ke Manajer Keuangan.`;
+    feedbackMsg.value = `${docCode} berhasil direvisi & diajukan ulang ke Bendahara.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal mengajukan ulang dokumen.';
@@ -2496,7 +2521,7 @@ async function submitDeposit() {
 // Print & Export helpers (strictly locked until Manager Finance approves)
 function openPrintInvoice(inv: any) {
   if (inv?.approvalStatus && inv.approvalStatus !== 'APPROVED') {
-    errorMsg.value = `Invoice ${inv.docNumber} belum disetujui Manajer Keuangan dan belum dapat dicetak.`;
+    errorMsg.value = `Invoice ${inv.docNumber} belum disetujui Bendahara dan belum dapat dicetak.`;
     return;
   }
   if (inv?.status === 'VOID') {
@@ -2534,7 +2559,7 @@ function openPrintInvoiceReceipt(inv: any) {
 
 function openPrintReceipt(row: any) {
   if (row?.approvalStatus && row.approvalStatus !== 'APPROVED') {
-    errorMsg.value = `Dokumen ${row.receiptNumber} belum disetujui Manajer Keuangan dan belum dapat dicetak.`;
+    errorMsg.value = `Dokumen ${row.receiptNumber} belum disetujui Bendahara dan belum dapat dicetak.`;
     return;
   }
   if (row?.status === 'VOID') {
@@ -2563,19 +2588,19 @@ async function exportMonthlyExcel() {
     const unitQs = selectedUnitId.value ? `&businessUnitId=${encodeURIComponent(selectedUnitId.value)}` : '';
     await downloadApiBlob(
       `/revenue/tax-recap/export.xlsx?month=${encodeURIComponent(selectedMonth.value)}${unitQs}`,
-      `Penerimaan-BKU-Pajak-${selectedMonth.value}.xlsx`
+      `Pendapatan-BKU-Pajak-${selectedMonth.value}.xlsx`
     );
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal mengekspor Excel Penerimaan.';
+    errorMsg.value = err.message || 'Gagal mengekspor Excel Pendapatan.';
   }
 }
 
 async function exportAgingExcel() {
   try {
     const unitQs = selectedUnitId.value ? `?businessUnitId=${encodeURIComponent(selectedUnitId.value)}` : '';
-    await downloadApiBlob(`/revenue/aging/export.xlsx${unitQs}`, `Aging-Penerimaan-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    await downloadApiBlob(`/revenue/aging/export.xlsx${unitQs}`, `Aging-Pendapatan-${new Date().toISOString().slice(0, 10)}.xlsx`);
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal mengekspor Aging Penerimaan.';
+    errorMsg.value = err.message || 'Gagal mengekspor Aging Pendapatan.';
   }
 }
 
@@ -2624,7 +2649,7 @@ function formatActivitySub(title?: string, rincian?: string): string {
 }
 
 function formatInvoiceStatusLabel(status?: string): string {
-  if (status === 'PENDING_APPROVAL') return 'Menunggu Approval';
+  if (status === 'PENDING_APPROVAL') return 'Menunggu Bendahara';
   if (status === 'REJECTED') return 'Perlu Revisi';
   if (status === 'ISSUED') return 'Belum Lunas';
   if (status === 'PARTIALLY_PAID') return 'Sebagian Bayar';
@@ -2835,7 +2860,7 @@ onMounted(() => {
       </article>
     </section>
 
-    <StateBanner v-if="loading" state="loading" title="Memuat Data Penerimaan" message="Mengambil data terbaru..." />
+    <StateBanner v-if="loading" state="loading" title="Memuat Data Pendapatan" message="Mengambil data terbaru..." />
 
     <!-- ==================== TAB 1: BUKU HARIAN (CLEAN 2-ROW TOOLBAR + FULL-BLEED TABLE) ==================== -->
     <section v-else-if="activeTab === 'buku_harian'" class="poital-card table-card-flush">
@@ -2927,12 +2952,21 @@ onMounted(() => {
             <span class="dx-dot dot-emerald"></span> Disetujui <span class="dx-count">{{ cashInCounts.approved }}</span>
           </button>
           <button
+            v-if="cashInCounts.waitUnit > 0 || bhApprovalFilter === 'WAIT_UNIT'"
             type="button"
             class="dx-filter-tab"
-            :class="{ active: bhApprovalFilter === 'PENDING_APPROVAL' }"
-            @click="bhDocFilter = 'all'; bhApprovalFilter = bhApprovalFilter === 'PENDING_APPROVAL' ? '' : 'PENDING_APPROVAL'"
+            :class="{ active: bhApprovalFilter === 'WAIT_UNIT' }"
+            @click="bhDocFilter = 'all'; bhApprovalFilter = bhApprovalFilter === 'WAIT_UNIT' ? '' : 'WAIT_UNIT'"
           >
-            <span class="dx-dot dot-amber"></span> Menunggu Approval <span class="dx-count">{{ cashInCounts.pendingApproval }}</span>
+            <span class="dx-dot dot-amber"></span> Menunggu Manajer Unit <span class="dx-count">{{ cashInCounts.waitUnit }}</span>
+          </button>
+          <button
+            type="button"
+            class="dx-filter-tab"
+            :class="{ active: bhApprovalFilter === 'WAIT_TREASURER' }"
+            @click="bhDocFilter = 'all'; bhApprovalFilter = bhApprovalFilter === 'WAIT_TREASURER' ? '' : 'WAIT_TREASURER'"
+          >
+            <span class="dx-dot dot-amber"></span> Menunggu Bendahara <span class="dx-count">{{ cashInCounts.waitTreasurer }}</span>
           </button>
           <button
             v-if="cashInCounts.rejected > 0"
@@ -2996,21 +3030,21 @@ onMounted(() => {
                 <template v-else-if="item.approvalStatus === 'DRAFT'">
                   <span class="tag-pill">Draft</span>
                   <div class="cell-sub desc-single" :title="item.raw.rejectionReason || ''">
-                    {{ item.raw.rejectionReason ? `Dikembalikan: ${item.raw.rejectionReason}` : 'Belum dikirim' }}
+                    {{ item.raw.rejectionReason ? `Dikembalikan: ${item.raw.rejectionReason}` : `Belum dikirim Staf Unit ${unitShort(item)}` }}
                   </div>
                 </template>
                 <template v-else-if="item.approvalStatus === 'PENDING_APPROVAL' && item.raw.revenueType">
                   <span class="tag-pill warn-soft">Dikirim</span>
-                  <div class="cell-sub">Menunggu Manager Unit</div>
+                  <div class="cell-sub">Menunggu verifikasi Manajer Unit {{ unitShort(item) }}</div>
                 </template>
                 <template v-else-if="item.approvalStatus === 'UNIT_VERIFIED'">
                   <span class="tag-pill warn-soft">Terverifikasi</span>
-                  <div class="cell-sub">Menunggu Bendahara</div>
+                  <div class="cell-sub">Menunggu finalisasi Bendahara</div>
                 </template>
                 <template v-else-if="item.approvalStatus === 'PENDING_APPROVAL'">
-                  <span class="tag-pill warn-soft">Menunggu Approval</span>
+                  <span class="tag-pill warn-soft">Menunggu Bendahara</span>
                   <div class="cell-sub">
-                    {{ item.reminderCount > 0 ? `Diingatkan ${item.reminderCount}x` : 'Menunggu Manajer' }}
+                    {{ item.reminderCount > 0 ? `Diingatkan ${item.reminderCount}x` : 'Menunggu persetujuan Bendahara' }}
                   </div>
                 </template>
                 <template v-else-if="item.approvalStatus === 'REJECTED'">
@@ -3080,7 +3114,7 @@ onMounted(() => {
                       type="button"
                       class="mini-action-btn soft"
                       :disabled="approvalBusyId === item.raw.id"
-                      title="Kirim pengingat approval ke Manajer Keuangan"
+                      title="Kirim pengingat approval ke Bendahara"
                       @click="remindManager('PAYMENT', item.raw)"
                     >
                       {{ item.reminderCount > 0 ? `Ingatkan (${item.reminderCount})` : 'Ingatkan' }}
@@ -3236,7 +3270,7 @@ onMounted(() => {
               :class="{ active: invoiceStatusFilter === 'PENDING_APPROVAL' }"
               @click="invoiceStatusFilter = invoiceStatusFilter === 'PENDING_APPROVAL' ? '' : 'PENDING_APPROVAL'"
             >
-              <span class="dx-dot dot-amber"></span> Menunggu Approval <span class="dx-count">{{ invPendingApprovalCount }}</span>
+              <span class="dx-dot dot-amber"></span> Menunggu Bendahara <span class="dx-count">{{ invPendingApprovalCount }}</span>
             </button>
             <button
               v-if="invRejectedCount > 0 || invoiceStatusFilter === 'REJECTED'"
@@ -3324,7 +3358,7 @@ onMounted(() => {
                     {{ formatInvoiceStatusLabel(inv.status) }}
                   </span>
                   <div v-if="inv.status === 'PENDING_APPROVAL'" class="cell-sub">
-                    {{ (inv.reminderCount || 0) > 0 ? `Diingatkan ${inv.reminderCount}x` : 'Menunggu Manajer' }}
+                    {{ (inv.reminderCount || 0) > 0 ? `Diingatkan ${inv.reminderCount}x` : 'Menunggu persetujuan Bendahara' }}
                   </div>
                   <div v-else-if="inv.status === 'REJECTED'" class="cell-sub desc-single" :title="inv.rejectionReason || 'Lihat catatan revisi'">{{ inv.rejectionReason || 'Lihat catatan revisi' }}</div>
                   <div v-else-if="inv.status !== 'VOID' && inv.status !== 'PAID'" class="cell-sub">
@@ -3353,7 +3387,7 @@ onMounted(() => {
                         type="button"
                         class="mini-action-btn soft"
                         :disabled="approvalBusyId === inv.id"
-                        title="Kirim pengingat approval ke Manajer Keuangan"
+                        title="Kirim pengingat approval ke Bendahara"
                         @click="remindManager('INVOICE', inv)"
                       >
                         {{ (inv.reminderCount || 0) > 0 ? `Ingatkan (${inv.reminderCount})` : 'Ingatkan' }}
@@ -3433,7 +3467,7 @@ onMounted(() => {
                       type="button"
                       class="mini-action-btn locked-print"
                       disabled
-                      title="Pembayaran sudah dicatat, menunggu persetujuan Manajer Keuangan di Buku Harian sebelum cetak Kwitansi"
+                      title="Pembayaran sudah dicatat, menunggu persetujuan Bendahara di Buku Harian sebelum cetak Kwitansi"
                     >
                       Kwitansi
                     </button>
@@ -3588,7 +3622,7 @@ onMounted(() => {
             :class="{ active: kwStatusFilter === 'PENDING_APPROVAL' }"
             @click="kwStatusFilter = kwStatusFilter === 'PENDING_APPROVAL' ? '' : 'PENDING_APPROVAL'"
           >
-            <span class="dx-dot dot-amber"></span> Menunggu Approval <span class="dx-count">{{ kwitansiStats.pending }}</span>
+            <span class="dx-dot dot-amber"></span> Menunggu Bendahara <span class="dx-count">{{ kwitansiStats.pending }}</span>
           </button>
           <button
             v-if="kwitansiStats.rejected > 0 || kwStatusFilter === 'REJECTED'"
@@ -3647,9 +3681,9 @@ onMounted(() => {
                   <div class="cell-sub">{{ item.voidReason || 'Dibatalkan' }}</div>
                 </template>
                 <template v-else-if="item.approvalStatus === 'PENDING_APPROVAL'">
-                  <span class="tag-pill warn-soft">Menunggu Approval</span>
+                  <span class="tag-pill warn-soft">Menunggu Bendahara</span>
                   <div class="cell-sub">
-                    {{ item.reminderCount > 0 ? `Diingatkan ${item.reminderCount}x` : 'Menunggu Manajer' }}
+                    {{ item.reminderCount > 0 ? `Diingatkan ${item.reminderCount}x` : 'Menunggu persetujuan Bendahara' }}
                   </div>
                 </template>
                 <template v-else-if="item.approvalStatus === 'REJECTED'">
@@ -4278,7 +4312,7 @@ onMounted(() => {
         <div class="modal-foot">
           <button type="button" class="pill-btn-soft" @click="entryModalOpen = false">Batal</button>
           <button type="submit" class="pill-btn-navy">
-            {{ entryMode === 'KWITANSI' ? 'Simpan & Buat Kwitansi' : 'Simpan Penerimaan' }}
+            {{ entryMode === 'KWITANSI' ? 'Simpan & Buat Kwitansi' : 'Simpan Pendapatan' }}
           </button>
         </div>
       </form>
@@ -4930,7 +4964,7 @@ onMounted(() => {
     >
       <form v-if="resubmitTargetRow" class="clean-form" @submit.prevent="submitResubmitDocument">
         <div v-if="resubmitTargetRow.rejectionReason" class="overpay-note" style="margin-top: 0;">
-          <strong>Catatan Manajer Keuangan:</strong> {{ resubmitTargetRow.rejectionReason }}
+          <strong>Catatan Bendahara:</strong> {{ resubmitTargetRow.rejectionReason }}
         </div>
         <div v-if="resubmitTargetType === 'PAYMENT'" class="form-2col">
           <div class="field">

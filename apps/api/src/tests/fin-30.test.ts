@@ -58,8 +58,8 @@ describe('FIN-30 Input Pendapatan Harian', () => {
   }
 
   beforeAll(async () => {
-    staffTciToken = await loginAs('kasir@pmoutama.demo.id');
-    staffItsToken = await loginAs('penerimaan@pmoutama.demo.id');
+    staffTciToken = await loginAs('staf.tci@pmoutama.demo.id');
+    staffItsToken = await loginAs('staf.its@pmoutama.demo.id');
     unitManagerToken = await loginAs('unit.manager@pmoutama.demo.id');
     bendaharaToken = await loginAs('bendahara@pmoutama.demo.id');
     financeToken = await loginAs('finance@pmoutama.demo.id');

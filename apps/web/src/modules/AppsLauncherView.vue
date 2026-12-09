@@ -16,7 +16,7 @@ const roleLabel = computed(() => auth.effectiveRoleName || 'Pengguna ERP');
 function enterModule(domain: 'PENERIMAAN' | 'PENGELUARAN') {
   const allowed = domain === 'PENERIMAAN' ? auth.canAccessPenerimaan : auth.canAccessPengeluaran;
   if (!allowed) {
-    auth.triggerAccessDenied(domain === 'PENERIMAAN' ? 'Modul Penerimaan' : 'Modul Pengeluaran');
+    auth.triggerAccessDenied(domain === 'PENERIMAAN' ? 'Modul Pendapatan' : 'Modul Pengeluaran');
     return;
   }
   auth.setWorkspace(domain);
@@ -57,11 +57,11 @@ function enterModule(domain: 'PENERIMAAN' | 'PENGELUARAN') {
             </span>
           </div>
 
-          <h2 class="picker-name">Penerimaan</h2>
+          <h2 class="picker-name">Pendapatan</h2>
           <p class="picker-meta">Bank Mandiri · 4 Unit Bisnis (MICE, Klinik, ITS, TCI)</p>
 
           <span class="picker-action" :class="{ 'action-primary': auth.canAccessPenerimaan }">
-            {{ auth.canAccessPenerimaan ? 'Masuk Penerimaan' : 'Akses Dibatasi' }}
+            {{ auth.canAccessPenerimaan ? 'Masuk Pendapatan' : 'Akses Dibatasi' }}
           </span>
         </button>
 

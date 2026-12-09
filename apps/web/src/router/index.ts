@@ -74,19 +74,19 @@ export const router = createRouter({
           path: 'revenue',
           name: 'revenue',
           component: RevenueCashierView,
-          meta: { title: 'Transaksi Penerimaan', permission: 'revenue:view' },
+          meta: { title: 'Transaksi Pendapatan', permission: 'revenue:view' },
         },
         {
           path: 'penerimaan/pembukuan',
           name: 'penerimaan-pembukuan',
           component: PenerimaanPembukuanView,
-          meta: { title: 'Pembukuan Penerimaan', permission: 'revenue:view' },
+          meta: { title: 'Pembukuan Pendapatan', permission: 'revenue:view' },
         },
         {
           path: 'penerimaan/laporan',
           name: 'penerimaan-laporan',
           component: PenerimaanLaporanView,
-          meta: { title: 'Laporan Penerimaan', permission: 'revenue:view' },
+          meta: { title: 'Laporan Pendapatan', permission: 'revenue:view' },
         },
         {
           // FIN-31 Rekap per tanggal dan per sumber bayar (Bendahara)
@@ -99,7 +99,7 @@ export const router = createRouter({
           path: 'penerimaan/master/:section?',
           name: 'penerimaan-master',
           component: PenerimaanMasterView,
-          meta: { title: 'Master Penerimaan', permission: 'revenue:view' },
+          meta: { title: 'Master Pendapatan', permission: 'revenue:view' },
         },
         {
           path: 'cashier',

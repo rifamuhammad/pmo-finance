@@ -115,7 +115,7 @@ const staticShortcuts: NavShortcut[] = [
     category: 'Pendapatan',
     type: 'MODULE',
     icon: 'pi pi-receipt',
-    title: 'Kasir POS & Order Bisnis MICE',
+    title: 'Pendapatan & Order Bisnis MICE',
     subtitle: 'Faktur sewa UTCC, service charge MICE & tiket',
     badge: 'Sales',
     badgeColor: 'emerald',

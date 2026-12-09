@@ -258,7 +258,7 @@
                   <td style="font-weight: 600;">{{ u.fullName }}</td>
                   <td><code>{{ u.email }}</code></td>
                   <td><span class="doc-code">{{ u.roleCode }}</span></td>
-                  <td>{{ u.roleName }}</td>
+                  <td>{{ formatRoleLabel(u) }}</td>
                   <td>{{ u.businessUnitName }}</td>
                   <td>
                     <StatusBadge :status="u.isActive ? 'APPROVED' : 'VOID'" />
@@ -989,7 +989,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
 import { api, downloadAuditCsv } from '../services/api';
-import { useAuthStore } from '../stores/auth';
+import { useAuthStore, formatRoleLabel } from '../stores/auth';
 import { formatDate, formatDateTime, formatRupiah } from '../utils/format';
 import StatusBadge from '../components/StatusBadge.vue';
 import StateBanner from '../components/StateBanner.vue';

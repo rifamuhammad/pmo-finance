@@ -694,7 +694,7 @@ masterRouter.get('/menus-permissions', requirePermission('admin:view'), async (r
     {
       id: 'revenue',
       code: 'REVENUE',
-      name: 'Pendapatan & Kasir (POS)',
+      name: 'Pendapatan',
       route: '/revenue',
       description: 'Point of Sales kasir, faktur penjualan, penerimaan kas, & katalog produk',
       permissions: [
@@ -1110,7 +1110,7 @@ masterRouter.get('/app-launcher', async (req, res, next) => {
       { id: 'budgets', title: 'Perencanaan Anggaran', category: 'Perencanaan', route: '/budgets', icon: 'budgets', permission: 'budget:view', locked: !hasPerm('budget:view'), badge: `${activeBudgetsCount} Aktif` },
       { id: 'procurement', title: 'Pengadaan Lab & PO', category: 'Pengadaan', route: '/procurement', icon: 'procurement', permission: 'procurement:view', locked: !hasPerm('procurement:view') },
       { id: 'expenses', title: 'Expenses & Klaim Biaya', category: 'Beban', route: '/procurement?tab=expenses', icon: 'expenses', permission: 'expense:view', locked: !hasPerm('expense:view') },
-      { id: 'revenue', title: 'Pendapatan & Kasir POS', category: 'Pendapatan', route: '/revenue', icon: 'revenue', permission: 'revenue:view', locked: !hasPerm('revenue:view') },
+      { id: 'revenue', title: 'Pendapatan', category: 'Pendapatan', route: '/revenue', icon: 'revenue', permission: 'revenue:view', locked: !hasPerm('revenue:view') },
       { id: 'reconciliation', title: 'Kas & Rekonsiliasi Bank', category: 'Perbankan', route: '/reconciliation', icon: 'reconciliation', permission: 'reconciliation:view', locked: !hasPerm('reconciliation:view') },
       { id: 'accounting', title: 'Akuntansi & Buku Besar', category: 'Akuntansi', route: '/accounting', icon: 'accounting', permission: 'accounting:view', locked: !hasPerm('accounting:view'), badge: `${totalCoaCount} COA` },
       { id: 'petty-cash', title: 'Uang Persediaan & SPJ', category: 'Perbendaharaan', route: '/petty-cash', icon: 'petty-cash', permission: 'procurement:view', locked: !hasPerm('procurement:view'), badge: 'GUP / TUP' },

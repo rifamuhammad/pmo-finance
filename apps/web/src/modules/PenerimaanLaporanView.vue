@@ -23,8 +23,8 @@ watch(() => route.query.section, applySectionFromQuery);
 
 const pageTitle = computed(() =>
   activeTab.value === 'aging'
-    ? 'Aging Piutang Penerimaan'
-    : 'Realisasi RAB Penerimaan'
+    ? 'Aging Piutang Pendapatan'
+    : 'Realisasi RAB Pendapatan'
 );
 
 const pageSubtitle = computed(() =>
@@ -108,7 +108,7 @@ async function loadData() {
     recapData.value = recapRes.data;
     agingData.value = agingRes.data;
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal memuat Laporan Penerimaan.';
+    errorMsg.value = err.message || 'Gagal memuat Laporan Pendapatan.';
   } finally {
     loading.value = false;
   }
@@ -129,11 +129,11 @@ async function exportMonthlyExcel() {
     const bankSuffix = selectedBankCode.value ? `-${selectedBankCode.value}` : '';
     await downloadApiBlob(
       `/revenue/tax-recap/export.xlsx?${params.toString()}`,
-      `Laporan-Penerimaan-${selectedMonth.value}${bankSuffix}.xlsx`
+      `Laporan-Pendapatan-${selectedMonth.value}${bankSuffix}.xlsx`
     );
-    feedbackMsg.value = `Laporan Penerimaan (${selectedMonth.value}) berhasil diunduh.`;
+    feedbackMsg.value = `Laporan Pendapatan (${selectedMonth.value}) berhasil diunduh.`;
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal mengekspor Excel Laporan Penerimaan.';
+    errorMsg.value = err.message || 'Gagal mengekspor Excel Laporan Pendapatan.';
   } finally {
     exportingMonthly.value = false;
   }
@@ -145,10 +145,10 @@ async function exportAgingExcel() {
   try {
     const qs = selectedUnitId.value ? `?businessUnitId=${encodeURIComponent(selectedUnitId.value)}` : '';
     const asOf = agingData.value?.asOfDate || new Date().toISOString().slice(0, 10);
-    await downloadApiBlob(`/revenue/aging/export.xlsx${qs}`, `Aging-Penerimaan-${asOf}.xlsx`);
-    feedbackMsg.value = `Laporan Aging Penerimaan (${asOf}) berhasil diunduh.`;
+    await downloadApiBlob(`/revenue/aging/export.xlsx${qs}`, `Aging-Pendapatan-${asOf}.xlsx`);
+    feedbackMsg.value = `Laporan Aging Pendapatan (${asOf}) berhasil diunduh.`;
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal mengekspor Excel Aging Penerimaan.';
+    errorMsg.value = err.message || 'Gagal mengekspor Excel Aging Pendapatan.';
   } finally {
     exportingAging.value = false;
   }
@@ -191,7 +191,7 @@ onMounted(() => {
           :disabled="exportingMonthly"
           @click="exportMonthlyExcel"
         >
-          {{ exportingMonthly ? 'Menyiapkan...' : 'Export Penerimaan .xlsx' }}
+          {{ exportingMonthly ? 'Menyiapkan...' : 'Export Pendapatan .xlsx' }}
         </button>
       </div>
     </div>
@@ -231,7 +231,7 @@ onMounted(() => {
     <section class="kpi-metric-row">
       <article class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
-          <span class="kpi-label">Realisasi Penerimaan ({{ recapData?.period?.label || selectedMonth }})</span>
+          <span class="kpi-label">Realisasi Pendapatan ({{ recapData?.period?.label || selectedMonth }})</span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
           </span>
@@ -278,7 +278,7 @@ onMounted(() => {
       </article>
     </section>
 
-    <StateBanner v-if="loading" state="loading" title="Menyusun Laporan Penerimaan" message="Mengagregasi realisasi 4 unit bisnis, Pivot COA, dan Aging Piutang..." />
+    <StateBanner v-if="loading" state="loading" title="Menyusun Laporan Pendapatan" message="Mengagregasi realisasi 4 unit bisnis, Pivot COA, dan Aging Piutang..." />
 
     <!-- ==================== TAB 1: REALISASI 4 UNIT & PIVOT COA ==================== -->
     <div v-else-if="activeTab === 'realisasi'" class="rev-stack">
@@ -348,7 +348,7 @@ onMounted(() => {
       <section class="poital-card">
         <div class="card-head-row">
           <div>
-            <h2 class="card-title">Pivot Penerimaan per Akun COA (Pertor 310)</h2>
+            <h2 class="card-title">Pivot Pendapatan per Akun COA (Pertor 310)</h2>
             <span class="card-sub">Akumulasi penerimaan dan pajak per kode akun pendapatan</span>
           </div>
         </div>

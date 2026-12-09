@@ -121,7 +121,7 @@ function getFriendlyAccountTitle(acc: any): string {
 
 function getFriendlyAccountHint(acc: any): string {
   if (!acc) return '';
-  if (acc.code === 'BNK-MDR-01') return 'Rekening Resmi Penerimaan 4 Unit (MICE, Klinik, ITS, TCI)';
+  if (acc.code === 'BNK-MDR-01') return 'Rekening Resmi Pendapatan 4 Unit (MICE, Klinik, ITS, TCI)';
   return acc.accountHolder || 'Rekening Operasional Pengeluaran';
 }
 
@@ -221,7 +221,7 @@ const filteredCandidates = computed(() => {
 const entityTypeOptions = computed(() => {
   if (selectedAccountDomain.value === 'PENERIMAAN') {
     return [
-      { value: 'Payment', label: 'Buku Harian Penerimaan (Kwitansi / TT / Bayar Invoice)' },
+      { value: 'Payment', label: 'Buku Harian Pendapatan (Kwitansi / TT / Bayar Invoice)' },
       { value: 'Refund', label: 'Pengembalian Dana Lebih Bayar (Refund)' },
     ];
   }
@@ -493,7 +493,7 @@ function loadSampleRows() {
       importForm.value.rows = [
         {
           transactionDate: pm.todayIso,
-          description: 'Transfer Masuk Penerimaan Layanan PMO UTama',
+          description: 'Transfer Masuk Pendapatan Layanan PMO UTama',
           referenceNo: `STR-MDR-${pm.todayIso.replace(/-/g, '')}-01`,
           direction: 'CREDIT',
           amount: 1500000,
@@ -891,7 +891,7 @@ onMounted(loadReconciliation);
           <div class="bank-card-badges">
             <span class="mono-pill">{{ acc.code }}</span>
             <span class="tag-pill" :class="getAccountDomain(acc) === 'PENERIMAAN' ? 'ok' : 'muted'">
-              {{ getAccountDomain(acc) === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran' }}
+              {{ getAccountDomain(acc) === 'PENERIMAAN' ? 'Pendapatan' : 'Pengeluaran' }}
             </span>
           </div>
           <span class="coa-pill">COA {{ acc.glAccountCode }}</span>
@@ -921,7 +921,7 @@ onMounted(loadReconciliation);
         <span class="kpi-foot">
           {{
             accountSummary.bookBalanceBasis === 'APPROVED_PAYMENTS_PER_ACCOUNT'
-              ? 'Total transaksi rekening ini yang sudah disetujui Manajer Keuangan'
+              ? 'Total transaksi rekening ini yang sudah disetujui Bendahara'
               : `Akumulasi jurnal posted pada COA ${accountSummary.glAccountCode}`
           }}
         </span>
@@ -1169,13 +1169,13 @@ onMounted(loadReconciliation);
       </div>
     </section>
 
-    <!-- Unreconciled Buku Harian Queue (Penerimaan Only) -->
+    <!-- Unreconciled Buku Harian Queue (Pendapatan Only) -->
     <section v-if="selectedAccountDomain === 'PENERIMAAN' && penerimaanCandidates" class="poital-card">
       <div class="card-head-row">
         <div>
           <h2 class="card-title">Antrean Buku Harian Menunggu Rekonsiliasi</h2>
           <span class="card-sub">
-            Menampilkan Kwitansi dan pembayaran Invoice yang sudah <strong>Disetujui Manajer Keuangan</strong> pada {{ getFriendlyAccountTitle(selectedAccount) }}.
+            Menampilkan Kwitansi dan pembayaran Invoice yang sudah <strong>Disetujui Bendahara</strong> pada {{ getFriendlyAccountTitle(selectedAccount) }}.
             ({{ penerimaanCandidates.unreconciledCount }} transaksi &middot; Total <strong class="money">{{ formatRupiah(penerimaanCandidates.unreconciledTotal) }}</strong>)
           </span>
         </div>
@@ -1225,7 +1225,7 @@ onMounted(loadReconciliation);
               <td><span class="mono-code">{{ cand.referenceNo }}</span></td>
               <td>
                 <span class="tag-pill" :class="cand.invoiceDocNumber ? 'info' : 'muted'">
-                  {{ cand.invoiceDocNumber || 'Penerimaan Langsung' }}
+                  {{ cand.invoiceDocNumber || 'Pendapatan Langsung' }}
                 </span>
               </td>
               <td class="col-num">

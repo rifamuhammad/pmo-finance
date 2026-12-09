@@ -18,7 +18,7 @@ Dokumen ini menyajikan simulasi kasus nyata (*real-world business case*) dari hu
 | **GM PMO** | Ir. Hendra Wijaya, MBA | `gm@pmoutama.demo.id` | `DemoErp!2026` |
 | **Procurement Officer**| Budi Santoso | `procurement@pmoutama.demo.id` | `DemoErp!2026` |
 | **Finance Manager** | Siti Rahmawati, SE, Ak | `finance@pmoutama.demo.id` | `DemoErp!2026` |
-| **Petugas Kasir** | Anisa Putri | `kasir@pmoutama.demo.id` | `DemoErp!2026` |
+| **Staf Unit TCI** | Anisa Putri | `staf.tci@pmoutama.demo.id` | `DemoErp!2026` |
 | **Accounting Officer** | Dewi Lestari | `accounting@pmoutama.demo.id` | `DemoErp!2026` |
 | **Tax Officer** | Fajar Hidayat | `tax@pmoutama.demo.id` | `DemoErp!2026` |
 | **Internal Auditor** | Agus Setiawan | `auditor@pmoutama.demo.id` | `DemoErp!2026` |
@@ -163,7 +163,7 @@ Klien korporat **PT Mitra Solusi Nusantara** mendaftarkan 17 karyawannya untuk p
    - Status penyerahan menjadi **`DELIVERED`**. Tagihan invoice tetap secara jujur berstatus belum lunas (`ISSUED`) hingga kasir menerima uangnya.
 
 3. **Anisa (Petugas Kasir) Menerima Pembayaran di Loket**:
-   - Anisa login (`kasir@pmoutama.demo.id`).
+   - Anisa login (`staf.tci@pmoutama.demo.id`).
    - **Buka Shift**: Memilih *Register Kasir 01* dengan modal awal kas laci (*Opening Float*) `Rp 1.000.000`.
    - **Terima Pembayaran**: Klien membayar uang muka tahap 1 via Transfer Bank sebesar **Rp 50.000.000**.
    - Anisa menginput nominal pembayaran. Sistem dengan proteksi `Idempotency Key` menerbitkan kuitansi resmi dan otomatis meng-update sisa piutang tagihan pelanggan menjadi `Rp 35.000.000` (Status: `PARTIALLY_PAID`).

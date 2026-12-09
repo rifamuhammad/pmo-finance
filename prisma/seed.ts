@@ -297,7 +297,7 @@ async function main() {
     },
     {
       email: 'finance@pmoutama.demo.id',
-      fullName: 'Siti Rahmawati, SE, Ak (Finance Manager)',
+      fullName: 'Siti Rahmawati, SE, Ak (Manajer Keuangan)',
       passwordHash: defaultPassHash,
       roleCode: 'FINANCE_MANAGER',
       businessUnitId: null,
@@ -313,7 +313,7 @@ async function main() {
     },
     {
       email: 'unit.manager@pmoutama.demo.id',
-      fullName: 'Rendra Pratama, M.Kom (Unit Manager)',
+      fullName: 'Rendra Pratama, M.Kom (Manajer Unit TCI)',
       passwordHash: defaultPassHash,
       roleCode: 'UNIT_MANAGER',
       businessUnitId: unitTci.id,
@@ -336,16 +336,16 @@ async function main() {
       isDemoData: true,
     },
     {
-      email: 'penerimaan@pmoutama.demo.id',
-      fullName: 'Rina Kartika (Staff Unit IT Solution)',
+      email: 'staf.its@pmoutama.demo.id',
+      fullName: 'Rina Kartika (Staf Unit IT Solution)',
       passwordHash: defaultPassHash,
       roleCode: 'STAFF_UNIT',
       businessUnitId: unitItSolution.id,
       isDemoData: true,
     },
     {
-      email: 'kasir@pmoutama.demo.id',
-      fullName: 'Dimas Aditya (Staff Unit TCI)',
+      email: 'staf.tci@pmoutama.demo.id',
+      fullName: 'Dimas Aditya (Staf Unit TCI)',
       passwordHash: defaultPassHash,
       roleCode: 'STAFF_UNIT',
       businessUnitId: unitTci.id,

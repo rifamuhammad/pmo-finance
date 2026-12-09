@@ -158,7 +158,7 @@ const pageMeta = computed(() => {
       };
     case 'coa':
       return {
-        title: 'Akun COA Penerimaan',
+        title: 'Akun COA Pendapatan',
         subtitle: 'Referensi resmi 18 COA Pendapatan Pertor 310 v7, akun pendukung, serta aturan pajak otomatis.',
       };
     case 'bank':
@@ -347,7 +347,7 @@ async function loadAll() {
       signatoryForm.value = { ...signatoryForm.value, ...ov.config.signatory };
     }
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal memuat Master Data Penerimaan.';
+    errorMsg.value = err.message || 'Gagal memuat Master Data Pendapatan.';
   } finally {
     loading.value = false;
   }
@@ -694,7 +694,7 @@ onMounted(loadAll);
     <AlertBanner v-if="feedbackMsg" variant="success" title="Berhasil" :message="feedbackMsg" @dismiss="feedbackMsg = ''" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Perhatian" :message="errorMsg" @dismiss="errorMsg = ''" />
 
-    <StateBanner v-if="loading" state="loading" title="Memuat Master Data" message="Mengambil referensi resmi Modul Penerimaan..." />
+    <StateBanner v-if="loading" state="loading" title="Memuat Master Data" message="Mengambil referensi resmi Modul Pendapatan..." />
 
     <!-- ==================== 1. LAYANAN & TARIF ==================== -->
     <section v-else-if="activeSection === 'layanan'" class="master-card table-card-flush">
@@ -963,7 +963,7 @@ onMounted(loadAll);
       <div class="config-2col">
         <section class="master-card">
           <div class="card-head-pad">
-            <h2 class="card-title">Rekening Bank Penerimaan (Sumber)</h2>
+            <h2 class="card-title">Rekening Bank Pendapatan (Sumber)</h2>
             <p class="card-sub">Kode {{ primaryBankForm.code }} · COA {{ primaryBankForm.glAccountCode }} · Dipakai pada Kwitansi, Invoice, dan Rekonsiliasi.</p>
           </div>
           <div class="form-stack">
