@@ -1437,6 +1437,7 @@ async function main() {
       accountHolder: 'PMO UTama - Operasional & Pengeluaran [DATA DEMO]',
       businessUnitId: unitOps.id,
       glAccountCode: '1-1120',
+      domain: 'PENGELUARAN',
       currentBalance: '485900000.00',
     },
   });
@@ -1449,6 +1450,7 @@ async function main() {
       accountHolder: 'PMO UTama - Penerimaan Layanan [DATA DEMO]',
       businessUnitId: unitDiklat.id,
       glAccountCode: '1-1130',
+      domain: 'PENERIMAAN',
       currentBalance: '216450000.00',
     },
   });

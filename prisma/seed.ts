@@ -776,6 +776,7 @@ async function main() {
         accountHolder: 'PTNBH UT .USAHA NON AKADEMIK',
         businessUnitId: unitPusat.id,
         glAccountCode: '110102010100',
+        domain: 'PENERIMAAN',
         currentBalance: '0.00',
       },
       {
@@ -785,6 +786,7 @@ async function main() {
         accountHolder: 'PMO UTama - Rekening Operasional & Pengeluaran',
         businessUnitId: unitPusat.id,
         glAccountCode: '110102010300',
+        domain: 'PENGELUARAN',
         currentBalance: '0.00',
       },
     ],
