@@ -23,7 +23,7 @@ const SECTIONS: Record<Section, { title: string; description: string; permission
   unit: {
     title: 'Unit Bisnis',
     description: 'Unit yang menerima alokasi anggaran dari block grant dan mengajukan kebutuhan cost.',
-    permission: 'budget:view',
+    permission: 'allocation:view',
   },
   vendor: {
     title: 'Vendor',
