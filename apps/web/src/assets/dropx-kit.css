@@ -1,0 +1,109 @@
+/*
+ * Pola tampilan DropX Admin untuk modul Pengeluaran.
+ * Dipakai per halaman lewat <style scoped src="...">, warna utama tetap navy aplikasi (#034693).
+ * Semua kelas baru berawalan dx- supaya tidak bentrok dengan CSS halaman.
+ */
+
+/* Masuk halaman: muncul pelan, anak-anaknya berurutan */
+.dx-fade-in { animation: dx-fade-in 0.4s ease-out both; }
+.dx-stagger > * { animation: dx-fade-in 0.4s ease-out both; }
+.dx-stagger > :nth-child(2) { animation-delay: 0.05s; }
+.dx-stagger > :nth-child(3) { animation-delay: 0.1s; }
+.dx-stagger > :nth-child(4) { animation-delay: 0.15s; }
+.dx-stagger > :nth-child(5) { animation-delay: 0.2s; }
+@keyframes dx-fade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dx-fade-in, .dx-stagger > * { animation: none; }
+}
+
+/* Kartu KPI gradien */
+.kpi-metric-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.dropx-kpi-card {
+  position: relative; overflow: hidden; border-radius: 12px; padding: 20px; color: #fff;
+  display: flex; flex-direction: column; gap: 4px; border: none;
+  box-shadow: 0 4px 14px -4px rgba(17, 24, 39, 0.16);
+}
+.dropx-kpi-card::before, .dropx-kpi-card::after { content: ''; position: absolute; border-radius: 9999px; pointer-events: none; }
+.dropx-kpi-card::before { width: 124px; height: 124px; right: -28px; top: -28px; background: rgba(255, 255, 255, 0.12); }
+.dropx-kpi-card::after { width: 92px; height: 92px; right: 24px; bottom: -38px; background: rgba(255, 255, 255, 0.07); }
+.kpi-grad-navy { background: linear-gradient(135deg, #0b2144 0%, #034693 100%); }
+.kpi-grad-emerald { background: linear-gradient(135deg, #22c55e 0%, #10b981 55%, #059669 100%); }
+.kpi-grad-ocean { background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 55%, #0284c7 100%); }
+.kpi-grad-amber { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
+.kpi-top-row { position: relative; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.kpi-label { font-size: 13px; font-weight: 400; color: rgba(255, 255, 255, 0.9); }
+.kpi-icon-box { width: 38px; height: 38px; border-radius: 8px; background: rgba(255, 255, 255, 0.18); color: #fff; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.kpi-value { position: relative; z-index: 1; margin-top: 6px; font-size: clamp(1.25rem, 1.55vw, 1.5rem); line-height: 1.2; font-weight: 700; color: #fff; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; }
+.kpi-foot { position: relative; z-index: 1; margin-top: 4px; font-size: 12px; color: rgba(255, 255, 255, 0.84); }
+.kpi-foot strong { color: #fff; font-weight: 600; }
+
+/* Kartu konten: judul dengan ikon dan tautan kecil di kanan */
+.dx-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.dx-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05); min-width: 0; }
+.dx-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 18px 20px 4px; }
+.dx-card-title { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: #111827; line-height: 1.2; }
+.dx-card-title svg { color: #034693; flex-shrink: 0; }
+.dx-card-sub { margin: 4px 20px 0; font-size: 12px; color: #6b7280; }
+.dx-card-link { background: none; border: none; padding: 0; font-size: 12px; font-weight: 500; color: #034693; cursor: pointer; text-decoration: none; white-space: nowrap; }
+.dx-card-link:hover { text-decoration: underline; }
+.dx-card-body { padding: 12px 20px 20px; }
+
+/* Progress bar */
+.dx-progress-list { display: flex; flex-direction: column; gap: 14px; }
+.dx-progress-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.dx-progress-name { font-size: 12.5px; font-weight: 500; color: #111827; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dx-progress-val { font-size: 12px; font-weight: 500; color: #6b7280; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dx-progress-track { width: 100%; height: 8px; border-radius: 999px; background: #f3f4f6; overflow: hidden; }
+.dx-progress-fill { height: 100%; border-radius: 999px; background: #034693; transition: width 0.8s ease-out; }
+.dx-progress-fill.tone-ok { background: #10b981; }
+.dx-progress-fill.tone-warn { background: #f59e0b; }
+.dx-progress-fill.tone-bad { background: #ef4444; }
+.dx-progress-fill.tone-info { background: #0ea5e9; }
+.dx-progress-note { margin-top: 4px; font-size: 11.5px; color: #6b7280; }
+
+/* Inisial nama */
+.dx-avatar { width: 30px; height: 30px; border-radius: 999px; background: rgba(3, 70, 147, 0.1); color: #034693; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.dx-person { display: flex; align-items: center; gap: 10px; min-width: 0; }
+
+/* Linimasa riwayat */
+.dx-timeline { position: relative; list-style: none; margin: 0; padding: 0; }
+.dx-timeline::before { content: ''; position: absolute; left: 14px; top: 8px; bottom: 8px; width: 1px; background: #e5e7eb; }
+.dx-tl-item { position: relative; display: flex; align-items: flex-start; gap: 12px; padding: 8px 0; }
+.dx-tl-icon { position: relative; z-index: 1; width: 29px; height: 29px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 12px; font-weight: 600; background: #eef4fc; color: #034693; }
+.dx-tl-icon.tone-ok { background: #ecfdf5; color: #059669; }
+.dx-tl-icon.tone-warn { background: #fffbeb; color: #d97706; }
+.dx-tl-icon.tone-bad { background: #fef2f2; color: #dc2626; }
+.dx-tl-text { margin: 0; padding-top: 2px; font-size: 12.5px; line-height: 1.5; color: #111827; }
+.dx-tl-time { margin: 1px 0 0; font-size: 11.5px; color: #6b7280; }
+
+/* Kartu statistik kecil */
+.dx-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.dx-stat { display: flex; align-items: center; gap: 12px; padding: 16px; }
+.dx-stat-icon { width: 40px; height: 40px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: rgba(3, 70, 147, 0.1); color: #034693; }
+.dx-stat-icon.tone-ok { background: rgba(16, 185, 129, 0.1); color: #059669; }
+.dx-stat-icon.tone-warn { background: rgba(245, 158, 11, 0.12); color: #d97706; }
+.dx-stat-icon.tone-info { background: rgba(14, 165, 233, 0.1); color: #0284c7; }
+.dx-stat-icon.tone-bad { background: rgba(239, 68, 68, 0.1); color: #dc2626; }
+.dx-stat-label { margin: 0; font-size: 11.5px; color: #6b7280; }
+.dx-stat-value { margin: 2px 0 0; font-size: 17px; font-weight: 700; color: #111827; font-variant-numeric: tabular-nums; }
+
+/* Kerangka saat memuat */
+.dx-skel { background: #f3f4f6; border-radius: 10px; animation: dx-pulse 1.6s ease-in-out infinite; }
+.dx-skel-kpi { height: 112px; }
+.dx-skel-table { display: flex; flex-direction: column; }
+.dx-skel-row { display: flex; gap: 16px; padding: 14px 16px; border-bottom: 1px solid #f3f4f6; }
+.dx-skel-row:first-child { background: #fafbfc; }
+.dx-skel-row:last-child { border-bottom: none; }
+.dx-skel-row .dx-skel { flex: 1; height: 14px; }
+@keyframes dx-pulse { 50% { opacity: 0.5; } }
+
+@media (max-width: 1100px) {
+  .kpi-metric-row, .dx-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dx-grid-2 { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .kpi-metric-row, .dx-stat-grid { grid-template-columns: 1fr; }
+}

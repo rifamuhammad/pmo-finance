@@ -11,7 +11,6 @@ import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
 import { formatRupiah } from '../../utils/format';
 import AlertBanner from '../../components/AlertBanner.vue';
-import StateBanner from '../../components/StateBanner.vue';
 import BlockGrantAllocationPanel from '../blockgrant/BlockGrantAllocationPanel.vue';
 
 interface Line { id: string; description: string; accountCode: string; pagu: number; reserved: number; committed: number; actual: number; remaining: number }
@@ -59,6 +58,15 @@ const isSingleUnit = computed(() => summary.value?.units.length === 1);
 const shownUnits = computed(() => (summary.value?.units ?? []).filter((u) => !unitFilter.value || u.businessUnit.id === unitFilter.value));
 const shortCode = (code: string) => code.replace('BU-', '');
 const usedPct = (u: { pagu: number; committed: number; actual: number }) => (u.pagu > 0 ? ((u.committed + u.actual) / u.pagu) * 100 : 0);
+const receivedPct = (u: { pagu: number; received: number }) => (u.pagu > 0 ? (u.received / u.pagu) * 100 : 0);
+const usedTone = (pct: number) => (pct > 100 ? 'tone-bad' : pct >= 85 ? 'tone-warn' : '');
+const formatPct = (pct: number) => `${pct.toLocaleString('id-ID', { maximumFractionDigits: 1 })}%`;
+const totalsShown = computed(() =>
+  shownUnits.value.reduce(
+    (t, u) => ({ pagu: t.pagu + u.pagu, received: t.received + u.received, committed: t.committed + u.committed, actual: t.actual + u.actual }),
+    { pagu: 0, received: 0, committed: 0, actual: 0 },
+  ),
+);
 
 async function load() {
   loading.value = true;
@@ -138,7 +146,11 @@ onMounted(async () => {
     <AlertBanner v-if="notice" variant="success" title="Berhasil" :message="notice" @dismiss="notice = ''" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Perhatian" :message="errorMsg" @dismiss="errorMsg = ''" />
 
-    <section v-if="summary && summary.units.length" class="kpi-metric-row" aria-label="Ringkasan anggaran">
+    <div v-if="loading && !summary" class="kpi-metric-row" aria-hidden="true">
+      <div v-for="i in 4" :key="i" class="dx-skel dx-skel-kpi"></div>
+    </div>
+
+    <section v-if="summary && summary.units.length" class="kpi-metric-row dx-stagger" aria-label="Ringkasan anggaran">
       <article class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
           <span class="kpi-label">Pagu DRAUK {{ summary.fiscalYear }}</span>
@@ -175,6 +187,57 @@ onMounted(async () => {
       </article>
     </section>
 
+    <section v-if="!loading && shownUnits.length" class="dx-grid-2 dx-fade-in" aria-label="Serapan per unit">
+      <article class="dx-card">
+        <div class="dx-card-head">
+          <h2 class="dx-card-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/></svg>
+            Serapan Pagu per Unit
+          </h2>
+          <span class="dx-progress-val">{{ formatPct(usedPct(totalsShown)) }} dari pagu</span>
+        </div>
+        <div class="dx-card-body">
+          <div class="dx-progress-list">
+            <div v-for="u in shownUnits" :key="u.budgetId">
+              <div class="dx-progress-top">
+                <span class="dx-progress-name">{{ u.businessUnit.name }}</span>
+                <span class="dx-progress-val">{{ formatPct(usedPct(u)) }}</span>
+              </div>
+              <div class="dx-progress-track" role="progressbar" :aria-label="`Serapan ${u.businessUnit.name}`" :aria-valuenow="Math.round(usedPct(u))" aria-valuemin="0" aria-valuemax="100">
+                <div class="dx-progress-fill" :class="usedTone(usedPct(u))" :style="{ width: `${Math.min(100, usedPct(u))}%` }"></div>
+              </div>
+              <div class="dx-progress-note">{{ formatRupiah(u.committed + u.actual) }} terpakai dari {{ formatRupiah(u.pagu) }}</div>
+            </div>
+          </div>
+        </div>
+      </article>
+      <article class="dx-card">
+        <div class="dx-card-head">
+          <h2 class="dx-card-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M18 10v11"/></svg>
+            Dana Block Grant Diterima
+          </h2>
+          <span class="dx-progress-val">{{ formatPct(receivedPct(totalsShown)) }} dari pagu</span>
+        </div>
+        <div class="dx-card-body">
+          <div class="dx-progress-list">
+            <div v-for="u in shownUnits" :key="u.budgetId">
+              <div class="dx-progress-top">
+                <span class="dx-progress-name">{{ u.businessUnit.name }}</span>
+                <span class="dx-progress-val">{{ formatPct(receivedPct(u)) }}</span>
+              </div>
+              <div class="dx-progress-track" role="progressbar" :aria-label="`Dana diterima ${u.businessUnit.name}`" :aria-valuenow="Math.round(receivedPct(u))" aria-valuemin="0" aria-valuemax="100">
+                <div class="dx-progress-fill tone-ok" :style="{ width: `${Math.min(100, receivedPct(u))}%` }"></div>
+              </div>
+              <div class="dx-progress-note">
+                {{ formatRupiah(u.received) }} diterima · {{ formatRupiah(u.availableFunds) }} tersedia
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+
     <BlockGrantAllocationPanel
       v-if="canSeeAllocation && master.businessUnits.length"
       :key="panelKey"
@@ -183,7 +246,11 @@ onMounted(async () => {
       @allocated="onPanelChanged"
     />
 
-    <StateBanner v-if="loading" state="loading" title="Memuat Anggaran" message="Mengambil DRAUK dan dana block grant tiap unit..." />
+    <section v-if="loading" class="poital-card" aria-busy="true" aria-label="Memuat anggaran">
+      <div class="dx-skel-table">
+        <div v-for="i in 5" :key="i" class="dx-skel-row"><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span></div>
+      </div>
+    </section>
 
     <section v-else class="poital-card">
       <div class="card-head-row">
@@ -271,6 +338,7 @@ onMounted(async () => {
   </div>
 </template>
 
+<style scoped src="../../assets/dropx-kit.css"></style>
 <style scoped>
 .poital-anggaran {
   width: 100%;
@@ -415,39 +483,6 @@ onMounted(async () => {
   color: #ffffff;
 }
 
-.kpi-metric-row {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.dropx-kpi-card {
-  position: relative;
-  overflow: hidden;
-  border-radius: 12px;
-  padding: 20px;
-  color: #ffffff;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  border: none;
-  box-shadow: 0 4px 14px -4px rgba(17, 24, 39, 0.16);
-}
-.dropx-kpi-card::before,
-.dropx-kpi-card::after { content: ''; position: absolute; border-radius: 9999px; pointer-events: none; }
-.dropx-kpi-card::before { width: 124px; height: 124px; right: -28px; top: -28px; background: rgba(255, 255, 255, 0.12); }
-.dropx-kpi-card::after { width: 92px; height: 92px; right: 24px; bottom: -38px; background: rgba(255, 255, 255, 0.07); }
-
-.kpi-grad-navy { background: linear-gradient(135deg, #0b2144 0%, #034693 100%); }
-.kpi-grad-emerald { background: linear-gradient(135deg, #22c55e 0%, #10b981 55%, #059669 100%); }
-.kpi-grad-ocean { background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 55%, #0284c7 100%); }
-.kpi-grad-amber { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
-
-.kpi-top-row { position: relative; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.kpi-label { font-size: 13px; font-weight: 400; color: rgba(255, 255, 255, 0.9); }
-.kpi-icon-box { width: 38px; height: 38px; border-radius: 8px; background: rgba(255, 255, 255, 0.18); color: #ffffff; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-.kpi-value { position: relative; z-index: 1; margin-top: 6px; font-size: clamp(1.25rem, 1.55vw, 1.5rem); line-height: 1.2; font-weight: 700; color: #ffffff; letter-spacing: -0.025em; }
-.kpi-foot { position: relative; z-index: 1; margin-top: 4px; font-size: 12px; font-weight: 400; color: rgba(255, 255, 255, 0.84); }
 
 .rev-tab-strip {
   display: flex;
