@@ -265,7 +265,7 @@ onMounted(async () => {
   <div class="sk-page dx-fade-in">
     <div class="sk-top">
       <div>
-        <h1 class="sk-title">Siklus Akuntansi</h1>
+        <h1 class="sk-title">Tutup Buku</h1>
         <p class="sk-subtitle">Tutup buku setiap bulan: cek kelengkapan, catat jurnal penyesuaian, ajukan, lalu Manager Keuangan menyetujui. Bulan yang ditutup tidak menerima jurnal baru.</p>
       </div>
       <div class="sk-tabs" role="tablist" aria-label="Siklus akuntansi">

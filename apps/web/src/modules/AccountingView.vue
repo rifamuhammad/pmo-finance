@@ -847,6 +847,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
+import { useRoute } from 'vue-router';
 import { api } from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import { formatIdr, formatDate } from '../utils/format';
@@ -859,7 +860,8 @@ import CoaCombobox from '../components/CoaCombobox.vue';
 import { usePagination } from '../composables/usePagination';
 
 const auth = useAuthStore();
-const activeTab = ref<'ledger' | 'journals' | 'aging' | 'coa'>('ledger');
+// FIN-58: dibuka dari menu Akuntansi > Jurnal Umum langsung ke tab jurnal.
+const activeTab = ref<'ledger' | 'journals' | 'aging' | 'coa'>(useRoute().path.endsWith('/jurnal-umum') ? 'journals' : 'ledger');
 const loading = ref(true);
 const error = ref('');
 const feedbackMsg = ref('');

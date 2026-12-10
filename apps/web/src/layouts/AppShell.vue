@@ -139,19 +139,22 @@ const sidebarSections = computed<SidebarSection[]>(() => {
   // FIN-48: modul Laporan Keuangan, hanya untuk melihat.
   if (effectiveWorkspace.value === 'LAPORAN') {
     return filterSectionsByPermission([
+      // FIN-58: modul Akuntansi. Pembukuan mengikuti urutan siklus akuntansi, Laporan adalah hasilnya.
       {
-        id: 'lap-anggaran',
-        title: 'ANGGARAN',
-        items: [{ id: 'lap-realisasi', label: 'Realisasi Anggaran', to: '/laporan/realisasi', icon: 'pie', permission: 'expense:view' }],
+        id: 'lap-pembukuan',
+        title: 'PEMBUKUAN',
+        items: [
+          { id: 'lap-jurnal', label: 'Jurnal Umum', to: '/laporan/jurnal-umum', icon: 'journal', permission: 'accounting:view' },
+          { id: 'lap-buku-besar', label: 'Buku Besar', to: '/laporan/buku-besar', icon: 'book', permission: 'accounting:view' },
+          { id: 'lap-siklus', label: 'Tutup Buku', to: '/laporan/siklus-akuntansi', icon: 'calendar-check', permission: 'accounting:view' },
+        ],
       },
       {
-        id: 'lap-akuntansi',
-        title: 'AKUNTANSI',
+        id: 'lap-laporan',
+        title: 'LAPORAN',
         items: [
           { id: 'lap-keuangan', label: 'Laporan Keuangan', to: '/laporan/keuangan', icon: 'bar-chart', permission: 'report:view' },
-          { id: 'lap-buku-besar', label: 'Buku Besar', to: '/laporan/buku-besar', icon: 'book', permission: 'accounting:view' },
-          // FIN-58
-          { id: 'lap-siklus', label: 'Tutup Buku', to: '/laporan/siklus-akuntansi', icon: 'calendar-check', permission: 'accounting:view' },
+          { id: 'lap-realisasi', label: 'Realisasi Anggaran', to: '/laporan/realisasi', icon: 'pie', permission: 'expense:view' },
           // FIN-54
           ...(['report:view', 'accounting:view', 'procurement:finalize'].some((p) => auth.hasPermission(p))
             ? [{ id: 'lap-pajak', label: 'Buku Pajak', to: '/laporan/buku-pajak', icon: 'file-text' }]
@@ -512,15 +515,16 @@ function navigateTo(to: string) {
 
 // Dynamic Breadcrumb rendered inside <main> above H1 (DropX 1:1 pattern!)
 const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
-  const domainLabel = { PENERIMAAN: 'Penerimaan', PENGELUARAN: 'Pengeluaran', LAPORAN: 'Laporan Keuangan' }[effectiveWorkspace.value];
+  const domainLabel = { PENERIMAAN: 'Penerimaan', PENGELUARAN: 'Pengeluaran', LAPORAN: 'Akuntansi' }[effectiveWorkspace.value];
   const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: effectiveWorkspace.value === 'LAPORAN' ? '/laporan/realisasi' : effectiveWorkspace.value === 'PENGELUARAN' ? '/pengeluaran/ringkasan' : '/dashboard' }];
   // FIN-48
   const laporan: Record<string, [string, string]> = {
-    '/laporan/realisasi': ['Anggaran', 'Realisasi Anggaran'],
-    '/laporan/keuangan': ['Akuntansi', 'Laporan Keuangan'],
-    '/laporan/buku-besar': ['Akuntansi', 'Buku Besar'],
-    '/laporan/siklus-akuntansi': ['Akuntansi', 'Siklus Akuntansi'],
-    '/laporan/buku-pajak': ['Akuntansi', 'Buku Pajak'],
+    '/laporan/jurnal-umum': ['Pembukuan', 'Jurnal Umum'],
+    '/laporan/buku-besar': ['Pembukuan', 'Buku Besar'],
+    '/laporan/siklus-akuntansi': ['Pembukuan', 'Tutup Buku'],
+    '/laporan/keuangan': ['Laporan', 'Laporan Keuangan'],
+    '/laporan/realisasi': ['Laporan', 'Realisasi Anggaran'],
+    '/laporan/buku-pajak': ['Laporan', 'Buku Pajak'],
     '/laporan/aset': ['Lainnya', 'Aset Tetap'],
     '/laporan/penggajian': ['Lainnya', 'Penggajian'],
   };

@@ -104,7 +104,7 @@ function enterModule(domain: keyof typeof MODULES) {
           </span>
         </button>
 
-        <!-- MODUL LAPORAN KEUANGAN (FIN-48) -->
+        <!-- MODUL AKUNTANSI (FIN-48, FIN-58) -->
         <button
           type="button"
           class="picker-card"
@@ -127,11 +127,11 @@ function enterModule(domain: keyof typeof MODULES) {
             </span>
           </div>
 
-          <h2 class="picker-name">Laporan Keuangan</h2>
-          <p class="picker-meta">Realisasi anggaran, laporan keuangan &amp; buku besar</p>
+          <h2 class="picker-name">Akuntansi</h2>
+          <p class="picker-meta">Jurnal, buku besar, tutup buku &amp; laporan keuangan</p>
 
           <span class="picker-action" :class="{ 'action-amber': auth.canAccessLaporan }">
-            {{ auth.canAccessLaporan ? 'Masuk Laporan' : 'Akses Dibatasi' }}
+            {{ auth.canAccessLaporan ? 'Masuk Akuntansi' : 'Akses Dibatasi' }}
           </span>
         </button>
       </section>
