@@ -50,7 +50,8 @@ export const ITERASI_1_PERMISSION_MAP: Record<string, readonly string[]> = {
   'expense:export': ['BENDAHARA', 'GM_PMO', 'FINANCE_MANAGER', 'UNIT_MANAGER'],
   // FIN-29 Target Pendapatan
   'revenuetarget:create': ['GM_PMO'],
-  'revenuetarget:view': ['GM_PMO'],
+  // FIN-36: target dilihat di laporan oleh 4 role; Manager Unit hanya unitnya sendiri (keputusan Nafis 10 Des 2026).
+  'revenuetarget:view': ['GM_PMO', 'BENDAHARA', 'FINANCE_MANAGER', 'UNIT_MANAGER'],
   // FIN-30 Input Pendapatan Harian
   'revenue:create': ['STAFF_UNIT'],
   'revenue:submit': ['STAFF_UNIT'],
@@ -67,7 +68,7 @@ export const ITERASI_1_PERMISSION_MAP: Record<string, readonly string[]> = {
   // FIN-35 Piutang
   'receivable:view': ['FINANCE_MANAGER'],
   // FIN-36 Laporan
-  'revenuereport:view': ['BENDAHARA', 'FINANCE_MANAGER', 'GM_PMO'],
+  'revenuereport:view': ['BENDAHARA', 'FINANCE_MANAGER', 'GM_PMO', 'UNIT_MANAGER'],
 };
 
 /** Enam aktor use case Iterasi 1. Pemegang permission di ITERASI_1_PERMISSION_MAP diatur ketat untuk role ini. */

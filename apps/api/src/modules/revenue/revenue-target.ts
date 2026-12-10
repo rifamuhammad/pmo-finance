@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { AppError, requirePermission } from '../../middleware/auth.js';
+import { isUnitScopedRole } from '../master/syncRoles.js';
 import { REVENUE_TYPES } from './daily-revenue.js';
 
 /**
@@ -38,7 +39,7 @@ export function isTargetMonthLocked(year: number, month: number, now = new Date(
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-async function loadRevenueUnits() {
+export async function loadRevenueUnits() {
   const units = await prisma.businessUnit.findMany({
     where: { type: 'REVENUE_CENTER', isActive: true },
     select: { id: true, code: true, name: true },
@@ -99,11 +100,13 @@ function parseYear(raw: unknown): number {
   return year;
 }
 
-async function buildYearView(year: number) {
-  const [units, rows] = await Promise.all([
+/** `onlyUnitId` diisi untuk Manager Unit (FIN-36): hanya target unitnya sendiri. */
+async function buildYearView(year: number, onlyUnitId?: string) {
+  const [allUnits, rows] = await Promise.all([
     loadRevenueUnits(),
-    prisma.revenueTarget.findMany({ where: { year } }),
+    prisma.revenueTarget.findMany({ where: { year, ...(onlyUnitId ? { businessUnitId: onlyUnitId } : {}) } }),
   ]);
+  const units = onlyUnitId ? allUnits.filter((u) => u.id === onlyUnitId) : allUnits;
   const byKey = new Map<string, number>();
   const lastUpdate = new Map<string, Date>();
   for (const r of rows) {
@@ -150,7 +153,12 @@ async function buildYearView(year: number) {
 
 revenueTargetRouter.get('/', requirePermission('revenuetarget:view'), async (req, res, next) => {
   try {
-    const data = await buildYearView(parseYear(req.query.year));
+    let onlyUnitId: string | undefined;
+    if (isUnitScopedRole(req.user!.roleCode)) {
+      if (!req.user!.businessUnitId) throw new AppError(403, 'UNIT_REQUIRED', 'Akun Anda belum terhubung ke unit.');
+      onlyUnitId = req.user!.businessUnitId;
+    }
+    const data = await buildYearView(parseYear(req.query.year), onlyUnitId);
     res.json({ success: true, data, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);

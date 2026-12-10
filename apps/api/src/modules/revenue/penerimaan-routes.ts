@@ -2884,7 +2884,10 @@ async function loadMonthlyBukuHarianData(params: {
 
   // FIN-29: target per unit per bulan per jenis dari RevenueTarget (ditetapkan GM PMO).
   const [targetYear, targetMonth] = ym.split('-').map(Number);
-  const targetsByUnit = await loadRevenueTargetsForPeriod(targetYear, targetMonth);
+  // FIN-36: angka target hanya untuk pemegang revenuetarget:view.
+  const userPerms: string[] = params.user?.permissions ?? [];
+  const canSeeTarget = userPerms.includes('revenuetarget:view') || userPerms.includes('*');
+  const targetsByUnit = canSeeTarget ? await loadRevenueTargetsForPeriod(targetYear, targetMonth) : new Map();
   const newUnitRow = (unitCode: string, unitName: string) => {
     const t = targetsByUnit.get(unitCode);
     return {
@@ -3471,7 +3474,12 @@ penerimaanRouter.get('/master/overview', requirePermission('revenue:view'), asyn
     const unitOrder = ['BU-MICE', 'BU-KLINIK', 'BU-ITS', 'BU-TCI'];
     const orderedUnits = [...units].sort((a, b) => unitOrder.indexOf(a.code) - unitOrder.indexOf(b.code));
     const nowPeriod = currentJakartaPeriod();
-    const currentTargets = await loadRevenueTargetsForPeriod(nowPeriod.year, nowPeriod.month);
+    // FIN-36: angka target hanya untuk pemegang revenuetarget:view.
+    const perms = req.user!.permissions;
+    const currentTargets =
+      perms.includes('revenuetarget:view') || perms.includes('*')
+        ? await loadRevenueTargetsForPeriod(nowPeriod.year, nowPeriod.month)
+        : new Map<string, never>();
 
     res.json({
       success: true,

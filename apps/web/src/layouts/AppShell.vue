@@ -232,6 +232,13 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             permission: 'revenue:view',
             children: [
               {
+                id: 'laporan-periodik',
+                label: 'Laporan Periodik',
+                to: '/penerimaan/laporan/periodik',
+                icon: 'chart',
+                permission: 'revenuereport:view',
+              },
+              {
                 id: 'laporan-realisasi',
                 label: 'Realisasi RAB',
                 to: '/penerimaan/laporan?section=realisasi',
@@ -518,6 +525,11 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     else if (sec === 'perincian') base.push({ label: 'Perincian Pajak' });
     else if (sec === 'surat') base.push({ label: 'Surat Penarikan Pajak' });
     else base.push({ label: 'Buku Kas Umum' });
+    return base;
+  }
+  if (route.path === '/penerimaan/laporan/periodik') {
+    base.push({ label: 'Laporan' });
+    base.push({ label: 'Laporan Periodik' });
     return base;
   }
   if (route.path === '/penerimaan/laporan/rekap-sumber') {

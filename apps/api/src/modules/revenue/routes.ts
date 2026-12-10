@@ -18,6 +18,7 @@ import { penerimaanRouter } from './penerimaan-routes.js';
 import { dailyRevenueRouter } from './daily-revenue.js';
 import { revenueRecapRouter } from './revenue-recap.js';
 import { revenueTargetRouter } from './revenue-target.js';
+import { revenueReportRouter } from './revenue-report.js';
 import { computePtnbhRevenueTax } from './tax-engine.js';
 import { savePaymentProofFromDataUrl, getInvoiceProofMap } from './payment-proof.js';
 
@@ -186,6 +187,7 @@ revenueRouter.use(requireAuth);
 revenueRouter.use('/daily-revenues', dailyRevenueRouter); // FIN-30
 revenueRouter.use('/recap', revenueRecapRouter); // FIN-31
 revenueRouter.use('/targets', revenueTargetRouter); // FIN-29
+revenueRouter.use('/reports', revenueReportRouter); // FIN-36
 revenueRouter.use('/', penerimaanRouter);
 
 // 1. CUSTOMERS & PRODUCTS/SERVICES

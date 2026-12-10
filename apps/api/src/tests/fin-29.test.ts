@@ -3,6 +3,7 @@ import request from 'supertest';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { isTargetMonthLocked, currentJakartaPeriod } from '../modules/revenue/revenue-target.js';
+import { syncCoreRoles } from '../modules/master/syncRoles.js';
 
 /**
  * FIN-29 Target Pendapatan: GM PMO menetapkan target per unit, per bulan, per jenis (Eksternal / Internal UT).
@@ -33,6 +34,7 @@ describe('FIN-29 Target Pendapatan', () => {
   const save = (token: string, body: object) => request(app).put(BASE).set(auth(token)).send(body);
 
   beforeAll(async () => {
+    await syncCoreRoles(prisma);
     gmToken = await loginAs('gm@pmoutama.demo.id');
     financeToken = await loginAs('finance@pmoutama.demo.id');
     bendaharaToken = await loginAs('bendahara@pmoutama.demo.id');
@@ -53,13 +55,24 @@ describe('FIN-29 Target Pendapatan', () => {
       expect((await request(app).put(BASE).send({})).status).toBe(401);
     });
 
-    it('role selain GM PMO tidak bisa melihat atau menetapkan target', async () => {
+    it('role selain GM PMO tidak bisa menetapkan target', async () => {
       for (const token of [financeToken, bendaharaToken, staffToken, unitManagerToken]) {
-        expect((await request(app).get(BASE).set(auth(token))).status).toBe(403);
         const res = await save(token, { businessUnitId: miceId, year: TEST_YEAR, months: [{ month: 1, eksternal: 1, internalUt: 0 }] });
         expect(res.status).toBe(403);
       }
       expect(await prisma.revenueTarget.count({ where: { year: TEST_YEAR } })).toBe(0);
+    });
+
+    it('FIN-36: Bendahara dan Manager Keuangan melihat semua unit, Manager Unit hanya unitnya, Staf Unit ditolak', async () => {
+      for (const token of [financeToken, bendaharaToken]) {
+        const res = await request(app).get(`${BASE}?year=${TEST_YEAR}`).set(auth(token));
+        expect(res.status).toBe(200);
+        expect(res.body.data.units.length).toBeGreaterThanOrEqual(4);
+      }
+      const um = await request(app).get(`${BASE}?year=${TEST_YEAR}`).set(auth(unitManagerToken));
+      expect(um.status).toBe(200);
+      expect(um.body.data.units.map((u: any) => u.code)).toEqual(['BU-TCI']);
+      expect((await request(app).get(BASE).set(auth(staffToken))).status).toBe(403);
     });
   });
 
