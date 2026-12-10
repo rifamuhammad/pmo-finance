@@ -3441,7 +3441,8 @@ async function computeAgingReceivables(params: { businessUnitId?: string; bucket
   };
 }
 
-penerimaanRouter.get('/aging', requirePermission('revenue:view'), async (req, res, next) => {
+// FIN-35: piutang hanya dipantau Manajer Keuangan.
+penerimaanRouter.get('/aging', requirePermission('receivable:view'), async (req, res, next) => {
   try {
     const data = await computeAgingReceivables({
       businessUnitId: typeof req.query.businessUnitId === 'string' ? req.query.businessUnitId : undefined,
@@ -3455,7 +3456,7 @@ penerimaanRouter.get('/aging', requirePermission('revenue:view'), async (req, re
   }
 });
 
-penerimaanRouter.get('/aging/export.xlsx', requirePermission('revenue:view'), async (req, res, next) => {
+penerimaanRouter.get('/aging/export.xlsx', requirePermission('receivable:view'), async (req, res, next) => {
   try {
     const data = await computeAgingReceivables({
       businessUnitId: typeof req.query.businessUnitId === 'string' ? req.query.businessUnitId : undefined,

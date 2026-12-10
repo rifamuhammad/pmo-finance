@@ -726,6 +726,9 @@ model CustomerInvoice {
   rejectionReason       String?
   lastRemindedAt        DateTime?
   reminderCount         Int          @default(0)
+  /// FIN-35: pengingat penagihan dari Manajer Keuangan (terpisah dari pengingat persetujuan invoice).
+  collectionReminderCount  Int       @default(0)
+  lastCollectionRemindedAt DateTime?
   serviceDelivered      Boolean      @default(false)
   bankAccountId         String?
   voidReason            String?
