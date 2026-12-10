@@ -7,10 +7,13 @@ import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, shortActorName, compactParts } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
+import { threeWayRouter, autoMatchDailyRevenueLines } from './three-way.js';
 
 export const reconciliationRouter = Router();
 
 reconciliationRouter.use(requireAuth);
+// FIN-32 Rekonsiliasi Tiga Sumber Data
+reconciliationRouter.use('/three-way', threeWayRouter);
 
 function computeLineFingerprint(bankAccountId: string, dateStr: string, refNo: string, direction: string, amountStr: string): string {
   const raw = `${bankAccountId}|${dateStr.slice(0, 10)}|${refNo.trim().toUpperCase()}|${direction}|${amountStr}`;
@@ -1116,7 +1119,8 @@ reconciliationRouter.get('/penerimaan-candidates', requirePermission('reconcilia
   try {
     const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : undefined;
     const bankAccountId = typeof req.query.bankAccountId === 'string' && req.query.bankAccountId ? req.query.bankAccountId : undefined;
-    const where: any = { status: 'CONFIRMED', approvalStatus: 'APPROVED' };
+    // FIN-32: pendapatan harian dicocokkan per sumber bayar di rekonsiliasi tiga sumber, bukan di antrean ini.
+    const where: any = { status: 'CONFIRMED', approvalStatus: 'APPROVED', revenueType: null };
     if (bankAccountId) {
       where.OR = [{ bankAccountId }, { bankAccountId: null }];
     }
@@ -1212,11 +1216,14 @@ reconciliationRouter.post('/imports/:id/auto-match-penerimaan', requirePermissio
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      // FIN-32: mutasi dicocokkan dulu ke sumber bayar pendapatan harian (nominal persis, tanggal H atau H+1).
+      const daily = await autoMatchDailyRevenueLines(tx, { importId: imp.id }, { userId: req.user!.userId, fullName: req.user!.fullName });
       const [payments, matchedLines] = await Promise.all([
         tx.payment.findMany({
           where: {
             status: 'CONFIRMED',
             approvalStatus: 'APPROVED',
+            revenueType: null,
             OR: [{ bankAccountId: imp.bankAccountId }, { bankAccountId: null }],
           },
           include: { customerInvoice: { select: { docNumber: true } } },
@@ -1229,8 +1236,9 @@ reconciliationRouter.post('/imports/:id/auto-match-penerimaan', requirePermissio
       ]);
 
       const usedPaymentIds = new Set(matchedLines.map((l) => l.matchedEntityId!).filter(Boolean));
-      const unmatchedCreditLines = imp.lines.filter((l) => l.direction === 'CREDIT' && l.matchStatus !== 'MATCHED');
-      let newlyMatchedCount = 0;
+      const freshLines = await tx.bankStatementLine.findMany({ where: { importId: imp.id } });
+      const unmatchedCreditLines = freshLines.filter((l) => l.direction === 'CREDIT' && l.matchStatus !== 'MATCHED');
+      let newlyMatchedCount = daily.matched;
 
       for (const line of unmatchedCreditLines) {
         const refUp = line.referenceNo.trim().toUpperCase();
@@ -1312,6 +1320,11 @@ reconciliationRouter.post('/lines/:id/match', requirePermission('reconciliation:
         'RECONCILIATION_FINALIZED',
         `Sesi rekonsiliasi ${line.statementImport.importNumber} telah difinalisasi dan tidak dapat diubah tanpa pembukaan ulang resmi.`
       );
+    }
+
+    if (line.matchedEntityType === 'PaymentSourceLine' || parsed.matchedEntityType === 'PaymentSourceLine') {
+      // FIN-32: pasangan mutasi dan sumber bayar pendapatan harian diatur lewat rekonsiliasi tiga sumber.
+      throw new AppError(409, 'USE_THREE_WAY_RECONCILIATION', 'Mutasi ini dicocokkan ke pendapatan harian. Ubah lewat Rekonsiliasi Tiga Sumber.');
     }
 
     if (parsed.matchStatus === 'EXCEPTION' && (!parsed.exceptionNote || parsed.exceptionNote.trim().length < 4)) {

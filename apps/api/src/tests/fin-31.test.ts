@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
+import { makeRekonsiliasiCocok, cleanupRekonsiliasiCocok } from './support/rekonsiliasi-cocok.js';
 
 /**
  * FIN-31 Pemeriksaan Rekening dan Rekap Pembayaran.
@@ -64,6 +65,8 @@ describe('FIN-31 Pemeriksaan Rekening dan Rekap Pembayaran', () => {
     tokens.accounting = await loginAs('accounting@pmoutama.demo.id');
     unitTciId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'BU-TCI' } })).id;
   });
+
+  afterAll(cleanupRekonsiliasiCocok);
 
   afterAll(async () => {
     const lines = await prisma.paymentSourceLine.findMany({ where: { paymentId: { in: createdIds } }, select: { id: true } });
@@ -164,6 +167,7 @@ describe('FIN-31 Pemeriksaan Rekening dan Rekap Pembayaran', () => {
       const id = await createDraft([{ source: 'QRIS', amount: '125000' }]);
       await submit(id, ['QRIS']);
       expect((await request(app).post(`${DAILY}/${id}/verify`).set(auth('unitManager')).send({})).status).toBe(200);
+      await makeRekonsiliasiCocok(id); // FIN-32: finalisasi butuh rekonsiliasi Cocok
       expect((await request(app).post(`${DAILY}/${id}/finalize`).set(auth('bendahara')).send({})).status).toBe(200);
       const after = (await recap(q)).body.data;
       expect(Math.round((Number(after.totals.perSource.QRIS) - Number(before.totals.perSource.QRIS)) * 100)).toBe(12500000);

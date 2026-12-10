@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
+import { makeRekonsiliasiCocok, cleanupRekonsiliasiCocok } from './support/rekonsiliasi-cocok.js';
 
 /**
  * FIN-34 Verifikasi Pendapatan: Dikirim > Terverifikasi (Manager Unit) > Final (Bendahara).
@@ -53,7 +54,15 @@ describe('FIN-34 Verifikasi Pendapatan', () => {
   }
 
   const verify = (id: string, token: string, body: object = {}) => request(app).post(`${BASE}/${id}/verify`).set(auth(token)).send(body);
-  const finalize = (id: string, token: string, body: object = {}) => request(app).post(`${BASE}/${id}/finalize`).set(auth(token)).send(body);
+  // FIN-32: finalisasi butuh rekonsiliasi tiga sumber Cocok; data Cocok disiapkan sekali per catatan.
+  const cocok = new Set<string>();
+  const finalize = async (id: string, token: string, body: object = {}) => {
+    if (!cocok.has(id) && (await prisma.payment.count({ where: { id } })) > 0) {
+      cocok.add(id);
+      await makeRekonsiliasiCocok(id);
+    }
+    return request(app).post(`${BASE}/${id}/finalize`).set(auth(token)).send(body);
+  };
 
   beforeAll(async () => {
     staffTciToken = await loginAs('staf.tci@pmoutama.demo.id');
@@ -63,6 +72,8 @@ describe('FIN-34 Verifikasi Pendapatan', () => {
     financeToken = await loginAs('finance@pmoutama.demo.id');
     bendaharaId = (await prisma.user.findUniqueOrThrow({ where: { email: 'bendahara@pmoutama.demo.id' } })).id;
   });
+
+  afterAll(cleanupRekonsiliasiCocok);
 
   afterAll(async () => {
     const lines = await prisma.paymentSourceLine.findMany({ where: { paymentId: { in: createdIds } }, select: { id: true } });

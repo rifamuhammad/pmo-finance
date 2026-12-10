@@ -738,6 +738,7 @@ model CustomerInvoice {
   updatedAt             DateTime     @updatedAt
 
   lines    CustomerInvoiceLine[]
+  fakturPajak FakturPajak?
   payments Payment[]
   refunds  Refund[]
 }
@@ -848,10 +849,33 @@ model PaymentSourceLine {
   /// TRANSFER, QRIS, DEBIT, KREDIT, TUNAI
   source    String
   amount    Decimal  @db.Decimal(18, 2)
+  /// FIN-32: hasil pemeriksaan bukti Tunai oleh Bendahara (COCOK atau SELISIH). Kosong = belum diperiksa.
+  cashCheckStatus   String?
+  cashCheckNote     String?
+  cashCheckedById   String?
+  cashCheckedByName String?
+  cashCheckedAt     DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@unique([paymentId, source])
+}
+
+/// FIN-32: faktur pajak keluaran per invoice, diisi Bendahara untuk rekonsiliasi tiga sumber.
+model FakturPajak {
+  id                String          @id @default(uuid())
+  customerInvoiceId String          @unique
+  customerInvoice   CustomerInvoice @relation(fields: [customerInvoiceId], references: [id], onDelete: Cascade)
+  nomorFaktur       String          @unique
+  tanggalFaktur     DateTime
+  dpp               Decimal         @db.Decimal(18, 2)
+  ppn               Decimal         @db.Decimal(18, 2)
+  createdById       String
+  createdByName     String
+  updatedById       String
+  updatedByName     String
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
 }
 
 model Refund {

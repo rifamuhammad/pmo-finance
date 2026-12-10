@@ -500,6 +500,82 @@ export async function postDirectReceiptJournal(
   );
 }
 
+/**
+ * FIN-32: pendapatan harian yang ditautkan ke invoice tidak diakui lagi sebagai pendapatan, karena invoice
+ * yang disetujui sudah mencatat Piutang ke Pendapatan. Saat Final dicatat sebagai pelunasan piutang:
+ * Kas (porsi Tunai) dan Bank di debit, Piutang di kredit, kelebihan bayar ke utang pengembalian.
+ */
+export async function postDailyRevenueInvoiceSettlement(
+  tx: any,
+  payment: any,
+  actor: { userId: string; fullName: string }
+) {
+  const inv = await tx.customerInvoice.findUnique({
+    where: { id: payment.customerInvoiceId },
+    include: { customer: true },
+  });
+  if (!inv) throw new AppError(404, 'INVOICE_NOT_FOUND', 'Invoice yang ditautkan tidak ditemukan.');
+  if (inv.status === 'VOID') throw new AppError(409, 'INVOICE_VOIDED', `Invoice ${inv.docNumber} sudah dibatalkan.`);
+  if (inv.approvalStatus !== 'APPROVED') {
+    throw new AppError(409, 'INVOICE_NOT_APPROVED', `Invoice ${inv.docNumber} belum disetujui.`);
+  }
+
+  const grossCents = toCents(payment.grossAmount);
+  const balanceCents = toCents(inv.balanceDue);
+  const appliedCents = grossCents > balanceCents ? (balanceCents > 0n ? balanceCents : 0n) : grossCents;
+  const overpayCents = grossCents - appliedCents;
+  const applied = fromCents(appliedCents);
+
+  const newPaid = addMoney(inv.paidAmount, applied);
+  const newBalance = subMoney(inv.totalAmount, newPaid);
+  const newStatus = toCents(newBalance) <= 0n ? 'PAID' : 'PARTIALLY_PAID';
+  await tx.customerInvoice.update({
+    where: { id: inv.id },
+    data: { paidAmount: newPaid, balanceDue: newBalance, status: newStatus },
+  });
+  if (inv.salesOrderId) {
+    await tx.salesOrder.update({ where: { id: inv.salesOrderId }, data: { status: newStatus } });
+  }
+  if (overpayCents > 0n) {
+    await tx.payment.update({ where: { id: payment.id }, data: { overpaymentAmount: fromCents(overpayCents) } });
+  }
+
+  const cashCoa = await resolveSafeCoa(tx, '110101010100', '1-1110');
+  const bankCoa = await resolveSafeCoa(tx, '110102010100', '1-1120');
+  const arCoa = await resolveSafeCoa(tx, '110302030100', '1-1210');
+  const overpayCoa = await resolveSafeCoa(tx, '210101010200', '210301010200');
+
+  const sourceLines: Array<{ source: string; amount: any }> = await tx.paymentSourceLine.findMany({ where: { paymentId: payment.id } });
+  const cashCents = sourceLines.filter((l) => l.source === 'TUNAI').reduce((sum, l) => sum + toCents(l.amount), 0n);
+  const cashDebit = cashCents > grossCents ? grossCents : cashCents;
+  const bankDebit = grossCents - cashDebit;
+  const desc = `Pelunasan ${inv.docNumber} (${inv.customer?.name || payment.payerName || 'Pelanggan'}) lewat ${payment.receiptNumber}`;
+
+  const lines: Array<{ accountCode: string; description: string; debit: string; credit: string }> = [];
+  if (cashDebit > 0n) lines.push({ accountCode: cashCoa, description: `${desc} [Tunai]`, debit: fromCents(cashDebit), credit: '0.00' });
+  if (bankDebit > 0n) lines.push({ accountCode: bankCoa, description: desc, debit: fromCents(bankDebit), credit: '0.00' });
+  if (appliedCents > 0n) lines.push({ accountCode: arCoa, description: `Pelunasan piutang ${inv.docNumber}`, debit: '0.00', credit: applied });
+  if (overpayCents > 0n) {
+    lines.push({ accountCode: overpayCoa, description: `Kelebihan bayar ${inv.docNumber} (${payment.receiptNumber})`, debit: '0.00', credit: fromCents(overpayCents) });
+  }
+
+  return createOrGetBalancedJournal(
+    {
+      entryDate: new Date(payment.paymentDate),
+      businessUnitId: payment.businessUnitId,
+      sourceType: 'DAILY_REVENUE_SETTLEMENT',
+      sourceId: payment.id,
+      sourceDocNumber: payment.receiptNumber,
+      idempotencyKey: `JRN_DAILY_INV_SETTLE_${payment.id}`,
+      description: `Pelunasan invoice ${inv.docNumber} dari pendapatan harian ${payment.receiptNumber}`,
+      createdById: actor.userId,
+      createdByName: actor.fullName,
+      lines,
+    },
+    tx
+  );
+}
+
 // ============================================================================
 // 1. UPDATE CATALOG ITEM (PRICE, COA, TAX SCHEME, LOCATION, FACILITIES)
 // ============================================================================

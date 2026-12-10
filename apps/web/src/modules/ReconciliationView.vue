@@ -8,6 +8,7 @@ import ModalDialog from '../components/ModalDialog.vue';
 import AlertBanner from '../components/AlertBanner.vue';
 import CurrencyInput from '../components/CurrencyInput.vue';
 import TablePagination from '../components/TablePagination.vue';
+import RekonsiliasiTigaSumberPanel from '../components/RekonsiliasiTigaSumberPanel.vue';
 
 const auth = useAuthStore();
 
@@ -1160,6 +1161,9 @@ onMounted(loadReconciliation);
         </div>
       </div>
     </section>
+
+    <!-- FIN-32: Rekonsiliasi Tiga Sumber Data (Bendahara) -->
+    <RekonsiliasiTigaSumberPanel v-if="auth.hasPermission('revenue:reconcile')" />
 
     <!-- Unreconciled Buku Harian Queue (Pendapatan Only) -->
     <section v-if="selectedAccountDomain === 'PENERIMAAN' && penerimaanCandidates" class="poital-card">

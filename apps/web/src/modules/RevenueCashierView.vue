@@ -174,7 +174,9 @@ async function advanceDailyRevenue(row: any, action: 'verify' | 'finalize') {
         : `${row.receiptNumber} Final. Jurnal diposting dan data terkunci.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal memproses verifikasi.';
+    // FIN-32: tampilkan alasan rekonsiliasi belum Cocok.
+    const reasons: string[] = err?.details?.reasons ?? [];
+    errorMsg.value = (err.message || 'Gagal memproses verifikasi.') + (reasons.length ? ` ${reasons.join(' ')}` : '');
   } finally {
     approvalBusyId.value = '';
   }
