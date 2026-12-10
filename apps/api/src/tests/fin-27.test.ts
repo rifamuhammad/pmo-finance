@@ -1,0 +1,352 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import request from 'supertest';
+import { Prisma } from '@prisma/client';
+import { app } from '../app.js';
+import { prisma } from '../shared/prisma.js';
+import { hashPassword } from '../shared/security.js';
+
+/**
+ * FIN-27 Pencatatan Pengeluaran.
+ * Bendahara mencatat pembayaran pengadaan yang sudah disahkan GM: rekening sumber dari rekening penerima block grant,
+ * nominal sama dengan harga final, komitmen DRAUK jadi realisasi, dan jurnal diposting. Pembatalan membalik semuanya.
+ * Data dibuat sementara oleh tes lalu dihapus lagi. Angka hanya untuk tes.
+ */
+describe('FIN-27 Pencatatan Pengeluaran', () => {
+  const tag = `P${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
+  const password = `Fin27!${tag}`;
+  const fiscalYear = 2096; // 2090-2095 dipakai tes FIN-22 sampai FIN-28
+  // Tanggal bayar harus sudah lewat dan punya periode akuntansi terbuka. Tes memakai tahun 2001 supaya
+  // periode sementara ini tidak pernah dipilih tes lain yang memposting jurnal untuk hari ini.
+  const payYear = 2001;
+  const expenseCoa = '520201010100';
+  const bankCoa = `T27${tag}`.slice(0, 20);
+  const roles = {
+    staff: { code: `TEST_BDH_STAFF_${tag}`, perms: ['costrequest:view', 'costrequest:create', 'costrequest:submit'] },
+    manager: { code: `TEST_BDH_MANAGER_${tag}`, perms: ['costrequest:view', 'costrequest:approve'] },
+    bendahara: { code: `TEST_BDH_BENDAHARA_${tag}`, perms: ['procurement:view', 'procurement:finalize'] },
+    // Staff yang juga memegang izin Bendahara, untuk menguji pemisahan tugas.
+    staffBdh: { code: `TEST_BDH_STAFFBDH_${tag}`, perms: ['costrequest:view', 'costrequest:create', 'costrequest:submit', 'procurement:finalize'] },
+  };
+  const email = (k: string) => `fin27.${k.toLowerCase()}.${tag.toLowerCase()}@test.local`;
+  const token: Record<string, string> = {};
+  const units: { id: string; ccId: string }[] = [];
+  const cr: Record<string, string> = {};
+  const createdCoa: string[] = [];
+  let budgetId = '';
+  let lineId = '';
+  const periodIds: string[] = [];
+  let payPeriodId = '';
+  const bank: Record<string, string> = {};
+  let bgId = '';
+
+  const as = (k: string) => ({ Authorization: `Bearer ${token[k]}` });
+  const base = (id: string) => `/api/v1/cost-requests/${id}`;
+  const api = {
+    detail: (k: string, id = cr.main) => request(app).get(`${base(id)}/pembayaran`).set(as(k)),
+    record: (k: string, body: object, id = cr.main) => request(app).post(`${base(id)}/pembayaran`).set(as(k)).send(body),
+    void: (k: string, body: object, id = cr.main) => request(app).post(`${base(id)}/pembayaran/batal`).set(as(k)).send(body),
+    ret: (k: string, body: object, id = cr.main) => request(app).post(`${base(id)}/bendahara-return`).set(as(k)).send(body),
+  };
+  const valid = (extra: object = {}) => ({ bankAccountId: bank.A, paidAt: `${payYear}-03-15`, paymentRef: 'BKK-001', amount: '300000', ...extra });
+  const status = async (id = cr.main) => (await prisma.costRequest.findUniqueOrThrow({ where: { id } })).status;
+  const funds = async () => {
+    const b = await prisma.budget.findUniqueOrThrow({ where: { id: budgetId } });
+    const l = await prisma.budgetLine.findUniqueOrThrow({ where: { id: lineId } });
+    return { committed: Number(b.totalCommitted), actual: Number(b.totalActual), lineCommitted: Number(l.committedAmount), lineActual: Number(l.actualAmount) };
+  };
+
+  /** Buat pengajuan lewat API, setujui Manager Unit, lalu anggap sudah disahkan GM (status dan komitmen seperti gm_ratify). */
+  async function ratified(creator: string, amount: number) {
+    const created = await request(app)
+      .post('/api/v1/cost-requests')
+      .set(as(creator))
+      .send({ budgetId, title: `Pengadaan tes ${amount}`, items: [{ budgetLineId: lineId, name: 'Barang tes', costType: 'VARIABLE', quantity: 1, unit: 'UNIT', unitPrice: amount }] });
+    expect(created.status).toBe(201);
+    const id = created.body.data.id as string;
+    expect((await request(app).post(`${base(id)}/submit`).set(as(creator))).status).toBe(200);
+    expect((await request(app).post(`${base(id)}/approve`).set(as('manager'))).status).toBe(200);
+    const value = new Prisma.Decimal(amount);
+    await prisma.costRequest.update({ where: { id }, data: { status: 'MENUNGGU_BENDAHARA' } });
+    await prisma.budgetLine.update({ where: { id: lineId }, data: { committedAmount: { increment: value } } });
+    await prisma.budget.update({ where: { id: budgetId }, data: { totalCommitted: { increment: value } } });
+    return id;
+  }
+
+  beforeAll(async () => {
+    // Unit kedua, supaya DRAUK sementara tes ini tidak ikut muncul di tes FIN-25 dan FIN-26 (unit pertama) yang berjalan paralel.
+    const ccs = await prisma.costCenter.findMany({ where: { isActive: true }, orderBy: { code: 'asc' } });
+    for (const c of ccs) {
+      if (!units.some((u) => u.id === c.businessUnitId)) units.push({ id: c.businessUnitId, ccId: c.id });
+      if (units.length === 2) break;
+    }
+    for (const r of Object.values(roles)) {
+      await prisma.role.create({ data: { code: r.code, name: r.code, description: 'Role sementara tes FIN-27', permissions: r.perms } });
+    }
+    const people: [string, string, number | null][] = [
+      ['staff', roles.staff.code, 1],
+      ['manager', roles.manager.code, 1],
+      ['managerB', roles.manager.code, 0],
+      ['bendahara', roles.bendahara.code, null],
+      ['staffBdh', roles.staffBdh.code, 1],
+      ['gm', 'GM_PMO', null],
+    ];
+    for (const [k, role, u] of people) {
+      await prisma.user.create({
+        data: {
+          email: email(k),
+          fullName: `Tes ${k} FIN-27`,
+          passwordHash: hashPassword(password),
+          roleCode: role,
+          businessUnitId: u === null ? null : units[u].id,
+          isDemoData: false,
+        },
+      });
+      const res = await request(app).post('/api/v1/auth/login').send({ email: email(k), password });
+      expect(res.status).toBe(200);
+      token[k] = res.body.data.token;
+    }
+
+    // Akun beban pos DRAUK dan akun bank harus ada di bagan akun supaya jurnal bisa diposting.
+    for (const [code, name, type, normalBalance] of [
+      [expenseCoa, 'Beban tes FIN-27', 'EXPENSE', 'DEBIT'],
+      [bankCoa, 'Bank tes FIN-27', 'ASSET', 'DEBIT'],
+    ]) {
+      if (!(await prisma.chartOfAccount.findUnique({ where: { code } }))) {
+        await prisma.chartOfAccount.create({ data: { code, name, type, normalBalance } });
+        createdCoa.push(code);
+      }
+    }
+
+    // Periode DRAUK dibuat tertutup. Kalau OPEN, accounting-engine bisa memilihnya sebagai periode cadangan
+    // (startDate paling akhir) untuk jurnal erp.test.ts yang berjalan paralel. Pembayaran memakai periode bayar di bawah.
+    const draukPeriod = await prisma.fiscalPeriod.create({
+      data: {
+        code: `FY-${fiscalYear}`,
+        name: `Tahun Buku ${fiscalYear} (tes FIN-27)`,
+        startDate: new Date(`${fiscalYear}-01-01T00:00:00.000Z`),
+        endDate: new Date(`${fiscalYear}-12-31T00:00:00.000Z`),
+        status: 'CLOSED',
+        isClosed: true,
+      },
+    });
+    payPeriodId = (
+      await prisma.fiscalPeriod.create({
+        data: { code: `T27-${tag}`, name: `Periode bayar tes FIN-27`, startDate: new Date(`${payYear}-01-01T00:00:00.000Z`), endDate: new Date(`${payYear}-12-31T00:00:00.000Z`) },
+      })
+    ).id;
+    periodIds.push(draukPeriod.id, payPeriodId);
+
+    const fund = await prisma.fundSource.upsert({
+      where: { code: 'FS-BLOCK-GRANT' },
+      update: {},
+      create: { code: 'FS-BLOCK-GRANT', name: 'Dana Block Grant UT', type: 'BLOCK_GRANT' },
+    });
+    const b = await prisma.budget.create({
+      data: {
+        docNumber: `DRAUK-${fiscalYear}-${tag}`,
+        title: 'DRAUK tes FIN-27',
+        businessUnitId: units[1].id,
+        fiscalPeriodId: draukPeriod.id,
+        fundSourceId: fund.id,
+        isDrauk: true,
+        status: 'APPROVED',
+        totalAllocated: new Prisma.Decimal('2000000'),
+        createdById: 'test',
+        createdByName: 'Tes FIN-27',
+        isDemoData: false,
+        lines: { create: [{ costCenterId: units[1].ccId, accountCode: expenseCoa, category: 'OPEX', description: 'Pos tes FIN-27', allocatedAmount: new Prisma.Decimal('2000000') }] },
+      },
+      include: { lines: true },
+    });
+    budgetId = b.id;
+    lineId = b.lines[0].id;
+
+    // A menerima block grant untuk DRAUK ini. B aktif tapi tidak pernah menerima block grant.
+    const mkBank = (k: string) =>
+      prisma.bankAccount.create({
+        data: { code: `TST-${tag}-${k}`, bankName: `Bank Tes ${k}`, accountNumberMasked: '000-****-0000', accountHolder: 'PMO Tes FIN-27', businessUnitId: units[1].id, glAccountCode: bankCoa },
+      });
+    bank.A = (await mkBank('A')).id;
+    bank.B = (await mkBank('B')).id;
+    bgId = (
+      await prisma.blockGrant.create({
+        data: {
+          code: `BG-${tag}-BDH`,
+          fiscalYear,
+          stage: 'Triwulan 1',
+          receivedDate: new Date(`${fiscalYear}-01-10T00:00:00.000Z`),
+          amount: new Prisma.Decimal('1500000'),
+          bankAccountId: bank.A,
+          status: 'DISETUJUI',
+          createdById: 'test',
+          createdByName: 'Tes FIN-27',
+        },
+      })
+    ).id;
+    await prisma.budgetAllocation.create({
+      data: { blockGrantId: bgId, budgetId, amount: new Prisma.Decimal('1500000'), proposedAmount: new Prisma.Decimal('1500000'), unitStatus: 'DITERIMA', createdById: 'test', createdByName: 'Tes' },
+    });
+
+    cr.main = await ratified('staff', 300000);
+  });
+
+  afterAll(async () => {
+    // Tutup periode tes lebih dulu supaya tidak ada jurnal lain yang masuk lagi.
+    await prisma.fiscalPeriod.updateMany({ where: { id: { in: periodIds } }, data: { status: 'CLOSED', isClosed: true } });
+    const crs = await prisma.costRequest.findMany({ where: { budgetId }, select: { id: true } });
+    const ids = crs.map((c) => c.id);
+    await prisma.journalEntry.deleteMany({ where: { sourceId: { in: ids } } });
+    await prisma.notification.deleteMany({ where: { entityType: 'CostRequest', entityId: { in: ids } } });
+    await prisma.auditLog.deleteMany({ where: { entityId: { in: ids } } });
+    await prisma.costRequest.deleteMany({ where: { id: { in: ids } } });
+    await prisma.budgetAllocation.deleteMany({ where: { blockGrantId: bgId } });
+    await prisma.blockGrant.deleteMany({ where: { id: bgId } });
+    await prisma.budget.deleteMany({ where: { id: budgetId } });
+    await prisma.bankAccount.deleteMany({ where: { id: { in: Object.values(bank) } } });
+    // Periode bayar harus OPEN selama tes. Kalau saat itu tidak ada periode OPEN lain (erp.test.ts mengunci FP-2026-12),
+    // jurnal tes lain bisa masuk ke sini. Jurnal itu bukan milik tes ini, jadi periodenya dibiarkan tertutup, tidak dihapus.
+    for (const pid of periodIds) {
+      if (!(await prisma.journalEntry.count({ where: { fiscalPeriodId: pid } }))) await prisma.fiscalPeriod.delete({ where: { id: pid } });
+    }
+    await prisma.chartOfAccount.deleteMany({ where: { code: { in: createdCoa } } });
+    await prisma.user.deleteMany({ where: { email: { startsWith: 'fin27.', endsWith: `.${tag.toLowerCase()}@test.local` } } });
+    await prisma.role.deleteMany({ where: { code: { in: Object.values(roles).map((r) => r.code) } } });
+  });
+
+  it('1. Tanpa login ditolak (401)', async () => {
+    expect((await request(app).get(`${base(cr.main)}/pembayaran`)).status).toBe(401);
+    expect((await request(app).post(`${base(cr.main)}/pembayaran`).send(valid())).status).toBe(401);
+    expect((await request(app).post(`${base(cr.main)}/pembayaran/batal`).send({ reason: 'tes' })).status).toBe(401);
+    expect((await request(app).post(`${base(cr.main)}/bendahara-return`).send({})).status).toBe(401);
+  });
+
+  it('2. Hanya Bendahara yang bisa mencatat pembayaran (403 untuk Staff, Manager Unit, dan GM PMO)', async () => {
+    for (const k of ['staff', 'manager', 'gm']) {
+      expect((await api.record(k, valid())).status).toBe(403);
+      expect((await api.ret(k, { note: 'Harga berubah dari vendor' })).status).toBe(403);
+    }
+    expect(await status()).toBe('MENUNGGU_BENDAHARA');
+  });
+
+  it('3. Bendahara melihat nominal, pos DRAUK, dan hanya rekening penerima block grant', async () => {
+    const res = await api.detail('bendahara');
+    expect(res.status).toBe(200);
+    expect(res.body.data.amount).toBe(300000);
+    expect(res.body.data.actions).toEqual({ canRecord: true, canReturn: true, canVoid: false });
+    expect(res.body.data.accounts.map((a: any) => a.id)).toEqual([bank.A]);
+    expect(res.body.data.lines).toEqual([{ accountCode: expenseCoa, description: 'Pos tes FIN-27', amount: 300000 }]);
+    expect(res.body.data.problems).toEqual([]);
+
+    expect((await api.detail('managerB')).status).toBe(403);
+    const own = await api.detail('manager');
+    expect(own.status).toBe(200);
+    expect(Object.values(own.body.data.actions).every((v) => v === false)).toBe(true);
+    expect(own.body.data.accounts).toEqual([]);
+  });
+
+  it('4. Input tidak valid ditolak, dana dan status tidak berubah', async () => {
+    expect((await api.record('bendahara', { ...valid(), status: 'SELESAI' })).status).toBe(400);
+    expect((await api.record('bendahara', valid({ paidAt: `${payYear}-02-30` }))).status).toBe(400);
+    expect((await api.record('bendahara', valid({ paymentRef: '' }))).status).toBe(400);
+    expect((await api.record('bendahara', valid({ amount: '300000.123' }))).status).toBe(400);
+
+    const future = await api.record('bendahara', valid({ paidAt: `${fiscalYear}-01-15` }));
+    expect(future.body.error.code).toBe('PAYMENT_DATE_IN_FUTURE');
+    const mismatch = await api.record('bendahara', valid({ amount: '250000' }));
+    expect(mismatch.status).toBe(409);
+    expect(mismatch.body.error.code).toBe('PAYMENT_AMOUNT_MISMATCH');
+    const otherBank = await api.record('bendahara', valid({ bankAccountId: bank.B }));
+    expect(otherBank.body.error.code).toBe('BANK_ACCOUNT_NOT_ALLOWED');
+    const noPeriod = await api.record('bendahara', valid({ paidAt: '2000-06-01' }));
+    expect(noPeriod.body.error.code).toBe('FISCAL_PERIOD_NOT_OPEN');
+
+    expect(await status()).toBe('MENUNGGU_BENDAHARA');
+    expect(await funds()).toEqual({ committed: 300000, actual: 0, lineCommitted: 300000, lineActual: 0 });
+    expect(await prisma.journalEntry.count({ where: { sourceId: cr.main } })).toBe(0);
+  });
+
+  it('5. Pembayaran dicatat: komitmen jadi realisasi, sisa anggaran berkurang, dan jurnal seimbang diposting', async () => {
+    const res = await api.record('bendahara', valid({ note: 'Transfer ke vendor' }));
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe('SELESAI');
+    expect(res.body.data.completedRef).toBe('BKK-001');
+    expect(await funds()).toEqual({ committed: 0, actual: 300000, lineCommitted: 0, lineActual: 300000 });
+
+    const row = await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.main } });
+    expect(row.paidFromBankAccountId).toBe(bank.A);
+    expect(row.paidAt?.toISOString()).toBe(`${payYear}-03-15T00:00:00.000Z`);
+    expect(row.paymentCount).toBe(1);
+    const journal = await prisma.journalEntry.findUniqueOrThrow({ where: { id: row.paymentJournalId! }, include: { lines: true } });
+    expect(journal.status).toBe('POSTED');
+    expect(journal.fiscalPeriodId).toBe(payPeriodId);
+    expect(journal.sourceType).toBe('COST_REQUEST_PAYMENT');
+    const debit = journal.lines.find((l) => l.accountCode === expenseCoa)!;
+    const credit = journal.lines.find((l) => l.accountCode === bankCoa)!;
+    expect([Number(debit.debit), Number(credit.credit)]).toEqual([300000, 300000]);
+
+    expect(await prisma.notification.count({ where: { entityId: cr.main, category: 'APPROVAL_APPROVED', title: { contains: 'dibeli dan dicatat' } } })).toBe(1);
+    expect(await prisma.auditLog.count({ where: { entityId: cr.main, action: 'COST_REQUEST_PAYMENT_POSTED' } })).toBe(1);
+    const detail = await api.detail('bendahara');
+    expect(detail.body.data.payment.journal.journalNumber).toBe(journal.journalNumber);
+    expect(detail.body.data.actions).toEqual({ canRecord: false, canReturn: false, canVoid: true });
+  });
+
+  it('6. Pembayaran yang sudah dicatat tidak bisa dicatat dua kali', async () => {
+    const res = await api.record('bendahara', valid({ paymentRef: 'BKK-002' }));
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('INVALID_STATE');
+    expect(await prisma.journalEntry.count({ where: { sourceId: cr.main } })).toBe(1);
+  });
+
+  it('7. Pembatalan pembayaran: alasan wajib, jurnal dibalik, realisasi kembali jadi komitmen', async () => {
+    expect((await api.void('bendahara', { reason: '' })).body.error.code).toBe('NOTE_REQUIRED');
+    expect((await api.void('manager', { reason: 'Salah rekening sumber' })).status).toBe(403);
+    const original = (await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.main } })).paymentJournalId!;
+
+    const res = await api.void('bendahara', { reason: 'Salah rekening sumber' });
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe('MENUNGGU_BENDAHARA');
+    expect(await funds()).toEqual({ committed: 300000, actual: 0, lineCommitted: 300000, lineActual: 0 });
+
+    expect((await prisma.journalEntry.findUniqueOrThrow({ where: { id: original } })).status).toBe('REVERSED');
+    const reversal = await prisma.journalEntry.findFirstOrThrow({ where: { reversedFromId: original }, include: { lines: true } });
+    expect(reversal.fiscalPeriodId).toBe(payPeriodId);
+    expect(Number(reversal.lines.find((l) => l.accountCode === bankCoa)!.debit)).toBe(300000);
+    expect(Number(reversal.lines.find((l) => l.accountCode === expenseCoa)!.credit)).toBe(300000);
+
+    const row = await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.main } });
+    expect([row.paidAt, row.paidFromBankAccountId, row.paymentJournalId, row.completedRef]).toEqual([null, null, null, null]);
+    const detail = await api.detail('bendahara');
+    expect(detail.body.data.voidReason).toBe('Salah rekening sumber');
+    expect(detail.body.data.actions.canRecord).toBe(true);
+    expect(await prisma.notification.count({ where: { entityId: cr.main, roleCode: 'BENDAHARA', title: { contains: 'dibatalkan' } } })).toBe(1);
+  });
+
+  it('8. Setelah dibatalkan, pembayaran bisa dicatat ulang dengan jurnal baru', async () => {
+    const res = await api.record('bendahara', valid({ paymentRef: 'BKK-003', paidAt: `${payYear}-03-20` }));
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe('SELESAI');
+    const row = await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.main } });
+    expect(row.paymentCount).toBe(2);
+    expect(await prisma.journalEntry.count({ where: { sourceId: cr.main, sourceType: 'COST_REQUEST_PAYMENT', status: 'POSTED' } })).toBe(1);
+    expect(await funds()).toEqual({ committed: 0, actual: 300000, lineCommitted: 0, lineActual: 300000 });
+  });
+
+  it('9. Pembuat pengajuan tidak bisa mencatat pembayaran pengajuannya sendiri', async () => {
+    cr.own = await ratified('staffBdh', 100000);
+    const res = await api.record('staffBdh', valid({ amount: '100000' }), cr.own);
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('SEPARATION_OF_DUTIES_VIOLATION');
+    expect((await api.detail('staffBdh', cr.own)).body.data.actions.canRecord).toBe(false);
+  });
+
+  it('10. Bendahara bisa mengembalikan ke Purchasing sebelum membayar: catatan wajib, komitmen dilepas', async () => {
+    expect((await api.ret('bendahara', { note: '' }, cr.own)).body.error.code).toBe('NOTE_REQUIRED');
+    const before = await funds();
+    const res = await api.ret('bendahara', { note: 'Harga dari vendor berubah' }, cr.own);
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe('DISETUJUI_UNIT');
+    expect(res.body.data.returnedTo).toBe('PURCHASING');
+    expect((await funds()).committed).toBe(before.committed - 100000);
+  });
+});

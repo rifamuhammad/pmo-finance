@@ -381,6 +381,13 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           permission: 'procurement:view',
         },
         {
+          id: 'out-pencatatan',
+          label: 'Pencatatan Pengeluaran',
+          to: '/pengeluaran/pencatatan',
+          icon: 'wallet',
+          permission: 'procurement:finalize',
+        },
+        {
           id: 'out-laporan',
           label: 'Riwayat dan Laporan',
           to: '/pengeluaran/laporan',

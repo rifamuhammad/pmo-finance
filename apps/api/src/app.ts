@@ -18,6 +18,7 @@ import { auditRouter } from './modules/audit/routes.js';
 import { blockGrantRouter } from './modules/blockgrant/routes.js';
 import { costRequestRouter } from './modules/costrequest/routes.js';
 import { pengadaanRouter } from './modules/costrequest/pengadaan.js';
+import { pembayaranRouter } from './modules/costrequest/pembayaran.js';
 import { expenseReportRouter } from './modules/expensereport/routes.js';
 
 export const app = express();
@@ -139,6 +140,8 @@ app.use('/api/v1/block-grants', blockGrantRouter);
 app.use('/api/v1/cost-requests', costRequestRouter);
 // FIN-26: tahap Purchasing, Cost Control, Manager Keuangan, dan GM PMO di alur pengajuan yang sama.
 app.use('/api/v1/cost-requests', pengadaanRouter);
+// FIN-27: Bendahara mencatat pembayaran (realisasi DRAUK dan jurnal).
+app.use('/api/v1/cost-requests', pembayaranRouter);
 app.use('/api/v1/expense-reports', expenseReportRouter);
 
 app.use(errorHandler);

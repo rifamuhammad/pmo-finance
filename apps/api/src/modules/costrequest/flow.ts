@@ -21,7 +21,8 @@ import { releasedCentsForBudget } from '../budget/blockGrantAllocation.js';
  * Pergerakan dana:
  * - Disetujui Manager Unit sampai sebelum disahkan GM: dana DIPESAN (dihitung dari status, tidak disimpan).
  * - Disahkan GM: dipindah jadi KOMITMEN (committedAmount di pos, totalCommitted di DRAUK).
- * - Dicatat Bendahara: komitmen pindah jadi REALISASI (actualAmount, totalActual).
+ * - Dicatat Bendahara: komitmen pindah jadi REALISASI (actualAmount, totalActual), plus jurnal pembayaran (FIN-27).
+ * - Pembayaran dibatalkan Bendahara: realisasi kembali jadi komitmen, jurnal dibalik, antre di Bendahara lagi.
  * - Ditolak atau dikembalikan: pesanan atau komitmen dilepas.
  */
 
@@ -72,9 +73,10 @@ export type CrAction =
   | 'gm_return'
   | 'gm_reject'
   | 'finalize'
-  | 'bendahara_return';
+  | 'bendahara_return'
+  | 'payment_void';
 
-type FundEffect = 'commit' | 'realize' | 'uncommit';
+type FundEffect = 'commit' | 'realize' | 'uncommit' | 'unrealize';
 interface Transition {
   from: string[];
   to: CrStatus;
@@ -88,7 +90,8 @@ interface Transition {
   creatorOnly?: boolean;
   /** Manager Unit hanya untuk unitnya sendiri. */
   unitScoped?: boolean;
-  noteRequired?: 'return' | 'reject';
+  /** Catatan wajib: alasan mengembalikan, menolak, atau membatalkan pembayaran. */
+  noteRequired?: 'return' | 'reject' | 'void';
   /** Tolak kalau dana unit atau sisa pagu pos tidak cukup. */
   fundCheck?: boolean;
   effect?: FundEffect;
@@ -112,8 +115,10 @@ export const TRANSITIONS: Record<CrAction, Transition> = {
   gm_ratify: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.MENUNGGU_BENDAHARA, permission: 'procurement:approve', roles: ['GM_PMO'], fundCheck: true, effect: 'commit', audit: 'COST_REQUEST_RATIFIED', label: 'Mengesahkan' },
   gm_return: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.DISETUJUI_UNIT, permission: 'procurement:approve', roles: ['GM_PMO'], noteRequired: 'return', returnedTo: 'PURCHASING', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke Purchasing' },
   gm_reject: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.DITOLAK, permission: 'procurement:approve', roles: ['GM_PMO'], noteRequired: 'reject', audit: 'COST_REQUEST_REJECTED', label: 'Menolak' },
-  finalize: { from: [CR_STATUS.MENUNGGU_BENDAHARA], to: CR_STATUS.SELESAI, permission: 'procurement:finalize', effect: 'realize', audit: 'COST_REQUEST_COMPLETED', label: 'Menyetujui pembelian dan mencatat' },
+  // FIN-27: finalize dan payment_void hanya dipanggil dari pembayaran.ts, karena jurnalnya dibuat di transaksi yang sama.
+  finalize: { from: [CR_STATUS.MENUNGGU_BENDAHARA], to: CR_STATUS.SELESAI, permission: 'procurement:finalize', effect: 'realize', audit: 'COST_REQUEST_COMPLETED', label: 'Mencatat pembayaran' },
   bendahara_return: { from: [CR_STATUS.MENUNGGU_BENDAHARA], to: CR_STATUS.DISETUJUI_UNIT, permission: 'procurement:finalize', noteRequired: 'return', returnedTo: 'PURCHASING', effect: 'uncommit', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke Purchasing' },
+  payment_void: { from: [CR_STATUS.SELESAI], to: CR_STATUS.MENUNGGU_BENDAHARA, permission: 'procurement:finalize', noteRequired: 'void', effect: 'unrealize', audit: 'COST_REQUEST_PAYMENT_VOIDED', label: 'Membatalkan pembayaran' },
 };
 
 export const ENTITY_TYPE = 'CostRequest';
@@ -210,24 +215,26 @@ async function applyFundEffect(db: Db, cr: CrForFunds, effect: FundEffect) {
   let total = 0n;
   for (const [lineId, cents] of per) {
     total += cents;
-    const amount = fromCents(cents);
-    const data =
-      effect === 'commit'
-        ? { committedAmount: { increment: amount } }
-        : effect === 'uncommit'
-          ? { committedAmount: { decrement: amount } }
-          : { committedAmount: { decrement: amount }, actualAmount: { increment: amount } };
-    await db.budgetLine.update({ where: { id: lineId }, data });
+    const [committed, actual] = FUND_MOVES[effect];
+    await db.budgetLine.update({
+      where: { id: lineId },
+      data: { committedAmount: { [committed]: fromCents(cents) }, ...(actual ? { actualAmount: { [actual]: fromCents(cents) } } : {}) },
+    });
   }
-  const amount = fromCents(total);
-  const data =
-    effect === 'commit'
-      ? { totalCommitted: { increment: amount } }
-      : effect === 'uncommit'
-        ? { totalCommitted: { decrement: amount } }
-        : { totalCommitted: { decrement: amount }, totalActual: { increment: amount } };
-  await db.budget.update({ where: { id: cr.budgetId }, data });
+  const [committed, actual] = FUND_MOVES[effect];
+  await db.budget.update({
+    where: { id: cr.budgetId },
+    data: { totalCommitted: { [committed]: fromCents(total) }, ...(actual ? { totalActual: { [actual]: fromCents(total) } } : {}) },
+  });
 }
+
+/** Arah perubahan [komitmen, realisasi] tiap efek. 'unrealize' membalik 'realize' saat pembayaran dibatalkan (FIN-27). */
+const FUND_MOVES: Record<FundEffect, ['increment' | 'decrement', ('increment' | 'decrement')?]> = {
+  commit: ['increment'],
+  uncommit: ['decrement'],
+  realize: ['decrement', 'increment'],
+  unrealize: ['increment', 'decrement'],
+};
 
 // -------------------------------------------------------------
 // Transisi
@@ -279,7 +286,11 @@ async function runTransition(tx: Prisma.TransactionClient, { user, id, action, n
     throw new AppError(
       400,
       'NOTE_REQUIRED',
-      t.noteRequired === 'return' ? 'Tulis apa yang perlu diperbaiki, minimal 5 karakter.' : 'Tulis alasan penolakan, minimal 5 karakter.'
+      {
+        return: 'Tulis apa yang perlu diperbaiki, minimal 5 karakter.',
+        reject: 'Tulis alasan penolakan, minimal 5 karakter.',
+        void: 'Tulis alasan pembatalan pembayaran, minimal 5 karakter.',
+      }[t.noteRequired]
     );
   }
 
@@ -305,12 +316,14 @@ async function runTransition(tx: Prisma.TransactionClient, { user, id, action, n
       decidedById: user.userId,
       decidedByName: user.fullName,
       decidedAt: now,
-      returnNote: t.returnedTo ? cleanNote : null,
+      // Alasan pembatalan pembayaran ikut disimpan supaya Bendahara melihatnya saat mencatat ulang.
+      returnNote: t.returnedTo || t.noteRequired === 'void' ? cleanNote : null,
       returnedTo: t.returnedTo ?? null,
       rejectReason: t.noteRequired === 'reject' ? cleanNote : null,
     });
   }
   if (action === 'finalize') Object.assign(data, { completedAt: now, completedRef: ref ?? null });
+  if (action === 'payment_void') Object.assign(data, { completedAt: null, completedRef: null });
   const updated = await tx.costRequest.update({ where: { id }, data });
 
   const resubmit = action === 'submit' && cr.status === CR_STATUS.DIKEMBALIKAN;
@@ -388,7 +401,11 @@ async function notifyNext(
     case CR_STATUS.MENUNGGU_GM:
       return void (await toRole('GM_PMO', `Pengadaan ${cr.docNumber} menunggu pengesahan`));
     case CR_STATUS.MENUNGGU_BENDAHARA:
-      return void (await toRole('BENDAHARA', `Pengadaan ${cr.docNumber} siap dibayar dan dicatat`));
+      // Ada catatan berarti pembayaran sebelumnya dibatalkan (FIN-27).
+      return void (await toRole(
+        'BENDAHARA',
+        note ? `Pembayaran ${cr.docNumber} dibatalkan, perlu dicatat ulang` : `Pengadaan ${cr.docNumber} siap dibayar dan dicatat`
+      ));
     case CR_STATUS.SELESAI:
       return void (await toCreator(`Pengajuan ${cr.docNumber} sudah dibeli dan dicatat`, 'APPROVAL_APPROVED'));
     case CR_STATUS.DIKEMBALIKAN:
