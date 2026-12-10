@@ -18,7 +18,10 @@ describe('FIN-54 Buku Pajak', () => {
   const roleCode = `TEST_PAJAK_${tag}`;
   const roleNone = `TEST_PAJAK_NONE_${tag}`;
   // Masa pajak khusus tes supaya tidak tercampur data tes lain.
-  const period = '2026-02';
+  const period = '2026-10';
+  // FIN-58: jurnal setor masuk periode bulan tanggal setornya, jadi bulan itu dibuka selama tes lalu dikembalikan.
+  const payMonth = 'FP-2026-11';
+  let payMonthBefore: { status: string; isClosed: boolean } | null = null;
   const token: Record<string, string> = {};
   let budgetId = '';
   let crId = '';
@@ -33,6 +36,11 @@ describe('FIN-54 Buku Pajak', () => {
     for (const [k, r] of [['bendahara', roleCode], ['staf', roleNone]] as const) {
       await prisma.user.create({ data: { email: email(k), fullName: `Tes ${k} FIN-54`, passwordHash: hashPassword(password), roleCode: r, isDemoData: false } });
       token[k] = (await request(app).post('/api/v1/auth/login').send({ email: email(k), password })).body.data.token;
+    }
+    const pm = await prisma.fiscalPeriod.findUnique({ where: { code: payMonth } });
+    if (pm) {
+      payMonthBefore = { status: pm.status, isClosed: pm.isClosed };
+      await prisma.fiscalPeriod.update({ where: { id: pm.id }, data: { status: 'OPEN', isClosed: false } });
     }
     const fiscal = await prisma.fiscalPeriod.findFirstOrThrow({ where: { code: 'FY-2026' } });
     const fund = await prisma.fundSource.create({ data: { code: `FS-T54-${tag}`, name: 'Dana tes FIN-54', type: 'BLOCK_GRANT' } });
@@ -92,6 +100,7 @@ describe('FIN-54 Buku Pajak', () => {
     await prisma.fundSource.deleteMany({ where: { code: `FS-T54-${tag}` } });
     await prisma.user.deleteMany({ where: { email: { startsWith: 'fin54.', endsWith: `.${tag.toLowerCase()}@test.local` } } });
     await prisma.role.deleteMany({ where: { code: { in: [roleCode, roleNone] } } });
+    if (payMonthBefore) await prisma.fiscalPeriod.update({ where: { code: payMonth }, data: payMonthBefore });
   });
 
   const masaOf = (body: any) => body.data.masa.find((m: any) => m.period === period && m.pphType === 'PPH23');
@@ -111,7 +120,7 @@ describe('FIN-54 Buku Pajak', () => {
     const res = await request(app)
       .post('/api/v1/buku-pajak/setor')
       .set({ Authorization: `Bearer ${token.bendahara}` })
-      .send({ period, pphType: 'PPH23', paidAt: '2026-03-10', reference: `NTPN${tag}`, bankAccountId: bankId });
+      .send({ period, pphType: 'PPH23', paidAt: '2026-11-05', reference: `NTPN${tag}`, bankAccountId: bankId });
     expect(res.status).toBe(201);
     expect(res.body.data.amount).toBe(before.outstanding);
     remittanceId = res.body.data.id;
@@ -130,7 +139,7 @@ describe('FIN-54 Buku Pajak', () => {
   });
 
   it('3. masa yang sudah disetor tidak bisa disetor lagi, dan tanggal setor divalidasi', async () => {
-    const send = (b: object) => request(app).post('/api/v1/buku-pajak/setor').set({ Authorization: `Bearer ${token.bendahara}` }).send({ period, pphType: 'PPH23', paidAt: '2026-03-11', reference: `NTPN${tag}X`, bankAccountId: bankId, ...b });
+    const send = (b: object) => request(app).post('/api/v1/buku-pajak/setor').set({ Authorization: `Bearer ${token.bendahara}` }).send({ period, pphType: 'PPH23', paidAt: '2026-11-06', reference: `NTPN${tag}X`, bankAccountId: bankId, ...b });
     expect((await send({})).body.error?.code).toBe('NOTHING_TO_REMIT');
     expect((await send({ paidAt: '2026-01-20' })).body.error?.code).toBe('BEFORE_PERIOD');
   });

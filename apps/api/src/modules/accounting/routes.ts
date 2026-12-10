@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
-import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
+import { createOrGetBalancedJournal, monthPeriodFor } from '../../shared/accounting-engine.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
 import { periodRange } from '../../shared/periodFilter.js';
 
@@ -144,6 +144,17 @@ const createJournalSchema = z.object({
     .min(2),
 });
 
+/** FIN-58: tanggal jurnal kosong tetapi periode dipilih: pakai hari ini, dibatasi ke dalam periode itu. */
+async function defaultEntryDate(fiscalPeriodId?: string) {
+  const now = new Date();
+  if (!fiscalPeriodId) return now;
+  const p = await prisma.fiscalPeriod.findUnique({ where: { id: fiscalPeriodId } });
+  if (!p) return now;
+  if (now < p.startDate) return new Date(p.startDate.getTime() + 5 * 3600 * 1000);
+  if (now > p.endDate) return new Date(p.endDate.getTime() - 12 * 3600 * 1000);
+  return now;
+}
+
 accountingRouter.post('/journals', requirePermission('accounting:post'), async (req, res, next) => {
   try {
     const parsed = createJournalSchema.parse(req.body);
@@ -152,7 +163,8 @@ accountingRouter.post('/journals', requirePermission('accounting:post'), async (
     const created = await prisma.$transaction(async (tx) => {
       const journal = await createOrGetBalancedJournal(
         {
-          entryDate: parsed.entryDate ? new Date(parsed.entryDate) : new Date(),
+          monthly: true,
+          entryDate: parsed.entryDate ? new Date(parsed.entryDate) : await defaultEntryDate(parsed.fiscalPeriodId),
           fiscalPeriodId: parsed.fiscalPeriodId,
           businessUnitId: parsed.businessUnitId,
           sourceType: 'MANUAL_JOURNAL',
@@ -218,6 +230,10 @@ accountingRouter.post('/journals/:id/reverse', requirePermission('accounting:pos
       throw new AppError(409, 'ALREADY_REVERSED', `Jurnal ${orig.journalNumber} sudah dibalik (REVERSED).`);
     }
 
+    // FIN-58: pembalik masuk bulan jurnal aslinya selama bulan itu masih terbuka, kalau tidak masuk bulan berjalan.
+    const origMonth = await monthPeriodFor(prisma, orig.entryDate);
+    const reversalDate = origMonth?.status === 'OPEN' ? orig.entryDate : new Date();
+
     const result = await prisma.$transaction(async (tx) => {
       const updatedOriginal = await tx.journalEntry.update({
         where: { id: orig.id },
@@ -226,7 +242,8 @@ accountingRouter.post('/journals/:id/reverse', requirePermission('accounting:pos
 
       const reversal = await createOrGetBalancedJournal(
         {
-          entryDate: new Date(),
+          monthly: true,
+          entryDate: reversalDate,
           fiscalPeriodId: orig.fiscalPeriodId,
           businessUnitId: orig.businessUnitId,
           sourceType: 'JOURNAL_REVERSAL',

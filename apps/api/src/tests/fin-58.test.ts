@@ -1,0 +1,207 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import request from 'supertest';
+import { app } from '../app.js';
+import { prisma } from '../shared/prisma.js';
+import { hashPassword } from '../shared/security.js';
+import { createOrGetBalancedJournal } from '../shared/accounting-engine.js';
+
+/**
+ * FIN-58 Siklus akuntansi bulanan.
+ * Jurnal masuk periode bulanan, penyesuaian dicatat terpisah, neraca lajur seimbang,
+ * dan tutup buku hanya bisa diajukan setelah daftar cek lolos, lalu disetujui Manager Keuangan.
+ * Memakai tahun 2091 dengan periode dan rekening koran sendiri supaya tidak tercampur data lain.
+ */
+describe('FIN-58 Siklus Akuntansi', () => {
+  const tag = `S${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
+  const password = `Fin58!${tag}`;
+  const email = (k: string) => `fin58.${k}.${tag.toLowerCase()}@test.local`;
+  const roleNone = `TEST_SIKLUS_NONE_${tag}`;
+  const token: Record<string, string> = {};
+  const userIds: string[] = [];
+  const periodIds: Record<string, string> = {};
+  let unitId = '';
+  let importId = '';
+  const auth = (k: string) => ({ Authorization: `Bearer ${token[k]}` });
+
+  beforeAll(async () => {
+    await prisma.role.create({ data: { code: roleNone, name: roleNone, description: 'Tes FIN-58 tanpa izin', permissions: ['costrequest:view'] } });
+    for (const [k, roleCode] of [['akuntansi', 'ACCOUNTING'], ['menkeu', 'FINANCE_MANAGER'], ['staf', roleNone]] as const) {
+      const u = await prisma.user.create({ data: { email: email(k), fullName: `Tes ${k} FIN-58`, passwordHash: hashPassword(password), roleCode, isDemoData: false } });
+      userIds.push(u.id);
+      token[k] = (await request(app).post('/api/v1/auth/login').send({ email: email(k), password })).body.data.token;
+    }
+    for (const m of ['01', '02']) {
+      const last = m === '01' ? 31 : 28;
+      const p = await prisma.fiscalPeriod.create({
+        data: { code: `FP-2091-${m}`, name: `Periode Tes ${m}/2091`, startDate: new Date(`2091-${m}-01T00:00:00.000Z`), endDate: new Date(`2091-${m}-${last}T23:59:59.000Z`) },
+      });
+      periodIds[m] = p.id;
+    }
+    unitId = (await prisma.businessUnit.findFirstOrThrow({ orderBy: { code: 'asc' } })).id;
+    // Transaksi Januari 2091: beban konsultan dibayar dari bank.
+    await createOrGetBalancedJournal({
+      monthly: true,
+      entryDate: new Date('2091-01-15T10:00:00+07:00'),
+      businessUnitId: unitId,
+      sourceType: 'MANUAL_JOURNAL',
+      idempotencyKey: `FIN58_${tag}_TRX`,
+      description: 'Tes FIN-58 transaksi Januari',
+      createdById: userIds[0],
+      createdByName: 'Tes',
+      lines: [
+        { accountCode: '520401029900', description: 'Beban konsultan', debit: '1000000.00', credit: '0' },
+        { accountCode: '110102010300', description: 'Bank', debit: '0', credit: '1000000.00' },
+      ],
+    });
+  });
+
+  afterAll(async () => {
+    const journals = await prisma.journalEntry.findMany({ where: { fiscalPeriodId: { in: Object.values(periodIds) } }, select: { id: true } });
+    await prisma.journalLine.deleteMany({ where: { journalEntryId: { in: journals.map((j) => j.id) } } });
+    await prisma.journalEntry.deleteMany({ where: { id: { in: journals.map((j) => j.id) } } });
+    if (importId) await prisma.bankStatementImport.delete({ where: { id: importId } });
+    await prisma.fiscalPeriod.deleteMany({ where: { id: { in: Object.values(periodIds) } } });
+    await prisma.revokedToken.deleteMany({ where: { userId: { in: userIds } } });
+    await prisma.auditLog.deleteMany({ where: { actorId: { in: userIds } } });
+    await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+    await prisma.role.deleteMany({ where: { code: roleNone } });
+  });
+
+  it('jurnal masuk periode bulanan sesuai tanggal transaksinya', async () => {
+    const j = await prisma.journalEntry.findFirstOrThrow({ where: { idempotencyKey: `FIN58_${tag}_TRX` } });
+    expect(j.fiscalPeriodId).toBe(periodIds['01']);
+    expect(j.journalNumber.startsWith('JRN-FP-2091-01-')).toBe(true);
+    expect(j.entryKind).toBe('UMUM');
+  });
+
+  it('penyesuaian dicatat terpisah dan divalidasi', async () => {
+    const url = `/api/v1/siklus/bulan/${periodIds['01']}/penyesuaian`;
+    const body = {
+      adjustmentType: 'AKRUAL',
+      entryDate: '2091-01-31',
+      businessUnitId: unitId,
+      description: 'Akrual jasa tenaga ahli Januari yang belum ditagih',
+      lines: [
+        { accountCode: '520401020100', debit: 250000, credit: 0 },
+        { accountCode: '210301010200', debit: 0, credit: 250000 },
+      ],
+    };
+    expect((await request(app).post(url).set(auth('staf')).send(body)).status).toBe(403);
+    expect((await request(app).post(url).set(auth('akuntansi')).send({ ...body, entryDate: '2091-02-01' })).body.error?.code).toBe('DATE_OUTSIDE_PERIOD');
+    expect((await request(app).post(url).set(auth('akuntansi')).send({ ...body, lines: [body.lines[0], { ...body.lines[1], credit: 1 }] })).body.error?.code).toBe('UNBALANCED_JOURNAL');
+    const ok = await request(app).post(url).set(auth('akuntansi')).send(body);
+    expect(ok.status).toBe(201);
+    const j = await prisma.journalEntry.findUniqueOrThrow({ where: { id: ok.body.data.id } });
+    expect(j.entryKind).toBe('PENYESUAIAN');
+    expect(j.adjustmentType).toBe('AKRUAL');
+    expect(j.fiscalPeriodId).toBe(periodIds['01']);
+  });
+
+  it('neraca lajur memisahkan penyesuaian dan seimbang', async () => {
+    const res = await request(app).get(`/api/v1/siklus/neraca-lajur?fiscalPeriodId=${periodIds['01']}&businessUnitId=${unitId}`).set(auth('akuntansi'));
+    expect(res.status).toBe(200);
+    const d = res.body.data;
+    const ahli = d.rows.find((r: { code: string }) => r.code === '520401020100');
+    expect(ahli.adjDebit).toBeGreaterThanOrEqual(250000);
+    const accrued = d.rows.find((r: { code: string }) => r.code === '210301010200');
+    expect(accrued.adjCredit).toBeGreaterThanOrEqual(250000);
+    expect(d.balanced.adj).toBe(true);
+    expect(d.balanced.adjusted).toBe(true);
+    expect(d.balanced.final).toBe(true);
+  });
+
+  it('tutup buku ditolak selama daftar cek belum lolos', async () => {
+    const detail = await request(app).get(`/api/v1/siklus/bulan/${periodIds['01']}`).set(auth('akuntansi'));
+    expect(detail.status).toBe(200);
+    expect(detail.body.data.ready).toBe(false);
+    const res = await request(app).post(`/api/v1/siklus/bulan/${periodIds['01']}/ajukan`).set(auth('akuntansi'));
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('CHECKLIST_NOT_MET');
+    // Februari tidak bisa ditutup sebelum Januari.
+    const feb = await request(app).get(`/api/v1/siklus/bulan/${periodIds['02']}`).set(auth('akuntansi'));
+    expect(feb.body.data.checks.find((c: { key: string }) => c.key === 'bulan_sebelumnya').ok).toBe(false);
+  });
+
+  it('alur lengkap: kunci rekening koran, penyesuaian selesai, ajukan, kembalikan, setujui', async () => {
+    const bank = await prisma.bankAccount.findFirstOrThrow();
+    const imp = await prisma.bankStatementImport.create({
+      data: {
+        importNumber: `RK-${tag}`,
+        bankAccountId: bank.id,
+        periodLabel: 'Januari 2091',
+        fileName: 'tes.csv',
+        totalLines: 1,
+        status: 'FINALIZED',
+        importedById: userIds[0],
+        importedByName: 'Tes',
+        lines: { create: [{ bankAccountId: bank.id, transactionDate: new Date('2091-01-15T03:00:00Z'), description: 'Tes', referenceNo: tag, direction: 'DEBIT', amount: 1000000, fingerprint: `FIN58-${tag}` }] },
+      },
+    });
+    importId = imp.id;
+    const base = `/api/v1/siklus/bulan/${periodIds['01']}`;
+    expect((await request(app).post(`${base}/penyesuaian-selesai`).set(auth('akuntansi')).send({ done: true })).status).toBe(200);
+    const detail = await request(app).get(base).set(auth('akuntansi'));
+    expect(detail.body.data.ready).toBe(true);
+
+    expect((await request(app).post(`${base}/ajukan`).set(auth('akuntansi'))).status).toBe(200);
+    // Bulan terkunci: jurnal baru ditolak.
+    await expect(
+      createOrGetBalancedJournal({
+        monthly: true,
+        entryDate: new Date('2091-01-20T10:00:00+07:00'),
+        businessUnitId: unitId,
+        sourceType: 'MANUAL_JOURNAL',
+        idempotencyKey: `FIN58_${tag}_LOCKED`,
+        description: 'Harus ditolak',
+        createdById: userIds[0],
+        createdByName: 'Tes',
+        lines: [
+          { accountCode: '520401029900', description: 'x', debit: '1.00', credit: '0' },
+          { accountCode: '110102010300', description: 'x', debit: '0', credit: '1.00' },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'FISCAL_PERIOD_LOCKED' });
+
+    // Yang mengajukan tidak boleh menyetujui sendiri, dan Akuntansi bukan penyetuju.
+    expect((await request(app).post(`${base}/setujui`).set(auth('akuntansi')).send({})).status).toBe(403);
+    // Dikembalikan wajib dengan catatan, lalu bulan terbuka lagi dan penyesuaian perlu dicek ulang.
+    expect((await request(app).post(`${base}/kembalikan`).set(auth('menkeu')).send({})).body.error?.code).toBe('NOTE_REQUIRED');
+    const back = await request(app).post(`${base}/kembalikan`).set(auth('menkeu')).send({ note: 'Akrual listrik belum dicatat' });
+    expect(back.status).toBe(200);
+    expect(back.body.data.status).toBe('OPEN');
+    expect(back.body.data.adjustmentsDoneAt).toBeNull();
+
+    await request(app).post(`${base}/penyesuaian-selesai`).set(auth('akuntansi')).send({ done: true });
+    expect((await request(app).post(`${base}/ajukan`).set(auth('akuntansi'))).status).toBe(200);
+    const ok = await request(app).post(`${base}/setujui`).set(auth('menkeu')).send({ note: 'Sesuai' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.status).toBe('CLOSED');
+    expect(ok.body.data.closeApprovedByName).toContain('menkeu');
+
+    // Februari sekarang lolos cek bulan sebelumnya.
+    const feb = await request(app).get(`/api/v1/siklus/bulan/${periodIds['02']}`).set(auth('akuntansi'));
+    expect(feb.body.data.checks.find((c: { key: string }) => c.key === 'bulan_sebelumnya').ok).toBe(true);
+    const list = await request(app).get('/api/v1/siklus/bulan?year=2091').set(auth('akuntansi'));
+    expect(list.body.data.map((m: { code: string; status: string }) => `${m.code}:${m.status}`)).toEqual(['FP-2091-01:CLOSED', 'FP-2091-02:OPEN']);
+  });
+  it('jurnal umum manual ikut periode bulanan dan ditolak di bulan yang sudah ditutup', async () => {
+    const fy = await prisma.fiscalPeriod.findFirstOrThrow({ where: { code: 'FY-2026' } });
+    const body = (date: string) => ({
+      entryDate: date,
+      fiscalPeriodId: fy.id,
+      businessUnitId: unitId,
+      description: 'Tes FIN-58 jurnal umum',
+      lines: [
+        { accountCode: '520401029900', description: 'Beban', debit: 50000, credit: 0 },
+        { accountCode: '110102010300', description: 'Bank', debit: 0, credit: 50000 },
+      ],
+    });
+    const closed = await request(app).post('/api/v1/accounting/journals').set(auth('akuntansi')).send(body('2091-01-20T10:00:00+07:00'));
+    expect(closed.status).toBe(409);
+    expect(closed.body.error.code).toBe('FISCAL_PERIOD_CLOSED');
+    const ok = await request(app).post('/api/v1/accounting/journals').set(auth('akuntansi')).send(body('2091-02-10T10:00:00+07:00'));
+    expect(ok.status).toBe(201);
+    const j = await prisma.journalEntry.findFirstOrThrow({ where: { description: 'Tes FIN-58 jurnal umum', fiscalPeriodId: periodIds['02'] } });
+    expect(j.journalNumber.startsWith('JRN-FP-2091-02-')).toBe(true);
+  });
+});

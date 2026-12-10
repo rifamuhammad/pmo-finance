@@ -24,6 +24,7 @@ import ReportsStrategyView from '../modules/ReportsStrategyView.vue';
 import FinancialStatementsPage from '../modules/laporan/FinancialStatementsPage.vue';
 import BukuPajakPage from '../modules/laporan/BukuPajakPage.vue';
 import BukuBesarPage from '../modules/laporan/BukuBesarPage.vue';
+import SiklusAkuntansiPage from '../modules/laporan/SiklusAkuntansiPage.vue';
 import RingkasanPengeluaranPage from '../modules/costrequest/RingkasanPengeluaranPage.vue';
 import AntreanTugasPage from '../modules/costrequest/AntreanTugasPage.vue';
 import AdminAuditView from '../modules/AdminAuditView.vue';
@@ -104,6 +105,7 @@ export const router = createRouter({
         { path: 'laporan/keuangan', name: 'laporan-keuangan', component: FinancialStatementsPage, meta: { title: 'Laporan Keuangan', permission: 'report:view' } },
         // FIN-54: Buku Pajak. Izin dicek di API (report:view, accounting:view, atau procurement:finalize).
         { path: 'laporan/buku-pajak', name: 'laporan-buku-pajak', component: BukuPajakPage, meta: { title: 'Buku Pajak' } },
+        { path: 'laporan/siklus-akuntansi', name: 'laporan-siklus-akuntansi', component: SiklusAkuntansiPage, meta: { title: 'Siklus Akuntansi', permission: 'accounting:view' } },
         { path: 'laporan/buku-besar', name: 'laporan-buku-besar', component: BukuBesarPage, meta: { title: 'Buku Besar', permission: 'accounting:view' } },
         { path: 'laporan/aset', name: 'laporan-aset', component: AssetsView, meta: { title: 'Aset Tetap', permission: 'accounting:view' } },
         { path: 'laporan/penggajian', name: 'laporan-penggajian', component: HrisView, meta: { title: 'Penggajian', permission: 'admin:view' } },

@@ -1201,6 +1201,7 @@ pettyCashRouter.post('/submissions/:id/disburse', async (req, res, next) => {
       // 5. Auto-post Balanced Double-Entry Journal
       const journal = await createOrGetBalancedJournal(
         {
+          monthly: true,
           entryDate: new Date(),
           businessUnitId: targetBuId,
           sourceType: 'PETTY_CASH',

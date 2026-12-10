@@ -939,6 +939,7 @@ assetRouter.post('/depreciate-period', async (req, res, next) => {
       ];
 
       journalResult = await createOrGetBalancedJournal({
+        monthly: true,
         entryDate: depreciationDate,
         businessUnitId: targetBuId,
         sourceType: 'ASSET_DEPRECIATION',
