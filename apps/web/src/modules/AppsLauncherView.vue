@@ -145,27 +145,23 @@ function enterModule(domain: keyof typeof MODULES) {
       </section>
 
       <section class="soon" aria-label="Coming soon">
-        <div class="soon-glow" aria-hidden="true"></div>
-        <div class="soon-head">
-          <span class="soon-badge">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
-            Terkunci
-          </span>
-          <h2 class="soon-title">Coming Soon</h2>
-          <p class="soon-sub">Modul berikut sedang disiapkan untuk iterasi berikutnya.</p>
-        </div>
-        <ul class="soon-list">
-          <li v-for="m in COMING_SOON" :key="m.name" class="soon-item" aria-disabled="true">
-            <span class="soon-lock" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
-            </span>
-            <div>
-              <strong>{{ m.name }}</strong>
-              <span>{{ m.desc }}</span>
+        <h2 class="soon-title">Coming soon</h2>
+        <div class="soon-grid">
+          <div v-for="m in COMING_SOON" :key="m.name" class="picker-card is-locked" aria-disabled="true">
+            <div class="picker-card-top">
+              <span class="picker-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                  <rect x="3" y="11" width="18" height="11" rx="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+              </span>
+              <span class="picker-badge badge-muted">Coming soon</span>
             </div>
-            <em>Coming soon</em>
-          </li>
-        </ul>
+            <h3 class="picker-name">{{ m.name }}</h3>
+            <p class="picker-meta">{{ m.desc }}</p>
+            <span class="picker-action">Belum tersedia</span>
+          </div>
+        </div>
       </section>
     </div>
   </div>
@@ -373,35 +369,8 @@ function enterModule(domain: keyof typeof MODULES) {
     min-height: 44px;
   }
 }
-.soon {
-  position: relative;
-  overflow: hidden;
-  display: grid;
-  grid-template-columns: 1fr;
-  align-items: center;
-  gap: 24px;
-  padding: 26px 28px;
-  border-radius: 18px;
-  color: #fff;
-  background:
-    radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.09) 1px, transparent 0) 0 0 / 18px 18px,
-    linear-gradient(120deg, #021f45 0%, #034693 55%, #0b5cb8 100%);
-  box-shadow: 0 12px 30px -12px rgba(3, 70, 147, 0.55);
-}
-.soon-glow { position: absolute; right: -80px; top: -120px; width: 320px; height: 320px; border-radius: 50%; background: radial-gradient(circle, rgba(250, 204, 21, 0.35), transparent 65%); pointer-events: none; }
-.soon-head { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
-.soon-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(250, 204, 21, 0.16); border: 1px solid rgba(250, 204, 21, 0.45); color: #fde68a; font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
-.soon-title { margin: 4px 0 0; font-size: 30px; line-height: 1.1; font-weight: 700; letter-spacing: -0.03em; background: linear-gradient(90deg, #fff, #fde68a); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.soon-sub { margin: 0; font-size: 13.5px; color: rgba(255, 255, 255, 0.75); }
-.soon-list { position: relative; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-.soon-item { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 14px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); backdrop-filter: blur(6px); cursor: not-allowed; user-select: none; }
-.soon-item > div { flex: 1; min-width: 0; }
-.soon-item strong { display: block; font-size: 15px; font-weight: 600; color: #fff; }
-.soon-item span { font-size: 12.5px; color: rgba(255, 255, 255, 0.65); }
-.soon-item em { flex-shrink: 0; font-style: normal; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: #fde68a; }
-.soon-lock { flex-shrink: 0; width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: rgba(255, 255, 255, 0.12); color: #fde68a; }
-@media (max-width: 760px) {
-  .soon { grid-template-columns: 1fr; padding: 22px 20px; }
-  .soon-title { font-size: 26px; }
-}
+.soon { display: flex; flex-direction: column; gap: 12px; }
+.soon-title { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #9ca3af; }
+.soon-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+.soon .picker-card { box-shadow: none; }
 </style>
