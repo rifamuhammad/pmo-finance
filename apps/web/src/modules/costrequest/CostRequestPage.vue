@@ -561,84 +561,87 @@ onMounted(load);
     <ModalDialog :open="formOpen" :title="editingId ? 'Ubah Pengajuan' : 'Buat Pengajuan'" maxWidth="980px" @close="formOpen = false">
       <form class="modal-body" @submit.prevent="saveForm(true)">
         <AlertBanner v-if="formError" variant="danger" title="Belum bisa disimpan" :message="formError" @dismiss="formError = ''" />
-        <div class="form-row-3">
-          <div v-if="options.units.length > 1" class="field">
-            <label class="form-label" for="pg-unit">Unit</label>
-            <select id="pg-unit" v-model="form.businessUnitId" class="form-input" :disabled="Boolean(editingId)" required>
-              <option value="" disabled>Pilih unit</option>
-              <option v-for="u in options.units" :key="u.id" :value="u.id">{{ u.name }}</option>
-            </select>
-          </div>
+        <section class="pg-sec">
+          <h4 class="pg-sec-title"><span class="pg-sec-no">1</span>Informasi pengajuan</h4>
           <div class="field">
-            <label class="form-label" for="pg-drauk">DRAUK</label>
-            <select id="pg-drauk" v-model="form.budgetId" class="form-input" required>
-              <option v-for="d in options.drauks" :key="d.budgetId" :value="d.budgetId">{{ d.docNumber }}</option>
-            </select>
+            <label class="form-label" for="pg-title">Judul pengajuan</label>
+            <input id="pg-title" v-model="form.title" class="form-input" maxlength="200" required placeholder="Contoh: Kebutuhan ATK bulan Desember" />
           </div>
-          <div class="field">
-            <label class="form-label" for="pg-date">Dibutuhkan tanggal (opsional)</label>
-            <input id="pg-date" v-model="form.neededDate" class="form-input" type="date" />
-          </div>
-        </div>
-        <p v-if="form.businessUnitId && options.drauks.length === 0" class="note-box info">
-          Unit ini belum punya DRAUK. Minta Bendahara mengimpor DRAUK unit di menu Anggaran.
-        </p>
-        <div class="field">
-          <label class="form-label" for="pg-title">Judul pengajuan</label>
-          <input id="pg-title" v-model="form.title" class="form-input" maxlength="200" required placeholder="Contoh: Kebutuhan operasional Januari" />
-        </div>
-
-        <div class="items">
-          <div class="items-head">
-            <span class="form-label">Item</span>
-            <button type="button" class="link-btn" :disabled="!drauk" @click="form.items.push(emptyItem())">+ Tambah item</button>
-          </div>
-          <div v-for="(i, idx) in form.items" :key="idx" class="item-row">
-            <div class="field span-2">
-              <label class="form-label" :for="`pg-line-${idx}`">Pos DRAUK</label>
-              <select :id="`pg-line-${idx}`" v-model="i.budgetLineId" class="form-input" required :disabled="!drauk">
-                <option value="" disabled>Pilih pos</option>
-                <option v-for="l in drauk?.lines ?? []" :key="l.id" :value="l.id">
-                  {{ l.description }} · sisa {{ formatRupiah(l.available) }}
-                </option>
-              </select>
-            </div>
-            <div class="field span-2">
-              <label class="form-label" :for="`pg-name-${idx}`">Nama item</label>
-              <input :id="`pg-name-${idx}`" v-model="i.name" class="form-input" maxlength="200" required />
-            </div>
-            <div class="field">
-              <label class="form-label" :for="`pg-type-${idx}`">Kategori</label>
-              <select :id="`pg-type-${idx}`" v-model="i.costType" class="form-input">
-                <option v-for="t in COST_TYPES" :key="t.value" :value="t.value">{{ t.label }}</option>
+          <div class="pg-grid" :class="options.units.length > 1 ? 'cols-3' : 'cols-2'">
+            <div v-if="options.units.length > 1" class="field">
+              <label class="form-label" for="pg-unit">Unit</label>
+              <select id="pg-unit" v-model="form.businessUnitId" class="form-input" :disabled="Boolean(editingId)" required>
+                <option value="" disabled>Pilih unit</option>
+                <option v-for="u in options.units" :key="u.id" :value="u.id">{{ u.name }}</option>
               </select>
             </div>
             <div class="field">
-              <label class="form-label" :for="`pg-qty-${idx}`">Jumlah</label>
-              <input :id="`pg-qty-${idx}`" v-model.number="i.quantity" class="form-input" type="number" min="0.01" step="0.01" required />
+              <label class="form-label" for="pg-drauk">DRAUK</label>
+              <select id="pg-drauk" v-model="form.budgetId" class="form-input" required>
+                <option v-for="d in options.drauks" :key="d.budgetId" :value="d.budgetId">{{ d.docNumber }}</option>
+              </select>
             </div>
             <div class="field">
-              <label class="form-label" :for="`pg-unit-${idx}`">Satuan</label>
-              <input :id="`pg-unit-${idx}`" v-model="i.unit" class="form-input" maxlength="30" placeholder="PKT" />
+              <label class="form-label" for="pg-date">Dibutuhkan tanggal <span class="opt">(opsional)</span></label>
+              <input id="pg-date" v-model="form.neededDate" class="form-input" type="date" />
             </div>
-            <div class="field">
-              <label class="form-label" :for="`pg-price-${idx}`">Estimasi harga</label>
-              <CurrencyInput :id="`pg-price-${idx}`" v-model="i.unitPrice" :min="0" />
-            </div>
-            <div class="field">
-              <span class="form-label">Total</span>
-              <div class="readonly-box">{{ formatRupiah(itemTotal(i)) }}</div>
-            </div>
-            <div class="field span-3">
-              <label class="form-label" :for="`pg-inote-${idx}`">Keterangan (opsional)</label>
-              <input :id="`pg-inote-${idx}`" v-model="i.note" class="form-input" maxlength="500" />
-            </div>
-            <button v-if="form.items.length > 1" type="button" class="item-remove" :aria-label="`Hapus item ${idx + 1}`" @click="form.items.splice(idx, 1)">×</button>
           </div>
-        </div>
+          <p v-if="form.businessUnitId && options.drauks.length === 0" class="note-box info">
+            Unit ini belum punya DRAUK. Minta Bendahara mengimpor DRAUK unit di menu Anggaran.
+          </p>
+        </section>
+
+        <section class="pg-sec">
+          <h4 class="pg-sec-title"><span class="pg-sec-no">2</span>Rincian item <span class="pg-sec-count">{{ form.items.length }} item</span></h4>
+          <div v-for="(i, idx) in form.items" :key="idx" class="item-card">
+            <div class="item-card-head">
+              <span class="item-no">Item {{ idx + 1 }}</span>
+              <span class="item-total">{{ formatRupiah(itemTotal(i)) }}</span>
+              <button v-if="form.items.length > 1" type="button" class="item-remove" :aria-label="`Hapus item ${idx + 1}`" @click="form.items.splice(idx, 1)">Hapus</button>
+            </div>
+            <div class="item-grid">
+              <div class="field c-4">
+                <label class="form-label" :for="`pg-name-${idx}`">Nama barang atau jasa</label>
+                <input :id="`pg-name-${idx}`" v-model="i.name" class="form-input" maxlength="200" required placeholder="Contoh: Kertas A4 80 gram" />
+              </div>
+              <div class="field c-2">
+                <label class="form-label" :for="`pg-type-${idx}`">Kategori biaya</label>
+                <select :id="`pg-type-${idx}`" v-model="i.costType" class="form-input">
+                  <option v-for="t in COST_TYPES" :key="t.value" :value="t.value">{{ t.label }}</option>
+                </select>
+              </div>
+              <div class="field c-6">
+                <label class="form-label" :for="`pg-line-${idx}`">Dibebankan ke pos DRAUK</label>
+                <select :id="`pg-line-${idx}`" v-model="i.budgetLineId" class="form-input" required :disabled="!drauk">
+                  <option value="" disabled>Pilih pos anggaran</option>
+                  <option v-for="l in drauk?.lines ?? []" :key="l.id" :value="l.id">
+                    {{ l.description }} · sisa {{ formatRupiah(l.available) }}
+                  </option>
+                </select>
+              </div>
+              <div class="field c-1">
+                <label class="form-label" :for="`pg-qty-${idx}`">Jumlah</label>
+                <input :id="`pg-qty-${idx}`" v-model.number="i.quantity" class="form-input num" type="number" min="0.01" step="0.01" required />
+              </div>
+              <div class="field c-1">
+                <label class="form-label" :for="`pg-unit-${idx}`">Satuan</label>
+                <input :id="`pg-unit-${idx}`" v-model="i.unit" class="form-input" maxlength="30" placeholder="PKT" />
+              </div>
+              <div class="field c-2">
+                <label class="form-label" :for="`pg-price-${idx}`">Estimasi harga satuan</label>
+                <CurrencyInput :id="`pg-price-${idx}`" v-model="i.unitPrice" :min="0" />
+              </div>
+              <div class="field c-2">
+                <label class="form-label" :for="`pg-inote-${idx}`">Keterangan <span class="opt">(opsional)</span></label>
+                <input :id="`pg-inote-${idx}`" v-model="i.note" class="form-input" maxlength="500" placeholder="Spesifikasi, merek, dll." />
+              </div>
+            </div>
+          </div>
+          <button type="button" class="add-item" :disabled="!drauk" @click="form.items.push(emptyItem())">+ Tambah item</button>
+        </section>
 
         <div class="field">
-          <label class="form-label" for="pg-notes">Keterangan pengajuan (opsional)</label>
+          <label class="form-label" for="pg-notes">Catatan untuk Manager Unit <span class="opt">(opsional)</span></label>
           <textarea id="pg-notes" v-model="form.notes" class="form-input pg-notes" rows="2" maxlength="1000" />
         </div>
 
@@ -728,20 +731,34 @@ onMounted(load);
 .dx-list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.form-row-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .form-label { font-size: 13px; font-weight: 500; color: #374151; }
 .form-input { height: 38px; padding: 0 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 13.5px; color: #111827; background: #fff; outline: none; width: 100%; }
 .form-input:focus { border-color: #034693; box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2); }
 .form-input:disabled { background: #f9fafb; color: #6b7280; }
 .pg-notes { height: auto; padding: 8px 10px; resize: vertical; font-family: inherit; }
-.readonly-box { height: 38px; display: flex; align-items: center; padding: 0 10px; border-radius: 8px; background: #f3f4f6; font-size: 13.5px; font-variant-numeric: tabular-nums; }
-.items { display: flex; flex-direction: column; gap: 10px; }
-.items-head { display: flex; justify-content: space-between; align-items: center; }
-.item-row { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 12px; padding: 12px 38px 12px 12px; border: 1px solid #eef0f3; border-radius: 10px; background: #fafbfc; }
-.span-2 { grid-column: span 2; }
-.span-3 { grid-column: span 3; }
-.item-remove { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border: none; background: none; color: #9ca3af; font-size: 18px; cursor: pointer; border-radius: 6px; }
-.item-remove:hover { background: #f3f4f6; color: #b91c1c; }
+.pg-sec { display: flex; flex-direction: column; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid #eef0f3; }
+.pg-sec-title { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: #111827; }
+.pg-sec-no { width: 22px; height: 22px; border-radius: 999px; background: #034693; color: #fff; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
+.pg-sec-count { margin-left: auto; font-size: 12px; font-weight: 500; color: #6b7280; }
+.opt { font-weight: 400; color: #9ca3af; }
+.pg-grid { display: grid; gap: 14px; }
+.pg-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pg-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.item-card { border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; overflow: hidden; }
+.item-card-head { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: #f9fafb; border-bottom: 1px solid #eef0f3; }
+.item-no { font-size: 13px; font-weight: 600; color: #374151; }
+.item-total { margin-left: auto; font-size: 14px; font-weight: 600; color: #034693; font-variant-numeric: tabular-nums; }
+.item-remove { border: none; background: none; color: #9ca3af; font-size: 12.5px; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+.item-remove:hover { background: #fef2f2; color: #b91c1c; }
+.item-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px 14px; padding: 14px; }
+.c-1 { grid-column: span 1; }
+.c-2 { grid-column: span 2; }
+.c-4 { grid-column: span 4; }
+.c-6 { grid-column: span 6; }
+.form-input.num { text-align: right; }
+.add-item { height: 40px; border: 1px dashed #c7d2e0; border-radius: 10px; background: #fff; color: #034693; font-size: 13px; font-weight: 500; cursor: pointer; }
+.add-item:hover:not(:disabled) { background: #f5f8fc; border-color: #034693; }
+.add-item:disabled { color: #9ca3af; cursor: not-allowed; }
 .link-btn { background: none; border: none; color: #034693; font-size: 13px; font-weight: 500; cursor: pointer; padding: 0; }
 .link-btn:disabled { color: #9ca3af; cursor: not-allowed; }
 
@@ -755,8 +772,8 @@ onMounted(load);
 .pill-btn-navy:disabled, .pill-btn-soft:disabled { opacity: 0.55; cursor: not-allowed; }
 
 @media (max-width: 860px) {
-  .form-row-3, .item-row { grid-template-columns: 1fr; }
+  .pg-grid.cols-3, .pg-grid.cols-2, .item-grid { grid-template-columns: 1fr; }
   .stage-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .span-2, .span-3 { grid-column: auto; }
+  .c-1, .c-2, .c-4, .c-6 { grid-column: auto; }
 }
 </style>
