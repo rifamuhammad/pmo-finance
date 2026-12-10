@@ -38,9 +38,10 @@ interface Summary {
 const auth = useAuthStore();
 const route = useRoute();
 const allocateFor = typeof route.query.allocate === 'string' ? route.query.allocate : '';
+/** Halaman ini dipakai dua menu sidebar: Ringkasan DRAUK (/budgets) dan Alokasi Dana (/budgets/alokasi). */
+const isAlokasi = computed(() => route.meta.view === 'alokasi');
 const canImport = computed(() => auth.hasPermission('allocation:create'));
 const canSeeAllocation = computed(() => auth.hasPermission('allocation:view'));
-const canSeeDocuments = computed(() => auth.hasPermission('budget:view'));
 
 const thisYear = new Date().getFullYear();
 const fiscalYear = ref(thisYear);
@@ -113,20 +114,32 @@ onMounted(async () => {
   <div class="poital-anggaran">
     <div class="rev-top-bar">
       <div>
-        <h1 class="rev-title">Anggaran</h1>
-        <p class="rev-subtitle">
-          Pagu tiap unit mengikuti DRAUK. Bendahara membagi dana block grant ke unit, Manager Unit mengecek dana yang masuk, lalu unit
-          memakainya untuk pengajuan.
+        <h1 class="rev-title">{{ isAlokasi ? 'Alokasi Dana' : 'Ringkasan DRAUK' }}</h1>
+        <p v-if="isAlokasi" class="rev-subtitle">
+          Bendahara mengimpor DRAUK dan membagi dana block grant tiap triwulan ke unit. Manager Unit mengecek dana yang masuk ke unitnya.
+        </p>
+        <p v-else class="rev-subtitle">
+          Pagu tiap unit mengikuti DRAUK. Di sini terlihat dana yang sudah diterima unit, yang terpakai, dan sisanya.
         </p>
       </div>
-      <div class="rev-top-actions">
+      <div v-if="!isAlokasi" class="rev-top-actions">
         <select v-model.number="fiscalYear" class="pill-month-input" aria-label="Tahun anggaran">
           <option v-for="y in years" :key="y" :value="y">DRAUK {{ y }}</option>
         </select>
-        <router-link v-if="canSeeDocuments" to="/budgets/dokumen" class="pill-btn-soft">Dokumen dan Revisi</router-link>
       </div>
     </div>
 
+    <AlertBanner v-if="isAlokasi && notice" variant="success" title="Berhasil" :message="notice" @dismiss="notice = ''" />
+    <AlertBanner v-if="isAlokasi && errorMsg" variant="danger" title="Perhatian" :message="errorMsg" @dismiss="errorMsg = ''" />
+    <BlockGrantAllocationPanel
+      v-if="isAlokasi && canSeeAllocation && master.businessUnits.length"
+      :key="panelKey"
+      :master="master"
+      :open-for="allocateFor"
+      @allocated="onPanelChanged"
+    />
+
+    <template v-if="!isAlokasi">
     <div v-if="summary && summary.units.length > 1" class="unit-filter-bar">
       <div class="unit-filter-row" role="tablist" aria-label="Filter unit bisnis">
         <button type="button" class="unit-pill" :class="{ active: unitFilter === '' }" @click="unitFilter = ''">Semua Unit</button>
@@ -238,14 +251,6 @@ onMounted(async () => {
       </article>
     </section>
 
-    <BlockGrantAllocationPanel
-      v-if="canSeeAllocation && master.businessUnits.length"
-      :key="panelKey"
-      :master="master"
-      :open-for="allocateFor"
-      @allocated="onPanelChanged"
-    />
-
     <section v-if="loading" class="poital-card" aria-busy="true" aria-label="Memuat anggaran">
       <div class="dx-skel-table">
         <div v-for="i in 5" :key="i" class="dx-skel-row"><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span></div>
@@ -276,7 +281,7 @@ onMounted(async () => {
             <tr v-if="!shownUnits.length">
               <td colspan="7" class="empty-cell">
                 Belum ada DRAUK {{ fiscalYear }}.
-                {{ canImport ? 'Impor file DRAUK lewat tombol Impor DRAUK di bagian Alokasi Dana Block Grant.' : 'DRAUK diimpor oleh Bendahara.' }}
+                {{ canImport ? 'Impor file DRAUK lewat menu Anggaran, Alokasi Dana.' : 'DRAUK diimpor oleh Bendahara.' }}
               </td>
             </tr>
             <template v-for="u in shownUnits" :key="u.budgetId">
@@ -335,6 +340,7 @@ onMounted(async () => {
         Realisasi lengkap ada di <router-link to="/pengeluaran/laporan">Riwayat dan Laporan</router-link>.
       </p>
     </section>
+    </template>
   </div>
 </template>
 
