@@ -17,8 +17,20 @@ const MODULES = {
   PENERIMAAN: { allowed: () => auth.canAccessPenerimaan, name: 'Modul Penerimaan', home: '/dashboard' },
   PENGELUARAN: { allowed: () => auth.canAccessPengeluaran, name: 'Modul Pengeluaran', home: '/pengeluaran/ringkasan' },
   // FIN-48
-  LAPORAN: { allowed: () => auth.canAccessLaporan, name: 'Modul Laporan Keuangan', home: '/laporan/realisasi' },
+  LAPORAN: { allowed: () => auth.canAccessLaporan, name: 'Modul Akuntansi', home: '/laporan/keuangan' },
 } as const;
+
+// Modul di luar Iterasi 1. Halamannya disimpan sebagai pratinjau dan belum tampil di sidebar.
+const COMING_SOON = [
+  { name: 'Aset Tetap', desc: 'Daftar aset, kartu aset, dan penyusutan bulanan.', to: '/laporan/aset', permission: 'accounting:view' },
+  { name: 'Penggajian', desc: 'Data pegawai, gaji, PPh 21, dan BPJS.', to: '/laporan/penggajian', permission: 'admin:view' },
+];
+const comingSoon = computed(() => COMING_SOON.map((m) => ({ ...m, allowed: auth.hasPermission(m.permission) })));
+
+function openPreview(to: string) {
+  if (auth.canAccessLaporan) auth.setWorkspace('LAPORAN');
+  router.push(to);
+}
 
 function enterModule(domain: keyof typeof MODULES) {
   const m = MODULES[domain];
@@ -134,6 +146,19 @@ function enterModule(domain: keyof typeof MODULES) {
             {{ auth.canAccessLaporan ? 'Masuk Akuntansi' : 'Akses Dibatasi' }}
           </span>
         </button>
+      </section>
+
+      <section class="soon" aria-label="Segera hadir">
+        <h2 class="soon-title">Segera Hadir</h2>
+        <div class="soon-list">
+          <div v-for="m in comingSoon" :key="m.to" class="soon-item">
+            <div>
+              <strong>{{ m.name }}</strong>
+              <span>{{ m.desc }}</span>
+            </div>
+            <button v-if="m.allowed" type="button" class="soon-btn" @click="openPreview(m.to)">Lihat pratinjau</button>
+          </div>
+        </div>
       </section>
     </div>
   </div>
@@ -341,4 +366,12 @@ function enterModule(domain: keyof typeof MODULES) {
     min-height: 44px;
   }
 }
+.soon { display: flex; flex-direction: column; gap: 10px; }
+.soon-title { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #6b7280; }
+.soon-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+.soon-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border: 1px dashed #d1d5db; border-radius: 12px; background: #fff; }
+.soon-item strong { display: block; font-size: 14px; font-weight: 600; color: #374151; }
+.soon-item span { font-size: 12.5px; color: #6b7280; }
+.soon-btn { flex-shrink: 0; height: 32px; padding: 0 12px; border: 1px solid #d1d5db; border-radius: 999px; background: #fff; font-size: 12.5px; color: #374151; cursor: pointer; }
+.soon-btn:hover { border-color: #034693; color: #034693; }
 </style>
