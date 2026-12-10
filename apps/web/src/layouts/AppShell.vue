@@ -150,6 +150,10 @@ const sidebarSections = computed<SidebarSection[]>(() => {
         items: [
           { id: 'lap-keuangan', label: 'Laporan Keuangan', to: '/laporan/keuangan', icon: 'bar-chart', permission: 'report:view' },
           { id: 'lap-buku-besar', label: 'Buku Besar', to: '/laporan/buku-besar', icon: 'book', permission: 'accounting:view' },
+          // FIN-54
+          ...(['report:view', 'accounting:view', 'procurement:finalize'].some((p) => auth.hasPermission(p))
+            ? [{ id: 'lap-pajak', label: 'Buku Pajak', to: '/laporan/buku-pajak', icon: 'file-text' }]
+            : []),
         ],
       },
       {
@@ -513,6 +517,7 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     '/laporan/realisasi': ['Anggaran', 'Realisasi Anggaran'],
     '/laporan/keuangan': ['Akuntansi', 'Laporan Keuangan'],
     '/laporan/buku-besar': ['Akuntansi', 'Buku Besar'],
+    '/laporan/buku-pajak': ['Akuntansi', 'Buku Pajak'],
     '/laporan/aset': ['Lainnya', 'Aset Tetap'],
     '/laporan/penggajian': ['Lainnya', 'Penggajian'],
   };
