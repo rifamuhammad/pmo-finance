@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents, addMoney, subMoney, mulMoney, calcPercentage } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
@@ -125,6 +126,76 @@ procurementRouter.post('/vendors', requirePermission('procurement:create'), asyn
 
     res.status(201).json({ success: true, data: created, meta: { requestId: req.requestId } });
   } catch (err) {
+    next(err);
+  }
+});
+
+// FIN-26: Purchasing mengubah data vendor. Hanya field yang dikirim yang diubah, semua perubahan dicatat di audit log.
+const updateVendorSchema = z
+  .object({
+    name: z.string().trim().min(3).max(200),
+    legalName: z.string().trim().min(3).max(200),
+    taxIdNpwp: z.string().trim().min(10, 'NPWP vendor wajib diisi minimal 10 karakter.').max(30),
+    category: z.string().trim().min(2).max(120),
+    contactName: z.string().trim().min(2).max(120),
+    email: z.string().trim().toLowerCase().email().max(200),
+    phone: z.string().trim().min(6).max(30),
+    address: z.string().trim().min(5).max(500),
+    bankName: z.string().trim().min(2).max(120),
+    bankAccountNo: z.string().trim().min(5).max(40),
+    bankAccountHolder: z.string().trim().min(3).max(200),
+    hasConflictOfInterest: z.boolean(),
+    conflictNote: z.string().trim().max(500).nullable(),
+    status: z.enum(['DRAFT', 'UNDER_REVIEW', 'ACTIVE', 'INACTIVE', 'BLOCKED']),
+  })
+  .partial()
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, 'Tidak ada data vendor yang diubah.');
+
+procurementRouter.patch('/vendors/:id', requirePermission('procurement:create'), async (req, res, next) => {
+  try {
+    const { id } = z.object({ id: z.string().uuid('ID vendor tidak valid.') }).parse(req.params);
+    const input = updateVendorSchema.parse(req.body);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const before = await tx.vendor.findUnique({ where: { id } });
+      if (!before) throw new AppError(404, 'VENDOR_NOT_FOUND', 'Vendor tidak ditemukan.');
+      if (input.taxIdNpwp && input.taxIdNpwp !== before.taxIdNpwp) {
+        const dup = await tx.vendor.findUnique({ where: { taxIdNpwp: input.taxIdNpwp } });
+        if (dup) throw new AppError(409, 'DUPLICATE_VENDOR_NPWP', `NPWP ${input.taxIdNpwp} sudah dipakai vendor ${dup.code} (${dup.name}).`);
+      }
+
+      const data: Prisma.VendorUpdateInput = { ...input };
+      if (input.hasConflictOfInterest === false) data.conflictNote = null;
+      const after = await tx.vendor.update({ where: { id }, data });
+
+      const changed = Object.keys(data) as Array<keyof typeof before>;
+      await recordAuditLog(
+        {
+          actorId: req.user!.userId,
+          actorName: req.user!.fullName,
+          actorRole: req.user!.roleCode,
+          action: 'VENDOR_UPDATED',
+          module: 'PROCUREMENT',
+          entityType: 'Vendor',
+          entityId: after.id,
+          entityCode: after.code,
+          summary: `Mengubah data vendor ${after.code} (${after.name}): ${changed.join(', ')}`,
+          beforeData: Object.fromEntries(changed.map((k) => [k, before[k]])),
+          afterData: Object.fromEntries(changed.map((k) => [k, after[k]])),
+          requestId: req.requestId,
+        },
+        tx as typeof prisma
+      );
+      return after;
+    });
+
+    res.json({ success: true, data: { ...updated, evaluationRating: Number(updated.evaluationRating) }, meta: { requestId: req.requestId } });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      next(new AppError(409, 'DUPLICATE_VENDOR_NPWP', 'NPWP sudah dipakai vendor lain.'));
+      return;
+    }
     next(err);
   }
 });

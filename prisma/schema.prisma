@@ -382,10 +382,15 @@ model CostRequest {
   // Diisi saat Bendahara menyetujui pembelian dan mencatat pengeluaran (FIN-27).
   completedAt        DateTime?
   completedRef       String?
+  // Diisi Purchasing (FIN-26): vendor terpilih dari penawaran pembanding dan alasan memilihnya.
+  selectedVendorId   String?
+  selectedVendor     Vendor?      @relation(fields: [selectedVendorId], references: [id])
+  selectionReason    String?
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
 
-  items CostRequestItem[]
+  items      CostRequestItem[]
+  quotations CostRequestQuotation[]
 
   @@index([businessUnitId, status])
   @@index([budgetId, status])
@@ -406,6 +411,23 @@ model CostRequestItem {
   note          String?
 
   @@index([budgetLineId])
+}
+
+/// FIN-26: penawaran vendor pembanding untuk satu pengajuan. Satu vendor hanya satu penawaran.
+model CostRequestQuotation {
+  id              String      @id @default(uuid())
+  costRequestId   String
+  costRequest     CostRequest @relation(fields: [costRequestId], references: [id], onDelete: Cascade)
+  vendorId        String
+  vendor          Vendor      @relation(fields: [vendorId], references: [id])
+  quotationNumber String?
+  totalAmount     Decimal     @db.Decimal(18, 2)
+  deliveryDays    Int?
+  notes           String?
+  createdAt       DateTime    @default(now())
+
+  @@unique([costRequestId, vendorId])
+  @@index([vendorId])
 }
 
 model BudgetCommitment {
@@ -447,6 +469,8 @@ model Vendor {
   updatedAt             DateTime @updatedAt
 
   quotations           VendorQuotation[]
+  costRequestQuotes    CostRequestQuotation[]
+  selectedCostRequests CostRequest[]
   purchaseOrders       PurchaseOrder[]
   vendorInvoices       VendorInvoice[]
   expenses             Expense[]
