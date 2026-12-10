@@ -66,6 +66,7 @@ export const ITERASI_1_PERMISSION_MAP: Record<string, readonly string[]> = {
   'revenue:finalize': ['BENDAHARA'],
   // FIN-35 Piutang
   'receivable:view': ['FINANCE_MANAGER'],
+  'receivable:remind': ['FINANCE_MANAGER'],
   // FIN-36 Laporan
   'revenuereport:view': ['BENDAHARA', 'FINANCE_MANAGER', 'GM_PMO'],
 };

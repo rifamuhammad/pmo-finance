@@ -61,7 +61,7 @@
         1. Laporan Keuangan &amp; Realisasi Anggaran
       </button>
       <button
-        v-if="auth.hasPermission('revenue:view')"
+        v-if="auth.hasPermission('receivable:view')"
         type="button"
         class="tab-btn"
         :class="{ active: activeTab === 'aging' }"
@@ -1147,7 +1147,7 @@ function agingBucketLabel(bucket: string) {
 }
 
 async function loadAging() {
-  if (!auth.hasPermission('revenue:view')) return;
+  if (!auth.hasPermission('receivable:view')) return; // FIN-35
   try {
     const params = new URLSearchParams();
     if (selectedUnitId.value) params.set('businessUnitId', selectedUnitId.value);

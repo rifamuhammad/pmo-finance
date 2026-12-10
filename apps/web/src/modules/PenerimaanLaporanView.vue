@@ -6,15 +6,20 @@ import { formatRupiah } from '../utils/format';
 import StatusBadge from '../components/StatusBadge.vue';
 import StateBanner from '../components/StateBanner.vue';
 import AlertBanner from '../components/AlertBanner.vue';
+import PiutangPelunasanPanel from '../components/PiutangPelunasanPanel.vue';
+import { useAuthStore } from '../stores/auth';
 
 const route = useRoute();
 
 type LaporanTab = 'realisasi' | 'aging';
 const activeTab = ref<LaporanTab>('realisasi');
+// FIN-35: Aging Piutang hanya untuk Manajer Keuangan.
+const auth = useAuthStore();
+const canViewReceivable = computed(() => auth.hasPermission('receivable:view'));
 
 function applySectionFromQuery() {
   const qSec = typeof route.query.section === 'string' ? route.query.section : '';
-  if (qSec === 'realisasi' || qSec === 'aging') {
+  if (qSec === 'realisasi' || (qSec === 'aging' && canViewReceivable.value)) {
     activeTab.value = qSec;
   }
 }
@@ -99,7 +104,7 @@ async function loadData() {
     const [masterRes, recapRes, agingRes] = await Promise.all([
       businessUnits.value.length === 0 ? apiFetch('/master/overview') : Promise.resolve(null),
       apiFetch(`/revenue/tax-recap?${monthlyParams.toString()}`),
-      apiFetch(`/revenue/aging${agingQs}`),
+      canViewReceivable.value ? apiFetch(`/revenue/aging${agingQs}`) : Promise.resolve({ data: null }),
     ]);
 
     if (masterRes) {
@@ -580,6 +585,9 @@ onMounted(() => {
           </table>
         </div>
       </section>
+
+      <!-- FIN-35: status pelunasan dan pengingat penagihan -->
+      <PiutangPelunasanPanel :business-unit-id="selectedUnitId || undefined" />
     </div>
   </div>
 </template>
