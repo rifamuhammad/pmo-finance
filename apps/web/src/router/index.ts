@@ -21,6 +21,7 @@ import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
 import AccountingView from '../modules/AccountingView.vue';
 import ReportsStrategyView from '../modules/ReportsStrategyView.vue';
+import FinancialStatementsPage from '../modules/laporan/FinancialStatementsPage.vue';
 import AdminAuditView from '../modules/AdminAuditView.vue';
 import AssetsView from '../modules/AssetsView.vue';
 import HrisView from '../modules/HrisView.vue';
@@ -93,7 +94,7 @@ export const router = createRouter({
         },
         // FIN-48: modul Laporan Keuangan. Memakai halaman yang sudah ada di path /laporan.
         { path: 'laporan/realisasi', name: 'laporan-realisasi', component: ExpenseReportPage, meta: { title: 'Realisasi Anggaran', permission: 'expense:view' } },
-        { path: 'laporan/keuangan', name: 'laporan-keuangan', component: ReportsStrategyView, meta: { title: 'Laporan Keuangan', permission: 'report:view' } },
+        { path: 'laporan/keuangan', name: 'laporan-keuangan', component: FinancialStatementsPage, meta: { title: 'Laporan Keuangan', permission: 'report:view' } },
         { path: 'laporan/buku-besar', name: 'laporan-buku-besar', component: AccountingView, meta: { title: 'Buku Besar', permission: 'accounting:view' } },
         { path: 'laporan/aset', name: 'laporan-aset', component: AssetsView, meta: { title: 'Aset Tetap', permission: 'accounting:view' } },
         { path: 'laporan/penggajian', name: 'laporan-penggajian', component: HrisView, meta: { title: 'Penggajian', permission: 'admin:view' } },

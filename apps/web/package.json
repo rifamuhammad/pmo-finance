@@ -11,6 +11,8 @@
   },
   "dependencies": {
     "@primevue/themes": "^4.5.4",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
     "pinia": "^2.2.6",
     "primeicons": "^8.0.2",
     "primevue": "^5.0.4",
