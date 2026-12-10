@@ -1,8 +1,10 @@
 <script setup lang="ts">
 /**
  * FIN-30 Input Pendapatan Harian oleh Staff Unit.
- * Rincian nominal per sumber bayar, jenis pendapatan Eksternal atau Internal UT,
- * bukti bayar wajib untuk setiap sumber (termasuk Tunai). Status Draft lalu Kirim.
+ * Isian: jenis pendapatan, tanggal, nama pembayar, rincian, uraian kegiatan, sumber pembayaran (dropdown per baris
+ * dengan nominal dan bukti bayar), dokumen pendukung (bisa lebih dari satu, nama diisi manual), dan catatan.
+ * Bukti bayar wajib untuk setiap sumber, termasuk Tunai. Status Draft lalu Kirim.
+ * Invoice tidak dipilih di sini: dilengkapi lewat tombol Lengkapi Invoice di tabel Buku Harian.
  * Unit tidak dipilih di sini: server mengisinya dari akun Staff Unit.
  */
 import { computed, ref, watch } from 'vue';
@@ -20,6 +22,12 @@ interface ProofMeta {
   mimeType: string;
   sizeBytes: number;
 }
+interface SupportingDoc {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+}
 interface DailyRevenue {
   id: string;
   receiptNumber: string;
@@ -30,14 +38,13 @@ interface DailyRevenue {
   payerName: string;
   activityTitle: string;
   rincianLabel: string;
-  externalInvoiceNo: string | null;
-  // FIN-32: invoice di sistem yang dibayar lewat pendapatan ini
   customerInvoiceId: string | null;
   invoiceDocNumber: string | null;
-  referenceNo: string;
+  revenueAccountCode: string | null;
   notes: string | null;
   grossAmount: string;
   lines: Array<{ id: string; source: Source; amount: string; proof: ProofMeta | null }>;
+  documents: SupportingDoc[];
   // FIN-34
   unitVerifiedByName: string | null;
   unitVerifiedAt: string | null;
@@ -45,6 +52,21 @@ interface DailyRevenue {
   approvedAt: string | null;
   returnReason: string | null;
   returnedByName: string | null;
+}
+
+interface SourceRow {
+  key: number;
+  source: Source | '';
+  amount: number;
+}
+interface FilePick {
+  dataUrl: string;
+  fileName: string;
+}
+interface NewDoc {
+  key: number;
+  name: string;
+  file: FilePick | null;
 }
 
 const props = defineProps<{
@@ -56,6 +78,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'saved', payload: { receiptNumber: string; submitted: boolean }): void;
+  /** Simpan dan Kirim sebelum invoice dilengkapi: induk membuka popup Lengkapi Invoice lalu mengirim catatan. */
+  (e: 'needInvoice', entry: DailyRevenue): void;
 }>();
 
 const auth = useAuthStore();
@@ -68,12 +92,16 @@ const SOURCES: Array<{ value: Source; label: string }> = [
   { value: 'TUNAI', label: 'Tunai' },
 ];
 const MAX_PROOF_BYTES = 4 * 1024 * 1024;
+const MAX_DOCS = 10;
 const ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf';
 
 function todayIso(): string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+
+let keySeq = 0;
+const nextKey = () => ++keySeq;
 
 function emptyForm() {
   return {
@@ -82,36 +110,15 @@ function emptyForm() {
     payerName: '',
     activityTitle: '',
     rincianLabel: '',
-    externalInvoiceNo: '',
-    customerInvoiceId: '',
-    referenceNo: '',
     notes: '',
-    amounts: { TRANSFER: 0, QRIS: 0, DEBIT: 0, KREDIT: 0, TUNAI: 0 } as Record<Source, number>,
   };
 }
 
 const form = ref(emptyForm());
-
-// FIN-32: pilihan invoice unit untuk rekonsiliasi tiga sumber.
-interface InvoiceOption {
-  id: string;
-  docNumber: string;
-  customerName: string | null;
-  totalAmount: string;
-  balanceDue: string;
-}
-const invoiceOptions = ref<InvoiceOption[]>([]);
-async function loadInvoiceOptions() {
-  if (!auth.hasPermission('revenue:create')) return;
-  try {
-    invoiceOptions.value = (await apiFetch<InvoiceOption[]>('/revenue/daily-revenues/invoice-options')).data;
-  } catch {
-    invoiceOptions.value = [];
-  }
-}
-const selectedInvoice = computed(() => invoiceOptions.value.find((i) => i.id === form.value.customerInvoiceId) ?? null);
+const rows = ref<SourceRow[]>([{ key: nextKey(), source: '', amount: 0 }]);
+const pendingProofs = ref<Record<number, FilePick>>({});
+const newDocs = ref<NewDoc[]>([]);
 const entry = ref<DailyRevenue | null>(null);
-const pendingFiles = ref<Partial<Record<Source, { dataUrl: string; fileName: string }>>>({});
 const loading = ref(false);
 const busy = ref(false);
 const errorMsg = ref('');
@@ -121,15 +128,50 @@ const canEdit = computed(() => isDraft.value && auth.hasPermission('revenue:crea
 const canSubmit = computed(() => isDraft.value && auth.hasPermission('revenue:submit'));
 const unitName = computed(() => entry.value?.businessUnitName || auth.user?.businessUnitName || 'Unit Anda');
 
-const activeSources = computed(() => SOURCES.filter((s) => Number(form.value.amounts[s.value] || 0) > 0));
-const total = computed(() => activeSources.value.reduce((sum, s) => sum + Number(form.value.amounts[s.value] || 0), 0));
+const filledRows = computed(() => rows.value.filter((r) => r.source && Number(r.amount || 0) > 0));
+const total = computed(() => filledRows.value.reduce((sum, r) => sum + Number(r.amount || 0), 0));
+const savedDocs = computed(() => entry.value?.documents ?? []);
+const docCount = computed(() => savedDocs.value.length + newDocs.value.length);
+
+function sourceLabel(source: Source | ''): string {
+  return SOURCES.find((s) => s.value === source)?.label ?? '';
+}
+
+/** Sumber yang masih bisa dipilih di baris ini (tidak boleh sama dengan baris lain). */
+function optionsFor(row: SourceRow) {
+  const used = new Set(rows.value.filter((r) => r.key !== row.key && r.source).map((r) => r.source));
+  return SOURCES.filter((s) => !used.has(s.value));
+}
+
+function savedProof(row: SourceRow): ProofMeta | null {
+  if (!row.source) return null;
+  return entry.value?.lines.find((l) => l.source === row.source)?.proof ?? null;
+}
 
 const missingProofs = computed(() =>
-  activeSources.value.filter((s) => !savedProof(s.value) && !pendingFiles.value[s.value]).map((s) => s.label)
+  filledRows.value.filter((r) => !savedProof(r) && !pendingProofs.value[r.key]).map((r) => sourceLabel(r.source))
 );
 
-function savedProof(source: Source): ProofMeta | null {
-  return entry.value?.lines.find((l) => l.source === source)?.proof ?? null;
+function addRow() {
+  if (rows.value.length >= SOURCES.length) return;
+  rows.value.push({ key: nextKey(), source: '', amount: 0 });
+}
+
+function removeRow(key: number) {
+  if (rows.value.length <= 1) return;
+  rows.value = rows.value.filter((r) => r.key !== key);
+  const next = { ...pendingProofs.value };
+  delete next[key];
+  pendingProofs.value = next;
+}
+
+function addDoc() {
+  if (docCount.value >= MAX_DOCS) return;
+  newDocs.value.push({ key: nextKey(), name: '', file: null });
+}
+
+function removeNewDoc(key: number) {
+  newDocs.value = newDocs.value.filter((d) => d.key !== key);
 }
 
 function formatIdr(n: number | string): string {
@@ -152,20 +194,18 @@ function statusLabel(status: string): string {
 
 function fillFrom(data: DailyRevenue) {
   entry.value = data;
-  const amounts = { TRANSFER: 0, QRIS: 0, DEBIT: 0, KREDIT: 0, TUNAI: 0 } as Record<Source, number>;
-  for (const l of data.lines) amounts[l.source] = Number(l.amount);
   form.value = {
     revenueType: data.revenueType,
     paymentDate: data.paymentDate,
     payerName: data.payerName || '',
     activityTitle: data.activityTitle || '',
     rincianLabel: data.rincianLabel || '',
-    externalInvoiceNo: data.externalInvoiceNo || '',
-    customerInvoiceId: data.customerInvoiceId || '',
-    referenceNo: data.referenceNo && data.referenceNo !== data.receiptNumber ? data.referenceNo : '',
     notes: data.notes || '',
-    amounts,
   };
+  rows.value = data.lines.length
+    ? data.lines.map((l) => ({ key: nextKey(), source: l.source, amount: Number(l.amount) }))
+    : [{ key: nextKey(), source: '', amount: 0 }];
+  pendingProofs.value = {};
 }
 
 watch(
@@ -173,10 +213,11 @@ watch(
   async ([open, id]) => {
     if (!open) return;
     errorMsg.value = '';
-    pendingFiles.value = {};
+    pendingProofs.value = {};
+    newDocs.value = [];
     entry.value = null;
     form.value = emptyForm();
-    loadInvoiceOptions();
+    rows.value = [{ key: nextKey(), source: '', amount: 0 }];
     if (!id) return;
     loading.value = true;
     try {
@@ -191,7 +232,7 @@ watch(
   { immediate: true }
 );
 
-function onFileChange(source: Source, e: Event) {
+function readFile(e: Event, done: (pick: FilePick) => void) {
   const input = e.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = '';
@@ -201,30 +242,70 @@ function onFileChange(source: Source, e: Event) {
     return;
   }
   if (file.size > MAX_PROOF_BYTES) {
-    errorMsg.value = 'Ukuran file bukti maksimal 4 MB.';
+    errorMsg.value = 'Ukuran file maksimal 4 MB.';
     return;
   }
   const reader = new FileReader();
-  reader.onload = () => {
-    pendingFiles.value = { ...pendingFiles.value, [source]: { dataUrl: String(reader.result), fileName: file.name } };
-  };
+  reader.onload = () => done({ dataUrl: String(reader.result), fileName: file.name });
   reader.readAsDataURL(file);
 }
 
-async function viewProof(source: Source) {
-  if (!entry.value) return;
+function onProofChange(row: SourceRow, e: Event) {
+  readFile(e, (pick) => {
+    pendingProofs.value = { ...pendingProofs.value, [row.key]: pick };
+  });
+}
+
+function onDocFileChange(doc: NewDoc, e: Event) {
+  readFile(e, (pick) => {
+    doc.file = pick;
+    if (!doc.name.trim()) doc.name = pick.fileName.replace(/\.[A-Za-z0-9]{2,5}$/, '');
+  });
+}
+
+async function openFile(path: string) {
   try {
-    const { blob } = await fetchApiBlob(`/revenue/daily-revenues/${entry.value.id}/lines/${source}/proof`);
+    const { blob } = await fetchApiBlob(path);
     const url = URL.createObjectURL(blob);
     window.open(url, '_blank', 'noopener');
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal membuka bukti.';
+    errorMsg.value = err.message || 'Gagal membuka file.';
+  }
+}
+
+function viewProof(row: SourceRow) {
+  if (entry.value && row.source) openFile(`/revenue/daily-revenues/${entry.value.id}/lines/${row.source}/proof`);
+}
+
+function viewDoc(doc: SupportingDoc) {
+  if (entry.value) openFile(`/revenue/daily-revenues/${entry.value.id}/documents/${doc.id}`);
+}
+
+async function deleteSavedDoc(doc: SupportingDoc) {
+  if (!entry.value || !window.confirm(`Hapus dokumen "${doc.name}"?`)) return;
+  errorMsg.value = '';
+  try {
+    await apiFetch(`/revenue/daily-revenues/${entry.value.id}/documents/${doc.id}`, { method: 'DELETE' });
+    entry.value = { ...entry.value, documents: entry.value.documents.filter((d) => d.id !== doc.id) };
+  } catch (err: any) {
+    errorMsg.value = err.message || 'Gagal menghapus dokumen.';
   }
 }
 
 function toMoneyString(n: number): string {
   return (Math.round(Number(n) * 100) / 100).toFixed(2);
+}
+
+/** Cek isian sebelum disimpan. Mengembalikan pesan kesalahan atau string kosong. */
+function validate(): string {
+  if (rows.value.some((r) => (r.source && !(Number(r.amount) > 0)) || (!r.source && Number(r.amount) > 0))) {
+    return 'Setiap baris sumber pembayaran wajib memilih sumber dan mengisi nominal.';
+  }
+  if (filledRows.value.length === 0) return 'Pilih sumber pembayaran dan isi nominalnya.';
+  const bad = newDocs.value.find((d) => (d.name.trim() || d.file) && (d.name.trim().length < 2 || !d.file));
+  if (bad) return 'Setiap dokumen pendukung wajib punya nama (minimal 2 huruf) dan file.';
+  return '';
 }
 
 function buildPayload() {
@@ -234,36 +315,45 @@ function buildPayload() {
     payerName: form.value.payerName.trim(),
     activityTitle: form.value.activityTitle.trim(),
     rincianLabel: form.value.rincianLabel.trim(),
-    ...(form.value.externalInvoiceNo.trim() ? { externalInvoiceNo: form.value.externalInvoiceNo.trim() } : {}),
-    customerInvoiceId: form.value.customerInvoiceId || null,
-    ...(form.value.referenceNo.trim() ? { referenceNo: form.value.referenceNo.trim() } : {}),
     ...(form.value.notes.trim() ? { notes: form.value.notes.trim() } : {}),
-    lines: activeSources.value.map((s) => ({ source: s.value, amount: toMoneyString(form.value.amounts[s.value]) })),
+    lines: filledRows.value.map((r) => ({ source: r.source, amount: toMoneyString(r.amount) })),
   };
 }
 
-/** Simpan Draft lalu unggah bukti yang baru dipilih. Mengembalikan catatan terbaru. */
+/** Simpan Draft lalu unggah bukti bayar dan dokumen pendukung yang baru dipilih. Mengembalikan catatan terbaru. */
 async function saveDraft(): Promise<DailyRevenue> {
-  if (activeSources.value.length === 0) throw new Error('Isi nominal minimal satu sumber pembayaran.');
+  const invalid = validate();
+  if (invalid) throw new Error(invalid);
   const payload = buildPayload();
   const saved = entry.value
     ? await apiFetch<DailyRevenue>(`/revenue/daily-revenues/${entry.value.id}`, { method: 'PUT', body: JSON.stringify(payload) })
     : await apiFetch<DailyRevenue>('/revenue/daily-revenues', { method: 'POST', body: JSON.stringify(payload) });
   entry.value = saved.data;
+  const id = saved.data.id;
 
-  for (const s of activeSources.value) {
-    const file = pendingFiles.value[s.value];
+  for (const r of filledRows.value) {
+    const file = pendingProofs.value[r.key];
     if (!file) continue;
-    await apiFetch(`/revenue/daily-revenues/${saved.data.id}/lines/${s.value}/proof`, {
+    await apiFetch(`/revenue/daily-revenues/${id}/lines/${r.source}/proof`, {
       method: 'POST',
       body: JSON.stringify({ dataUrl: file.dataUrl, fileName: file.fileName }),
     });
-    const next = { ...pendingFiles.value };
-    delete next[s.value];
-    pendingFiles.value = next;
+    const next = { ...pendingProofs.value };
+    delete next[r.key];
+    pendingProofs.value = next;
   }
 
-  const fresh = await apiFetch<DailyRevenue>(`/revenue/daily-revenues/${saved.data.id}`);
+  for (const d of [...newDocs.value]) {
+    if (!d.file) continue;
+    await apiFetch(`/revenue/daily-revenues/${id}/documents`, {
+      method: 'POST',
+      body: JSON.stringify({ name: d.name.trim(), dataUrl: d.file.dataUrl, fileName: d.file.fileName }),
+    });
+    removeNewDoc(d.key);
+  }
+  newDocs.value = [];
+
+  const fresh = await apiFetch<DailyRevenue>(`/revenue/daily-revenues/${id}`);
   fillFrom(fresh.data);
   return fresh.data;
 }
@@ -274,6 +364,7 @@ async function onSaveDraft() {
   try {
     const saved = await saveDraft();
     emit('saved', { receiptNumber: saved.receiptNumber, submitted: false });
+    emit('close');
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal menyimpan Draft.';
   } finally {
@@ -283,6 +374,11 @@ async function onSaveDraft() {
 
 async function onSubmit() {
   errorMsg.value = '';
+  const invalid = validate();
+  if (invalid) {
+    errorMsg.value = invalid;
+    return;
+  }
   if (missingProofs.value.length > 0) {
     errorMsg.value = `Bukti bayar wajib untuk semua sumber. Belum ada bukti: ${missingProofs.value.join(', ')}.`;
     return;
@@ -290,6 +386,10 @@ async function onSubmit() {
   busy.value = true;
   try {
     const saved = await saveDraft();
+    if (!saved.customerInvoiceId) {
+      emit('needInvoice', saved);
+      return;
+    }
     await apiFetch(`/revenue/daily-revenues/${saved.id}/submit`, { method: 'POST', body: '{}' });
     emit('saved', { receiptNumber: saved.receiptNumber, submitted: true });
     emit('close');
@@ -323,23 +423,22 @@ async function onSubmit() {
         <li v-if="entry.unitVerifiedByName">Diverifikasi {{ entry.unitVerifiedByName }} · {{ formatTrailTime(entry.unitVerifiedAt) }}</li>
         <li v-if="entry.approvedByName">Difinalisasi {{ entry.approvedByName }} · {{ formatTrailTime(entry.approvedAt) }}. Data terkunci.</li>
       </ul>
-
-      <fieldset class="ph-fieldset" :disabled="!canEdit">
-        <legend>Jenis pendapatan <span class="ph-req">*</span></legend>
-        <div class="ph-radio-row">
-          <label class="ph-radio">
-            <input v-model="form.revenueType" type="radio" value="EKSTERNAL" />
-            <span>Eksternal</span>
-          </label>
-          <label class="ph-radio">
-            <input v-model="form.revenueType" type="radio" value="INTERNAL_UT" />
-            <span>Internal UT</span>
-          </label>
-        </div>
-      </fieldset>
+      <div v-if="entry" class="ph-invoice" :class="{ missing: !entry.customerInvoiceId }">
+        <template v-if="entry.customerInvoiceId">
+          Invoice <strong>{{ entry.invoiceDocNumber }}</strong> · COA {{ entry.revenueAccountCode }}
+        </template>
+        <template v-else>Invoice belum dilengkapi. Klik Simpan dan Kirim, lalu lengkapi invoice supaya catatan terkirim.</template>
+      </div>
 
       <fieldset class="ph-fieldset" :disabled="!canEdit">
         <div class="ph-grid">
+          <label class="ph-field">
+            <span>Jenis pendapatan <span class="ph-req">*</span></span>
+            <select v-model="form.revenueType" class="input" required>
+              <option value="EKSTERNAL">Eksternal</option>
+              <option value="INTERNAL_UT">Internal UT</option>
+            </select>
+          </label>
           <label class="ph-field">
             <span>Tanggal <span class="ph-req">*</span></span>
             <input v-model="form.paymentDate" type="date" class="input" :max="todayIso()" required />
@@ -356,26 +455,6 @@ async function onSubmit() {
             <span>Uraian kegiatan <span class="ph-req">*</span></span>
             <input v-model="form.activityTitle" type="text" class="input" maxlength="300" required />
           </label>
-          <label class="ph-field">
-            <span>No. referensi</span>
-            <input v-model="form.referenceNo" type="text" class="input" maxlength="100" />
-          </label>
-          <label class="ph-field ph-span-2">
-            <span>Invoice</span>
-            <select v-if="canEdit" v-model="form.customerInvoiceId" class="input">
-              <option value="">Tanpa invoice</option>
-              <option v-if="entry?.customerInvoiceId && !invoiceOptions.some((i) => i.id === entry!.customerInvoiceId)" :value="entry.customerInvoiceId">
-                {{ entry.invoiceDocNumber || 'Invoice tertaut' }}
-              </option>
-              <option v-for="inv in invoiceOptions" :key="inv.id" :value="inv.id">
-                {{ inv.docNumber }} · {{ inv.customerName || '-' }} · sisa {{ formatIdr(inv.balanceDue) }}
-              </option>
-            </select>
-            <input v-else type="text" class="input" :value="entry?.invoiceDocNumber || 'Tanpa invoice'" readonly />
-            <small v-if="selectedInvoice && Math.round(Number(selectedInvoice.totalAmount) * 100) !== Math.round(total * 100)" class="ph-hint">
-              Total invoice {{ formatIdr(selectedInvoice.totalAmount) }} berbeda dengan total pendapatan; akan tercatat Selisih saat rekonsiliasi.
-            </small>
-          </label>
         </div>
       </fieldset>
 
@@ -385,28 +464,69 @@ async function onSubmit() {
           <span>Nominal</span>
           <span>Bukti bayar</span>
         </div>
-        <div v-for="s in SOURCES" :key="s.value" class="ph-source-row">
-          <span class="ph-source-label">{{ s.label }}</span>
-          <CurrencyInput v-model="form.amounts[s.value]" :disabled="!canEdit" placeholder="0" />
+        <div v-for="r in rows" :key="r.key" class="ph-source-row">
+          <select v-model="r.source" class="input" :disabled="!canEdit" aria-label="Sumber pembayaran">
+            <option value="" disabled>Pilih sumber</option>
+            <option v-for="o in optionsFor(r)" :key="o.value" :value="o.value">{{ o.label }}</option>
+          </select>
+          <CurrencyInput v-model="r.amount" :disabled="!canEdit || !r.source" placeholder="0" />
           <div class="ph-proof">
-            <template v-if="Number(form.amounts[s.value] || 0) > 0">
-              <span v-if="pendingFiles[s.value]" class="ph-proof-new">{{ pendingFiles[s.value]!.fileName }} (belum diunggah)</span>
-              <button v-else-if="savedProof(s.value)" type="button" class="btn btn-ghost btn-sm" @click="viewProof(s.value)">
-                Lihat {{ savedProof(s.value)!.displayName }}
+            <template v-if="r.source">
+              <span v-if="pendingProofs[r.key]" class="ph-proof-new">{{ pendingProofs[r.key].fileName }} (belum diunggah)</span>
+              <button v-else-if="savedProof(r)" type="button" class="btn btn-ghost btn-sm" @click="viewProof(r)">
+                Lihat {{ savedProof(r)!.displayName }}
               </button>
               <span v-else class="ph-proof-missing">Belum ada bukti</span>
               <label v-if="canEdit" class="btn btn-ghost btn-sm ph-upload">
-                {{ savedProof(s.value) || pendingFiles[s.value] ? 'Ganti' : 'Pilih file' }}
-                <input type="file" :accept="ACCEPT" @change="onFileChange(s.value, $event)" />
+                {{ savedProof(r) || pendingProofs[r.key] ? 'Ganti' : 'Pilih file' }}
+                <input type="file" :accept="ACCEPT" @change="onProofChange(r, $event)" />
               </label>
             </template>
-            <span v-else class="ph-muted">-</span>
+            <span v-else class="ph-muted">Pilih sumber dulu</span>
+            <button
+              v-if="canEdit && rows.length > 1"
+              type="button"
+              class="btn btn-ghost btn-sm ph-remove"
+              aria-label="Hapus baris sumber"
+              @click="removeRow(r.key)"
+            >
+              Hapus
+            </button>
           </div>
         </div>
         <div class="ph-total">
-          <span>Total</span>
-          <strong>{{ formatIdr(total) }}</strong>
+          <button v-if="canEdit && rows.length < SOURCES.length" type="button" class="btn btn-ghost btn-sm" @click="addRow">
+            + Tambah sumber
+          </button>
+          <span v-else></span>
+          <span class="ph-total-value">Total <strong>{{ formatIdr(total) }}</strong></span>
         </div>
+      </div>
+
+      <div class="ph-docs">
+        <div class="ph-docs-head">
+          <span>Dokumen pendukung</span>
+          <button v-if="canEdit && docCount < MAX_DOCS" type="button" class="btn btn-ghost btn-sm" @click="addDoc">+ Tambah dokumen</button>
+        </div>
+        <div v-for="d in savedDocs" :key="d.id" class="ph-doc-row">
+          <span class="ph-doc-name">{{ d.name }}</span>
+          <div class="ph-proof">
+            <button type="button" class="btn btn-ghost btn-sm" @click="viewDoc(d)">Lihat</button>
+            <button v-if="canEdit" type="button" class="btn btn-ghost btn-sm ph-remove" @click="deleteSavedDoc(d)">Hapus</button>
+          </div>
+        </div>
+        <div v-for="d in newDocs" :key="d.key" class="ph-doc-row">
+          <input v-model="d.name" type="text" class="input" maxlength="100" placeholder="Nama dokumen, contoh: Surat Tugas" />
+          <div class="ph-proof">
+            <span v-if="d.file" class="ph-proof-new">{{ d.file.fileName }} (belum diunggah)</span>
+            <label class="btn btn-ghost btn-sm ph-upload">
+              {{ d.file ? 'Ganti' : 'Pilih file' }}
+              <input type="file" :accept="ACCEPT" @change="onDocFileChange(d, $event)" />
+            </label>
+            <button type="button" class="btn btn-ghost btn-sm ph-remove" @click="removeNewDoc(d.key)">Hapus</button>
+          </div>
+        </div>
+        <p v-if="savedDocs.length === 0 && newDocs.length === 0" class="ph-muted ph-docs-empty">Belum ada dokumen pendukung.</p>
       </div>
 
       <label class="ph-field">
@@ -414,7 +534,7 @@ async function onSubmit() {
         <textarea v-model="form.notes" class="input" rows="2" maxlength="1000" :disabled="!canEdit"></textarea>
       </label>
 
-      <p class="ph-muted">Bukti bayar wajib untuk setiap sumber, termasuk Tunai. Format JPG, PNG, WebP, atau PDF, maksimal 4 MB.</p>
+      <p class="ph-muted">Bukti bayar wajib untuk setiap sumber, termasuk Tunai. Format JPG, PNG, WebP, atau PDF, maksimal 4 MB per file.</p>
 
       <div class="btn-row ph-actions">
         <button type="button" class="btn btn-ghost" :disabled="busy" @click="emit('close')">Tutup</button>
@@ -447,8 +567,7 @@ async function onSubmit() {
 .ph-hint { color: #b45309; font-size: 0.78rem; }
 .ph-sources { border: 1px solid var(--border, #e2e8f0); border-radius: 10px; overflow: hidden; }
 .ph-sources-head,
-.ph-source-row,
-.ph-total { display: grid; grid-template-columns: 140px 220px 1fr; gap: 12px; align-items: center; padding: 8px 12px; }
+.ph-source-row { display: grid; grid-template-columns: 170px 220px 1fr; gap: 12px; align-items: center; padding: 8px 12px; }
 .ph-sources-head { background: #f8fafc; font-size: 0.78rem; font-weight: 600; color: var(--text-secondary); }
 .ph-source-row { border-top: 1px solid var(--border, #e2e8f0); }
 .ph-source-label { font-weight: 600; font-size: 0.88rem; }
@@ -458,7 +577,16 @@ async function onSubmit() {
 .ph-upload { position: relative; overflow: hidden; }
 .ph-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .ph-total { border-top: 1px solid var(--border, #e2e8f0); background: #f8fafc; }
-.ph-total strong { grid-column: 2; }
+.ph-total { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; }
+.ph-total-value { font-size: 0.88rem; }
+.ph-remove { color: #b91c1c; }
+.ph-invoice { border-radius: 8px; padding: 8px 12px; font-size: 0.84rem; background: #eef6ff; color: #1e3a8a; }
+.ph-invoice.missing { background: #fdecec; color: #b91c1c; font-weight: 600; }
+.ph-docs { border: 1px solid var(--border, #e2e8f0); border-radius: 10px; overflow: hidden; }
+.ph-docs-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: #f8fafc; font-size: 0.78rem; font-weight: 600; color: var(--text-secondary); }
+.ph-doc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--border, #e2e8f0); }
+.ph-doc-name { font-weight: 600; font-size: 0.88rem; }
+.ph-docs-empty { padding: 8px 12px; border-top: 1px solid var(--border, #e2e8f0); }
 .ph-muted { color: var(--text-secondary); font-size: 0.82rem; margin: 0; }
 .ph-actions { justify-content: flex-end; }
 @media (max-width: 720px) {

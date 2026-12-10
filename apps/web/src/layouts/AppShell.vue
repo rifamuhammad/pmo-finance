@@ -129,6 +129,20 @@ function backToModulePicker() {
 
 // DropX Admin Exact Sidebar Hierarchy (RBAC-filtered)
 const sidebarSections = computed<SidebarSection[]>(() => {
+  // Staf Unit hanya menginput pendapatan: tanpa dashboard, menu Buku Harian, Invoice, dan Kwitansi saja.
+  if (effectiveWorkspace.value === 'PENERIMAAN' && auth.user?.roleCode === 'STAFF_UNIT') {
+    return filterSectionsByPermission([
+      {
+        id: 'operasional',
+        title: 'TRANSAKSI',
+        items: [
+          { id: 'rev-buku-harian', label: 'Buku Harian', to: '/revenue?tab=buku_harian', icon: 'journal', permission: 'revenue:view' },
+          { id: 'rev-invoices', label: 'Invoice', to: '/revenue?tab=invoices', icon: 'file-text', permission: 'revenue:view' },
+          { id: 'rev-kwitansi', label: 'Kwitansi', to: '/revenue?tab=kwitansi', icon: 'receipt-sub', permission: 'revenue:view' },
+        ],
+      },
+    ]);
+  }
   if (effectiveWorkspace.value === 'PENERIMAAN') {
     const sections: SidebarSection[] = [
       {

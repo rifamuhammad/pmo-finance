@@ -756,12 +756,75 @@ penerimaanRouter.post('/tax-preview', requirePermission('revenue:view'), async (
   }
 });
 
+/**
+ * Pelanggan yang belum tercatat bisa diketik manual saat membuat invoice. Kalau namanya sudah ada di master
+ * (tanpa beda huruf besar kecil), pelanggan itu yang dipakai supaya tidak dobel.
+ */
+async function findOrCreateManualCustomer(req: any, input: { name: string; organizationType: string }) {
+  const name = input.name.trim().replace(/\s+/g, ' ');
+  const existing = await prisma.customer.findFirst({ where: { name: { equals: name, mode: 'insensitive' } } });
+  if (existing) return existing;
+  const profile =
+    input.organizationType === 'GOVERNMENT'
+      ? 'FP_020_INSTANSI'
+      : input.organizationType === 'SOE_BUMN'
+        ? 'FP_030_BUMN'
+        : input.organizationType === 'INTERNAL_UT'
+          ? 'INTERNAL_UT'
+          : 'FP_040_UMUM';
+  for (let attempt = 0; ; attempt += 1) {
+    const codes = await prisma.customer.findMany({ select: { code: true } });
+    const maxSeq = codes.reduce((m, c) => Math.max(m, Number(String(c.code).match(/(\d+)$/)?.[1] ?? 0)), 0);
+    const code = `CUST-${String(maxSeq + 1 + attempt).padStart(4, '0')}`;
+    try {
+      const created = await prisma.customer.create({
+        data: {
+          code,
+          name,
+          organizationType: input.organizationType,
+          taxCollectorProfile: profile,
+          contactPerson: name,
+          email: '',
+          phone: '',
+          address: '-',
+          isDemoData: false,
+        },
+      });
+      await recordAuditLog({
+        actorId: req.user!.userId,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.roleCode,
+        action: 'CUSTOMER_CREATED',
+        module: 'REVENUE',
+        entityType: 'Customer',
+        entityId: created.id,
+        entityCode: created.code,
+        summary: `Pelanggan baru ${created.code} (${created.name}) diinput manual saat membuat invoice`,
+        afterData: { code: created.code, name: created.name, organizationType: created.organizationType },
+        requestId: req.requestId,
+      });
+      return created;
+    } catch (err: any) {
+      if (err?.code !== 'P2002' || attempt >= 3) throw err;
+    }
+  }
+}
+
 // ============================================================================
 // 3. CREATE QUICK INVOICE OR MULTI-INVOICE UNDER CONTRACT/ACTIVITY (PTNBH)
 // ============================================================================
 const createOfficialInvoiceSchema = z.object({
   salesOrderId: z.string().optional().nullable(),
-  customerId: z.string().min(1),
+  // Pelanggan dari master, atau pelanggan baru yang diketik manual (newCustomer).
+  customerId: z.string().min(1).optional().nullable(),
+  newCustomer: z
+    .object({
+      name: z.string().trim().min(3, 'Nama pelanggan baru minimal 3 huruf.').max(200),
+      organizationType: z.enum(['CORPORATE', 'GOVERNMENT', 'SOE_BUMN', 'INDIVIDUAL', 'INTERNAL_UT']).default('INDIVIDUAL'),
+    })
+    .strict()
+    .optional()
+    .nullable(),
   businessUnitId: z.string().min(1),
   invoiceType: z
     .enum(['UANG_MUKA', 'TERMIN', 'PELUNASAN', 'SEWA_TAMBAHAN', 'SERVICE_CHARGE', 'BERKALA'])
@@ -805,14 +868,20 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
   try {
     const parsed = createOfficialInvoiceSchema.parse(req.body);
     enforceUnitScope(req.user, parsed.businessUnitId);
+    if (!parsed.customerId && !parsed.newCustomer) {
+      throw new AppError(400, 'CUSTOMER_REQUIRED', 'Pilih pelanggan dari master atau isi nama pelanggan baru.');
+    }
+    if (parsed.customerId && parsed.newCustomer) {
+      throw new AppError(400, 'CUSTOMER_AMBIGUOUS', 'Pilih salah satu: pelanggan dari master atau pelanggan baru.');
+    }
 
-    const [customer, unit] = await Promise.all([
-      prisma.customer.findUnique({ where: { id: parsed.customerId } }),
-      prisma.businessUnit.findUnique({ where: { id: parsed.businessUnitId } }),
-    ]);
-    if (!customer) throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
+    const unit = await prisma.businessUnit.findUnique({ where: { id: parsed.businessUnitId } });
     if (!unit) throw new AppError(404, 'UNIT_NOT_FOUND', 'Unit bisnis tidak ditemukan.');
     await assertActiveBusinessUnit(prisma, unit.id); // FIN-38
+    const customer = parsed.newCustomer
+      ? await findOrCreateManualCustomer(req, parsed.newCustomer)
+      : await prisma.customer.findUnique({ where: { id: parsed.customerId! } });
+    if (!customer) throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
 
     // Resolve default taxScheme & COA from first catalog item if omitted
     let firstProd: any = null;
@@ -1858,6 +1927,19 @@ penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:
     if (existing.approvalStatus === 'DRAFT') {
       throw new AppError(409, 'PAYMENT_DRAFT', 'Catatan masih Draft. Kirim catatan dulu sebelum menerbitkan Kwitansi.');
     }
+    // Pendapatan harian: Kwitansi baru bisa dibuat setelah dilunasi, yaitu catatan sudah Final
+    // dan invoice yang tertaut sudah Lunas.
+    if (existing.revenueType) {
+      if (existing.approvalStatus !== 'APPROVED') {
+        throw new AppError(409, 'RECEIPT_NOT_SETTLED', 'Kwitansi baru bisa dibuat setelah pendapatan Final dan dilunasi.');
+      }
+      if (existing.customerInvoiceId) {
+        const inv = await prisma.customerInvoice.findUnique({ where: { id: existing.customerInvoiceId }, select: { status: true, docNumber: true } });
+        if (inv && inv.status !== 'PAID') {
+          throw new AppError(409, 'RECEIPT_NOT_SETTLED', `Kwitansi baru bisa dibuat setelah invoice ${inv.docNumber} lunas.`);
+        }
+      }
+    }
     if (existing.receiptType === 'KUITANSI' || existing.receiptType === 'KUITANSI_UM') {
       throw new AppError(409, 'RECEIPT_ALREADY_ISSUED', `Kwitansi resmi (${existing.receiptNumber}) sudah pernah diterbitkan untuk transaksi ini.`);
     }
@@ -2679,7 +2761,8 @@ async function loadMonthlyBukuHarianData(params: {
   const { start, end, label, ym } = formatMonthPeriodLabel(params.month);
   const where: any = params.includeUnapproved
     ? {
-        status: { in: ['PENDING_APPROVAL', 'CONFIRMED', 'REJECTED', 'VOID'] },
+        // DRAFT dan UNIT_VERIFIED dari pendapatan harian (FIN-30, FIN-34) ikut tampil di tabel Buku Harian.
+        status: { in: ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'CONFIRMED', 'REJECTED', 'VOID'] },
         paymentDate: { gte: start, lt: end },
       }
     : {

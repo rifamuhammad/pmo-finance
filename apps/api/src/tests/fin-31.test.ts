@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { linkTestInvoice, cleanupTestInvoices } from './support/daily-invoice.js';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { makeRekonsiliasiCocok, cleanupRekonsiliasiCocok } from './support/rekonsiliasi-cocok.js';
@@ -49,6 +50,7 @@ describe('FIN-31 Pemeriksaan Rekening dan Rekap Pembayaran', () => {
       const up = await request(app).post(`${DAILY}/${id}/lines/${s}/proof`).set(auth('staff')).send({ dataUrl: PNG, fileName: `${s}.png` });
       expect(up.status).toBe(201);
     }
+    await linkTestInvoice(tokens.staff, id);
     const res = await request(app).post(`${DAILY}/${id}/submit`).set(auth('staff')).send({});
     expect(res.status).toBe(200);
   }
@@ -67,6 +69,8 @@ describe('FIN-31 Pemeriksaan Rekening dan Rekap Pembayaran', () => {
   });
 
   afterAll(cleanupRekonsiliasiCocok);
+
+  afterAll(cleanupTestInvoices);
 
   afterAll(async () => {
     const lines = await prisma.paymentSourceLine.findMany({ where: { paymentId: { in: createdIds } }, select: { id: true } });

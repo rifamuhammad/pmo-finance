@@ -1,0 +1,356 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import request from 'supertest';
+import { linkTestInvoice, cleanupTestInvoices } from './support/daily-invoice.js';
+import { app } from '../app.js';
+import { prisma } from '../shared/prisma.js';
+
+/**
+ * Penyesuaian Buku Harian untuk Staf Unit: dokumen pendukung (lebih dari satu, nama manual) dan
+ * Lengkapi Invoice (invoice ditautkan ke catatan harian, COA dan skema pajak ikut invoice).
+ */
+describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice', () => {
+  const PASSWORD = 'DemoErp!2026';
+  const BASE = '/api/v1/revenue/daily-revenues';
+  const today = new Date().toISOString().slice(0, 10);
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const tag = Date.now().toString(36);
+
+  let staffTciToken = '';
+  let staffItsToken = '';
+  let bendaharaToken = '';
+  let unitTciId = '';
+  let unitItsId = '';
+  let customerId = '';
+  const createdPayments: string[] = [];
+  const createdInvoices: string[] = [];
+  const createdCustomers: string[] = [];
+
+  async function loginAs(email: string): Promise<string> {
+    const res = await request(app).post('/api/v1/auth/login').send({ email, password: PASSWORD });
+    expect(res.status).toBe(200);
+    return res.body.data.token;
+  }
+
+  async function createDraft(token: string) {
+    const res = await request(app)
+      .post(BASE)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        revenueType: 'EKSTERNAL',
+        paymentDate: today,
+        payerName: 'Tamu Wisma',
+        activityTitle: 'Menginap rombongan',
+        rincianLabel: 'Kamar Wisma',
+        lines: [{ source: 'TUNAI', amount: '550000.00' }],
+      });
+    expect(res.status).toBe(201);
+    createdPayments.push(res.body.data.id);
+    return res.body.data;
+  }
+
+  async function makeInvoice(unitId: string, opts: { approvalStatus?: string; status?: string; coa?: string; taxScheme?: string } = {}) {
+    const inv = await prisma.customerInvoice.create({
+      data: {
+        docNumber: `UJI-BHSTAF-${tag}-${createdInvoices.length + 1}`,
+        customerId,
+        businessUnitId: unitId,
+        dueDate: new Date('2026-12-31T00:00:00.000Z'),
+        subtotal: '550000.00',
+        taxAmount: '0.00',
+        totalAmount: '550000.00',
+        balanceDue: '550000.00',
+        status: opts.status ?? 'PENDING_APPROVAL',
+        approvalStatus: opts.approvalStatus ?? 'PENDING_APPROVAL',
+        revenueAccountCode: opts.coa ?? '420301090100',
+        taxScheme: opts.taxScheme ?? 'BEBAS_PAJAK',
+        createdById: 'uji',
+        createdByName: 'Uji',
+      },
+    });
+    createdInvoices.push(inv.id);
+    return inv;
+  }
+
+  beforeAll(async () => {
+    staffTciToken = await loginAs('staf.tci@pmoutama.demo.id');
+    staffItsToken = await loginAs('staf.its@pmoutama.demo.id');
+    bendaharaToken = await loginAs('bendahara@pmoutama.demo.id');
+    unitTciId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'BU-TCI' } })).id;
+    unitItsId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'BU-ITS' } })).id;
+    customerId = (await prisma.customer.findFirstOrThrow({ select: { id: true } })).id;
+  });
+
+  afterAll(cleanupTestInvoices);
+
+  afterAll(async () => {
+    const lines = await prisma.paymentSourceLine.findMany({ where: { paymentId: { in: createdPayments } }, select: { id: true } });
+    await prisma.fileAttachment.deleteMany({ where: { entityId: { in: [...createdPayments, ...lines.map((l) => l.id)] } } });
+    await prisma.payment.deleteMany({ where: { id: { in: createdPayments } } });
+    await prisma.customerInvoiceLine.deleteMany({ where: { customerInvoiceId: { in: createdInvoices } } });
+    await prisma.notification.deleteMany({ where: { entityId: { in: [...createdInvoices, ...createdPayments] } } });
+    await prisma.journalEntry.deleteMany({ where: { sourceId: { in: createdInvoices } } });
+    await prisma.customerInvoice.deleteMany({ where: { id: { in: createdInvoices } } });
+    await prisma.customer.deleteMany({ where: { id: { in: createdCustomers } } });
+  });
+
+  describe('Dokumen pendukung', () => {
+    it('Staf Unit bisa menambah lebih dari satu dokumen dengan nama manual, tampil di detail', async () => {
+      const draft = await createDraft(staffTciToken);
+      for (const name of ['Surat Tugas', 'Daftar Hadir']) {
+        const res = await request(app)
+          .post(`${BASE}/${draft.id}/documents`)
+          .set('Authorization', `Bearer ${staffTciToken}`)
+          .send({ name, dataUrl: PNG, fileName: 'scan.png' });
+        expect(res.status).toBe(201);
+        expect(res.body.data.name).toBe(`${name}.png`);
+      }
+      const detail = await request(app).get(`${BASE}/${draft.id}`).set('Authorization', `Bearer ${staffTciToken}`);
+      expect(detail.status).toBe(200);
+      expect(detail.body.data.documents.map((d: any) => d.name)).toEqual(['Surat Tugas.png', 'Daftar Hadir.png']);
+
+      const file = await request(app)
+        .get(`${BASE}/${draft.id}/documents/${detail.body.data.documents[0].id}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`);
+      expect(file.status).toBe(200);
+      expect(file.headers['content-type']).toBe('image/png');
+      expect(file.headers['x-content-type-options']).toBe('nosniff');
+
+      const audit = await prisma.auditLog.count({ where: { action: 'DAILY_REVENUE_DOCUMENT_UPLOADED', entityId: draft.id } });
+      expect(audit).toBe(2);
+    });
+
+    it('nama dokumen wajib, field liar ditolak, file palsu ditolak', async () => {
+      const draft = await createDraft(staffTciToken);
+      const url = `${BASE}/${draft.id}/documents`;
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      expect((await request(app).post(url).set(auth).send({ name: '', dataUrl: PNG })).status).toBe(400);
+      expect((await request(app).post(url).set(auth).send({ name: 'Surat', dataUrl: PNG, entityId: 'x' })).status).toBe(400);
+      const fake = `data:image/png;base64,${Buffer.from('<script>alert(1)</script>').toString('base64')}`;
+      expect((await request(app).post(url).set(auth).send({ name: 'Surat', dataUrl: fake })).status).toBe(400);
+    });
+
+    it('unit lain tidak bisa melihat, menambah, atau menghapus dokumen (404)', async () => {
+      const draft = await createDraft(staffTciToken);
+      const up = await request(app)
+        .post(`${BASE}/${draft.id}/documents`)
+        .set('Authorization', `Bearer ${staffTciToken}`)
+        .send({ name: 'Surat Tugas', dataUrl: PNG });
+      const docId = up.body.data.id;
+      const other = { Authorization: `Bearer ${staffItsToken}` };
+      expect((await request(app).get(`${BASE}/${draft.id}/documents/${docId}`).set(other)).status).toBe(404);
+      expect((await request(app).post(`${BASE}/${draft.id}/documents`).set(other).send({ name: 'Lain', dataUrl: PNG })).status).toBe(404);
+      expect((await request(app).delete(`${BASE}/${draft.id}/documents/${docId}`).set(other)).status).toBe(404);
+    });
+
+    it('Bendahara tidak bisa menambah dokumen (403); Staf Unit bisa menghapus selama Draft', async () => {
+      const draft = await createDraft(staffTciToken);
+      const res = await request(app)
+        .post(`${BASE}/${draft.id}/documents`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
+        .send({ name: 'Surat', dataUrl: PNG });
+      expect(res.status).toBe(403);
+
+      const up = await request(app)
+        .post(`${BASE}/${draft.id}/documents`)
+        .set('Authorization', `Bearer ${staffTciToken}`)
+        .send({ name: 'Surat Tugas', dataUrl: PNG });
+      const del = await request(app).delete(`${BASE}/${draft.id}/documents/${up.body.data.id}`).set('Authorization', `Bearer ${staffTciToken}`);
+      expect(del.status).toBe(200);
+      expect(await prisma.fileAttachment.count({ where: { id: up.body.data.id } })).toBe(0);
+    });
+
+    it('setelah dikirim, dokumen tidak bisa ditambah atau dihapus (409)', async () => {
+      const draft = await createDraft(staffTciToken);
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      const up = await request(app).post(`${BASE}/${draft.id}/documents`).set(auth).send({ name: 'Surat Tugas', dataUrl: PNG });
+      await request(app).post(`${BASE}/${draft.id}/lines/TUNAI/proof`).set(auth).send({ dataUrl: PNG });
+      await linkTestInvoice(staffTciToken, draft.id);
+      expect((await request(app).post(`${BASE}/${draft.id}/submit`).set(auth).send({})).status).toBe(200);
+      expect((await request(app).post(`${BASE}/${draft.id}/documents`).set(auth).send({ name: 'Baru', dataUrl: PNG })).status).toBe(409);
+      expect((await request(app).delete(`${BASE}/${draft.id}/documents/${up.body.data.id}`).set(auth)).status).toBe(409);
+    });
+  });
+
+  describe('Lengkapi Invoice', () => {
+    it('catatan baru belum lengkap invoice; setelah ditautkan COA dan skema pajak ikut invoice', async () => {
+      const draft = await createDraft(staffTciToken);
+      expect(draft.invoiceCompleted).toBe(false);
+      expect(draft.customerInvoiceId).toBeNull();
+
+      const inv = await makeInvoice(unitTciId, { coa: '420301090100', taxScheme: 'BEBAS_PAJAK' });
+      const res = await request(app)
+        .post(`${BASE}/${draft.id}/link-invoice`)
+        .set('Authorization', `Bearer ${staffTciToken}`)
+        .send({ customerInvoiceId: inv.id });
+      expect(res.status).toBe(200);
+      expect(res.body.data.invoiceCompleted).toBe(true);
+      expect(res.body.data.customerInvoiceId).toBe(inv.id);
+      expect(res.body.data.invoiceDocNumber).toBe(inv.docNumber);
+      expect(res.body.data.revenueAccountCode).toBe('420301090100');
+      expect(res.body.data.taxScheme).toBe('BEBAS_PAJAK');
+      expect(res.body.data.status).toBe('DRAFT');
+
+      const audit = await prisma.auditLog.count({ where: { action: 'DAILY_REVENUE_INVOICE_LINKED', entityId: draft.id } });
+      expect(audit).toBe(1);
+    });
+
+    it('mengubah Draft tanpa mengirim customerInvoiceId tidak melepas invoice', async () => {
+      const draft = await createDraft(staffTciToken);
+      const inv = await makeInvoice(unitTciId);
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      await request(app).post(`${BASE}/${draft.id}/link-invoice`).set(auth).send({ customerInvoiceId: inv.id });
+      const put = await request(app)
+        .put(`${BASE}/${draft.id}`)
+        .set(auth)
+        .send({
+          revenueType: 'EKSTERNAL',
+          paymentDate: today,
+          payerName: 'Tamu Wisma Ubah',
+          activityTitle: 'Menginap rombongan',
+          rincianLabel: 'Kamar Wisma',
+          lines: [{ source: 'TUNAI', amount: '550000.00' }],
+        });
+      expect(put.status).toBe(200);
+      expect(put.body.data.customerInvoiceId).toBe(inv.id);
+      expect(put.body.data.revenueAccountCode).toBe('420301090100');
+    });
+
+    it('invoice unit lain, invoice batal, dan invoice kedua ditolak', async () => {
+      const draft = await createDraft(staffTciToken);
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      const itsInv = await makeInvoice(unitItsId);
+      expect((await request(app).post(`${BASE}/${draft.id}/link-invoice`).set(auth).send({ customerInvoiceId: itsInv.id })).status).toBe(400);
+      const voidInv = await makeInvoice(unitTciId, { status: 'VOID', approvalStatus: 'APPROVED' });
+      expect((await request(app).post(`${BASE}/${draft.id}/link-invoice`).set(auth).send({ customerInvoiceId: voidInv.id })).status).toBe(400);
+
+      const first = await makeInvoice(unitTciId);
+      expect((await request(app).post(`${BASE}/${draft.id}/link-invoice`).set(auth).send({ customerInvoiceId: first.id })).status).toBe(200);
+      const second = await makeInvoice(unitTciId);
+      const res = await request(app).post(`${BASE}/${draft.id}/link-invoice`).set(auth).send({ customerInvoiceId: second.id });
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('INVOICE_ALREADY_LINKED');
+    });
+
+    it('Staf unit lain 404, Bendahara 403, field liar 400', async () => {
+      const draft = await createDraft(staffTciToken);
+      const inv = await makeInvoice(unitTciId);
+      const url = `${BASE}/${draft.id}/link-invoice`;
+      expect((await request(app).post(url).set('Authorization', `Bearer ${staffItsToken}`).send({ customerInvoiceId: inv.id })).status).toBe(404);
+      expect((await request(app).post(url).set('Authorization', `Bearer ${bendaharaToken}`).send({ customerInvoiceId: inv.id })).status).toBe(403);
+      expect(
+        (await request(app).post(url).set('Authorization', `Bearer ${staffTciToken}`).send({ customerInvoiceId: inv.id, revenueAccountCode: '1' })).status
+      ).toBe(400);
+    });
+  });
+  describe('Kirim, hapus Draft, tabel Buku Harian', () => {
+    it('Draft tampil di tabel Buku Harian (/revenue/buku-harian)', async () => {
+      const draft = await createDraft(staffTciToken);
+      const res = await request(app)
+        .get('/api/v1/revenue/buku-harian')
+        .query({ month: today.slice(0, 7) })
+        .set('Authorization', `Bearer ${staffTciToken}`);
+      expect(res.status).toBe(200);
+      const row = res.body.data.rows.find((r: any) => r.id === draft.id);
+      expect(row?.approvalStatus).toBe('DRAFT');
+    });
+
+    it('Kirim ditolak sebelum invoice dilengkapi (INVOICE_REQUIRED)', async () => {
+      const draft = await createDraft(staffTciToken);
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      await request(app).post(`${BASE}/${draft.id}/lines/TUNAI/proof`).set(auth).send({ dataUrl: PNG });
+      const res = await request(app).post(`${BASE}/${draft.id}/submit`).set(auth).send({});
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('INVOICE_REQUIRED');
+    });
+
+    it('Draft tanpa invoice bisa dihapus beserta bukti dan dokumennya', async () => {
+      const draft = await createDraft(staffTciToken);
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      await request(app).post(`${BASE}/${draft.id}/lines/TUNAI/proof`).set(auth).send({ dataUrl: PNG });
+      await request(app).post(`${BASE}/${draft.id}/documents`).set(auth).send({ name: 'Surat Tugas', dataUrl: PNG });
+      const lineIds = (await prisma.paymentSourceLine.findMany({ where: { paymentId: draft.id } })).map((l) => l.id);
+
+      expect((await request(app).delete(`${BASE}/${draft.id}`).set({ Authorization: `Bearer ${staffItsToken}` })).status).toBe(404);
+      expect((await request(app).delete(`${BASE}/${draft.id}`).set({ Authorization: `Bearer ${bendaharaToken}` })).status).toBe(403);
+
+      const res = await request(app).delete(`${BASE}/${draft.id}`).set(auth);
+      expect(res.status).toBe(200);
+      expect(await prisma.payment.count({ where: { id: draft.id } })).toBe(0);
+      expect(await prisma.fileAttachment.count({ where: { entityId: { in: [draft.id, ...lineIds] } } })).toBe(0);
+      expect(await prisma.auditLog.count({ where: { action: 'DAILY_REVENUE_DELETED', entityId: draft.id } })).toBe(1);
+    });
+
+    it('setelah invoice dilengkapi, Draft tidak bisa dihapus (409)', async () => {
+      const draft = await createDraft(staffTciToken);
+      const inv = await makeInvoice(unitTciId);
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      await request(app).post(`${BASE}/${draft.id}/link-invoice`).set(auth).send({ customerInvoiceId: inv.id });
+      const res = await request(app).delete(`${BASE}/${draft.id}`).set(auth);
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('INVOICE_LINKED');
+    });
+
+    it('daftar bisa difilter per invoice untuk Cek Bukti dari invoice', async () => {
+      const draft = await createDraft(staffTciToken);
+      const inv = await makeInvoice(unitTciId);
+      await request(app).post(`${BASE}/${draft.id}/link-invoice`).set({ Authorization: `Bearer ${staffTciToken}` }).send({ customerInvoiceId: inv.id });
+      const res = await request(app).get(BASE).query({ customerInvoiceId: inv.id }).set({ Authorization: `Bearer ${bendaharaToken}` });
+      expect(res.status).toBe(200);
+      expect(res.body.data.map((r: any) => r.id)).toEqual([draft.id]);
+    });
+  });
+
+  describe('Kwitansi dan pelanggan manual', () => {
+    it('Kwitansi pendapatan harian ditolak sebelum Final dan lunas', async () => {
+      const draft = await createDraft(staffTciToken);
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      const inv = await makeInvoice(unitTciId, { status: 'ISSUED', approvalStatus: 'APPROVED' });
+      await request(app).post(`${BASE}/${draft.id}/link-invoice`).set(auth).send({ customerInvoiceId: inv.id });
+      await request(app).post(`${BASE}/${draft.id}/lines/TUNAI/proof`).set(auth).send({ dataUrl: PNG });
+      expect((await request(app).post(`${BASE}/${draft.id}/submit`).set(auth).send({})).status).toBe(200);
+
+      const res = await request(app).post(`/api/v1/revenue/payments/${draft.id}/issue-receipt`).set(auth).send({ receiptType: 'KUITANSI' });
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('RECEIPT_NOT_SETTLED');
+
+      // Final tetapi invoice belum lunas juga ditolak.
+      await prisma.payment.update({ where: { id: draft.id }, data: { approvalStatus: 'APPROVED', status: 'CONFIRMED' } });
+      const res2 = await request(app).post(`/api/v1/revenue/payments/${draft.id}/issue-receipt`).set(auth).send({ receiptType: 'KUITANSI' });
+      expect(res2.status).toBe(409);
+      expect(res2.body.error.message).toContain(inv.docNumber);
+
+      await prisma.customerInvoice.update({ where: { id: inv.id }, data: { status: 'PAID', balanceDue: '0.00', paidAmount: '550000.00' } });
+      const ok = await request(app).post(`/api/v1/revenue/payments/${draft.id}/issue-receipt`).set(auth).send({ receiptType: 'KUITANSI' });
+      expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    });
+
+    it('invoice bisa dibuat dengan pelanggan baru yang diketik manual, nama sama tidak dobel', async () => {
+      const product = await prisma.productService.findFirstOrThrow({ where: { businessUnitId: unitTciId, isActive: true } });
+      const name = `Pelanggan Manual ${tag}`;
+      const payload = (newCustomer: any, customerId?: string) => ({
+        ...(customerId ? { customerId } : {}),
+        ...(newCustomer ? { newCustomer } : {}),
+        businessUnitId: unitTciId,
+        activityTitle: 'Sewa ruang rapat',
+        autoFitTax: true,
+        lines: [{ productServiceId: product.id, description: product.name, quantity: 1, duration: 1, unitPrice: 100000 }],
+      });
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      const a = await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name, organizationType: 'INDIVIDUAL' }));
+      expect(a.status, JSON.stringify(a.body)).toBe(201);
+      createdInvoices.push(a.body.data.id);
+      const b = await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name: name.toUpperCase() }));
+      expect(b.status).toBe(201);
+      createdInvoices.push(b.body.data.id);
+      const custs = await prisma.customer.findMany({ where: { name: { equals: name, mode: 'insensitive' } } });
+      expect(custs).toHaveLength(1);
+      expect(a.body.data.customerId).toBe(custs[0].id);
+      expect(b.body.data.customerId).toBe(custs[0].id);
+      createdCustomers.push(custs[0].id);
+
+      expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload(null))).status).toBe(400);
+      expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name: 'X' }))).status).toBe(400);
+      expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name }, customerId))).status).toBe(400);
+    });
+  });
+});

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { linkTestInvoice, cleanupTestInvoices } from './support/daily-invoice.js';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 
@@ -90,6 +91,7 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
     for (const l of lines) {
       expect((await request(app).post(`${DAILY}/${id}/lines/${l.source}/proof`).set(auth('staff')).send({ dataUrl: PNG, fileName: 'b.png' })).status).toBe(201);
     }
+    await linkTestInvoice(tokens.staff, id);
     expect((await request(app).post(`${DAILY}/${id}/submit`).set(auth('staff')).send({})).status).toBe(200);
     expect((await request(app).post(`${DAILY}/${id}/verify`).set(auth('unitManager')).send({})).status).toBe(200);
     return res.body.data;
@@ -125,6 +127,8 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
     importId = imp.id;
     created.imports.push(imp.id);
   });
+
+  afterAll(cleanupTestInvoices);
 
   afterAll(async () => {
     const payments = await prisma.payment.findMany({ where: { id: { in: created.payments } }, select: { journalEntryId: true } });
@@ -308,6 +312,9 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
 
     it('pendapatan tanpa invoice dan faktur berstatus Selisih (belum lengkap)', async () => {
       const rev = await verifiedRevenue([{ source: 'TRANSFER', amount: '250000' }]);
+      // Sejak Lengkapi Invoice, catatan tidak bisa dikirim tanpa invoice. Tautan dilepas langsung di DB
+      // untuk mensimulasikan data lama yang belum punya invoice.
+      await prisma.payment.update({ where: { id: rev.id }, data: { customerInvoiceId: null } });
       const row = await rowOf(rev.id);
       expect(row.result).toBe('SELISIH');
       expect(row.invoice.status).toBe('BELUM_ADA');

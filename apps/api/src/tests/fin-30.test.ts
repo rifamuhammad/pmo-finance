@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { linkTestInvoice, cleanupTestInvoices } from './support/daily-invoice.js';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { makeRekonsiliasiCocok, cleanupRekonsiliasiCocok } from './support/rekonsiliasi-cocok.js';
@@ -68,6 +69,8 @@ describe('FIN-30 Input Pendapatan Harian', () => {
   });
 
   afterAll(cleanupRekonsiliasiCocok);
+
+  afterAll(cleanupTestInvoices);
 
   afterAll(async () => {
     const lines = await prisma.paymentSourceLine.findMany({ where: { paymentId: { in: createdIds } }, select: { id: true } });
@@ -207,6 +210,7 @@ describe('FIN-30 Input Pendapatan Harian', () => {
       expect(proof.status).toBe(200);
       expect(proof.headers['content-type']).toContain('image/png');
 
+      await linkTestInvoice(staffTciToken, draft.id);
       const sent = await request(app).post(`${BASE}/${draft.id}/submit`).set('Authorization', `Bearer ${staffTciToken}`).send({});
       expect(sent.status).toBe(200);
       expect(sent.body.data.status).toBe('PENDING_APPROVAL');
@@ -276,6 +280,7 @@ describe('FIN-30 Input Pendapatan Harian', () => {
       const draft = await createDraft(staffTciToken, { revenueType: 'INTERNAL_UT' });
       await uploadProof(staffTciToken, draft.id, 'TRANSFER');
       await uploadProof(staffTciToken, draft.id, 'TUNAI');
+      await linkTestInvoice(staffTciToken, draft.id);
       const sent = await request(app).post(`${BASE}/${draft.id}/submit`).set('Authorization', `Bearer ${staffTciToken}`).send({});
       expect(sent.status).toBe(200);
 
