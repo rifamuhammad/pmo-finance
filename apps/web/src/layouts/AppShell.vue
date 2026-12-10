@@ -94,14 +94,14 @@ const notifFilter = ref<'all' | 'unread' | 'action'>('all');
 const markingAllRead = ref(false);
 const fiscalPeriods = ref<any[]>([]);
 
-// Grup sidebar yang terbuka. Grup yang dibuka user tetap terbuka sampai ditutup sendiri,
-// dan grup halaman aktif selalu ikut dibuka supaya kelihatan sedang di menu mana.
+// Hanya satu grup sidebar yang terbuka. Membuka grup lain menutup yang sebelumnya,
+// dan grup halaman aktif ikut dibuka supaya kelihatan sedang di menu mana.
 const openGroups = ref<Record<string, boolean>>({});
 
 const isGatewayScreen = computed(() => route.path === '/');
 
-function openGroup(groupId: string | null) {
-  if (groupId) openGroups.value = { ...openGroups.value, [groupId]: true };
+function setSingleOpenGroup(groupId: string | null) {
+  openGroups.value = groupId ? { [groupId]: true } : {};
 }
 
 function getActiveGroupForPath(p: string): string | null {
@@ -120,10 +120,10 @@ function getActiveGroupForPath(p: string): string | null {
 function toggleGroup(groupId: string) {
   if (sidebarCollapsed.value) {
     sidebarCollapsed.value = false;
-    openGroup(groupId);
+    setSingleOpenGroup(groupId);
     return;
   }
-  openGroups.value = { ...openGroups.value, [groupId]: !openGroups.value[groupId] };
+  setSingleOpenGroup(openGroups.value[groupId] ? null : groupId);
 }
 
 function toggleDesktopSidebar() {
@@ -833,7 +833,7 @@ watch(
     if (p === '/revenue' || p.startsWith('/penerimaan')) {
       if (auth.canAccessPenerimaan) auth.setWorkspace('PENERIMAAN');
     }
-    openGroup(getActiveGroupForPath(p));
+    setSingleOpenGroup(getActiveGroupForPath(p));
   },
   { immediate: true }
 );
