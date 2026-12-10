@@ -26,6 +26,8 @@ export const useAuthStore = defineStore('auth', () => {
   const activePeriod = ref<{ id: string; code: string; name: string; status?: string; isClosed: boolean } | null>(null);
   const unreadNotifications = ref<number>(0);
   const pendingApprovalsCount = ref<number>(0);
+  // FIN-55: jumlah tugas alur Pengeluaran baru (lencana Antrean Persetujuan).
+  const pengeluaranTaskCount = ref<number>(0);
   const settings = ref<Record<string, string>>({});
   const selectedBusinessUnitId = ref<string>('');
   const theme = ref<'light'>('light');
@@ -188,12 +190,14 @@ export const useAuthStore = defineStore('auth', () => {
         activePeriod: { id: string; code: string; name: string; status?: string; isClosed: boolean } | null;
         unreadNotifications: number;
         pendingApprovalsCount?: number;
+        pengeluaranTaskCount?: number;
         settings: Record<string, string>;
       }>('/auth/me');
       user.value = res.data.user;
       activePeriod.value = res.data.activePeriod;
       unreadNotifications.value = res.data.unreadNotifications ?? 0;
       pendingApprovalsCount.value = res.data.pendingApprovalsCount ?? 0;
+      pengeluaranTaskCount.value = res.data.pengeluaranTaskCount ?? 0;
       settings.value = res.data.settings || {};
       localStorage.setItem('pmo_erp_user', JSON.stringify(res.data.user));
     } catch {
@@ -230,6 +234,7 @@ export const useAuthStore = defineStore('auth', () => {
     activePeriod,
     unreadNotifications,
     pendingApprovalsCount,
+    pengeluaranTaskCount,
     settings,
     selectedBusinessUnitId,
     theme,

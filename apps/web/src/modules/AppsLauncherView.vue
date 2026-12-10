@@ -15,7 +15,7 @@ const roleLabel = computed(() => auth.effectiveRoleName || 'Pengguna ERP');
 
 const MODULES = {
   PENERIMAAN: { allowed: () => auth.canAccessPenerimaan, name: 'Modul Penerimaan', home: '/dashboard' },
-  PENGELUARAN: { allowed: () => auth.canAccessPengeluaran, name: 'Modul Pengeluaran', home: '/dashboard' },
+  PENGELUARAN: { allowed: () => auth.canAccessPengeluaran, name: 'Modul Pengeluaran', home: '/pengeluaran/ringkasan' },
   // FIN-48
   LAPORAN: { allowed: () => auth.canAccessLaporan, name: 'Modul Laporan Keuangan', home: '/laporan/realisasi' },
 } as const;

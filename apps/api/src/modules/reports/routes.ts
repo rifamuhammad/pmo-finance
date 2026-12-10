@@ -1775,9 +1775,9 @@ function formatRupiahInt(amount: number): string {
 }
 
 async function buildAiAssistantContext(user: NonNullable<Express.Request['user']>) {
-  const isUnitScoped = Boolean(user.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(user.roleCode));
+  const unitScoped = isUnitScoped(user);
   const unitFilter: Record<string, unknown> = {};
-  if (isUnitScoped && user.businessUnitId) {
+  if (unitScoped && user.businessUnitId) {
     unitFilter.businessUnitId = user.businessUnitId;
   }
 
@@ -1829,7 +1829,7 @@ async function buildAiAssistantContext(user: NonNullable<Express.Request['user']
       where: {
         journalEntry: {
           status: 'POSTED',
-          ...(isUnitScoped && user.businessUnitId ? { businessUnitId: user.businessUnitId } : {}),
+          ...(unitScoped && user.businessUnitId ? { businessUnitId: user.businessUnitId } : {}),
         },
       },
     }),
@@ -1955,7 +1955,7 @@ async function buildAiAssistantContext(user: NonNullable<Express.Request['user']
   ];
 
   return {
-    isUnitScoped,
+    isUnitScoped: unitScoped,
     quickPrompts,
     qwenContext: {
       user: {

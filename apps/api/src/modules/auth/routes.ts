@@ -7,6 +7,7 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { resolveOpenFiscalPeriodForDate } from '../../shared/accounting-engine.js';
 import { getUserUnreadNotificationCount } from '../../shared/notifications.js';
 import { AppError, requireAuth } from '../../middleware/auth.js';
+import { buildQueue } from '../costrequest/antrean.js';
 
 export const authRouter = Router();
 
@@ -147,7 +148,7 @@ authRouter.get('/me', requireAuth, async (req, res, next) => {
       approvalWhere.requestedById = { not: user.id };
     }
 
-    const [activePeriod, unreadCount, pendingApprovalsCount, settings] = await Promise.all([
+    const [activePeriod, unreadCount, pendingApprovalsCount, settings, pengeluaranTasks] = await Promise.all([
       resolveOpenFiscalPeriodForDate(prisma, new Date()),
       getUserUnreadNotificationCount(prisma, {
         userId: user.id,
@@ -158,6 +159,8 @@ authRouter.get('/me', requireAuth, async (req, res, next) => {
         where: approvalWhere,
       }),
       prisma.systemSetting.findMany(),
+      // FIN-55: jumlah tugas alur Pengeluaran baru untuk lencana Antrean Persetujuan.
+      buildQueue(req.user!).catch(() => []),
     ]);
 
     res.json({
@@ -178,6 +181,7 @@ authRouter.get('/me', requireAuth, async (req, res, next) => {
         },
         activePeriod,
         unreadNotifications: unreadCount,
+        pengeluaranTaskCount: pengeluaranTasks.length,
         pendingApprovalsCount,
         settings: Object.fromEntries(settings.map((s) => [s.key, s.value])),
       },

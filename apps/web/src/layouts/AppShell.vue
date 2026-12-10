@@ -122,8 +122,8 @@ function switchWorkspace(ws: 'PENERIMAAN' | 'PENGELUARAN') {
       router.push('/revenue?tab=buku_harian');
     }
   } else {
-    if (route.path.startsWith('/revenue') || route.path.startsWith('/penerimaan')) {
-      router.push('/dashboard');
+    if (route.path.startsWith('/revenue') || route.path.startsWith('/penerimaan') || route.path.startsWith('/dashboard')) {
+      router.push('/pengeluaran/ringkasan');
     }
   }
 }
@@ -366,19 +366,19 @@ const sidebarSections = computed<SidebarSection[]>(() => {
       id: 'dashboard-sec',
       title: 'DASHBOARD',
       items: [
+        // FIN-55: ringkasan dan antrean mengikuti alur Pengeluaran baru, bukan dashboard dan inbox approval versi lama.
         {
           id: 'dashboard',
-          label: 'Ringkasan Keuangan',
-          to: '/dashboard',
+          label: 'Ringkasan Pengeluaran',
+          to: '/pengeluaran/ringkasan',
           icon: 'dashboard',
         },
         {
           id: 'approvals',
-          label: 'Antrean Persetujuan',
-          to: '/approvals',
+          label: 'Antrean Tugas',
+          to: '/pengeluaran/antrean',
           icon: 'check',
-          permission: 'approval:view',
-          badge: auth.pendingApprovalsCount > 0 ? auth.pendingApprovalsCount : undefined,
+          badge: auth.pengeluaranTaskCount > 0 ? auth.pengeluaranTaskCount : undefined,
         },
       ],
     },
@@ -511,7 +511,7 @@ function navigateTo(to: string) {
 // Dynamic Breadcrumb rendered inside <main> above H1 (DropX 1:1 pattern!)
 const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   const domainLabel = { PENERIMAAN: 'Penerimaan', PENGELUARAN: 'Pengeluaran', LAPORAN: 'Laporan Keuangan' }[effectiveWorkspace.value];
-  const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: effectiveWorkspace.value === 'LAPORAN' ? '/laporan/realisasi' : '/dashboard' }];
+  const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: effectiveWorkspace.value === 'LAPORAN' ? '/laporan/realisasi' : effectiveWorkspace.value === 'PENGELUARAN' ? '/pengeluaran/ringkasan' : '/dashboard' }];
   // FIN-48
   const laporan: Record<string, [string, string]> = {
     '/laporan/realisasi': ['Anggaran', 'Realisasi Anggaran'],
@@ -529,6 +529,9 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   if (route.path === '/dashboard') {
     return [{ label: 'Dashboard' }];
   }
+  // FIN-55
+  if (route.path === '/pengeluaran/ringkasan') return [{ label: domainLabel }, { label: 'Ringkasan' }];
+  if (route.path === '/pengeluaran/antrean') return [{ label: domainLabel, to: '/pengeluaran/ringkasan' }, { label: 'Antrean Tugas' }];
   if (route.path === '/revenue') {
     const tab = String(route.query.tab || 'buku_harian');
     base.push({ label: 'Transaksi' });

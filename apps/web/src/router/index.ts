@@ -24,6 +24,8 @@ import ReportsStrategyView from '../modules/ReportsStrategyView.vue';
 import FinancialStatementsPage from '../modules/laporan/FinancialStatementsPage.vue';
 import BukuPajakPage from '../modules/laporan/BukuPajakPage.vue';
 import BukuBesarPage from '../modules/laporan/BukuBesarPage.vue';
+import RingkasanPengeluaranPage from '../modules/costrequest/RingkasanPengeluaranPage.vue';
+import AntreanTugasPage from '../modules/costrequest/AntreanTugasPage.vue';
 import AdminAuditView from '../modules/AdminAuditView.vue';
 import AssetsView from '../modules/AssetsView.vue';
 import HrisView from '../modules/HrisView.vue';
@@ -73,6 +75,9 @@ export const router = createRouter({
           component: BlockGrantPage,
           meta: { title: 'Dana Block Grant', permission: 'blockgrant:view' },
         },
+        // FIN-55: halaman awal dan antrean Pengeluaran sesuai alur baru. Semua role Pengeluaran boleh membuka, isinya disaring di API.
+        { path: 'pengeluaran/ringkasan', name: 'pengeluaran-ringkasan', component: RingkasanPengeluaranPage, meta: { title: 'Ringkasan Pengeluaran' } },
+        { path: 'pengeluaran/antrean', name: 'pengeluaran-antrean', component: AntreanTugasPage, meta: { title: 'Antrean Tugas' } },
         {
           // FIN-25: pengajuan kebutuhan cost dari pos DRAUK unit.
           path: 'pengeluaran/pengajuan',
