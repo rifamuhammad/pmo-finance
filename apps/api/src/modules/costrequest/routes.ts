@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents } from '../../shared/decimal.js';
+import { shiftInclude, serializeSpecial } from './khusus.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { AppError, requireAuth, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
 import { DRAUK_ACTIVE_STATUSES } from '../budget/drauk.js';
@@ -55,6 +56,7 @@ const include = {
   businessUnit: { select: { id: true, code: true, name: true } },
   budget: { select: { id: true, docNumber: true, title: true } },
   items: { include: { budgetLine: { select: { id: true, description: true, subActivity: true, accountCode: true } } } },
+  shifts: shiftInclude,
 } satisfies Prisma.CostRequestInclude;
 
 type CrFull = Prisma.CostRequestGetPayload<{ include: typeof include }>;
@@ -82,6 +84,8 @@ export function serialize(cr: CrFull, user: User) {
     },
     stage: STAGES.findIndex((st) => (st.statuses as readonly string[]).includes(cr.status)),
     estimatedAmount: Number(cr.estimatedAmount),
+    // FIN-52
+    ...serializeSpecial(cr),
     // FIN-51
     ...dueInfo(cr),
   };
@@ -131,6 +135,16 @@ const bodySchema = z.object({
   neededDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   notes: z.string().trim().max(1000).optional(),
   items: z.array(itemSchema).min(1, 'Isi minimal satu item.').max(100),
+  // FIN-52: pengajuan khusus, misalnya event, yang menggeser sisa pagu dari pos lain di DRAUK yang sama.
+  special: z
+    .object({
+      reason: z.string().trim().min(10, 'Tulis alasan pengajuan khusus, minimal 10 karakter.').max(1000),
+      shifts: z
+        .array(z.object({ fromLineId: z.string().min(1), toLineId: z.string().min(1), amount: z.number().positive('Nilai geser harus lebih dari 0.') }))
+        .min(1, 'Pilih pos sumber untuk menutup kekurangan pagu.')
+        .max(20),
+    })
+    .optional(),
 });
 
 async function resolveBody(user: User, body: z.infer<typeof bodySchema>) {
@@ -161,7 +175,16 @@ async function resolveBody(user: User, body: z.infer<typeof bodySchema>) {
     };
   });
   const totalCents = items.reduce((s, i) => s + i.totalCents, 0n);
-  return { budget, items: items.map(({ totalCents: _t, ...rest }) => rest), totalCents };
+  const itemLines = new Set(items.map((i) => i.budgetLineId));
+  const shifts = (body.special?.shifts ?? []).map((x) => {
+    if (!lineIds.has(x.fromLineId) || !lineIds.has(x.toLineId)) throw new AppError(400, 'LINE_NOT_IN_DRAUK', 'Geser pos hanya bisa antarpos di DRAUK yang sama.');
+    if (x.fromLineId === x.toLineId) throw new AppError(400, 'SHIFT_SAME_LINE', 'Pos sumber dan pos tujuan harus berbeda.');
+    if (!itemLines.has(x.toLineId)) throw new AppError(400, 'SHIFT_TARGET', 'Pos tujuan geser harus dipakai item di pengajuan ini.');
+    if (itemLines.has(x.fromLineId)) throw new AppError(400, 'SHIFT_SOURCE', 'Pos sumber tidak boleh dipakai item di pengajuan ini.');
+    return { fromLineId: x.fromLineId, toLineId: x.toLineId, amount: fromCents(toCents(x.amount)) };
+  });
+  const special = { isSpecial: Boolean(body.special), specialReason: body.special?.reason ?? null };
+  return { budget, items: items.map(({ totalCents: _t, ...rest }) => rest), totalCents, shifts, special };
 }
 
 // -------------------------------------------------------------
@@ -307,7 +330,7 @@ costRequestRouter.post('/', requirePermission('costrequest:create'), async (req,
   try {
     const user = req.user!;
     const body = bodySchema.parse(req.body);
-    const { budget, items, totalCents } = await resolveBody(user, body);
+    const { budget, items, totalCents, shifts, special } = await resolveBody(user, body);
     const year = new Date().getFullYear();
 
     const created = await withDocNumberRetry(() =>
@@ -326,6 +349,8 @@ costRequestRouter.post('/', requirePermission('costrequest:create'), async (req,
           createdById: user.userId,
           createdByName: user.fullName,
           items: { create: items },
+          ...special,
+          shifts: { create: shifts },
         },
       });
       await audit(tx, user, req.requestId, cr, 'COST_REQUEST_CREATED', `Membuat draft pengajuan ${cr.docNumber} senilai ${rp(totalCents)}`);
@@ -345,11 +370,12 @@ costRequestRouter.put('/:id', requirePermission('costrequest:create'), async (re
     if (cr.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat pengajuan yang bisa mengubahnya.');
     if (!EDITABLE.includes(cr.status)) throw new AppError(409, 'INVALID_STATE', 'Pengajuan yang sudah diajukan atau diputuskan tidak bisa diubah.');
     const body = bodySchema.parse(req.body);
-    const { budget, items, totalCents } = await resolveBody(user, body);
+    const { budget, items, totalCents, shifts, special } = await resolveBody(user, body);
     if (budget.businessUnitId !== cr.businessUnitId) throw new AppError(400, 'UNIT_CHANGED', 'Unit pengajuan tidak bisa diganti.');
 
     await prisma.$transaction(async (tx) => {
       await tx.costRequestItem.deleteMany({ where: { costRequestId: cr.id } });
+      await tx.costRequestShift.deleteMany({ where: { costRequestId: cr.id } });
       await tx.costRequest.update({
         where: { id: cr.id },
         data: {
@@ -359,6 +385,8 @@ costRequestRouter.put('/:id', requirePermission('costrequest:create'), async (re
           notes: body.notes || null,
           totalAmount: fromCents(totalCents),
           items: { create: items },
+          ...special,
+          shifts: { create: shifts },
         },
       });
       await audit(tx, user, req.requestId, cr, 'COST_REQUEST_UPDATED', `Mengubah pengajuan ${cr.docNumber}, total ${rp(totalCents)}`);

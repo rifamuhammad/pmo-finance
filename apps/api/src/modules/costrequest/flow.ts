@@ -165,15 +165,31 @@ export async function unitFunds(db: Db, budgetId: string, excludeRequestId?: str
   return { released, used, reserved, available: released - used - reserved };
 }
 
-/** Sisa pagu tiap pos DRAUK, setelah terpakai dan dipesan. */
-export async function lineFunds(db: Db, lineIds: string[], excludeRequestId?: string) {
+type ShiftLike = { fromLineId: string; toLineId: string; amount: Prisma.Decimal; appliedAt?: Date | null };
+
+/**
+ * Sisa pagu tiap pos DRAUK, setelah terpakai dan dipesan.
+ * FIN-52: geseran pos yang belum disahkan GM ikut dihitung. Pos sumber berkurang, pos tujuan bertambah.
+ * Geseran pengajuan yang sedang dicek (ownShifts) dihitung walau statusnya belum memesan dana.
+ */
+export async function lineFunds(db: Db, lineIds: string[], excludeRequestId?: string, ownShifts: ShiftLike[] = []) {
   const lines = await db.budgetLine.findMany({ where: { id: { in: lineIds } } });
   const reserved = await reservedItems(db, { budgetLineId: { in: lineIds } }, excludeRequestId);
+  const others = await db.costRequestShift.findMany({
+    where: {
+      appliedAt: null,
+      OR: [{ fromLineId: { in: lineIds } }, { toLineId: { in: lineIds } }],
+      costRequest: { status: { in: RESERVING_STATUSES }, ...(excludeRequestId ? { id: { not: excludeRequestId } } : {}) },
+    },
+    select: { fromLineId: true, toLineId: true, amount: true },
+  });
+  const pending = [...others, ...ownShifts.filter((x) => !x.appliedAt)];
   const map = new Map<string, { pagu: bigint; used: bigint; reserved: bigint; available: bigint }>();
   for (const l of lines) {
     const res = reserved.filter((r) => r.budgetLineId === l.id).reduce((s, r) => s + toCents(r.totalAmount), 0n);
     const used = toCents(l.committedAmount) + toCents(l.actualAmount);
-    const pagu = toCents(l.allocatedAmount);
+    const shift = pending.reduce((s, x) => s + (x.toLineId === l.id ? toCents(x.amount) : 0n) - (x.fromLineId === l.id ? toCents(x.amount) : 0n), 0n);
+    const pagu = toCents(l.allocatedAmount) + shift;
     map.set(l.id, { pagu, used, reserved: res, available: pagu - used - res });
   }
   return map;
@@ -183,6 +199,7 @@ interface CrForFunds {
   id: string;
   budgetId: string;
   items: { budgetLineId: string; totalAmount: Prisma.Decimal }[];
+  shifts?: (ShiftLike & { id: string })[];
 }
 
 /** Cek kecukupan dana untuk pengajuan ini (pengajuan itu sendiri tidak ikut dihitung). Kosong kalau cukup. */
@@ -194,13 +211,19 @@ export async function fundProblems(db: Db, cr: CrForFunds) {
     problems.push(`Total ${rp(total)} melebihi dana unit yang tersedia ${rp(unit.available > 0n ? unit.available : 0n)}.`);
   }
   const perLine = perLineCents(cr.items);
-  const lines = await lineFunds(db, [...perLine.keys()], cr.id);
+  // FIN-52: pos sumber geseran juga dicek supaya sisanya tidak minus.
+  for (const x of cr.shifts ?? []) if (!perLine.has(x.fromLineId)) perLine.set(x.fromLineId, 0n);
+  const lines = await lineFunds(db, [...perLine.keys()], cr.id, cr.shifts ?? []);
   const lineRows = await db.budgetLine.findMany({ where: { id: { in: [...perLine.keys()] } }, select: { id: true, description: true } });
   for (const [lineId, amount] of perLine) {
     const f = lines.get(lineId);
     if (f && amount > f.available) {
       const name = lineRows.find((l) => l.id === lineId)?.description ?? 'pos DRAUK';
-      problems.push(`Pos "${name}" hanya tersisa ${rp(f.available > 0n ? f.available : 0n)}, diajukan ${rp(amount)}.`);
+      problems.push(
+        amount === 0n
+          ? `Pos sumber "${name}" tidak cukup untuk digeser, kurang ${rp(-f.available)}.`
+          : `Pos "${name}" hanya tersisa ${rp(f.available > 0n ? f.available : 0n)}, diajukan ${rp(amount)}.`
+      );
     }
   }
   return problems;
@@ -223,6 +246,16 @@ async function applyFundEffect(db: Db, cr: CrForFunds, effect: FundEffect) {
       where: { id: lineId },
       data: { committedAmount: { [committed]: fromCents(cents) }, ...(actual ? { actualAmount: { [actual]: fromCents(cents) } } : {}) },
     });
+  }
+  // FIN-52: saat disahkan GM, geseran pos dipindah permanen ke pagu. Dikembalikan dari Bendahara berarti dibalik.
+  if (effect === 'commit' || effect === 'uncommit') {
+    for (const x of cr.shifts ?? []) {
+      if (effect === 'commit' ? x.appliedAt : !x.appliedAt) continue;
+      const sign = effect === 'commit' ? 1n : -1n;
+      await db.budgetLine.update({ where: { id: x.fromLineId }, data: { allocatedAmount: { decrement: fromCents(sign * toCents(x.amount)) } } });
+      await db.budgetLine.update({ where: { id: x.toLineId }, data: { allocatedAmount: { increment: fromCents(sign * toCents(x.amount)) } } });
+      await db.costRequestShift.update({ where: { id: x.id }, data: { appliedAt: effect === 'commit' ? new Date() : null } });
+    }
   }
   const [committed, actual] = FUND_MOVES[effect];
   await db.budget.update({
@@ -272,7 +305,7 @@ async function runTransition(tx: Prisma.TransactionClient, { user, id, action, n
   await tx.$queryRaw`SELECT id FROM "Budget" WHERE id = ${head.budgetId} FOR UPDATE`;
   const cr = await tx.costRequest.findUniqueOrThrow({
     where: { id },
-    include: { items: true, businessUnit: { select: { code: true } } },
+    include: { items: true, shifts: true, businessUnit: { select: { code: true } } },
   });
 
   if (!t.from.includes(cr.status)) {

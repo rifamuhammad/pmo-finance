@@ -268,6 +268,8 @@ model Budget {
 }
 
 model BudgetLine {
+  shiftsOut       CostRequestShift[] @relation("ShiftFrom")
+  shiftsIn        CostRequestShift[] @relation("ShiftTo")
   id              String     @id @default(uuid())
   budgetId        String
   budget          Budget     @relation(fields: [budgetId], references: [id], onDelete: Cascade)
@@ -403,6 +405,10 @@ model CostRequest {
   taxCheckedAt       DateTime?
   // FIN-51: termin bayar vendor (hari) diisi Purchasing. Jatuh tempo = tanggal disahkan GM + termin.
   paymentTermDays    Int          @default(14)
+  // FIN-52: pengajuan khusus (event) yang menggeser sisa pagu dari pos lain di DRAUK yang sama.
+  isSpecial          Boolean            @default(false)
+  specialReason      String?
+  shifts             CostRequestShift[]
   ratifiedAt         DateTime?
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
@@ -1526,4 +1532,21 @@ model BlockGrant {
   allocations BudgetAllocation[]
 
   @@index([fiscalYear, status])
+}
+
+/// FIN-52: geser sisa pagu antarpos DRAUK untuk pengajuan khusus. Dipesan selama diproses, dipindah saat GM mengesahkan.
+model CostRequestShift {
+  id            String      @id @default(uuid())
+  costRequestId String
+  costRequest   CostRequest @relation(fields: [costRequestId], references: [id], onDelete: Cascade)
+  fromLineId    String
+  fromLine      BudgetLine  @relation("ShiftFrom", fields: [fromLineId], references: [id])
+  toLineId      String
+  toLine        BudgetLine  @relation("ShiftTo", fields: [toLineId], references: [id])
+  amount        Decimal     @db.Decimal(18, 2)
+  appliedAt     DateTime?
+
+  @@index([costRequestId])
+  @@index([fromLineId])
+  @@index([toLineId])
 }
