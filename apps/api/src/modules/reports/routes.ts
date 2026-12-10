@@ -936,16 +936,22 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
 reportsRouter.get('/financial', requirePermission('report:view'), async (req, res, next) => {
   try {
     const { businessUnitId, fiscalPeriodId } = req.query;
-    const entryWhere: Record<string, unknown> = { status: 'POSTED' };
+    // FIN-58: jurnal yang dibalik (REVERSED) tetap dihitung karena jurnal pembaliknya juga dihitung.
+    // Kalau hanya POSTED, pembatalan pembayaran justru mengurangi beban dua kali.
+    const entryWhere: Record<string, unknown> = { status: { in: ['POSTED', 'REVERSED'] } };
     if (typeof businessUnitId === 'string' && businessUnitId) entryWhere.businessUnitId = businessUnitId;
-    // Disaring per rentang tanggal periode, lihat periodRange.
     const range = await periodRange(fiscalPeriodId);
+    // Laporan Aktivitas dan Arus Kas: mutasi di dalam periode.
+    // Posisi Keuangan: saldo kumulatif sampai akhir periode, karena aset, liabilitas, dan aset neto adalah saldo, bukan mutasi.
     if (range) entryWhere.entryDate = { gte: range.start, lte: range.end };
+    const cumulativeWhere: Record<string, unknown> = { ...entryWhere, ...(range ? { entryDate: { lte: range.end } } : {}) };
+    const periodStart = range?.start ?? null;
+    const inPeriod = (d: Date) => !periodStart || d >= periodStart;
 
     const [accounts, journalLines, budgets, payments, expenses] = await Promise.all([
       prisma.chartOfAccount.findMany({ orderBy: { code: 'asc' } }),
       prisma.journalLine.findMany({
-        where: { journalEntry: entryWhere },
+        where: { journalEntry: cumulativeWhere },
         include: { account: true, journalEntry: true },
       }),
       prisma.budget.findMany({
@@ -960,7 +966,9 @@ reportsRouter.get('/financial', requirePermission('report:view'), async (req, re
     ]);
 
     const balances = accounts.map((acc) => {
-      const lines = journalLines.filter((l) => l.accountCode === acc.code);
+      // Akun pendapatan dan beban hanya mutasi periode. Akun neraca saldo kumulatif.
+      const activity = acc.type === 'REVENUE' || acc.type === 'EXPENSE';
+      const lines = journalLines.filter((l) => l.accountCode === acc.code && (!activity || inPeriod(l.journalEntry.entryDate)));
       let debitCents = 0n;
       let creditCents = 0n;
       for (const l of lines) {
@@ -1013,7 +1021,14 @@ reportsRouter.get('/financial', requirePermission('report:view'), async (req, re
     // ISAK 335 Net Assets (Aset Neto Tanpa Pembatasan vs Dengan Pembatasan)
     const unrestrictedAccounts = balances.filter((b) => b.code.startsWith('31'));
     const restrictedAccounts = balances.filter((b) => b.code.startsWith('32'));
-    const unrestrictedBeginning = unrestrictedAccounts.reduce((acc, a) => acc + a.balance, 0);
+    // Belum ada jurnal penutup, jadi surplus atau defisit sebelum periode ini ikut menjadi saldo awal aset neto tanpa pembatasan.
+    let priorSurplusCents = 0n;
+    for (const l of journalLines) {
+      if (inPeriod(l.journalEntry.entryDate)) continue;
+      if (l.account.type === 'REVENUE') priorSurplusCents += toCents(l.credit) - toCents(l.debit);
+      else if (l.account.type === 'EXPENSE') priorSurplusCents -= toCents(l.debit) - toCents(l.credit);
+    }
+    const unrestrictedBeginning = unrestrictedAccounts.reduce((acc, a) => acc + a.balance, 0) + Number(fromCents(priorSurplusCents));
     const restrictedBeginning = restrictedAccounts.reduce((acc, a) => acc + a.balance, 0);
 
     const totalRevenue = revenueAccounts.reduce((acc, a) => acc + a.balance, 0);

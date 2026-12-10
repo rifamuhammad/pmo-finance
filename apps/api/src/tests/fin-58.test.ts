@@ -204,4 +204,32 @@ describe('FIN-58 Siklus Akuntansi', () => {
     const j = await prisma.journalEntry.findFirstOrThrow({ where: { description: 'Tes FIN-58 jurnal umum', fiscalPeriodId: periodIds['02'] } });
     expect(j.journalNumber.startsWith('JRN-FP-2091-02-')).toBe(true);
   });
+  it('laporan keuangan: aktivitas per bulan, posisi kumulatif, dan jurnal yang dibalik tidak terhitung ganda', async () => {
+    const fy = await prisma.fiscalPeriod.findFirstOrThrow({ where: { code: 'FY-2026' } });
+    const post = (amount: number, desc: string) =>
+      request(app).post('/api/v1/accounting/journals').set(auth('akuntansi')).send({
+        entryDate: '2091-02-12T10:00:00+07:00',
+        fiscalPeriodId: fy.id,
+        businessUnitId: unitId,
+        description: desc,
+        lines: [
+          { accountCode: '520401029900', description: 'Beban', debit: amount, credit: 0 },
+          { accountCode: '110102010300', description: 'Bank', debit: 0, credit: amount },
+        ],
+      });
+    const salah = await post(30000, 'Tes FIN-58 jurnal salah input');
+    expect(salah.status).toBe(201);
+    expect((await request(app).post(`/api/v1/accounting/journals/${salah.body.data.id}/reverse`).set(auth('akuntansi')).send({ reason: 'Salah input nominal' })).status).toBe(201);
+
+    const res = await request(app).get(`/api/v1/reports/financial?fiscalPeriodId=${periodIds['02']}&businessUnitId=${unitId}`).set(auth('akuntansi'));
+    expect(res.status).toBe(200);
+    const act = res.body.data.statementOfActivities;
+    // Februari hanya berisi jurnal umum 50.000. Jurnal 30.000 yang dibalik saling menghapus.
+    expect(act.totalExpense).toBe(50000);
+    expect(act.surplusDeficit).toBe(-50000);
+    // Posisi Keuangan kumulatif: aset sama dengan liabilitas ditambah aset neto, termasuk transaksi Januari.
+    expect(res.body.data.balanceSheet.isBalanced ?? res.body.data.statementOfFinancialPosition?.isBalanced).toBe(true);
+    const jan = await request(app).get(`/api/v1/reports/financial?fiscalPeriodId=${periodIds['01']}&businessUnitId=${unitId}`).set(auth('akuntansi'));
+    expect(jan.body.data.statementOfActivities.totalExpense).toBe(1250000);
+  });
 });
