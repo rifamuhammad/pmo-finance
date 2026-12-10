@@ -301,7 +301,7 @@ onMounted(load);
       </div>
 
       <div class="aging-strip" aria-label="Umur utang vendor yang belum dibayar">
-        <div v-for="a in aging" :key="a.key" class="aging-box" :class="`tone-${a.tone}`">
+        <div v-for="a in aging" :key="a.key" class="aging-box" :class="[`aging-${a.tone}`, { empty: a.count === 0 }]">
           <span class="aging-label">{{ a.label }}</span>
           <strong>{{ formatRupiah(a.amount) }}</strong>
           <span class="aging-count">{{ a.count }} pengadaan</span>
@@ -624,9 +624,11 @@ onMounted(load);
 .aging-box strong { font-size: 15px; font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; }
 .aging-label { font-size: 12px; color: #6b7280; }
 .aging-count { font-size: 11.5px; color: #6b7280; }
-.aging-box.tone-ok { border-left: 3px solid #10b981; }
-.aging-box.tone-warn { border-left: 3px solid #f59e0b; }
-.aging-box.tone-bad { border-left: 3px solid #ef4444; }
+.aging-box.aging-ok { border-left: 3px solid #10b981; }
+.aging-box.aging-warn { border-left: 3px solid #f59e0b; }
+.aging-box.aging-bad { border-left: 3px solid #ef4444; }
+.aging-box.empty { border-left-color: #e5e7eb; }
+.aging-box.empty strong { color: #9ca3af; }
 .due-soon { color: #b45309; font-weight: 500; }
 .due-warn { color: #d97706; font-weight: 600; }
 .due-bad { color: #dc2626; font-weight: 600; }
