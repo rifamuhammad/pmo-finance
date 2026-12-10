@@ -11,6 +11,7 @@ import { api, ApiClientError } from '../../services/api';
 import { formatRupiah, formatDateTime } from '../../utils/format';
 import Drawer from 'primevue/drawer';
 import AlertBanner from '../../components/AlertBanner.vue';
+import SimilarRequestsNote from './SimilarRequestsNote.vue';
 import StateBanner from '../../components/StateBanner.vue';
 import CurrencyInput from '../../components/CurrencyInput.vue';
 
@@ -558,6 +559,7 @@ onMounted(load);
           <strong>Dikembalikan ke Purchasing:</strong> {{ detail.returnNote }}
         </p>
         <p v-if="detail.rejectReason" class="note-box bad"><strong>Alasan ditolak:</strong> {{ detail.rejectReason }}</p>
+        <SimilarRequestsNote :cost-request-id="detail.id" />
         <div v-if="detail.fundProblems?.length" class="note-box bad">
           <strong>Dana belum cukup untuk diteruskan:</strong>
           <ul>
