@@ -67,7 +67,7 @@ const initialGreeting = computed(() => {
   return `Halo **${userName}**! Saya adalah **PMO Financial Copilot**, asisten intelijen keuangan dan operasional resmi ERP PMO UTama.
 
 Saya terhubung langsung ke basis data real-time sesuai otoritas **\`${role}\`**, siap membantu Anda dalam:
-- 📑 **Pagu PBI Semula-Menjadi**: Analisis plafon, revisi pergeseran, dan serapan anggaran 60 kolom.
+- 📑 **Pagu PBI Semula-Menjadi**: Analisis plafon, revisi pergeseran, dan serapan anggaran.
 - 📈 **Sinkronisasi Target RGA**: Evaluasi target vs realisasi pendapatan 5 unit bisnis.
 - ⚖️ **Buku Besar GL & ISAK 335**: Pemeriksaan keseimbangan *Trial Balance*, COA Pertor 310, dan jurnal Storno.
 - 💳 **Kas Kecil & Cut-Off Bulanan**: Monitoring panjar UMK (SLA 5 HK), penyusutan aset (Tgl 20), dan payroll HRIS (Tgl 25).
