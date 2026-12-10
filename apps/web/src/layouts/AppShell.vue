@@ -436,7 +436,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           label: 'Master Pengeluaran',
           icon: 'database',
           children: [
-            { id: 'out-master-unit', label: 'Unit Bisnis', to: '/pengeluaran/master/unit', icon: 'building', permission: 'budget:view' },
+            { id: 'out-master-unit', label: 'Unit Bisnis', to: '/pengeluaran/master/unit', icon: 'building', permission: 'allocation:view' },
             { id: 'out-master-vendor', label: 'Vendor', to: '/pengeluaran/master/vendor', icon: 'tag', permission: 'procurement:view' },
             { id: 'out-master-coa', label: 'Akun Beban', to: '/pengeluaran/master/coa', icon: 'list', permission: 'accounting:view' },
             { id: 'out-master-bank', label: 'Rekening Bank', to: '/pengeluaran/master/bank', icon: 'card', permission: 'reconciliation:view' },
