@@ -10,6 +10,7 @@ import {
 } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
 import { isUnitScoped, rateLimit } from '../../shared/guards.js';
+import { periodRange } from '../../shared/periodFilter.js';
 import { queryQwenAiAssistant } from '../../shared/qwen.js';
 
 export const reportsRouter = Router();
@@ -937,7 +938,9 @@ reportsRouter.get('/financial', requirePermission('report:view'), async (req, re
     const { businessUnitId, fiscalPeriodId } = req.query;
     const entryWhere: Record<string, unknown> = { status: 'POSTED' };
     if (typeof businessUnitId === 'string' && businessUnitId) entryWhere.businessUnitId = businessUnitId;
-    if (typeof fiscalPeriodId === 'string' && fiscalPeriodId) entryWhere.fiscalPeriodId = fiscalPeriodId;
+    // Disaring per rentang tanggal periode, lihat periodRange.
+    const range = await periodRange(fiscalPeriodId);
+    if (range) entryWhere.entryDate = { gte: range.start, lte: range.end };
 
     const [accounts, journalLines, budgets, payments, expenses] = await Promise.all([
       prisma.chartOfAccount.findMany({ orderBy: { code: 'asc' } }),
