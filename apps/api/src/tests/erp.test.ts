@@ -2361,6 +2361,8 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
         .post('/api/v1/accounting/journals')
         .set('Authorization', `Bearer ${accountingToken}`)
         .send({
+          // FIN-58: jurnal masuk bulan tanggal transaksinya. Desember sudah dikunci oleh tes periode di atas.
+          entryDate: '2026-11-20T10:00:00+07:00',
           businessUnitId: unitDiklatId,
           description: 'Pengadaan Perlengkapan Kebersihan Lab Unit Diklat',
           lines: [

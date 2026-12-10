@@ -21,6 +21,7 @@ import { pengadaanRouter } from './modules/costrequest/pengadaan.js';
 import { pembayaranRouter } from './modules/costrequest/pembayaran.js';
 import { bukuPajakRouter } from './modules/costrequest/bukuPajak.js';
 import { antreanRouter } from './modules/costrequest/antrean.js';
+import { siklusRouter } from './modules/accounting/siklus.js';
 import { expenseReportRouter } from './modules/expensereport/routes.js';
 
 export const app = express();
@@ -149,5 +150,7 @@ app.use('/api/v1/expense-reports', expenseReportRouter);
 app.use('/api/v1/buku-pajak', bukuPajakRouter);
 // FIN-55: antrean tugas dan ringkasan Pengeluaran sesuai alur baru.
 app.use('/api/v1/pengeluaran', antreanRouter);
+// FIN-58: siklus akuntansi bulanan (penyesuaian, neraca lajur, tutup buku).
+app.use('/api/v1/siklus', siklusRouter);
 
 app.use(errorHandler);

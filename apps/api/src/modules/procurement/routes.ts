@@ -995,6 +995,7 @@ procurementRouter.post('/purchase-orders/:id/goods-receipts', requirePermission(
 
         journal = await createOrGetBalancedJournal(
           {
+            monthly: true,
             entryDate: new Date(),
             businessUnitId: po.businessUnitId,
             sourceType: 'GOODS_RECEIPT',
@@ -1645,6 +1646,7 @@ procurementRouter.post('/expenses/:id/pay', requirePermission('expense:pay'), as
 
       const journal = await createOrGetBalancedJournal(
         {
+          monthly: true,
           entryDate: new Date(),
           businessUnitId: expense.businessUnitId,
           sourceType: 'EXPENSE',
@@ -1769,6 +1771,7 @@ procurementRouter.post('/expenses/:id/void', requirePermission('expense:approve'
             });
             await createOrGetBalancedJournal(
               {
+                monthly: true,
                 entryDate: new Date(),
                 businessUnitId: expense.businessUnitId,
                 sourceType: 'EXPENSE_REVERSAL',

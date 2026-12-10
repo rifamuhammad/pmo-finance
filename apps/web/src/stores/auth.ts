@@ -120,14 +120,16 @@ export const useAuthStore = defineStore('auth', () => {
   });
 
   // FIN-48: modul Laporan Keuangan untuk memantau keuangan PMO. Hanya melihat, pencatatan tetap di Penerimaan dan Pengeluaran.
+  // Modul Akuntansi ditunda (Coming Soon) supaya fokus ke Penerimaan dan Pengeluaran. Ubah ke true untuk membukanya lagi.
+  const AKUNTANSI_READY = false;
   const canAccessLaporan = computed<boolean>(() => {
-    if (!user.value) return false;
+    if (!AKUNTANSI_READY || !user.value) return false;
     return hasPermission('report:view') || hasPermission('accounting:view') || hasPermission('expense:view') || hasPermission('procurement:finalize');
   });
 
   function setWorkspace(ws: FinanceWorkspace): boolean {
     if (ws === 'LAPORAN' && !canAccessLaporan.value) {
-      triggerAccessDenied('Modul Laporan Keuangan');
+      triggerAccessDenied('Modul Akuntansi');
       return false;
     }
     if (ws === 'PENERIMAAN' && !canAccessPenerimaan.value) {

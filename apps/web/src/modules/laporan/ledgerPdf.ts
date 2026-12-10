@@ -123,3 +123,58 @@ export function downloadLedgerPdf(accounts: LedgerAccount[], meta: Meta, fileNam
   doc.setProperties({ title: fileName.replace(/\.pdf$/, ''), creator: 'PMO UTama Finance ERP' });
   doc.save(fileName);
 }
+
+/** FIN-58: neraca lajur 10 kolom, A4 mendatar. */
+export interface WorksheetRow {
+  code: string;
+  name: string;
+  tbDebit: number;
+  tbCredit: number;
+  adjDebit: number;
+  adjCredit: number;
+  adjustedDebit: number;
+  adjustedCredit: number;
+  actDebit: number;
+  actCredit: number;
+  posDebit: number;
+  posCredit: number;
+}
+export type WorksheetTotals = Omit<WorksheetRow, 'code' | 'name'>;
+const WS_COLS = ['tbDebit', 'tbCredit', 'adjDebit', 'adjCredit', 'adjustedDebit', 'adjustedCredit', 'actDebit', 'actCredit', 'posDebit', 'posCredit'] as const;
+
+export function downloadWorksheetPdf(rows: WorksheetRow[], totals: WorksheetTotals, surplus: number, meta: Meta, fileName: string) {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'landscape' });
+  header(doc, 'NERACA LAJUR', meta);
+  const groupHead = [
+    { content: 'Kode', rowSpan: 2 },
+    { content: 'Nama Akun', rowSpan: 2 },
+    { content: 'Neraca Saldo', colSpan: 2 },
+    { content: 'Penyesuaian', colSpan: 2 },
+    { content: 'NS Disesuaikan', colSpan: 2 },
+    { content: 'Lap. Aktivitas', colSpan: 2 },
+    { content: 'Posisi Keuangan', colSpan: 2 },
+  ];
+  const dk = Array.from({ length: 5 }, () => ['Debit', 'Kredit']).flat();
+  const surplusRow = ['', surplus >= 0 ? 'Surplus tahun berjalan' : 'Defisit tahun berjalan', '', '', '', '', '', '', surplus >= 0 ? acc(surplus) : '', surplus < 0 ? acc(-surplus) : '', surplus < 0 ? acc(-surplus) : '', surplus >= 0 ? acc(surplus) : ''];
+  const finalAct = [totals.actDebit + Math.max(surplus, 0), totals.actCredit + Math.max(-surplus, 0)];
+  const finalPos = [totals.posDebit + Math.max(-surplus, 0), totals.posCredit + Math.max(surplus, 0)];
+  autoTable(doc, {
+    ...base,
+    styles: { ...base.styles, fontSize: 6.6, cellPadding: 1.2 },
+    margin: { left: 10, right: 10 },
+    startY: 36,
+    head: [groupHead as never, dk],
+    body: [...rows.map((r) => [r.code, r.name, ...WS_COLS.map((k) => acc(r[k]))]), surplusRow],
+    foot: [['', 'Jumlah', ...WS_COLS.slice(0, 6).map((k) => acc(totals[k])), acc(finalAct[0]), acc(finalAct[1]), acc(finalPos[0]), acc(finalPos[1])]],
+    footStyles: { fillColor: [232, 240, 250], fontStyle: 'bold', textColor: [11, 33, 68] },
+    columnStyles: { 0: { cellWidth: 19, textColor: MUTED }, 1: { cellWidth: 'auto' as const }, ...Object.fromEntries(WS_COLS.map((_, i) => [i + 2, { halign: 'right' as const, cellWidth: 20 }])) },
+    didParseCell: (d) => {
+      if (d.section === 'head') d.cell.styles.halign = 'center';
+      if (d.section === 'foot' && d.column.index >= 2) d.cell.styles.halign = 'right';
+      if (d.section === 'body' && d.row.index === rows.length) d.cell.styles.fontStyle = 'italic';
+    },
+  });
+  footer(doc, meta);
+  doc.setProperties({ title: fileName.replace(/\.pdf$/, ''), creator: 'PMO UTama Finance ERP' });
+  doc.save(fileName);
+}

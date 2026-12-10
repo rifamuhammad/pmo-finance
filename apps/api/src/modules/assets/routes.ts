@@ -785,223 +785,234 @@ assetRouter.post('/depreciation-preview', async (req, res, next) => {
 });
 
 // 4c. POST DEPRECIATE PERIOD (Eksekusi Batch Depresiasi Garis Lurus & Cut-off Tanggal 20)
+/** FIN-58: penyusutan satu bulan, dipakai menu Aset dan tutup buku bulanan. */
+export async function runDepreciation(
+  input: { periodYear: number; periodMonth: number; postJournal?: boolean; businessUnitId?: string },
+  actor?: { userId?: string; fullName?: string; roleCode?: string }
+) {
+  const { periodYear, periodMonth, postJournal = true, businessUnitId } = input;
+
+  const where: Record<string, unknown> = { status: 'ACTIVE' };
+  if (businessUnitId && businessUnitId !== 'ALL') {
+    where.businessUnitId = businessUnitId;
+  }
+
+  const assets = await prisma.fixedAsset.findMany({
+    where,
+    include: { businessUnit: { select: { id: true, code: true, name: true } } },
+  });
+
+  const lastDayOfMonth = new Date(periodYear, periodMonth, 0).getDate();
+  const depreciationDate = new Date(
+    `${periodYear}-${String(periodMonth).padStart(2, '0')}-${String(lastDayOfMonth).padStart(2, '0')}`
+  );
+
+  let totalDepreciationAmount = 0;
+  const depreciatedRecords: Array<{
+    assetId: string;
+    assetCode: string;
+    name: string;
+    amount: number;
+    accumulated: number;
+    bookValue: number;
+    reason: string;
+  }> = [];
+  const excludedByCutoff: Array<{
+    assetId: string;
+    assetCode: string;
+    name: string;
+    reason: string;
+  }> = [];
+
+  for (const a of assets) {
+    const cost = toNumber(a.acquisitionCost);
+    const salvage = toNumber(a.salvageValue);
+    const monthsTotal = a.usefulLifeMonths || a.usefulLifeYears * 12 || 48;
+
+    const calc = computeStraightLineDepreciation({
+      acquisitionCost: cost,
+      salvageValue: salvage,
+      usefulLifeMonths: monthsTotal,
+      acquisitionDate: a.acquisitionDate,
+      targetYear: periodYear,
+      targetMonth: periodMonth,
+    });
+
+    if (!calc.eligible || calc.depreciationThisMonth === 0) {
+      if (!calc.eligible) {
+        excludedByCutoff.push({
+          assetId: a.id,
+          assetCode: a.assetCode,
+          name: a.name,
+          reason: calc.reason,
+        });
+      }
+      continue;
+    }
+
+    totalDepreciationAmount += calc.depreciationThisMonth;
+
+    // Upsert AssetDepreciation record
+    await prisma.assetDepreciation.upsert({
+      where: {
+        assetId_periodYear_periodMonth: {
+          assetId: a.id,
+          periodYear,
+          periodMonth,
+        },
+      },
+      update: {
+        depreciationDate,
+        depreciableCost: calc.depreciableCost,
+        monthlyDepreciation: calc.monthlyDepreciation,
+        priorAccumulated: calc.priorAccumulated,
+        depreciationAmount: calc.depreciationThisMonth,
+        endingAccumulated: calc.endingAccumulated,
+        endingBookValue: calc.endingBookValue,
+        status: 'POSTED',
+        notes: calc.reason,
+      },
+      create: {
+        assetId: a.id,
+        periodYear,
+        periodMonth,
+        depreciationDate,
+        cutoffApplied: true,
+        acquisitionDate: a.acquisitionDate,
+        depreciableCost: calc.depreciableCost,
+        monthlyDepreciation: calc.monthlyDepreciation,
+        priorAccumulated: calc.priorAccumulated,
+        depreciationAmount: calc.depreciationThisMonth,
+        endingAccumulated: calc.endingAccumulated,
+        endingBookValue: calc.endingBookValue,
+        coaDebit: DEPRECIATION_RULES.COA_DEBIT,
+        coaCredit: DEPRECIATION_RULES.COA_CREDIT,
+        status: 'POSTED',
+        notes: calc.reason,
+      },
+    });
+
+    // Update FixedAsset accumulated depreciation and book value
+    await prisma.fixedAsset.update({
+      where: { id: a.id },
+      data: {
+        accumulatedDepreciation: calc.endingAccumulated,
+        bookValue: calc.endingBookValue,
+      },
+    });
+
+    depreciatedRecords.push({
+      assetId: a.id,
+      assetCode: a.assetCode,
+      name: a.name,
+      amount: calc.depreciationThisMonth,
+      accumulated: calc.endingAccumulated,
+      bookValue: calc.endingBookValue,
+      reason: calc.reason,
+    });
+  }
+
+  // Auto-Post Balanced Journal to General Ledger if enabled and amount > 0
+  let journalResult: any = null;
+  if (postJournal && totalDepreciationAmount > 0) {
+    const defaultBu =
+      (await prisma.businessUnit.findFirst({
+        where: { code: { in: ['PMO-MGMT', 'BU-PUSAT', 'BU-CORP'] } },
+        select: { id: true },
+      })) ||
+      (await prisma.businessUnit.findFirst({ select: { id: true } }));
+
+    const targetBuId = defaultBu ? defaultBu.id : 'BU-DEFAULT';
+    const amountStr = totalDepreciationAmount.toFixed(2);
+    const lines = [
+      {
+        accountCode: DEPRECIATION_RULES.COA_DEBIT,
+        description: `Beban penyusutan aset tetap PMO periode ${periodMonth}/${periodYear} (${depreciatedRecords.length} unit)`,
+        debit: amountStr,
+        credit: '0.00',
+      },
+      {
+        accountCode: DEPRECIATION_RULES.COA_CREDIT,
+        description: `Akumulasi penyusutan aset tetap PMO periode ${periodMonth}/${periodYear}`,
+        debit: '0.00',
+        credit: amountStr,
+      },
+    ];
+
+    journalResult = await createOrGetBalancedJournal({
+      monthly: true,
+      // FIN-58: penyusutan adalah jurnal penyesuaian akhir bulan, tampil di kolom penyesuaian neraca lajur.
+      entryKind: 'PENYESUAIAN',
+      adjustmentType: 'PENYUSUTAN',
+      entryDate: depreciationDate,
+      businessUnitId: targetBuId,
+      sourceType: 'ASSET_DEPRECIATION',
+      sourceId: `DEPR-${periodYear}-${periodMonth}`,
+      sourceDocNumber: `DEPR/${periodYear}/${String(periodMonth).padStart(2, '0')}`,
+      idempotencyKey: `ASSET_DEPRECIATION_${periodYear}_${periodMonth}`,
+      description: `Pencatatan beban penyusutan garis lurus aset tetap PMO periode ${periodMonth}/${periodYear} (Cut-Off Tgl 20)`,
+      createdById: actor?.userId || 'SYSTEM',
+      createdByName: actor?.fullName || 'Asset Depreciation Engine',
+      lines,
+    });
+
+    // Update AssetDepreciation records with journalEntryId
+    await prisma.assetDepreciation.updateMany({
+      where: {
+        periodYear,
+        periodMonth,
+        assetId: { in: depreciatedRecords.map((r) => r.assetId) },
+      },
+      data: {
+        journalEntryId: journalResult.id,
+      },
+    });
+  }
+
+  await recordAuditLog({
+    action: 'CALCULATE_DEPRECIATION',
+    module: 'FIXED_ASSETS',
+    entityType: 'AssetDepreciation',
+    entityId: `DEPR-${periodYear}-${periodMonth}`,
+    entityCode: `DEPR/${periodYear}/${String(periodMonth).padStart(2, '0')}`,
+    actorId: actor?.userId,
+    actorName: actor?.fullName || 'User',
+    actorRole: actor?.roleCode || 'USER',
+    summary: `Eksekusi depresiasi garis lurus periode ${periodMonth}/${periodYear}: ${depreciatedRecords.length} aset disusutkan (Total Rp ${totalDepreciationAmount.toLocaleString('id-ID')}), ${excludedByCutoff.length} aset ditunda karena cut-off tanggal 20.`,
+  });
+
+  return {
+    data: {
+      periodYear,
+      periodMonth,
+      depreciationDate: depreciationDate.toISOString().slice(0, 10),
+      cutoffRule: 'Perolehan s.d. tanggal 20 disusutkan bulan berjalan, setelah tanggal 20 disusutkan bulan berikutnya.',
+      totalAssetsEvaluated: assets.length,
+      depreciatedCount: depreciatedRecords.length,
+      excludedByCutoffCount: excludedByCutoff.length,
+      totalDepreciationAmount,
+      depreciatedRecords,
+      excludedByCutoff,
+      journalEntry: journalResult
+        ? {
+            id: journalResult.id,
+            journalNumber: journalResult.journalNumber,
+            totalDebit: toNumber(journalResult.totalDebit),
+            totalCredit: toNumber(journalResult.totalCredit),
+            status: journalResult.status,
+          }
+        : null,
+    },
+    message: `Depresiasi periode ${periodMonth}/${periodYear} berhasil dihitung untuk ${depreciatedRecords.length} aset (Total: Rp ${totalDepreciationAmount.toLocaleString('id-ID')}).`,
+  };
+}
+
 assetRouter.post('/depreciate-period', async (req, res, next) => {
   try {
     await ensureAssetSeedData();
     const parsed = depreciatePeriodSchema.parse(req.body);
-    const { periodYear, periodMonth, postJournal, businessUnitId } = parsed;
-
-    const where: Record<string, unknown> = { status: 'ACTIVE' };
-    if (businessUnitId && businessUnitId !== 'ALL') {
-      where.businessUnitId = businessUnitId;
-    }
-
-    const assets = await prisma.fixedAsset.findMany({
-      where,
-      include: { businessUnit: { select: { id: true, code: true, name: true } } },
-    });
-
-    const lastDayOfMonth = new Date(periodYear, periodMonth, 0).getDate();
-    const depreciationDate = new Date(
-      `${periodYear}-${String(periodMonth).padStart(2, '0')}-${String(lastDayOfMonth).padStart(2, '0')}`
-    );
-
-    let totalDepreciationAmount = 0;
-    const depreciatedRecords: Array<{
-      assetId: string;
-      assetCode: string;
-      name: string;
-      amount: number;
-      accumulated: number;
-      bookValue: number;
-      reason: string;
-    }> = [];
-    const excludedByCutoff: Array<{
-      assetId: string;
-      assetCode: string;
-      name: string;
-      reason: string;
-    }> = [];
-
-    for (const a of assets) {
-      const cost = toNumber(a.acquisitionCost);
-      const salvage = toNumber(a.salvageValue);
-      const monthsTotal = a.usefulLifeMonths || a.usefulLifeYears * 12 || 48;
-
-      const calc = computeStraightLineDepreciation({
-        acquisitionCost: cost,
-        salvageValue: salvage,
-        usefulLifeMonths: monthsTotal,
-        acquisitionDate: a.acquisitionDate,
-        targetYear: periodYear,
-        targetMonth: periodMonth,
-      });
-
-      if (!calc.eligible || calc.depreciationThisMonth === 0) {
-        if (!calc.eligible) {
-          excludedByCutoff.push({
-            assetId: a.id,
-            assetCode: a.assetCode,
-            name: a.name,
-            reason: calc.reason,
-          });
-        }
-        continue;
-      }
-
-      totalDepreciationAmount += calc.depreciationThisMonth;
-
-      // Upsert AssetDepreciation record
-      await prisma.assetDepreciation.upsert({
-        where: {
-          assetId_periodYear_periodMonth: {
-            assetId: a.id,
-            periodYear,
-            periodMonth,
-          },
-        },
-        update: {
-          depreciationDate,
-          depreciableCost: calc.depreciableCost,
-          monthlyDepreciation: calc.monthlyDepreciation,
-          priorAccumulated: calc.priorAccumulated,
-          depreciationAmount: calc.depreciationThisMonth,
-          endingAccumulated: calc.endingAccumulated,
-          endingBookValue: calc.endingBookValue,
-          status: 'POSTED',
-          notes: calc.reason,
-        },
-        create: {
-          assetId: a.id,
-          periodYear,
-          periodMonth,
-          depreciationDate,
-          cutoffApplied: true,
-          acquisitionDate: a.acquisitionDate,
-          depreciableCost: calc.depreciableCost,
-          monthlyDepreciation: calc.monthlyDepreciation,
-          priorAccumulated: calc.priorAccumulated,
-          depreciationAmount: calc.depreciationThisMonth,
-          endingAccumulated: calc.endingAccumulated,
-          endingBookValue: calc.endingBookValue,
-          coaDebit: DEPRECIATION_RULES.COA_DEBIT,
-          coaCredit: DEPRECIATION_RULES.COA_CREDIT,
-          status: 'POSTED',
-          notes: calc.reason,
-        },
-      });
-
-      // Update FixedAsset accumulated depreciation and book value
-      await prisma.fixedAsset.update({
-        where: { id: a.id },
-        data: {
-          accumulatedDepreciation: calc.endingAccumulated,
-          bookValue: calc.endingBookValue,
-        },
-      });
-
-      depreciatedRecords.push({
-        assetId: a.id,
-        assetCode: a.assetCode,
-        name: a.name,
-        amount: calc.depreciationThisMonth,
-        accumulated: calc.endingAccumulated,
-        bookValue: calc.endingBookValue,
-        reason: calc.reason,
-      });
-    }
-
-    // Auto-Post Balanced Journal to General Ledger if enabled and amount > 0
-    let journalResult: any = null;
-    if (postJournal && totalDepreciationAmount > 0) {
-      const defaultBu =
-        (await prisma.businessUnit.findFirst({
-          where: { code: { in: ['PMO-MGMT', 'BU-PUSAT', 'BU-CORP'] } },
-          select: { id: true },
-        })) ||
-        (await prisma.businessUnit.findFirst({ select: { id: true } }));
-
-      const targetBuId = defaultBu ? defaultBu.id : 'BU-DEFAULT';
-      const amountStr = totalDepreciationAmount.toFixed(2);
-      const lines = [
-        {
-          accountCode: DEPRECIATION_RULES.COA_DEBIT,
-          description: `Beban penyusutan aset tetap PMO periode ${periodMonth}/${periodYear} (${depreciatedRecords.length} unit)`,
-          debit: amountStr,
-          credit: '0.00',
-        },
-        {
-          accountCode: DEPRECIATION_RULES.COA_CREDIT,
-          description: `Akumulasi penyusutan aset tetap PMO periode ${periodMonth}/${periodYear}`,
-          debit: '0.00',
-          credit: amountStr,
-        },
-      ];
-
-      journalResult = await createOrGetBalancedJournal({
-        entryDate: depreciationDate,
-        businessUnitId: targetBuId,
-        sourceType: 'ASSET_DEPRECIATION',
-        sourceId: `DEPR-${periodYear}-${periodMonth}`,
-        sourceDocNumber: `DEPR/${periodYear}/${String(periodMonth).padStart(2, '0')}`,
-        idempotencyKey: `ASSET_DEPRECIATION_${periodYear}_${periodMonth}`,
-        description: `Pencatatan beban penyusutan garis lurus aset tetap PMO periode ${periodMonth}/${periodYear} (Cut-Off Tgl 20)`,
-        createdById: req.user?.userId || 'SYSTEM',
-        createdByName: req.user?.fullName || 'Asset Depreciation Engine',
-        lines,
-      });
-
-      // Update AssetDepreciation records with journalEntryId
-      await prisma.assetDepreciation.updateMany({
-        where: {
-          periodYear,
-          periodMonth,
-          assetId: { in: depreciatedRecords.map((r) => r.assetId) },
-        },
-        data: {
-          journalEntryId: journalResult.id,
-        },
-      });
-    }
-
-    await recordAuditLog({
-      action: 'CALCULATE_DEPRECIATION',
-      module: 'FIXED_ASSETS',
-      entityType: 'AssetDepreciation',
-      entityId: `DEPR-${periodYear}-${periodMonth}`,
-      entityCode: `DEPR/${periodYear}/${String(periodMonth).padStart(2, '0')}`,
-      actorId: req.user?.userId,
-      actorName: req.user?.fullName || 'User',
-      actorRole: req.user?.roleCode || 'USER',
-      summary: `Eksekusi depresiasi garis lurus periode ${periodMonth}/${periodYear}: ${depreciatedRecords.length} aset disusutkan (Total Rp ${totalDepreciationAmount.toLocaleString('id-ID')}), ${excludedByCutoff.length} aset ditunda karena cut-off tanggal 20.`,
-    });
-
-    res.json({
-      success: true,
-      data: {
-        periodYear,
-        periodMonth,
-        depreciationDate: depreciationDate.toISOString().slice(0, 10),
-        cutoffRule: 'Perolehan s.d. tanggal 20 disusutkan bulan berjalan, setelah tanggal 20 disusutkan bulan berikutnya.',
-        totalAssetsEvaluated: assets.length,
-        depreciatedCount: depreciatedRecords.length,
-        excludedByCutoffCount: excludedByCutoff.length,
-        totalDepreciationAmount,
-        depreciatedRecords,
-        excludedByCutoff,
-        journalEntry: journalResult
-          ? {
-              id: journalResult.id,
-              journalNumber: journalResult.journalNumber,
-              totalDebit: toNumber(journalResult.totalDebit),
-              totalCredit: toNumber(journalResult.totalCredit),
-              status: journalResult.status,
-            }
-          : null,
-      },
-      message: `Depresiasi periode ${periodMonth}/${periodYear} berhasil dihitung untuk ${depreciatedRecords.length} aset (Total: Rp ${totalDepreciationAmount.toLocaleString('id-ID')}).`,
-      meta: { requestId: req.requestId },
-    });
+    const result = await runDepreciation(parsed, req.user);
+    res.json({ success: true, data: result.data, message: result.message, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }

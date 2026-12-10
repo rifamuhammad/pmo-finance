@@ -19,16 +19,10 @@ import ExpenseReportPage from '../modules/expensereport/ExpenseReportPage.vue';
 import PengeluaranMasterView from '../modules/PengeluaranMasterView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
-import AccountingView from '../modules/AccountingView.vue';
-import ReportsStrategyView from '../modules/ReportsStrategyView.vue';
-import FinancialStatementsPage from '../modules/laporan/FinancialStatementsPage.vue';
 import BukuPajakPage from '../modules/laporan/BukuPajakPage.vue';
-import BukuBesarPage from '../modules/laporan/BukuBesarPage.vue';
 import RingkasanPengeluaranPage from '../modules/costrequest/RingkasanPengeluaranPage.vue';
 import AntreanTugasPage from '../modules/costrequest/AntreanTugasPage.vue';
 import AdminAuditView from '../modules/AdminAuditView.vue';
-import AssetsView from '../modules/AssetsView.vue';
-import HrisView from '../modules/HrisView.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -99,14 +93,11 @@ export const router = createRouter({
           component: PencatatanPage,
           meta: { title: 'Pembayaran', permission: 'procurement:finalize' },
         },
-        // FIN-48: modul Laporan Keuangan. Memakai halaman yang sudah ada di path /laporan.
-        { path: 'laporan/realisasi', name: 'laporan-realisasi', component: ExpenseReportPage, meta: { title: 'Realisasi Anggaran', permission: 'expense:view' } },
-        { path: 'laporan/keuangan', name: 'laporan-keuangan', component: FinancialStatementsPage, meta: { title: 'Laporan Keuangan', permission: 'report:view' } },
-        // FIN-54: Buku Pajak. Izin dicek di API (report:view, accounting:view, atau procurement:finalize).
-        { path: 'laporan/buku-pajak', name: 'laporan-buku-pajak', component: BukuPajakPage, meta: { title: 'Buku Pajak' } },
-        { path: 'laporan/buku-besar', name: 'laporan-buku-besar', component: BukuBesarPage, meta: { title: 'Buku Besar', permission: 'accounting:view' } },
-        { path: 'laporan/aset', name: 'laporan-aset', component: AssetsView, meta: { title: 'Aset Tetap', permission: 'accounting:view' } },
-        { path: 'laporan/penggajian', name: 'laporan-penggajian', component: HrisView, meta: { title: 'Penggajian', permission: 'admin:view' } },
+        // FIN-54: Buku Pajak di Pengeluaran. Izin dicek di API (report:view, accounting:view, atau procurement:finalize).
+        { path: 'pengeluaran/buku-pajak', name: 'pengeluaran-buku-pajak', component: BukuPajakPage, meta: { title: 'Buku Pajak' } },
+        // FIN-58: modul Akuntansi ditunda (Coming Soon di halaman Pilih Modul). Halamannya tetap di repo.
+        { path: 'laporan/buku-pajak', redirect: '/pengeluaran/buku-pajak' },
+        { path: 'laporan/:rest(.*)*', redirect: '/' },
         {
           // FIN-28: ringkasan DRAUK terhadap realisasi dan riwayat pengeluaran.
           path: 'pengeluaran/laporan',
@@ -182,23 +173,14 @@ export const router = createRouter({
           component: ReconciliationView,
           meta: { title: 'Rekonsiliasi Bank', permission: 'reconciliation:view' },
         },
-        {
-          path: 'accounting',
-          name: 'accounting',
-          component: AccountingView,
-          meta: { title: 'Buku Besar', permission: 'accounting:view' },
-        },
+        { path: 'accounting', redirect: '/' },
         {
           // Uang Persediaan (GUP/TUP) dikelola di luar aplikasi sejak Iterasi 1. Link lama diarahkan ke Tagihan Langsung.
           path: 'petty-cash',
           redirect: '/procurement',
         },
-        {
-          path: 'assets',
-          name: 'assets',
-          component: AssetsView,
-          meta: { title: 'Aset Tetap', permission: 'accounting:view' },
-        },
+        // Aset Tetap dan Penggajian dikunci (Coming Soon di halaman Pilih Modul).
+        { path: 'assets', redirect: '/' },
         {
           path: 'inventaris',
           redirect: '/assets',
@@ -207,12 +189,7 @@ export const router = createRouter({
           path: 'fixed-assets',
           redirect: '/assets',
         },
-        {
-          path: 'hris',
-          name: 'hris',
-          component: HrisView,
-          meta: { title: 'Penggajian', permission: 'admin:view' },
-        },
+        { path: 'hris', redirect: '/' },
         {
           path: 'payroll',
           redirect: '/hris',
@@ -233,12 +210,7 @@ export const router = createRouter({
           path: 'gup',
           redirect: '/procurement',
         },
-        {
-          path: 'reports',
-          name: 'reports',
-          component: ReportsStrategyView,
-          meta: { title: 'Laporan Keuangan', permission: 'report:view' },
-        },
+        { path: 'reports', redirect: '/' },
         {
           path: 'admin',
           name: 'admin',

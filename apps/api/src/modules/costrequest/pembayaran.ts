@@ -246,6 +246,7 @@ pembayaranRouter.post('/:id/pembayaran', requirePermission('procurement:finalize
 
       const journal = await createOrGetBalancedJournal(
         {
+          monthly: true,
           entryDate: paidAt,
           fiscalPeriodId: period.id,
           businessUnitId: cr.businessUnitId,
@@ -323,6 +324,7 @@ pembayaranRouter.post('/:id/pembayaran/batal', requirePermission('procurement:fi
         // Dibalik di periode jurnal aslinya. Kalau periode itu sudah ditutup, pembatalan ditolak.
         const reversal = await createOrGetBalancedJournal(
           {
+            monthly: true,
             entryDate: original.entryDate,
             fiscalPeriodId: original.fiscalPeriodId,
             businessUnitId: original.businessUnitId,

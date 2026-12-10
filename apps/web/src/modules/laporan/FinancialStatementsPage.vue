@@ -9,6 +9,7 @@ import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
 import { formatRupiah } from '../../utils/format';
 import AlertBanner from '../../components/AlertBanner.vue';
+import StepHint from './StepHint.vue';
 import { buildStatements, formatAccounting, type Statement } from './statements';
 import { downloadStatementsPdf } from './pdf';
 
@@ -30,6 +31,15 @@ const errorMsg = ref('');
 const statements = computed(() => buildStatements(fin.value, showZero.value));
 const current = computed(() => statements.value.find((s) => s.key === tab.value) ?? null);
 const unitLabel = computed(() => (unitId.value ? units.value.find((u) => u.id === unitId.value)?.name ?? 'Unit' : 'Konsolidasi Seluruh Unit PMO UTama'));
+// FIN-58: laporan final hanya kalau semua bulan di periode ini sudah ditutup Manager Keuangan.
+const openMonths = computed(() => {
+  const p = periods.value.find((x) => x.id === periodId.value);
+  const months = periods.value.filter((x) => x.code.startsWith('FP-'));
+  const inScope = !p ? months : p.code.startsWith('FP-') ? [p] : months.filter((m) => m.code.startsWith(`FP-${p.code.replace(/^FY-/, '')}-`));
+  const today = new Date().toISOString().slice(0, 10);
+  return inScope.filter((m) => m.status !== 'CLOSED' && (m.startDate ?? '').slice(0, 10) <= today);
+});
+const isDraft = computed(() => openMonths.value.length > 0);
 const periodLabel = computed(() => {
   const p = periods.value.find((x) => x.id === periodId.value);
   if (!p) return 'Seluruh periode';
@@ -99,7 +109,7 @@ function exportPdf(all: boolean) {
     const period = periods.value.find((p) => p.id === periodId.value)?.code ?? 'Semua-Periode';
     const unit = unitId.value ? units.value.find((u) => u.id === unitId.value)?.code ?? 'Unit' : 'Konsolidasi';
     const name = all ? 'Laporan-Keuangan' : slug(list[0].title);
-    downloadStatementsPdf(list, { unitLabel: unitLabel.value, periodLabel: periodLabel.value, printedBy: auth.user?.fullName ?? 'Pengguna' }, `${name}-${slug(unit)}-${slug(period)}.pdf`);
+    downloadStatementsPdf(list, { unitLabel: unitLabel.value, periodLabel: periodLabel.value, printedBy: auth.user?.fullName ?? 'Pengguna', draft: isDraft.value }, `${name}-${slug(unit)}-${slug(period)}.pdf`);
   } catch {
     errorMsg.value = 'Gagal membuat PDF. Coba lagi.';
   } finally {
@@ -131,6 +141,12 @@ onMounted(async () => {
       </div>
     </div>
 
+    <StepHint :step="4" />
+    <div v-if="isDraft" class="fs-draft" role="status">
+      <strong>Sementara, belum tutup buku.</strong>
+      {{ openMonths.length === 1 ? `Bulan ${new Date(openMonths[0].startDate!).toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' })} belum ditutup` : `${openMonths.length} bulan belum ditutup` }}, jadi angka masih bisa berubah. Laporan menjadi final setelah Manager Keuangan menutup buku.
+      <router-link to="/laporan/siklus-akuntansi">Buka Tutup Buku</router-link>
+    </div>
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
 
     <div v-if="loading && !fin" class="kpi-metric-row" aria-hidden="true">
@@ -250,6 +266,8 @@ onMounted(async () => {
 .fs-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .fs-select { width: 220px; height: 36px; }
 .fs-period { width: 200px; }
+.fs-draft { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; border-radius: 10px; padding: 10px 14px; font-size: 13px; line-height: 1.5; }
+.fs-draft a { color: #034693; font-weight: 500; margin-left: 6px; }
 .fs-zero { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #4b5563; cursor: pointer; }
 
 .fs-sheet { width: 100%; max-width: 880px; margin: 0 auto; border: 1px solid #eef0f3; border-radius: 10px; padding: 28px 32px 22px; background: #fff; }

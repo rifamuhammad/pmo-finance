@@ -14,6 +14,11 @@ export interface JournalLineInput {
 export interface CreateJournalInput {
   entryDate: Date;
   fiscalPeriodId?: string;
+  /** FIN-58: pakai aturan periode bulanan dan kunci bulan. */
+  monthly?: boolean;
+  /** FIN-58: UMUM (bawaan), PENYESUAIAN, atau PENUTUP. */
+  entryKind?: 'UMUM' | 'PENYESUAIAN' | 'PENUTUP';
+  adjustmentType?: string | null;
   businessUnitId: string;
   sourceType: string;
   sourceId?: string | null;
@@ -69,6 +74,12 @@ export async function resolveOpenFiscalPeriodForDate(
   return coveringNow[0] || openPeriods[0];
 }
 
+/** FIN-58: periode bulanan (FP-YYYY-MM) untuk satu tanggal, dihitung dengan kalender Asia/Jakarta. */
+export async function monthPeriodFor(tx: Prisma.TransactionClient | typeof prisma, date: Date) {
+  const ym = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit' }).format(date);
+  return tx.fiscalPeriod.findUnique({ where: { code: `FP-${ym}` } });
+}
+
 export async function createOrGetBalancedJournal(
   input: CreateJournalInput,
   tx: Prisma.TransactionClient | typeof prisma = prisma
@@ -122,6 +133,15 @@ export async function createOrGetBalancedJournal(
     throw new AppError(400, 'NO_OPEN_FISCAL_PERIOD', 'Tidak ditemukan periode fiskal aktif untuk memposting jurnal.');
   }
 
+  // FIN-58: siklus akuntansi bulanan untuk alur yang sudah memakainya (input.monthly).
+  // Jurnal masuk periode bulan tanggal transaksinya (kalender Jakarta), dan bulan yang sedang ditutup (LOCKED)
+  // atau sudah ditutup (CLOSED) menolak jurnal baru, walaupun pemanggil mengirim periode tahunan.
+  // Modul lama (Penerimaan, PR/PO) belum memakai aturan ini. TODO: koordinasi dengan pemegang modul Penerimaan.
+  if (input.monthly) {
+    const month = await monthPeriodFor(tx, input.entryDate);
+    if (month) period = month;
+  }
+
   if (period.isClosed || period.status === 'CLOSED') {
     throw new AppError(
       409,
@@ -163,6 +183,8 @@ export async function createOrGetBalancedJournal(
       fiscalPeriodId: period.id,
       businessUnitId: input.businessUnitId,
       sourceType: input.sourceType,
+      entryKind: input.entryKind ?? 'UMUM',
+      adjustmentType: input.adjustmentType ?? null,
       sourceId: input.sourceId ?? null,
       sourceDocNumber: input.sourceDocNumber ?? null,
       idempotencyKey: input.idempotencyKey,

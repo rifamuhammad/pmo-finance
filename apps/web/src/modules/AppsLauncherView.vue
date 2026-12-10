@@ -17,8 +17,15 @@ const MODULES = {
   PENERIMAAN: { allowed: () => auth.canAccessPenerimaan, name: 'Modul Penerimaan', home: '/dashboard' },
   PENGELUARAN: { allowed: () => auth.canAccessPengeluaran, name: 'Modul Pengeluaran', home: '/pengeluaran/ringkasan' },
   // FIN-48
-  LAPORAN: { allowed: () => auth.canAccessLaporan, name: 'Modul Laporan Keuangan', home: '/laporan/realisasi' },
+  LAPORAN: { allowed: () => auth.canAccessLaporan, name: 'Modul Akuntansi', home: '/laporan/keuangan' },
 } as const;
+
+// Modul di luar Iterasi 1. Dikunci penuh: tidak bisa dibuka sampai masuk iterasi berikutnya.
+const COMING_SOON = [
+  { name: 'Akuntansi', desc: 'Jurnal, buku besar, tutup buku, dan laporan keuangan' },
+  { name: 'Aset Tetap', desc: 'Kartu aset dan penyusutan bulanan' },
+  { name: 'Penggajian', desc: 'Gaji pegawai, PPh 21, dan BPJS' },
+];
 
 function enterModule(domain: keyof typeof MODULES) {
   const m = MODULES[domain];
@@ -104,8 +111,9 @@ function enterModule(domain: keyof typeof MODULES) {
           </span>
         </button>
 
-        <!-- MODUL LAPORAN KEUANGAN (FIN-48) -->
+        <!-- MODUL AKUNTANSI (FIN-48, FIN-58): ditunda, tampil di Coming Soon. Kartu muncul lagi saat canAccessLaporan aktif. -->
         <button
+          v-if="auth.canAccessLaporan"
           type="button"
           class="picker-card"
           :class="{ 'is-locked': !auth.canAccessLaporan }"
@@ -127,13 +135,33 @@ function enterModule(domain: keyof typeof MODULES) {
             </span>
           </div>
 
-          <h2 class="picker-name">Laporan Keuangan</h2>
-          <p class="picker-meta">Realisasi anggaran, laporan keuangan &amp; buku besar</p>
+          <h2 class="picker-name">Akuntansi</h2>
+          <p class="picker-meta">Jurnal, buku besar, tutup buku &amp; laporan keuangan</p>
 
           <span class="picker-action" :class="{ 'action-amber': auth.canAccessLaporan }">
-            {{ auth.canAccessLaporan ? 'Masuk Laporan' : 'Akses Dibatasi' }}
+            {{ auth.canAccessLaporan ? 'Masuk Akuntansi' : 'Akses Dibatasi' }}
           </span>
         </button>
+      </section>
+
+      <section class="soon" aria-label="Coming soon">
+        <h2 class="soon-title">Coming soon</h2>
+        <div class="soon-grid">
+          <div v-for="m in COMING_SOON" :key="m.name" class="picker-card is-locked" aria-disabled="true">
+            <div class="picker-card-top">
+              <span class="picker-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                  <rect x="3" y="11" width="18" height="11" rx="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+              </span>
+              <span class="picker-badge badge-muted">Coming soon</span>
+            </div>
+            <h3 class="picker-name">{{ m.name }}</h3>
+            <p class="picker-meta">{{ m.desc }}</p>
+            <span class="picker-action">Belum tersedia</span>
+          </div>
+        </div>
       </section>
     </div>
   </div>
@@ -177,7 +205,7 @@ function enterModule(domain: keyof typeof MODULES) {
 
 .picker-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 20px;
 }
 
@@ -341,4 +369,8 @@ function enterModule(domain: keyof typeof MODULES) {
     min-height: 44px;
   }
 }
+.soon { display: flex; flex-direction: column; gap: 12px; }
+.soon-title { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #9ca3af; }
+.soon-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+.soon .picker-card { box-shadow: none; }
 </style>

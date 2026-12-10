@@ -34,7 +34,7 @@ interface UnitShare {
 }
 
 /** PPh dipotong per transaksi di satu tahun pajak, dihitung dengan rumus yang sama seperti saat membayar. */
-async function withheldRows(year: number) {
+export async function withheldRows(year: number) {
   const from = new Date(`${year}-01-01T00:00:00+07:00`);
   const to = new Date(`${year + 1}-01-01T00:00:00+07:00`);
   const crs = await prisma.costRequest.findMany({
@@ -208,6 +208,7 @@ bukuPajakRouter.post('/setor', requirePermission('procurement:finalize'), async 
       for (const [businessUnitId, cents] of perUnit) {
         const journal = await createOrGetBalancedJournal(
           {
+            monthly: true,
             entryDate: paidAt,
             fiscalPeriodId: fiscal.id,
             businessUnitId,
@@ -251,3 +252,11 @@ bukuPajakRouter.post('/setor', requirePermission('procurement:finalize'), async 
     next(err);
   }
 });
+
+/** FIN-58: PPh dipotong yang belum disetor untuk satu masa pajak (YYYY-MM), semua jenis. Dipakai daftar cek tutup buku. */
+export async function outstandingPph(period: string) {
+  const rows = (await withheldRows(Number(period.slice(0, 4)))).filter((r) => r.period === period);
+  const withheld = rows.reduce((s, r) => s + toCents(String(r.pph)), 0n);
+  const remitted = (await prisma.taxRemittance.findMany({ where: { period } })).reduce((s, t) => s + toCents(t.amount), 0n);
+  return Number(fromCents(withheld - remitted));
+}

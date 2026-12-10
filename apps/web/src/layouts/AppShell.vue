@@ -73,7 +73,7 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
   if (p.startsWith('/pengeluaran/master')) return 'out-master';
   if (p.startsWith('/budgets')) return 'budgets';
-  if (/^\/pengeluaran\/(pengajuan|pengadaan|pencatatan)/.test(p)) return 'out-belanja';
+  if (/^\/pengeluaran\/(pengajuan|pengadaan|pencatatan|buku-pajak)/.test(p)) return 'out-belanja';
   if (p.startsWith('/pengeluaran/block-grant')) return 'out-recon';
   if (p.startsWith('/reconciliation') && auth.activeWorkspace === 'PENGELUARAN') return 'out-recon';
   return null;
@@ -139,31 +139,26 @@ const sidebarSections = computed<SidebarSection[]>(() => {
   // FIN-48: modul Laporan Keuangan, hanya untuk melihat.
   if (effectiveWorkspace.value === 'LAPORAN') {
     return filterSectionsByPermission([
+      // FIN-58: modul Akuntansi. Pembukuan mengikuti siklus bulanan: jurnal otomatis, cek buku besar, tutup buku.
+      // Buku Pajak adalah buku pembantu. Realisasi Anggaran tidak di sini karena sudah ada di Pengeluaran (Riwayat dan Laporan).
+      // Aset Tetap dan Penggajian dipindah ke Segera Hadir di halaman Pilih Modul.
       {
-        id: 'lap-anggaran',
-        title: 'ANGGARAN',
-        items: [{ id: 'lap-realisasi', label: 'Realisasi Anggaran', to: '/laporan/realisasi', icon: 'pie', permission: 'expense:view' }],
-      },
-      {
-        id: 'lap-akuntansi',
-        title: 'AKUNTANSI',
+        id: 'lap-pembukuan',
+        title: 'PEMBUKUAN',
         items: [
-          { id: 'lap-keuangan', label: 'Laporan Keuangan', to: '/laporan/keuangan', icon: 'bar-chart', permission: 'report:view' },
+          { id: 'lap-jurnal', label: 'Daftar Jurnal', to: '/laporan/jurnal', icon: 'journal', permission: 'accounting:view' },
           { id: 'lap-buku-besar', label: 'Buku Besar', to: '/laporan/buku-besar', icon: 'book', permission: 'accounting:view' },
           // FIN-54
           ...(['report:view', 'accounting:view', 'procurement:finalize'].some((p) => auth.hasPermission(p))
             ? [{ id: 'lap-pajak', label: 'Buku Pajak', to: '/laporan/buku-pajak', icon: 'file-text' }]
             : []),
+          { id: 'lap-siklus', label: 'Tutup Buku', to: '/laporan/siklus-akuntansi', icon: 'calendar-check', permission: 'accounting:view' },
         ],
       },
       {
-        // Modul lama di luar Iterasi 1, dipindah dari sidebar Pengeluaran. TODO: konfirmasi tetap tampil atau disembunyikan.
-        id: 'lap-lainnya',
-        title: 'LAINNYA',
-        items: [
-          { id: 'lap-aset', label: 'Aset Tetap', to: '/laporan/aset', icon: 'box', permission: 'accounting:view' },
-          { id: 'lap-gaji', label: 'Penggajian', to: '/laporan/penggajian', icon: 'users', permission: 'admin:view' },
-        ],
+        id: 'lap-laporan',
+        title: 'LAPORAN',
+        items: [{ id: 'lap-keuangan', label: 'Laporan Keuangan', to: '/laporan/keuangan', icon: 'bar-chart', permission: 'report:view' }],
       },
     ]);
   }
@@ -415,6 +410,10 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             { id: 'out-pengajuan', label: 'Pengajuan Cost', to: '/pengeluaran/pengajuan', icon: 'file-plus', permission: 'costrequest:view' },
             { id: 'out-pengadaan', label: 'Pengadaan', to: '/pengeluaran/pengadaan', icon: 'cart', permission: 'procurement:view' },
             { id: 'out-pencatatan', label: 'Pembayaran', to: '/pengeluaran/pencatatan', icon: 'wallet', permission: 'procurement:finalize' },
+            // FIN-54: Buku Pajak pindah ke Pengeluaran selama modul Akuntansi ditunda.
+            ...(['report:view', 'accounting:view', 'procurement:finalize'].some((p) => auth.hasPermission(p))
+              ? [{ id: 'out-pajak', label: 'Buku Pajak', to: '/pengeluaran/buku-pajak', icon: 'file-text' }]
+              : []),
           ],
         },
         {
@@ -510,16 +509,16 @@ function navigateTo(to: string) {
 
 // Dynamic Breadcrumb rendered inside <main> above H1 (DropX 1:1 pattern!)
 const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
-  const domainLabel = { PENERIMAAN: 'Penerimaan', PENGELUARAN: 'Pengeluaran', LAPORAN: 'Laporan Keuangan' }[effectiveWorkspace.value];
-  const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: effectiveWorkspace.value === 'LAPORAN' ? '/laporan/realisasi' : effectiveWorkspace.value === 'PENGELUARAN' ? '/pengeluaran/ringkasan' : '/dashboard' }];
+  const domainLabel = { PENERIMAAN: 'Penerimaan', PENGELUARAN: 'Pengeluaran', LAPORAN: 'Akuntansi' }[effectiveWorkspace.value];
+  const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: effectiveWorkspace.value === 'LAPORAN' ? '/laporan/keuangan' : effectiveWorkspace.value === 'PENGELUARAN' ? '/pengeluaran/ringkasan' : '/dashboard' }];
   // FIN-48
   const laporan: Record<string, [string, string]> = {
-    '/laporan/realisasi': ['Anggaran', 'Realisasi Anggaran'],
-    '/laporan/keuangan': ['Akuntansi', 'Laporan Keuangan'],
-    '/laporan/buku-besar': ['Akuntansi', 'Buku Besar'],
-    '/laporan/buku-pajak': ['Akuntansi', 'Buku Pajak'],
-    '/laporan/aset': ['Lainnya', 'Aset Tetap'],
-    '/laporan/penggajian': ['Lainnya', 'Penggajian'],
+    '/laporan/jurnal': ['Pembukuan', 'Daftar Jurnal'],
+    '/laporan/buku-besar': ['Pembukuan', 'Buku Besar'],
+    '/laporan/buku-pajak': ['Pembukuan', 'Buku Pajak'],
+    '/laporan/siklus-akuntansi': ['Pembukuan', 'Tutup Buku'],
+    '/laporan/keuangan': ['Laporan', 'Laporan Keuangan'],
+    '/laporan/realisasi': ['Laporan', 'Realisasi Anggaran'],
   };
   if (laporan[route.path]) {
     base.push({ label: laporan[route.path][0] }, { label: laporan[route.path][1] });
@@ -545,7 +544,7 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     if (effectiveWorkspace.value !== 'PENERIMAAN') base.push({ label: 'Rekonsiliasi Bulanan' });
     return base;
   }
-  const belanja: Record<string, string> = { '/pengeluaran/pengajuan': 'Pengajuan Cost', '/pengeluaran/pengadaan': 'Pengadaan', '/pengeluaran/pencatatan': 'Pembayaran' };
+  const belanja: Record<string, string> = { '/pengeluaran/pengajuan': 'Pengajuan Cost', '/pengeluaran/pengadaan': 'Pengadaan', '/pengeluaran/pencatatan': 'Pembayaran', '/pengeluaran/buku-pajak': 'Buku Pajak' };
   if (belanja[route.path]) {
     base.push({ label: 'Belanja' });
     base.push({ label: belanja[route.path] });

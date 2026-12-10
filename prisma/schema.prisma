@@ -79,6 +79,9 @@ model FiscalPeriod {
   closedAt     DateTime?
   closedById   String?
   reopenReason String?
+  // FIN-58: tutup buku bulanan oleh Manager Keuangan.
+  closedByName String?
+  closeNote    String?
   createdAt    DateTime  @default(now())
 
   budgets              Budget[]
@@ -1151,6 +1154,10 @@ model JournalEntry {
   totalDebit      Decimal      @db.Decimal(18, 2)
   totalCredit     Decimal      @db.Decimal(18, 2)
   status          String       @default("POSTED")
+  /// FIN-58: UMUM, PENYESUAIAN, atau PENUTUP. Neraca lajur memisahkan kolom penyesuaian dengan ini.
+  entryKind       String       @default("UMUM")
+  /// FIN-58: jenis penyesuaian: AKRUAL, DIBAYAR_DIMUKA, PENYUSUTAN, KOREKSI.
+  adjustmentType  String?
   reversedFromId  String?
   reversalReason  String?
   createdById     String
