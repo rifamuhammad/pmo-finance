@@ -331,6 +331,13 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             icon: 'shield',
             permission: 'admin:view',
           },
+          {
+            id: 'master-unit-bisnis',
+            label: 'Unit Bisnis',
+            to: '/master/unit-bisnis',
+            icon: 'database',
+            permission: 'admin:view',
+          },
         ],
       },
     ];
@@ -444,6 +451,13 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           label: 'Manajemen Akses',
           to: '/admin',
           icon: 'shield',
+          permission: 'admin:view',
+        },
+        {
+          id: 'master-unit-bisnis',
+          label: 'Unit Bisnis',
+          to: '/master/unit-bisnis',
+          icon: 'database',
           permission: 'admin:view',
         },
       ],
