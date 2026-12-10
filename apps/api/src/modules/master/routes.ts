@@ -5,6 +5,7 @@ import { hashPassword } from '../../shared/security.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, shortActorName } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
+import { isUnitScoped } from '../../shared/guards.js';
 
 export const masterRouter = Router();
 
@@ -767,8 +768,9 @@ masterRouter.get('/omnisearch', async (req, res, next) => {
       });
     }
 
-    const isUnitScoped = req.user?.roleCode === 'UNIT_MANAGER' && !!req.user?.businessUnitId;
-    const unitScopeFilter = isUnitScoped ? { businessUnitId: req.user!.businessUnitId! } : {};
+    // FIN-55: semua role unit, termasuk Staf Unit.
+    const unitScoped = !!req.user && isUnitScoped(req.user);
+    const unitScopeFilter = unitScoped ? { businessUnitId: req.user!.businessUnitId! } : {};
 
     const [
       budgets,

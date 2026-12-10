@@ -5,10 +5,13 @@ import { toNumber } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import { AppError, requireAuth } from '../../middleware/auth.js';
+import { moduleAccess } from '../../shared/guards.js';
 
 export const assetRouter = Router();
 
 assetRouter.use(requireAuth);
+// FIN-43: belum masuk iterasi, dikunci sesuai menu web (Aset Tetap, izin akuntansi).
+assetRouter.use(moduleAccess({ name: 'Aset Tetap', view: 'accounting:view', write: 'accounting:manage' }));
 
 // ISAK 335 & Pertor 310 Fixed Asset Capitalization Rules Constants
 export const CAPITALIZATION_RULES = {

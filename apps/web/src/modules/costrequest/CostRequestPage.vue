@@ -4,6 +4,7 @@
  * Staff Unit mengajukan kebutuhan biaya dari pos DRAUK unitnya. Manager Unit menyetujui, mengembalikan, atau menolak.
  * Batas dana: dana block grant yang sudah diterima unit (FIN-24) dan sisa pagu tiap pos DRAUK.
  */
+import { useRoute } from 'vue-router';
 import { ref, computed, watch, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
@@ -378,7 +379,12 @@ async function saveForm(submit: boolean) {
   }
 }
 
-onMounted(load);
+// FIN-55: tautan dari Antrean Tugas membuka detail pengajuan langsung (?buka=<id>).
+const route = useRoute();
+onMounted(async () => {
+  await load();
+  if (typeof route.query.buka === 'string' && route.query.buka) openDetail(route.query.buka);
+});
 </script>
 
 <template>

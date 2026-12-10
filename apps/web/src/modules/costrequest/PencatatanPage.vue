@@ -5,6 +5,7 @@
  * tanggal bayar, dan nomor bukti. Nominal sama dengan harga final. Saat dicatat, komitmen DRAUK menjadi realisasi
  * dan jurnal diposting. Pembayaran bisa dibatalkan dengan alasan. Server tetap memeriksa izin dan aturannya.
  */
+import { useRoute } from 'vue-router';
 import { ref, computed, onMounted } from 'vue';
 import { api, ApiClientError } from '../../services/api';
 import { formatRupiah, formatDateTime, formatDate } from '../../utils/format';
@@ -232,7 +233,12 @@ async function withNote(mode: 'return' | 'void') {
   }
 }
 
-onMounted(load);
+// FIN-55: tautan dari Antrean Tugas membuka detail pengajuan langsung (?buka=<id>).
+const route = useRoute();
+onMounted(async () => {
+  await load();
+  if (typeof route.query.buka === 'string' && route.query.buka) openDetail(route.query.buka);
+});
 </script>
 
 <template>

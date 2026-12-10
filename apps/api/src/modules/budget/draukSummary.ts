@@ -10,10 +10,11 @@ import { lineFunds, unitFunds } from '../costrequest/flow.js';
  * Dipakai halaman Anggaran (FIN-24) dan Riwayat dan Laporan (FIN-28), jadi angkanya selalu sama.
  * User yang terikat unit (selain role global) hanya mendapat unitnya sendiri.
  */
-const GLOBAL_ROLES = ['SUPER_ADMIN', 'GM_PMO', 'FINANCE_MANAGER', 'BENDAHARA', 'PROCUREMENT', 'COST_CONTROL', 'ACCOUNTING', 'AUDITOR'];
 type User = NonNullable<Express.Request['user']>;
 type Db = Prisma.TransactionClient | typeof prisma;
-export const isUnitScoped = (u: User) => Boolean(u.businessUnitId) && !GLOBAL_ROLES.includes(u.roleCode);
+// FIN-55: satu aturan pembatasan unit untuk semua modul.
+import { isUnitScoped } from '../../shared/guards.js';
+export { isUnitScoped };
 const money = (c: bigint) => Number(fromCents(c));
 const pct = (part: bigint, whole: bigint) => (whole > 0n ? Number((part * 10000n) / whole) / 100 : 0);
 

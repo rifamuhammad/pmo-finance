@@ -5,6 +5,7 @@
  * Purchasing (penawaran minimal 3 vendor, vendor terpilih, harga final) → Cost Control → Manager Keuangan → GM PMO.
  * Setelah disahkan GM, pengajuan lanjut ke Bendahara (FIN-27). Server tetap memeriksa izin dan urutan tahap.
  */
+import { useRoute } from 'vue-router';
 import { ref, computed, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
@@ -373,7 +374,12 @@ const selectedNotLowest = computed(() => Boolean(selectedQuote.value && selected
 const priceDiff = computed(() => (selectedQuote.value ? Math.round((finalTotal.value - selectedQuote.value.totalAmount) * 100) / 100 : null));
 const filledQuotes = computed(() => quotes.value.filter((q) => q.vendorId && q.totalAmount > 0).length);
 
-onMounted(load);
+// FIN-55: tautan dari Antrean Tugas membuka detail pengajuan langsung (?buka=<id>).
+const route = useRoute();
+onMounted(async () => {
+  await load();
+  if (typeof route.query.buka === 'string' && route.query.buka) openDetail(route.query.buka);
+});
 </script>
 
 <template>

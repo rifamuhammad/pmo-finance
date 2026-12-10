@@ -1552,6 +1552,16 @@ model CostRequestShift {
   @@index([toLineId])
 }
 
+/// FIN-43: token yang dicabut saat logout. Baris lewat masa berlakunya boleh dihapus.
+model RevokedToken {
+  jti       String   @id
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
 /// FIN-54: setor PPh yang dipotong dari vendor ke negara, per masa pajak (bulan) dan jenis PPh.
 /// Jurnal dibuat per unit: debit Utang PPh, kredit Bank. Rinciannya di kolom units.
 model TaxRemittance {

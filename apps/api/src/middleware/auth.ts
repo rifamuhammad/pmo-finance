@@ -41,6 +41,10 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     }
     const token = authHeader.slice(7).trim();
     const payload = verifyAccessToken(token);
+    // FIN-43: token yang sudah dipakai logout ditolak.
+    if (payload.jti && (await prisma.revokedToken.findUnique({ where: { jti: payload.jti } }))) {
+      throw new AppError(401, 'TOKEN_REVOKED', 'Sesi ini sudah keluar. Silakan login kembali.');
+    }
     const role = await prisma.role.findUnique({ where: { code: payload.roleCode } });
     if (!role) {
       throw new AppError(401, 'INVALID_ROLE', 'Peran pengguna tidak valid atau telah dinonaktifkan.');
@@ -109,7 +113,7 @@ export function requirePermission(permission: string) {
  */
 export function enforceUnitScope(user: Express.Request['user'], targetBusinessUnitId: string | null | undefined): void {
   if (!user || !targetBusinessUnitId) return;
-  const globalRoles = ['SUPER_ADMIN', 'GM_PMO', 'FINANCE_MANAGER', 'ACCOUNTING', 'PROCUREMENT', 'TAX_OFFICER', 'REVENUE_OPERATOR', 'AUDITOR'];
+  const globalRoles = ['SUPER_ADMIN', 'GM_PMO', 'FINANCE_MANAGER', 'ACCOUNTING', 'PROCUREMENT', 'TAX_OFFICER', 'REVENUE_OPERATOR', 'AUDITOR', 'BENDAHARA', 'COST_CONTROL'];
   if (globalRoles.includes(user.roleCode)) return;
   if (user.businessUnitId && user.businessUnitId !== targetBusinessUnitId) {
     throw new AppError(

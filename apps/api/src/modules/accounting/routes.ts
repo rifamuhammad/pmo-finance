@@ -6,6 +6,7 @@ import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
+import { periodRange } from '../../shared/periodFilter.js';
 
 export const accountingRouter = Router();
 
@@ -285,15 +286,18 @@ accountingRouter.get('/ledger', requirePermission('accounting:view'), async (req
     const entryWhere: Record<string, unknown> = {
       status: { in: ['POSTED', 'REVERSED'] },
     };
-    if (typeof fiscalPeriodId === 'string' && fiscalPeriodId) entryWhere.fiscalPeriodId = fiscalPeriodId;
     if (typeof businessUnitId === 'string' && businessUnitId) entryWhere.businessUnitId = businessUnitId;
+    // Disaring per rentang tanggal periode (lihat periodRange). Saldo awal = mutasi sebelum tanggal mulai periode.
+    const range = await periodRange(fiscalPeriodId);
+    const openingEntryWhere = range ? { ...entryWhere, entryDate: { lt: range.start } } : null;
+    if (range) entryWhere.entryDate = { gte: range.start, lte: range.end };
 
     const lineWhere: Record<string, unknown> = {
       journalEntry: entryWhere,
     };
     if (typeof accountCode === 'string' && accountCode) lineWhere.accountCode = accountCode;
 
-    const [accounts, lines] = await Promise.all([
+    const [accounts, lines, openingSums] = await Promise.all([
       prisma.chartOfAccount.findMany({
         where: {
           isActive: true,
@@ -310,12 +314,23 @@ accountingRouter.get('/ledger', requirePermission('accounting:view'), async (req
         },
         orderBy: [{ accountCode: 'asc' }, { journalEntry: { entryDate: 'asc' } }],
       }),
+      openingEntryWhere
+        ? prisma.journalLine.groupBy({
+            by: ['accountCode'],
+            where: { journalEntry: openingEntryWhere, ...(typeof accountCode === 'string' && accountCode ? { accountCode } : {}) },
+            _sum: { debit: true, credit: true },
+          })
+        : Promise.resolve([]),
     ]);
 
     // Group by account and calculate running balance
     const ledgerByAccount = accounts.map((acc) => {
       const accLines = lines.filter((l) => l.accountCode === acc.code);
-      let runningCents = 0n;
+      const open = openingSums.find((o) => o.accountCode === acc.code);
+      const openD = toCents(open?._sum.debit ?? 0);
+      const openC = toCents(open?._sum.credit ?? 0);
+      const openingCents = acc.normalBalance === 'DEBIT' ? openD - openC : openC - openD;
+      let runningCents = openingCents;
       let totalDebitCents = 0n;
       let totalCreditCents = 0n;
 
@@ -349,6 +364,7 @@ accountingRouter.get('/ledger', requirePermission('accounting:view'), async (req
         accountName: acc.name,
         accountType: acc.type,
         normalBalance: acc.normalBalance,
+        openingBalance: Number(fromCents(openingCents)),
         totalDebit: Number(fromCents(totalDebitCents)),
         totalCredit: Number(fromCents(totalCreditCents)),
         endingBalance: Number(fromCents(runningCents)),
@@ -372,6 +388,7 @@ accountingRouter.get('/ledger', requirePermission('accounting:view'), async (req
           totalCredit: Number(fromCents(trialCreditCents)),
           isBalanced: trialDebitCents === trialCreditCents,
         },
+        period: range ? { code: range.code, name: range.name, startDate: range.start, endDate: range.end } : null,
       },
       meta: { requestId: req.requestId },
     });

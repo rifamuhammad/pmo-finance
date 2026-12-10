@@ -19,6 +19,7 @@ import {
   enforceUnitScope,
   enforceSeparationOfDuties,
 } from '../../middleware/auth.js';
+import { isUnitScoped } from '../../shared/guards.js';
 import { blockGrantAllocationRouter, releasedCentsForBudget } from './blockGrantAllocation.js';
 import { draukRouter } from './drauk.js';
 import { nextDocNumber } from '../../shared/docNumber.js';
@@ -118,7 +119,7 @@ budgetRouter.get('/', requirePermission('budget:view'), async (req, res, next) =
     const { businessUnitId, fiscalPeriodId, status, search } = req.query;
     const where: Record<string, unknown> = {};
 
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    if (isUnitScoped(req.user!)) {
       where.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       where.businessUnitId = businessUnitId;
@@ -534,7 +535,7 @@ budgetRouter.get('/export/pbi-excel', requirePermission('budget:view'), async (r
   try {
     const { businessUnitId, fiscalPeriodId } = req.query;
     const where: Record<string, unknown> = {};
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    if (isUnitScoped(req.user!)) {
       where.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       where.businessUnitId = businessUnitId;

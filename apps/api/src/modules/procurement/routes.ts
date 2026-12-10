@@ -20,6 +20,7 @@ import {
   enforceUnitScope,
   enforceSeparationOfDuties,
 } from '../../middleware/auth.js';
+import { isUnitScoped } from '../../shared/guards.js';
 
 export const procurementRouter = Router();
 
@@ -205,7 +206,7 @@ procurementRouter.get('/purchase-requests', requirePermission('procurement:view'
   try {
     const { businessUnitId, status, search } = req.query;
     const where: Record<string, unknown> = {};
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    if (isUnitScoped(req.user!)) {
       where.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       where.businessUnitId = businessUnitId;
@@ -1189,7 +1190,7 @@ procurementRouter.get('/expenses', requirePermission('expense:view'), async (req
   try {
     const { businessUnitId, status, category, search } = req.query;
     const where: Record<string, unknown> = {};
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    if (isUnitScoped(req.user!)) {
       where.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       where.businessUnitId = businessUnitId;
