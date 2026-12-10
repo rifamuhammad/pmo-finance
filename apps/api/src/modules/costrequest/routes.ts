@@ -76,6 +76,9 @@ export function serialize(cr: CrFull, user: User) {
       canSubmit: EDITABLE.includes(cr.status) && isCreator && Boolean(can('costrequest:submit')),
       canDecide: cr.status === CR_STATUS.DIAJUKAN && !isCreator && Boolean(can('costrequest:approve')),
       canDuplicate: Boolean(can('costrequest:create')),
+      // FIN-53
+      canDelete: EDITABLE.includes(cr.status) && isCreator && Boolean(can('costrequest:create')),
+      canWithdraw: cr.status === CR_STATUS.DIAJUKAN && isCreator && Boolean(can('costrequest:submit')),
     },
     stage: STAGES.findIndex((st) => (st.statuses as readonly string[]).includes(cr.status)),
     estimatedAmount: Number(cr.estimatedAmount),
@@ -369,7 +372,7 @@ costRequestRouter.put('/:id', requirePermission('costrequest:create'), async (re
 const decisionSchema = z.object({ note: z.string().trim().max(1000).optional() });
 
 /** Aksi tahap Pengajuan dan Persetujuan Unit. Tahap lanjutan dipasang di modul FIN-26 dan FIN-27. */
-const ROUTE_ACTIONS: Record<string, CrAction> = { submit: 'submit', approve: 'unit_approve', return: 'unit_return', reject: 'unit_reject' };
+const ROUTE_ACTIONS: Record<string, CrAction> = { submit: 'submit', withdraw: 'withdraw', approve: 'unit_approve', return: 'unit_return', reject: 'unit_reject' };
 
 for (const [path, action] of Object.entries(ROUTE_ACTIONS)) {
   costRequestRouter.post(`/:id/${path}`, requirePermission(TRANSITIONS[action].permission), async (req, res, next) => {
@@ -388,6 +391,31 @@ for (const [path, action] of Object.entries(ROUTE_ACTIONS)) {
     }
   });
 }
+
+/** FIN-53: pembuat menghapus pengajuan yang masih Draft atau Dikembalikan. Jejaknya tetap di log audit. */
+costRequestRouter.delete('/:id', requirePermission('costrequest:create'), async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const cr = await loadOrThrow(prisma, req.params.id, user);
+    if (cr.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat pengajuan yang bisa menghapusnya.');
+    if (!EDITABLE.includes(cr.status)) {
+      throw new AppError(409, 'INVALID_STATE', 'Hanya pengajuan Draft atau Dikembalikan yang bisa dihapus. Tarik kembali dulu jika masih menunggu Manager Unit.');
+    }
+    await prisma.$transaction(async (tx) => {
+      await tx.notification.deleteMany({ where: { entityType: 'CostRequest', entityId: cr.id } });
+      await tx.costRequest.delete({ where: { id: cr.id } });
+      await audit(tx, user, req.requestId, cr, 'COST_REQUEST_DELETED', `Menghapus pengajuan ${cr.docNumber} (${cr.title}), total ${rp(toCents(cr.totalAmount))}`, {
+        status: cr.status,
+        title: cr.title,
+        totalAmount: Number(cr.totalAmount),
+        items: cr.items.map((i) => ({ name: i.name, quantity: Number(i.quantity), unitPrice: Number(i.unitPrice) })),
+      });
+    });
+    res.json({ success: true, data: { id: cr.id }, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
 
 /** Salin pengajuan, misalnya fixed cost yang diajukan ulang tiap bulan. */
 costRequestRouter.post('/:id/duplicate', requirePermission('costrequest:create'), async (req, res, next) => {

@@ -59,6 +59,7 @@ export const STAGES = [
 
 export type CrAction =
   | 'submit'
+  | 'withdraw'
   | 'unit_approve'
   | 'unit_return'
   | 'unit_reject'
@@ -102,6 +103,8 @@ interface Transition {
 
 export const TRANSITIONS: Record<CrAction, Transition> = {
   submit: { from: EDITABLE_STATUSES, to: CR_STATUS.DIAJUKAN, permission: 'costrequest:submit', creatorOnly: true, audit: 'COST_REQUEST_SUBMITTED', label: 'Mengajukan' },
+  // FIN-53: pembuat menarik kembali pengajuan yang belum diputuskan Manager Unit. Dana belum dipesan, jadi tanpa efek dana.
+  withdraw: { from: [CR_STATUS.DIAJUKAN], to: CR_STATUS.DRAFT, permission: 'costrequest:submit', creatorOnly: true, audit: 'COST_REQUEST_WITHDRAWN', label: 'Menarik kembali' },
   unit_approve: { from: [CR_STATUS.DIAJUKAN], to: CR_STATUS.DISETUJUI_UNIT, permission: 'costrequest:approve', unitScoped: true, fundCheck: true, audit: 'COST_REQUEST_APPROVED', label: 'Menyetujui' },
   unit_return: { from: [CR_STATUS.DIAJUKAN], to: CR_STATUS.DIKEMBALIKAN, permission: 'costrequest:approve', unitScoped: true, noteRequired: 'return', returnedTo: 'STAFF', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan' },
   unit_reject: { from: [CR_STATUS.DIAJUKAN], to: CR_STATUS.DITOLAK, permission: 'costrequest:approve', unitScoped: true, noteRequired: 'reject', audit: 'COST_REQUEST_REJECTED', label: 'Menolak' },
@@ -311,6 +314,8 @@ async function runTransition(tx: Prisma.TransactionClient, { user, id, action, n
       // Estimasi Staff yang terakhir diajukan. Harga final Purchasing nanti mengubah totalAmount saja.
       estimatedAmount: cr.totalAmount,
     });
+  } else if (action === 'withdraw') {
+    Object.assign(data, { submittedAt: null });
   } else {
     Object.assign(data, {
       decidedById: user.userId,

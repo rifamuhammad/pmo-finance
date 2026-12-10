@@ -50,7 +50,7 @@ interface CostRequest {
   budget: { id: string; docNumber: string };
   budgetId: string;
   items: Item[];
-  actions: { canEdit: boolean; canSubmit: boolean; canDecide: boolean; canDuplicate: boolean };
+  actions: { canEdit: boolean; canSubmit: boolean; canDecide: boolean; canDuplicate: boolean; canDelete?: boolean; canWithdraw?: boolean };
   history?: { id: string; action: string; summary: string; actorName: string; createdAt: string }[];
   funds?: Funds;
   fundProblems?: string[];
@@ -151,7 +151,7 @@ const initials = (name: string) =>
     .join('') || '?';
 function historyTone(action: string) {
   if (action.endsWith('REJECTED')) return { tone: 'tone-bad', mark: '✕' };
-  if (action.endsWith('RETURNED')) return { tone: 'tone-warn', mark: '↩' };
+  if (action.endsWith('RETURNED') || action.endsWith('WITHDRAWN')) return { tone: 'tone-warn', mark: '↩' };
   if (/(APPROVED|CC_ACCEPTED|RATIFIED|COMPLETED|PROCURED)$/.test(action)) return { tone: 'tone-ok', mark: '✓' };
   return { tone: '', mark: '•' };
 }
@@ -182,13 +182,14 @@ async function openDetail(id: string) {
   try {
     const res = await api.get<CostRequest>(`/cost-requests/${id}`);
     detail.value = res.data ?? null;
+    confirmDelete.value = false;
     detailOpen.value = true;
   } catch (err) {
     errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal membuka pengajuan.';
   }
 }
 
-async function act(action: 'submit' | 'approve' | 'return' | 'reject' | 'duplicate') {
+async function act(action: 'submit' | 'withdraw' | 'approve' | 'return' | 'reject' | 'duplicate') {
   if (!detail.value) return;
   detailError.value = '';
   if ((action === 'return' || action === 'reject') && decisionNote.value.trim().length < 5) {
@@ -201,6 +202,7 @@ async function act(action: 'submit' | 'approve' | 'return' | 'reject' | 'duplica
     const doc = detail.value.docNumber;
     const messages: Record<string, string> = {
       submit: `${doc} sudah diajukan ke Manager Unit.`,
+      withdraw: `${doc} ditarik kembali dan menjadi draft. Silakan ubah, ajukan lagi, atau hapus.`,
       approve: `${doc} disetujui dan diteruskan ke Purchasing.`,
       return: `${doc} dikembalikan ke pengaju untuk direvisi.`,
       reject: `${doc} ditolak.`,
@@ -214,6 +216,30 @@ async function act(action: 'submit' | 'approve' | 'return' | 'reject' | 'duplica
     detailError.value = err instanceof ApiClientError ? err.message : 'Aksi gagal.';
   } finally {
     busy.value = false;
+  }
+}
+
+// FIN-53: hapus pengajuan Draft atau Dikembalikan. Klik pertama minta konfirmasi, klik kedua menghapus.
+const confirmDelete = ref(false);
+async function removeRequest() {
+  if (!detail.value) return;
+  if (!confirmDelete.value) {
+    confirmDelete.value = true;
+    return;
+  }
+  detailError.value = '';
+  busy.value = true;
+  try {
+    const doc = detail.value.docNumber;
+    await api.delete(`/cost-requests/${detail.value.id}`);
+    notice.value = `${doc} sudah dihapus.`;
+    detailOpen.value = false;
+    await load();
+  } catch (err) {
+    detailError.value = err instanceof ApiClientError ? err.message : 'Gagal menghapus pengajuan.';
+  } finally {
+    busy.value = false;
+    confirmDelete.value = false;
   }
 }
 
@@ -541,7 +567,11 @@ onMounted(load);
 
         <div class="modal-footer">
           <button v-if="detail.actions.canDuplicate" type="button" class="pill-btn-soft" :disabled="busy" @click="act('duplicate')">Salin</button>
+          <button v-if="detail.actions.canDelete" type="button" class="pill-btn-soft danger" :disabled="busy" @click="removeRequest()">
+            {{ confirmDelete ? 'Yakin hapus? Klik lagi' : 'Hapus' }}
+          </button>
           <span class="spacer"></span>
+          <button v-if="detail.actions.canWithdraw" type="button" class="pill-btn-soft" :disabled="busy" @click="act('withdraw')">Tarik Kembali</button>
           <template v-if="detail.actions.canDecide">
             <button type="button" class="pill-btn-soft danger" :disabled="busy" @click="act('reject')">Tolak</button>
             <button type="button" class="pill-btn-soft" :disabled="busy" @click="act('return')">Kembalikan</button>
