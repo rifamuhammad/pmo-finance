@@ -16,7 +16,7 @@ export interface UserProfile {
   isDemoData: boolean;
 }
 
-export type FinanceWorkspace = 'GATEWAY' | 'PENERIMAAN' | 'PENGELUARAN';
+export type FinanceWorkspace = 'GATEWAY' | 'PENERIMAAN' | 'PENGELUARAN' | 'LAPORAN';
 
 export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(localStorage.getItem('pmo_erp_token'));
@@ -33,7 +33,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   const storedWorkspace = localStorage.getItem('pmo_active_workspace');
   const activeWorkspace = ref<FinanceWorkspace>(
-    storedWorkspace === 'PENERIMAAN' || storedWorkspace === 'PENGELUARAN' ? storedWorkspace : 'GATEWAY'
+    storedWorkspace === 'PENERIMAAN' || storedWorkspace === 'PENGELUARAN' || storedWorkspace === 'LAPORAN' ? storedWorkspace : 'GATEWAY'
   );
 
   // Clear any legacy simulation state from storage
@@ -117,7 +117,17 @@ export const useAuthStore = defineStore('auth', () => {
     );
   });
 
+  // FIN-48: modul Laporan Keuangan untuk memantau keuangan PMO. Hanya melihat, pencatatan tetap di Penerimaan dan Pengeluaran.
+  const canAccessLaporan = computed<boolean>(() => {
+    if (!user.value) return false;
+    return hasPermission('report:view') || hasPermission('accounting:view') || hasPermission('expense:view');
+  });
+
   function setWorkspace(ws: FinanceWorkspace): boolean {
+    if (ws === 'LAPORAN' && !canAccessLaporan.value) {
+      triggerAccessDenied('Modul Laporan Keuangan');
+      return false;
+    }
     if (ws === 'PENERIMAAN' && !canAccessPenerimaan.value) {
       triggerAccessDenied('Ruang Kerja Penerimaan');
       return false;
@@ -144,6 +154,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (!user.value) return;
     if (activeWorkspace.value === 'PENERIMAAN' && canAccessPenerimaan.value) return;
     if (activeWorkspace.value === 'PENGELUARAN' && canAccessPengeluaran.value) return;
+    if (activeWorkspace.value === 'LAPORAN' && canAccessLaporan.value) return;
     if (canAccessPenerimaan.value) {
       setWorkspace('PENERIMAAN');
     } else if (canAccessPengeluaran.value) {
@@ -225,6 +236,7 @@ export const useAuthStore = defineStore('auth', () => {
     activeWorkspace,
     canAccessPenerimaan,
     canAccessPengeluaran,
+    canAccessLaporan,
     setWorkspace,
     resetWorkspace,
     ensureValidWorkspace,

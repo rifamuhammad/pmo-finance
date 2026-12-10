@@ -13,14 +13,21 @@ const displayName = computed(() => {
 
 const roleLabel = computed(() => auth.effectiveRoleName || 'Pengguna ERP');
 
-function enterModule(domain: 'PENERIMAAN' | 'PENGELUARAN') {
-  const allowed = domain === 'PENERIMAAN' ? auth.canAccessPenerimaan : auth.canAccessPengeluaran;
-  if (!allowed) {
-    auth.triggerAccessDenied(domain === 'PENERIMAAN' ? 'Modul Penerimaan' : 'Modul Pengeluaran');
+const MODULES = {
+  PENERIMAAN: { allowed: () => auth.canAccessPenerimaan, name: 'Modul Penerimaan', home: '/dashboard' },
+  PENGELUARAN: { allowed: () => auth.canAccessPengeluaran, name: 'Modul Pengeluaran', home: '/dashboard' },
+  // FIN-48
+  LAPORAN: { allowed: () => auth.canAccessLaporan, name: 'Modul Laporan Keuangan', home: '/laporan/realisasi' },
+} as const;
+
+function enterModule(domain: keyof typeof MODULES) {
+  const m = MODULES[domain];
+  if (!m.allowed()) {
+    auth.triggerAccessDenied(m.name);
     return;
   }
   auth.setWorkspace(domain);
-  router.push('/dashboard');
+  router.push(m.home);
 }
 </script>
 
@@ -90,10 +97,41 @@ function enterModule(domain: 'PENERIMAAN' | 'PENGELUARAN') {
           </div>
 
           <h2 class="picker-name">Pengeluaran</h2>
-          <p class="picker-meta">Bank BTN · Anggaran, Pengadaan, Kas Kecil &amp; Akuntansi</p>
+          <p class="picker-meta">Bank BTN · Anggaran, Pengadaan &amp; Pembayaran</p>
 
           <span class="picker-action" :class="{ 'action-emerald': auth.canAccessPengeluaran }">
             {{ auth.canAccessPengeluaran ? 'Masuk Pengeluaran' : 'Akses Dibatasi' }}
+          </span>
+        </button>
+
+        <!-- MODUL LAPORAN KEUANGAN (FIN-48) -->
+        <button
+          type="button"
+          class="picker-card"
+          :class="{ 'is-locked': !auth.canAccessLaporan }"
+          @click="enterModule('LAPORAN')"
+        >
+          <div class="picker-card-top">
+            <span class="picker-icon icon-laporan" aria-hidden="true">
+              <svg v-if="auth.canAccessLaporan" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 3v18h18" />
+                <path d="M7 15l4-4 3 3 5-6" />
+              </svg>
+              <svg v-else width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                <rect x="3" y="11" width="18" height="11" rx="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+            </span>
+            <span class="picker-badge" :class="auth.canAccessLaporan ? 'badge-ok' : 'badge-muted'">
+              {{ auth.canAccessLaporan ? 'Aktif' : 'Terkunci' }}
+            </span>
+          </div>
+
+          <h2 class="picker-name">Laporan Keuangan</h2>
+          <p class="picker-meta">Realisasi anggaran, laporan keuangan &amp; buku besar</p>
+
+          <span class="picker-action" :class="{ 'action-amber': auth.canAccessLaporan }">
+            {{ auth.canAccessLaporan ? 'Masuk Laporan' : 'Akses Dibatasi' }}
           </span>
         </button>
       </section>
@@ -113,7 +151,7 @@ function enterModule(domain: 'PENERIMAAN' | 'PENGELUARAN') {
 
 .picker-wrap {
   width: 100%;
-  max-width: 740px;
+  max-width: 1080px;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -139,7 +177,7 @@ function enterModule(domain: 'PENERIMAAN' | 'PENGELUARAN') {
 
 .picker-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 20px;
 }
 
@@ -193,6 +231,10 @@ function enterModule(domain: 'PENERIMAAN' | 'PENGELUARAN') {
 
 .icon-pengeluaran {
   background: linear-gradient(135deg, #22c55e 0%, #10b981 55%, #059669 100%);
+}
+
+.icon-laporan {
+  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
 }
 
 .picker-card.is-locked .picker-icon {
@@ -266,6 +308,21 @@ function enterModule(domain: 'PENERIMAAN' | 'PENGELUARAN') {
 
 .picker-card:hover:not(.is-locked) .picker-action.action-emerald {
   background: #059669;
+}
+
+.picker-action.action-amber {
+  background: #d97706;
+  color: #ffffff;
+}
+
+.picker-card:hover:not(.is-locked) .picker-action.action-amber {
+  background: #b45309;
+}
+
+@media (max-width: 900px) {
+  .picker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 640px) {
