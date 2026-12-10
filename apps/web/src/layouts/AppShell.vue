@@ -108,6 +108,7 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/penerimaan/laporan')) return 'rev-laporan';
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
   if (p.startsWith('/pengeluaran/master')) return 'out-master';
+  if (p.startsWith('/budgets')) return 'budgets';
   if (p.startsWith('/pengeluaran/block-grant')) return 'out-recon';
   if (p.startsWith('/reconciliation') && auth.activeWorkspace === 'PENGELUARAN') return 'out-recon';
   return null;
