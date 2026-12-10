@@ -73,7 +73,7 @@ const paymentInclude = {
 type ReconPayment = Prisma.PaymentGetPayload<{ include: typeof paymentInclude }>;
 type BankLine = Prisma.BankStatementLineGetPayload<{ include: { bankAccount: { select: { code: true } } } }>;
 
-function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tunaiProofIds: Set<string>) {
+function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tunaiProofIds: Set<string>, discrepancy: DiscrepancyInfo | null) {
   const reasons: string[] = [];
   const grossCents = toCents(p.grossAmount);
 
@@ -156,14 +156,20 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
     const bank = bankBySourceLine.get(l.id);
     if (!bank) {
       reasons.push(`Mutasi bank untuk ${label} ${rupiah(amountCents)} belum ditemukan.`);
-      return { id: l.id, source: l.source, label, amount: fromCents(amountCents), kind: 'BANK' as const, status: 'BELUM_ADA' as ComponentStatus, bank: null };
+      return { id: l.id, source: l.source, label, amount: fromCents(amountCents), kind: 'BANK' as const, status: 'BELUM_ADA' as ComponentStatus, bank: null, mdrFee: null, mdrRecordedByName: null };
     }
     const diff = toCents(bank.amount) - amountCents;
+    // FIN-33: potongan MDR yang dicatat Bendahara menutup selisih kurang sebesar nominalnya.
+    const mdrCents = l.mdrFeeAmount ? toCents(l.mdrFeeAmount) : 0n;
     const lag = dayIndex(bank.transactionDate) - dayIndex(p.paymentDate);
     let status: ComponentStatus = 'COCOK';
-    if (diff !== 0n) {
+    if (diff + mdrCents !== 0n) {
       status = 'SELISIH';
-      reasons.push(`Mutasi ${label} ${rupiah(toCents(bank.amount))} berbeda ${rupiah(diff)} dari pendapatan ${rupiah(amountCents)}.`);
+      reasons.push(
+        mdrCents > 0n
+          ? `Mutasi ${label} ${rupiah(toCents(bank.amount))} ditambah MDR ${rupiah(mdrCents)} tidak sama dengan pendapatan ${rupiah(amountCents)}.`
+          : `Mutasi ${label} ${rupiah(toCents(bank.amount))} berbeda ${rupiah(diff)} dari pendapatan ${rupiah(amountCents)}.`
+      );
     }
     if (lag < 0 || lag > MAX_BANK_LAG_DAYS) {
       status = 'SELISIH';
@@ -185,6 +191,8 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
         difference: fromCents(diff),
         bankAccountCode: bank.bankAccount.code,
       },
+      mdrFee: mdrCents > 0n ? fromCents(mdrCents) : null,
+      mdrRecordedByName: l.mdrRecordedByName,
     };
   });
 
@@ -211,10 +219,19 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
     invoice,
     faktur,
     sources,
+    discrepancy,
   };
 }
 
 export type ThreeWayRow = ReturnType<typeof evaluate>;
+
+/** FIN-33: selisih terakhir milik pendapatan, ditampilkan di baris rekonsiliasi. */
+export interface DiscrepancyInfo {
+  id: string;
+  docNumber: string;
+  status: string;
+  resolvedAt: string | null;
+}
 
 /** Menghitung hasil rekonsiliasi untuk pembayaran yang dicari dengan filter. */
 export async function computeThreeWay(db: Prisma.TransactionClient | typeof prisma, where: Prisma.PaymentWhereInput, take?: number) {
@@ -241,7 +258,20 @@ export async function computeThreeWay(db: Prisma.TransactionClient | typeof pris
   ]);
   const bankBySourceLine = new Map(bankLines.map((b) => [b.matchedEntityId!, b]));
   const proofIds = new Set(proofs.map((a) => a.entityId));
-  return payments.map((p) => evaluate(p, bankBySourceLine, proofIds));
+  const discrepancies = payments.length
+    ? await db.revenueDiscrepancy.findMany({
+        where: { paymentId: { in: payments.map((p) => p.id) } },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, docNumber: true, status: true, paymentId: true, resolvedAt: true },
+      })
+    : [];
+  const latest = new Map<string, DiscrepancyInfo>();
+  for (const d of discrepancies) {
+    if (!latest.has(d.paymentId)) {
+      latest.set(d.paymentId, { id: d.id, docNumber: d.docNumber, status: d.status, resolvedAt: d.resolvedAt ? d.resolvedAt.toISOString() : null });
+    }
+  }
+  return payments.map((p) => evaluate(p, bankBySourceLine, proofIds, latest.get(p.id) ?? null));
 }
 
 /** Hasil rekonsiliasi satu pendapatan harian. Dipakai finalisasi FIN-34. */
@@ -620,6 +650,11 @@ threeWayRouter.delete('/source-lines/:id/bank-match', requirePermission('revenue
           reconciledAt: null,
         },
       });
+      // FIN-33: potongan MDR hanya berlaku untuk mutasi yang dipasangkan.
+      await tx.paymentSourceLine.update({
+        where: { id: line.id },
+        data: { mdrFeeAmount: null, mdrRecordedById: null, mdrRecordedByName: null, mdrRecordedAt: null },
+      });
       await refreshImportCounts(tx, bank.importId);
       await recordAuditLog(
         audit(req, {
@@ -739,6 +774,109 @@ threeWayRouter.put('/invoices/:id/faktur', requirePermission('revenue:reconcile'
     next(err);
   }
 });
+
+// ---------------------------------------------------------------------------
+// FIN-33: potongan MDR
+// ---------------------------------------------------------------------------
+const MDR_SOURCES = ['QRIS', 'DEBIT', 'KREDIT'];
+const mdrSchema = z.object({ feeAmount: moneySchema }).strict();
+
+threeWayRouter.post('/source-lines/:id/mdr', requirePermission('revenue:reconcile'), async (req, res, next) => {
+  try {
+    const id = idSchema.parse(req.params.id);
+    const body = mdrSchema.parse(req.body);
+    await prisma.$transaction(async (tx) => {
+      const line = await loadEditableSourceLine(tx, id);
+      if (!MDR_SOURCES.includes(line.source)) {
+        throw new AppError(400, 'MDR_NOT_APPLICABLE', 'Potongan MDR hanya untuk QRIS, Debit, dan Kredit.');
+      }
+      const bank = await tx.bankStatementLine.findFirst({
+        where: { matchedEntityType: SOURCE_LINE_ENTITY, matchedEntityId: line.id, matchStatus: 'MATCHED' },
+      });
+      if (!bank) throw new AppError(409, 'BANK_MATCH_REQUIRED', 'Pasangkan mutasi bank dulu sebelum mencatat potongan MDR.');
+      const fee = toCents(body.feeAmount);
+      const shortfall = toCents(line.amount) - toCents(bank.amount);
+      if (fee <= 0n || fee !== shortfall) {
+        throw new AppError(
+          400,
+          'MDR_AMOUNT_MISMATCH',
+          `Potongan MDR harus sama dengan selisih pendapatan dan mutasi bank (${rupiah(shortfall > 0n ? shortfall : 0n)}).`
+        );
+      }
+      const changed = await tx.paymentSourceLine.updateMany({
+        where: { id: line.id, payment: { approvalStatus: UNIT_VERIFIED } },
+        data: { mdrFeeAmount: fromCents(fee), mdrRecordedById: req.user!.userId, mdrRecordedByName: req.user!.fullName, mdrRecordedAt: new Date() },
+      });
+      if (changed.count !== 1) throw new AppError(409, 'STATUS_CHANGED', 'Status pendapatan sudah berubah. Muat ulang halaman.');
+      await recordAuditLog(
+        audit(req, {
+          action: 'THREE_WAY_MDR_RECORDED',
+          entityType: 'PaymentSourceLine',
+          entityId: line.id,
+          entityCode: line.payment.receiptNumber,
+          summary: `Potongan MDR ${SOURCE_LABEL[line.source] ?? line.source} ${line.payment.receiptNumber} ${rupiah(fee)} dicatat`,
+          beforeData: { mdrFeeAmount: line.mdrFeeAmount ? fromCents(toCents(line.mdrFeeAmount)) : null },
+          afterData: { mdrFeeAmount: fromCents(fee) },
+        }),
+        tx as typeof prisma
+      );
+    });
+    res.json({ success: true, data: await threeWayForPaymentOfLine(id), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+threeWayRouter.delete('/source-lines/:id/mdr', requirePermission('revenue:reconcile'), async (req, res, next) => {
+  try {
+    const id = idSchema.parse(req.params.id);
+    await prisma.$transaction(async (tx) => {
+      const line = await loadEditableSourceLine(tx, id);
+      if (!line.mdrFeeAmount) throw new AppError(404, 'MDR_NOT_FOUND', 'Belum ada potongan MDR untuk sumber ini.');
+      await tx.paymentSourceLine.update({
+        where: { id: line.id },
+        data: { mdrFeeAmount: null, mdrRecordedById: null, mdrRecordedByName: null, mdrRecordedAt: null },
+      });
+      await recordAuditLog(
+        audit(req, {
+          action: 'THREE_WAY_MDR_REMOVED',
+          entityType: 'PaymentSourceLine',
+          entityId: line.id,
+          entityCode: line.payment.receiptNumber,
+          summary: `Potongan MDR ${SOURCE_LABEL[line.source] ?? line.source} ${line.payment.receiptNumber} dihapus`,
+          beforeData: { mdrFeeAmount: fromCents(toCents(line.mdrFeeAmount)) },
+        }),
+        tx as typeof prisma
+      );
+    });
+    res.json({ success: true, data: await threeWayForPaymentOfLine(id), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * FIN-33: baris jurnal penyesuaian saat Final.
+ * - Potongan MDR: Beban Administrasi Rekening di debit, Bank di kredit.
+ * - Kalau selisih diterima Bendahara (Belum Terverifikasi), sisa selisih nominal mutasi bank ikut dijurnal:
+ *   uang masuk kurang ke Beban Administrasi Rekening, uang masuk lebih ke Pendapatan Lainnya dari Unit Bisnis.
+ * Sumber tanpa mutasi bank atau Tunai tidak punya angka pembanding, jadi tidak disesuaikan.
+ */
+export function reconAdjustmentCents(row: ThreeWayRow, acceptedDifference: boolean) {
+  let mdr = 0n;
+  let shortfall = 0n;
+  let excess = 0n;
+  for (const s of row.sources) {
+    if (s.kind !== 'BANK' || !s.bank) continue;
+    const fee = s.mdrFee ? toCents(s.mdrFee) : 0n;
+    mdr += fee;
+    if (!acceptedDifference) continue;
+    const rest = toCents(s.bank.difference) + fee;
+    if (rest < 0n) shortfall += -rest;
+    if (rest > 0n) excess += rest;
+  }
+  return { mdr, shortfall, excess };
+}
 
 async function threeWayForPaymentOfLine(sourceLineId: string) {
   const line = await prisma.paymentSourceLine.findUnique({ where: { id: sourceLineId }, select: { paymentId: true } });

@@ -183,6 +183,14 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             icon: 'bank',
             permission: 'reconciliation:view',
           },
+          {
+            // FIN-33: Bendahara dan Manajer Unit
+            id: 'rev-selisih',
+            label: 'Selisih Rekonsiliasi',
+            to: '/penerimaan/selisih',
+            icon: 'check',
+            permission: 'discrepancy:create',
+          },
         ],
       },
       {
@@ -518,6 +526,10 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     else if (sec === 'perincian') base.push({ label: 'Perincian Pajak' });
     else if (sec === 'surat') base.push({ label: 'Surat Penarikan Pajak' });
     else base.push({ label: 'Buku Kas Umum' });
+    return base;
+  }
+  if (route.path === '/penerimaan/selisih') {
+    base.push({ label: 'Selisih Rekonsiliasi' });
     return base;
   }
   if (route.path === '/penerimaan/laporan/rekap-sumber') {
