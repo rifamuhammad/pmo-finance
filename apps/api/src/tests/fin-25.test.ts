@@ -286,19 +286,21 @@ describe('FIN-25 Pengajuan Cost', () => {
     expect(res.body.data.some((x: any) => Object.values(cr).includes(x.id))).toBe(false);
     expect((await request(app).get(`/api/v1/cost-requests/${cr.main}`).set(as('managerB'))).status).toBe(403);
   });
-  describe('Alur lanjutan: Purchasing, Cost Control, GM PMO, Bendahara', () => {
+  describe('Alur lanjutan: Purchasing, Cost Control, Manager Keuangan, GM PMO, Bendahara', () => {
     // Tahap ini dipasang di FIN-26 dan FIN-27. Di sini mesinnya diuji langsung.
-    const actor = (key: string, permissions: string[], userId = `test-${key}-${tag}`) => ({
+    const actor = (key: string, permissions: string[], userId = `test-${key}-${tag}`, roleCode = `TEST_${key.toUpperCase()}`) => ({
       userId,
       email: `${key}@test.local`,
       fullName: `Tes ${key}`,
-      roleCode: `TEST_${key.toUpperCase()}`,
+      roleCode,
       businessUnitId: null,
       permissions,
     });
     const pur = actor('purchasing', ['procurement:submit']);
     const cc = actor('cc', ['procurement:control']);
-    const gm = actor('gm', ['procurement:approve']);
+    // Tahap Manager Keuangan dan GM PMO dibatasi role (FIN-26).
+    const fm = actor('fm', ['procurement:approve'], undefined, 'FINANCE_MANAGER');
+    const gm = actor('gm', ['procurement:approve'], undefined, 'GM_PMO');
     const bdh = actor('bendahara', ['procurement:finalize']);
     const move = (user: ReturnType<typeof actor>, action: CrAction, note?: string, ref?: string) =>
       transitionCostRequest({ user: user as any, id: cr.main, action, note, ref });
@@ -329,6 +331,8 @@ describe('FIN-25 Pengajuan Cost', () => {
       expect(back.returnNote).toBe('Vendor belum punya NPWP');
       await move(pur, 'procure_submit');
       await move(cc, 'cc_accept');
+      expect(await status()).toBe('MENUNGGU_KEUANGAN');
+      await move(fm, 'fm_approve');
       expect(await status()).toBe('MENUNGGU_GM');
       expect((await budgetNumbers()).committed).toBe(0);
     });
@@ -353,6 +357,7 @@ describe('FIN-25 Pengajuan Cost', () => {
       expect((await budgetNumbers()).committed).toBe(0);
       await move(pur, 'procure_submit');
       await move(cc, 'cc_accept');
+      await move(fm, 'fm_approve');
       await move(gm, 'gm_ratify');
     });
 

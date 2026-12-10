@@ -100,4 +100,4 @@ Status yang dipakai:
 
 **Perlu disiapkan di FIN-37:** role baru `COST_CONTROL` dengan izin `procurement:control` dan `procurement:view`. Purchasing, GM PMO, dan Bendahara memakai izin `procurement:*` yang sudah ada di `security.md`.
 
-**Fix:** TODO: konfirmasi ke atasan apakah Manager Keuangan tetap ikut menyetujui pengadaan atau sudah digantikan Cost Control.
+**Fix:** sudah dikonfirmasi saat FIN-26: Manager Keuangan tetap ikut menyetujui pengadaan, berurutan setelah Cost Control dan sebelum GM PMO. Alurnya menjadi Staff Unit, Manager Unit, Purchasing, Cost Control, Manager Keuangan, GM PMO, lalu Bendahara (status `MENUNGGU_KEUANGAN`). Tahap Manager Keuangan dan GM PMO dibatasi role (`FINANCE_MANAGER`, `GM_PMO`) karena keduanya memegang `procurement:approve`. Kalau FIN-37 nanti memecah izinnya, batasan role ini bisa diganti permission.

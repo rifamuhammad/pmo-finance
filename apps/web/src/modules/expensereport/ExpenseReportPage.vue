@@ -47,6 +47,7 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   DIKEMBALIKAN: { label: 'Dikembalikan', tone: 'info' },
   DISETUJUI_UNIT: { label: 'Di Purchasing', tone: 'info' },
   MENUNGGU_CC: { label: 'Menunggu Cost Control', tone: 'warn' },
+  MENUNGGU_KEUANGAN: { label: 'Menunggu Manager Keuangan', tone: 'warn' },
   MENUNGGU_GM: { label: 'Menunggu GM PMO', tone: 'warn' },
   MENUNGGU_BENDAHARA: { label: 'Menunggu Bendahara', tone: 'warn' },
   SELESAI: { label: 'Selesai', tone: 'ok' },

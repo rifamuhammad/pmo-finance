@@ -72,7 +72,7 @@ Format: **Ubah** = kode sekarang belum sesuai flow. **Tambah** = belum ada. **Su
 - **Ubah:** approval satu langkah berdasarkan nominal (GM PMO jika di atas Rp25 juta, selain itu Manager Keuangan) menjadi berlapis: Manager Keuangan dan GM PMO, lalu Bendahara; permintaan pembelian diambil dari Pengajuan Cost yang disetujui Manager Unit.
 - **Tambah:** ubah data vendor; persetujuan akhir Bendahara; kembalikan ke Purchasing untuk konfirmasi ulang.
 - **Titik mulai:** model `Vendor`, `PurchaseRequest`, `VendorQuotation`, `PurchaseOrder`, `GoodsReceipt`, `VendorInvoice`; `procurement/routes.ts`; `ProcurementView.vue`.
-- **TODO:** urutan approval Manager Keuangan dan GM PMO (berurutan atau paralel); jumlah minimal vendor pembanding.
+- **Keputusan (FIN-26):** approval Manager Keuangan dan GM PMO berurutan, setelah Cost Control. Minimal 3 vendor pembanding dari master vendor, satu vendor satu penawaran. Lihat `catatan-di-luar-requirement.md` bagian alur pengajuan.
 
 ### FIN-27 Pencatatan Pengeluaran
 - **Sudah sesuai:** pembayaran mengurangi sisa anggaran dan membuat jurnal; pembatalan membalik transaksi.

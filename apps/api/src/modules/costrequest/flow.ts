@@ -9,11 +9,12 @@ import { releasedCentsForBudget } from '../budget/blockGrantAllocation.js';
 /**
  * Alur pengajuan sampai pencatatan pengeluaran, satu dokumen dari awal sampai selesai (disepakati Syah, 9 Des 2026):
  *
- *   Staff Unit ─► Manager Unit ─► Purchasing ─► Cost Control ─► GM PMO ─► Bendahara
- *   mengajukan    setuju unit     vendor dan    terima atau     sahkan     setujui pembelian,
- *                                 harga final   kembalikan      (DRAUK)    bayar, dan catat
+ *   Staff Unit ─► Manager Unit ─► Purchasing ─► Cost Control ─► Manager Keuangan ─► GM PMO ─► Bendahara
+ *   mengajukan    setuju unit     vendor dan    terima atau     setujui              sahkan     setujui pembelian,
+ *                                 harga final   kembalikan                           (DRAUK)    bayar, dan catat
  *
- * Tahap 1 dan 2 dikerjakan di FIN-25. Tahap Purchasing, Cost Control, dan GM PMO milik FIN-26,
+ * Manager Keuangan tetap ikut menyetujui pengadaan, berurutan sebelum GM PMO (dikonfirmasi saat FIN-26).
+ * Tahap 1 dan 2 dikerjakan di FIN-25. Tahap Purchasing, Cost Control, Manager Keuangan, dan GM PMO milik FIN-26,
  * tahap Bendahara milik FIN-27. Keduanya memakai transitionCostRequest() dari file ini supaya status,
  * izin, dan pergerakan dana tetap satu aturan.
  *
@@ -30,6 +31,7 @@ export const CR_STATUS = {
   DIKEMBALIKAN: 'DIKEMBALIKAN',
   DISETUJUI_UNIT: 'DISETUJUI_UNIT',
   MENUNGGU_CC: 'MENUNGGU_CC',
+  MENUNGGU_KEUANGAN: 'MENUNGGU_KEUANGAN',
   MENUNGGU_GM: 'MENUNGGU_GM',
   MENUNGGU_BENDAHARA: 'MENUNGGU_BENDAHARA',
   SELESAI: 'SELESAI',
@@ -39,7 +41,7 @@ export type CrStatus = (typeof CR_STATUS)[keyof typeof CR_STATUS];
 
 export const EDITABLE_STATUSES: string[] = [CR_STATUS.DRAFT, CR_STATUS.DIKEMBALIKAN];
 /** Dana dipesan selama pengajuan berada di tahap ini. */
-export const RESERVING_STATUSES: string[] = [CR_STATUS.DISETUJUI_UNIT, CR_STATUS.MENUNGGU_CC, CR_STATUS.MENUNGGU_GM];
+export const RESERVING_STATUSES: string[] = [CR_STATUS.DISETUJUI_UNIT, CR_STATUS.MENUNGGU_CC, CR_STATUS.MENUNGGU_KEUANGAN, CR_STATUS.MENUNGGU_GM];
 /** Dana sudah menjadi komitmen DRAUK. */
 export const COMMITTED_STATUSES: string[] = [CR_STATUS.MENUNGGU_BENDAHARA];
 
@@ -49,6 +51,7 @@ export const STAGES = [
   { key: 'UNIT', label: 'Persetujuan Unit', actor: 'Manager Unit', statuses: [CR_STATUS.DIAJUKAN] },
   { key: 'PENGADAAN', label: 'Pengadaan', actor: 'Purchasing', statuses: [CR_STATUS.DISETUJUI_UNIT] },
   { key: 'CC', label: 'Cost Control', actor: 'Cost Control', statuses: [CR_STATUS.MENUNGGU_CC] },
+  { key: 'KEUANGAN', label: 'Persetujuan Keuangan', actor: 'Manager Keuangan', statuses: [CR_STATUS.MENUNGGU_KEUANGAN] },
   { key: 'GM', label: 'Pengesahan', actor: 'GM PMO', statuses: [CR_STATUS.MENUNGGU_GM] },
   { key: 'BENDAHARA', label: 'Pembelian dan Pencatatan', actor: 'Bendahara', statuses: [CR_STATUS.MENUNGGU_BENDAHARA] },
 ] as const;
@@ -62,6 +65,9 @@ export type CrAction =
   | 'procure_return'
   | 'cc_accept'
   | 'cc_return'
+  | 'fm_approve'
+  | 'fm_return'
+  | 'fm_reject'
   | 'gm_ratify'
   | 'gm_return'
   | 'gm_reject'
@@ -73,6 +79,11 @@ interface Transition {
   from: string[];
   to: CrStatus;
   permission: string;
+  /**
+   * Role yang boleh menjalankan tahap ini, selain permission. Dipakai tahap Manager Keuangan dan GM PMO:
+   * keduanya memegang procurement:approve, jadi tanpa ini satu orang bisa melewati tahap orang lain.
+   */
+  roles?: string[];
   /** Hanya pembuat pengajuan. Kalau tidak, pembuat justru dilarang (pemisahan tugas). */
   creatorOnly?: boolean;
   /** Manager Unit hanya untuk unitnya sendiri. */
@@ -93,11 +104,14 @@ export const TRANSITIONS: Record<CrAction, Transition> = {
   unit_reject: { from: [CR_STATUS.DIAJUKAN], to: CR_STATUS.DITOLAK, permission: 'costrequest:approve', unitScoped: true, noteRequired: 'reject', audit: 'COST_REQUEST_REJECTED', label: 'Menolak' },
   procure_submit: { from: [CR_STATUS.DISETUJUI_UNIT], to: CR_STATUS.MENUNGGU_CC, permission: 'procurement:submit', fundCheck: true, audit: 'COST_REQUEST_PROCURED', label: 'Meneruskan ke Cost Control' },
   procure_return: { from: [CR_STATUS.DISETUJUI_UNIT], to: CR_STATUS.DIKEMBALIKAN, permission: 'procurement:submit', noteRequired: 'return', returnedTo: 'STAFF', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke pengaju' },
-  cc_accept: { from: [CR_STATUS.MENUNGGU_CC], to: CR_STATUS.MENUNGGU_GM, permission: 'procurement:control', audit: 'COST_REQUEST_CC_ACCEPTED', label: 'Menerima' },
+  cc_accept: { from: [CR_STATUS.MENUNGGU_CC], to: CR_STATUS.MENUNGGU_KEUANGAN, permission: 'procurement:control', audit: 'COST_REQUEST_CC_ACCEPTED', label: 'Menerima' },
   cc_return: { from: [CR_STATUS.MENUNGGU_CC], to: CR_STATUS.DISETUJUI_UNIT, permission: 'procurement:control', noteRequired: 'return', returnedTo: 'PURCHASING', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke Purchasing' },
-  gm_ratify: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.MENUNGGU_BENDAHARA, permission: 'procurement:approve', fundCheck: true, effect: 'commit', audit: 'COST_REQUEST_RATIFIED', label: 'Mengesahkan' },
-  gm_return: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.DISETUJUI_UNIT, permission: 'procurement:approve', noteRequired: 'return', returnedTo: 'PURCHASING', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke Purchasing' },
-  gm_reject: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.DITOLAK, permission: 'procurement:approve', noteRequired: 'reject', audit: 'COST_REQUEST_REJECTED', label: 'Menolak' },
+  fm_approve: { from: [CR_STATUS.MENUNGGU_KEUANGAN], to: CR_STATUS.MENUNGGU_GM, permission: 'procurement:approve', roles: ['FINANCE_MANAGER'], audit: 'COST_REQUEST_FINANCE_APPROVED', label: 'Menyetujui (Manager Keuangan)' },
+  fm_return: { from: [CR_STATUS.MENUNGGU_KEUANGAN], to: CR_STATUS.DISETUJUI_UNIT, permission: 'procurement:approve', roles: ['FINANCE_MANAGER'], noteRequired: 'return', returnedTo: 'PURCHASING', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke Purchasing' },
+  fm_reject: { from: [CR_STATUS.MENUNGGU_KEUANGAN], to: CR_STATUS.DITOLAK, permission: 'procurement:approve', roles: ['FINANCE_MANAGER'], noteRequired: 'reject', audit: 'COST_REQUEST_REJECTED', label: 'Menolak' },
+  gm_ratify: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.MENUNGGU_BENDAHARA, permission: 'procurement:approve', roles: ['GM_PMO'], fundCheck: true, effect: 'commit', audit: 'COST_REQUEST_RATIFIED', label: 'Mengesahkan' },
+  gm_return: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.DISETUJUI_UNIT, permission: 'procurement:approve', roles: ['GM_PMO'], noteRequired: 'return', returnedTo: 'PURCHASING', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke Purchasing' },
+  gm_reject: { from: [CR_STATUS.MENUNGGU_GM], to: CR_STATUS.DITOLAK, permission: 'procurement:approve', roles: ['GM_PMO'], noteRequired: 'reject', audit: 'COST_REQUEST_REJECTED', label: 'Menolak' },
   finalize: { from: [CR_STATUS.MENUNGGU_BENDAHARA], to: CR_STATUS.SELESAI, permission: 'procurement:finalize', effect: 'realize', audit: 'COST_REQUEST_COMPLETED', label: 'Menyetujui pembelian dan mencatat' },
   bendahara_return: { from: [CR_STATUS.MENUNGGU_BENDAHARA], to: CR_STATUS.DISETUJUI_UNIT, permission: 'procurement:finalize', noteRequired: 'return', returnedTo: 'PURCHASING', effect: 'uncommit', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke Purchasing' },
 };
@@ -111,6 +125,11 @@ type Cat = Parameters<typeof pushNotification>[1]['category'];
 type User = NonNullable<Express.Request['user']>;
 const rp = (c: bigint) => `Rp ${Number(fromCents(c)).toLocaleString('id-ID')}`;
 export const hasPermission = (u: User, p: string) => Boolean(u.permissions?.includes('*') || u.permissions?.includes(p));
+/** Role user cocok dengan role tahap (kalau tahapnya dibatasi role). Permission tetap dicek terpisah. */
+export const canActAsStageRole = (u: User, action: CrAction) => {
+  const roles = TRANSITIONS[action].roles;
+  return !roles || roles.includes(u.roleCode);
+};
 
 // -------------------------------------------------------------
 // Dana
@@ -231,6 +250,7 @@ export async function transitionCostRequest(input: TransitionInput, db?: Prisma.
 async function runTransition(tx: Prisma.TransactionClient, { user, id, action, note, ref, requestId }: TransitionInput) {
   const t = TRANSITIONS[action];
   if (!hasPermission(user, t.permission)) throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk tahap ini.');
+  if (!canActAsStageRole(user, action)) throw new AppError(403, 'WRONG_STAGE_ROLE', 'Tahap ini dikerjakan oleh role lain.');
 
   // Kunci DRAUK supaya dua persetujuan bersamaan tidak bisa melewati dana unit.
   const head = await tx.costRequest.findUnique({ where: { id }, select: { budgetId: true } });
@@ -359,6 +379,8 @@ async function notifyNext(
       return;
     case CR_STATUS.MENUNGGU_CC:
       return void (await toRole('COST_CONTROL', `Pengadaan ${cr.docNumber} menunggu Cost Control`));
+    case CR_STATUS.MENUNGGU_KEUANGAN:
+      return void (await toRole('FINANCE_MANAGER', `Pengadaan ${cr.docNumber} menunggu persetujuan Manager Keuangan`));
     case CR_STATUS.MENUNGGU_GM:
       return void (await toRole('GM_PMO', `Pengadaan ${cr.docNumber} menunggu pengesahan`));
     case CR_STATUS.MENUNGGU_BENDAHARA:

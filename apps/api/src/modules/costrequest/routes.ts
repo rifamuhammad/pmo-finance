@@ -43,7 +43,7 @@ type Db = Prisma.TransactionClient | typeof prisma;
 type User = NonNullable<Express.Request['user']>;
 const money = (c: bigint) => Number(fromCents(c));
 const rp = (c: bigint) => `Rp ${money(c).toLocaleString('id-ID')}`;
-const requireView = (req: Express.Request, _res: unknown, next: (e?: unknown) => void) =>
+export const requireView = (req: Express.Request, _res: unknown, next: (e?: unknown) => void) =>
   next(VIEW_PERMISSIONS.some((p) => hasPermission(req.user!, p)) ? undefined : new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk membuka pengajuan.'));
 const isUnitScoped = (u: User) => Boolean(u.businessUnitId) && !GLOBAL_ROLES.includes(u.roleCode);
 
@@ -58,7 +58,7 @@ const include = {
 
 type CrFull = Prisma.CostRequestGetPayload<{ include: typeof include }>;
 
-function serialize(cr: CrFull, user: User) {
+export function serialize(cr: CrFull, user: User) {
   const isCreator = cr.createdById === user.userId;
   const can = (p: string) => user.permissions?.includes('*') || user.permissions?.includes(p);
   return {
@@ -81,7 +81,7 @@ function serialize(cr: CrFull, user: User) {
   };
 }
 
-async function loadOrThrow(db: Db, id: string, user: User) {
+export async function loadOrThrow(db: Db, id: string, user: User) {
   const cr = await db.costRequest.findUnique({ where: { id }, include });
   if (!cr) throw new AppError(404, 'COST_REQUEST_NOT_FOUND', 'Pengajuan tidak ditemukan.');
   if (isUnitScoped(user)) enforceUnitScope(user, cr.businessUnitId);

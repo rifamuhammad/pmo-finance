@@ -15,6 +15,7 @@ import { useAuthStore } from '../stores/auth';
 import { api, ApiClientError } from '../services/api';
 import { formatRupiah } from '../utils/format';
 import AlertBanner from '../components/AlertBanner.vue';
+import ModalDialog from '../components/ModalDialog.vue';
 
 type Section = 'unit' | 'vendor' | 'coa' | 'bank';
 
@@ -142,6 +143,66 @@ function maskAccount(no: string | null | undefined): string {
   return `•••• ${digits.slice(-4)}`;
 }
 
+// ---------------- Ubah vendor (FIN-26, Purchasing) ----------------
+const canEditVendor = computed(() => auth.hasPermission('procurement:create'));
+const VENDOR_FIELDS = [
+  'name',
+  'legalName',
+  'taxIdNpwp',
+  'category',
+  'contactName',
+  'email',
+  'phone',
+  'address',
+  'bankName',
+  'bankAccountNo',
+  'bankAccountHolder',
+  'hasConflictOfInterest',
+  'conflictNote',
+  'status',
+] as const;
+type VendorForm = Record<(typeof VENDOR_FIELDS)[number], any>;
+const vendorEditing = ref<any | null>(null);
+const vendorForm = ref<VendorForm>({} as VendorForm);
+const vendorError = ref('');
+const vendorNotice = ref('');
+const vendorBusy = ref(false);
+
+function openVendorEdit(v: any) {
+  vendorError.value = '';
+  vendorEditing.value = v;
+  vendorForm.value = Object.fromEntries(VENDOR_FIELDS.map((k) => [k, v[k] ?? (k === 'hasConflictOfInterest' ? false : '')])) as VendorForm;
+}
+
+async function saveVendor() {
+  const v = vendorEditing.value;
+  if (!v) return;
+  vendorError.value = '';
+  // Kirim hanya field yang berubah.
+  const changes: Record<string, unknown> = {};
+  for (const k of VENDOR_FIELDS) {
+    let val = vendorForm.value[k];
+    if (typeof val === 'string') val = val.trim();
+    if (k === 'conflictNote' && val === '') val = null;
+    if (val !== (v[k] ?? (k === 'conflictNote' ? null : ''))) changes[k] = val;
+  }
+  if (Object.keys(changes).length === 0) {
+    vendorEditing.value = null;
+    return;
+  }
+  vendorBusy.value = true;
+  try {
+    await api.patch(`/procurement/vendors/${v.id}`, changes);
+    vendorNotice.value = `Data vendor ${v.name} sudah diubah.`;
+    vendorEditing.value = null;
+    await load();
+  } catch (err) {
+    vendorError.value = err instanceof ApiClientError ? err.message : 'Gagal mengubah vendor.';
+  } finally {
+    vendorBusy.value = false;
+  }
+}
+
 const SEARCH_PLACEHOLDER: Record<Section, string> = {
   unit: 'Cari kode, nama unit, atau manager',
   vendor: 'Cari nama vendor, kategori, atau NPWP',
@@ -163,6 +224,7 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
     </div>
 
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
+    <AlertBanner v-if="vendorNotice" variant="success" title="Berhasil" :message="vendorNotice" @dismiss="vendorNotice = ''" />
 
     <section v-if="!allowed" class="card empty-card">
       Anda tidak punya akses ke data {{ meta.title.toLowerCase() }}. Hubungi admin bila akses ini dibutuhkan.
@@ -229,11 +291,12 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
               <th>Kontak</th>
               <th>Rekening</th>
               <th>Status</th>
+              <th v-if="canEditVendor"></th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="!loading && filteredVendors.length === 0">
-              <td colspan="6" class="empty-cell">Tidak ada vendor yang cocok.</td>
+              <td :colspan="canEditVendor ? 7 : 6" class="empty-cell">Tidak ada vendor yang cocok.</td>
             </tr>
             <tr v-for="v in filteredVendors" :key="v.id">
               <td>
@@ -257,6 +320,10 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
                 <span class="tag-pill" :class="(VENDOR_STATUS[v.status] ?? { tone: 'muted' }).tone">
                   {{ (VENDOR_STATUS[v.status] ?? { label: v.status }).label }}
                 </span>
+                <span v-if="v.hasConflictOfInterest" class="tag-pill danger">Konflik kepentingan</span>
+              </td>
+              <td v-if="canEditVendor" class="nowrap">
+                <button type="button" class="pill-btn-soft small" @click="openVendorEdit(v)">Ubah</button>
               </td>
             </tr>
           </tbody>
@@ -323,6 +390,39 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
         </table>
       </div>
     </section>
+
+    <ModalDialog :open="Boolean(vendorEditing)" :title="vendorEditing ? `Ubah Vendor ${vendorEditing.code}` : ''" maxWidth="760px" @close="vendorEditing = null">
+      <form class="vendor-form" @submit.prevent="saveVendor">
+        <AlertBanner v-if="vendorError" variant="danger" title="Belum bisa disimpan" :message="vendorError" @dismiss="vendorError = ''" />
+        <div class="form-grid">
+          <label class="field">Nama vendor<input v-model="vendorForm.name" class="form-input" maxlength="200" required /></label>
+          <label class="field">Nama badan hukum<input v-model="vendorForm.legalName" class="form-input" maxlength="200" required /></label>
+          <label class="field">NPWP<input v-model="vendorForm.taxIdNpwp" class="form-input" maxlength="30" required /></label>
+          <label class="field">Kategori<input v-model="vendorForm.category" class="form-input" maxlength="120" required /></label>
+          <label class="field">Nama kontak<input v-model="vendorForm.contactName" class="form-input" maxlength="120" required /></label>
+          <label class="field">Email<input v-model="vendorForm.email" class="form-input" type="email" maxlength="200" required /></label>
+          <label class="field">Telepon<input v-model="vendorForm.phone" class="form-input" maxlength="30" required /></label>
+          <label class="field">
+            Status
+            <select v-model="vendorForm.status" class="form-input">
+              <option v-for="(s, code) in VENDOR_STATUS" :key="code" :value="code">{{ s.label }}</option>
+            </select>
+          </label>
+          <label class="field span-2">Alamat<input v-model="vendorForm.address" class="form-input" maxlength="500" required /></label>
+          <label class="field">Bank<input v-model="vendorForm.bankName" class="form-input" maxlength="120" required /></label>
+          <label class="field">Nomor rekening<input v-model="vendorForm.bankAccountNo" class="form-input" maxlength="40" required /></label>
+          <label class="field span-2">Atas nama rekening<input v-model="vendorForm.bankAccountHolder" class="form-input" maxlength="200" required /></label>
+          <label class="check span-2"><input v-model="vendorForm.hasConflictOfInterest" type="checkbox" /> Vendor punya konflik kepentingan (tidak bisa dipilih di pengadaan)</label>
+          <label v-if="vendorForm.hasConflictOfInterest" class="field span-2">
+            Keterangan konflik<input v-model="vendorForm.conflictNote" class="form-input" maxlength="500" />
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="pill-btn-soft" :disabled="vendorBusy" @click="vendorEditing = null">Batal</button>
+          <button type="submit" class="pill-btn-navy" :disabled="vendorBusy">{{ vendorBusy ? 'Menyimpan...' : 'Simpan' }}</button>
+        </div>
+      </form>
+    </ModalDialog>
   </div>
 </template>
 
@@ -445,5 +545,23 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
 .inline-tag { margin-left: 8px; }
 @media (max-width: 680px) {
   .pill-search-input { min-width: 0; width: 100%; }
+}
+
+/* Ubah vendor (FIN-26). */
+.pill-btn-soft.small { height: 30px; padding: 0 12px; font-size: 12.5px; }
+.pill-btn-navy { height: 36px; padding: 0 16px; border-radius: 8px; border: 1px solid #034693; background: #034693; color: #fff; font-size: 13.5px; font-weight: 500; cursor: pointer; }
+.pill-btn-navy:hover:not(:disabled) { background: #023470; }
+.pill-btn-navy:disabled { opacity: 0.55; cursor: not-allowed; }
+.vendor-form { display: flex; flex-direction: column; gap: 14px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
+.form-grid .field { display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 500; color: #374151; }
+.form-grid .span-2 { grid-column: span 2; }
+.form-grid .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #374151; }
+.form-input { height: 38px; padding: 0 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 13.5px; font-weight: 400; color: #111827; background: #fff; outline: none; width: 100%; }
+.form-input:focus { border-color: #034693; box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2); }
+.form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+@media (max-width: 720px) {
+  .form-grid { grid-template-columns: 1fr; }
+  .form-grid .span-2 { grid-column: auto; }
 }
 </style>

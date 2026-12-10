@@ -13,6 +13,7 @@ import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
 import BlockGrantPage from '../modules/blockgrant/BlockGrantPage.vue';
 import CostRequestPage from '../modules/costrequest/CostRequestPage.vue';
 import AnggaranPage from '../modules/budget/AnggaranPage.vue';
+import PengadaanPage from '../modules/costrequest/PengadaanPage.vue';
 import ExpenseReportPage from '../modules/expensereport/ExpenseReportPage.vue';
 import PengeluaranMasterView from '../modules/PengeluaranMasterView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
@@ -74,6 +75,13 @@ export const router = createRouter({
           name: 'pengeluaran-pengajuan',
           component: CostRequestPage,
           meta: { title: 'Pengajuan Cost', permission: 'costrequest:view' },
+        },
+        {
+          // FIN-26: Purchasing, Cost Control, Manager Keuangan, dan GM PMO memproses pengajuan yang disetujui unit.
+          path: 'pengeluaran/pengadaan',
+          name: 'pengeluaran-pengadaan',
+          component: PengadaanPage,
+          meta: { title: 'Pengadaan', permission: 'procurement:view' },
         },
         {
           // FIN-28: ringkasan DRAUK terhadap realisasi dan riwayat pengeluaran.
