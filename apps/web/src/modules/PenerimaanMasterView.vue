@@ -141,10 +141,15 @@ const UNIT_COA_OPTIONS: Record<string, Array<{ code: string; label: string; defa
 
 const UNIT_ORDER = ['BU-MICE', 'BU-KLINIK', 'BU-ITS', 'BU-TCI'];
 
+// FIN-38: pilihan form hanya unit pendapatan yang aktif; unit pendapatan baru ikut muncul setelah 4 unit utama.
 const operationalUnits = computed(() =>
   units.value
-    .filter((u) => UNIT_ORDER.includes(u.code))
-    .sort((a, b) => UNIT_ORDER.indexOf(a.code) - UNIT_ORDER.indexOf(b.code))
+    .filter((u) => u.isActive !== false && (UNIT_ORDER.includes(u.code) || u.type === 'REVENUE_CENTER'))
+    .sort((a, b) => {
+      const ia = UNIT_ORDER.indexOf(a.code);
+      const ib = UNIT_ORDER.indexOf(b.code);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || String(a.code).localeCompare(String(b.code));
+    })
 );
 
 const pageMeta = computed(() => {

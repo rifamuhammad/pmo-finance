@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents, addMoney, subMoney, mulMoney } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
+import { assertActiveBusinessUnit } from '../../shared/business-unit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import {
   pushNotification,
@@ -811,6 +812,7 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
     ]);
     if (!customer) throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
     if (!unit) throw new AppError(404, 'UNIT_NOT_FOUND', 'Unit bisnis tidak ditemukan.');
+    await assertActiveBusinessUnit(prisma, unit.id); // FIN-38
 
     // Resolve default taxScheme & COA from first catalog item if omitted
     let firstProd: any = null;
@@ -1634,6 +1636,7 @@ const directReceiptSchema = z.object({
 async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directReceiptSchema>, req: any) {
   const unit = await tx.businessUnit.findUnique({ where: { id: parsed.businessUnitId } });
   if (!unit) throw new AppError(404, 'UNIT_NOT_FOUND', 'Unit bisnis tidak ditemukan.');
+  await assertActiveBusinessUnit(tx, unit.id); // FIN-38
 
   const [prod, customer] = await Promise.all([
     parsed.productServiceId

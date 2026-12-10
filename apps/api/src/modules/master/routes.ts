@@ -6,6 +6,7 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, shortActorName } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
 import { CORE_ROLE_CODES, RETIRED_ROLES, isUnitScopedRole } from './syncRoles.js';
+import { BUSINESS_UNIT_TYPES } from '../../shared/business-unit.js';
 
 export const masterRouter = Router();
 
@@ -55,23 +56,97 @@ masterRouter.get('/overview', async (req, res, next) => {
   }
 });
 
-const createUnitSchema = z.object({
-  code: z.string().min(2).max(20),
-  name: z.string().min(3),
-  type: z.string().default('OPERATIONAL'),
-  managerName: z.string().min(2),
+// ---------------------------------------------------------------------------------------------
+// FIN-38 Master Unit Bisnis. Keputusan Nafis (10 Des 2026): dikelola Super Admin saja (admin:manage),
+// tidak ada hapus unit, hanya nonaktifkan dan aktifkan lagi. Unit nonaktif tidak bisa dipakai data baru.
+// ---------------------------------------------------------------------------------------------
+
+const unitCodeSchema = z
+  .string()
+  .trim()
+  .min(2, 'Kode unit minimal 2 karakter.')
+  .max(20, 'Kode unit maksimal 20 karakter.')
+  .regex(/^[A-Za-z0-9-]+$/, 'Kode unit hanya huruf, angka, dan tanda hubung.')
+  .transform((v) => v.toUpperCase());
+
+const createUnitSchema = z
+  .object({
+    code: unitCodeSchema,
+    name: z.string().trim().min(3, 'Nama unit minimal 3 karakter.').max(120),
+    type: z.enum(BUSINESS_UNIT_TYPES),
+    managerName: z.string().trim().min(2, 'Nama penanggung jawab minimal 2 karakter.').max(120),
+  })
+  .strict();
+
+const updateUnitSchema = z
+  .object({
+    name: z.string().trim().min(3, 'Nama unit minimal 3 karakter.').max(120).optional(),
+    type: z.enum(BUSINESS_UNIT_TYPES).optional(),
+    managerName: z.string().trim().min(2, 'Nama penanggung jawab minimal 2 karakter.').max(120).optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, 'Tidak ada data yang diubah.');
+
+const unitStatusSchema = z.object({ reason: z.string().trim().min(5, 'Alasan minimal 5 karakter.').max(500) }).strict();
+
+async function unitUsage(unitIds: string[]) {
+  const where = { businessUnitId: { in: unitIds } };
+  const [users, payments, invoices, budgets, purchaseRequests, expenses, journals] = await Promise.all([
+    prisma.user.groupBy({ by: ['businessUnitId'], where: { ...where, isActive: true }, _count: true }),
+    prisma.payment.groupBy({ by: ['businessUnitId'], where, _count: true }),
+    prisma.customerInvoice.groupBy({ by: ['businessUnitId'], where, _count: true }),
+    prisma.budget.groupBy({ by: ['businessUnitId'], where, _count: true }),
+    prisma.purchaseRequest.groupBy({ by: ['businessUnitId'], where, _count: true }),
+    prisma.expense.groupBy({ by: ['businessUnitId'], where, _count: true }),
+    prisma.journalEntry.groupBy({ by: ['businessUnitId'], where, _count: true }),
+  ]);
+  const count = (rows: Array<{ businessUnitId: string | null; _count: number }>, id: string) =>
+    rows.find((r) => r.businessUnitId === id)?._count ?? 0;
+  return new Map(
+    unitIds.map((id) => [
+      id,
+      {
+        activeUsers: count(users, id),
+        transactions:
+          count(payments, id) + count(invoices, id) + count(budgets, id) + count(purchaseRequests, id) + count(expenses, id) + count(journals, id),
+      },
+    ])
+  );
+}
+
+/** Daftar unit. Bawaan hanya unit aktif (untuk pilihan form); includeInactive=true untuk halaman master. */
+masterRouter.get('/business-units', async (req, res, next) => {
+  try {
+    const q = z
+      .object({ includeInactive: z.enum(['true', 'false']).optional(), type: z.enum(BUSINESS_UNIT_TYPES).optional() })
+      .strict()
+      .parse(req.query);
+    const includeInactive = q.includeInactive === 'true';
+    if (includeInactive && !req.user!.permissions.includes('admin:view') && !req.user!.permissions.includes('*')) {
+      throw new AppError(403, 'FORBIDDEN_PERMISSION', 'Daftar unit nonaktif hanya untuk pengelola master.');
+    }
+    const units = await prisma.businessUnit.findMany({
+      where: { ...(includeInactive ? {} : { isActive: true }), ...(q.type ? { type: q.type } : {}) },
+      orderBy: [{ isActive: 'desc' }, { code: 'asc' }],
+    });
+    const usage = includeInactive ? await unitUsage(units.map((u) => u.id)) : null;
+    res.json({
+      success: true,
+      data: units.map((u) => ({ ...u, ...(usage ? { usage: usage.get(u.id) } : {}) })),
+      meta: { requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 masterRouter.post('/business-units', requirePermission('admin:manage'), async (req, res, next) => {
   try {
     const parsed = createUnitSchema.parse(req.body);
+    const dup = await prisma.businessUnit.findUnique({ where: { code: parsed.code } });
+    if (dup) throw new AppError(409, 'BUSINESS_UNIT_CODE_EXISTS', `Kode unit ${parsed.code} sudah dipakai.`);
     const created = await prisma.businessUnit.create({
-      data: {
-        code: parsed.code.toUpperCase().trim(),
-        name: parsed.name.trim(),
-        type: parsed.type,
-        managerName: parsed.managerName.trim(),
-      },
+      data: { code: parsed.code, name: parsed.name, type: parsed.type, managerName: parsed.managerName, isDemoData: false },
     });
 
     await recordAuditLog({
@@ -93,6 +168,70 @@ masterRouter.post('/business-units', requirePermission('admin:manage'), async (r
     next(err);
   }
 });
+
+/** Kode unit tidak bisa diubah karena dipakai di nomor dokumen dan laporan. */
+masterRouter.put('/business-units/:id', requirePermission('admin:manage'), async (req, res, next) => {
+  try {
+    const parsed = updateUnitSchema.parse(req.body);
+    const existing = await prisma.businessUnit.findUnique({ where: { id: req.params.id } });
+    if (!existing) throw new AppError(404, 'BUSINESS_UNIT_NOT_FOUND', 'Unit bisnis tidak ditemukan.');
+    const updated = await prisma.businessUnit.update({ where: { id: existing.id }, data: parsed });
+
+    await recordAuditLog({
+      actorId: req.user!.userId,
+      actorName: req.user!.fullName,
+      actorRole: req.user!.roleCode,
+      action: 'BUSINESS_UNIT_UPDATED',
+      module: 'ADMIN',
+      entityType: 'BusinessUnit',
+      entityId: updated.id,
+      entityCode: updated.code,
+      summary: `Mengubah unit bisnis ${updated.code}`,
+      beforeData: { name: existing.name, type: existing.type, managerName: existing.managerName },
+      afterData: { name: updated.name, type: updated.type, managerName: updated.managerName },
+      requestId: req.requestId,
+    });
+
+    res.json({ success: true, data: updated, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+async function setUnitActive(req: any, res: any, next: any, isActive: boolean) {
+  try {
+    const { reason } = unitStatusSchema.parse(req.body);
+    const existing = await prisma.businessUnit.findUnique({ where: { id: req.params.id } });
+    if (!existing) throw new AppError(404, 'BUSINESS_UNIT_NOT_FOUND', 'Unit bisnis tidak ditemukan.');
+    if (existing.isActive === isActive) {
+      throw new AppError(409, 'BUSINESS_UNIT_STATUS_UNCHANGED', `Unit ${existing.code} sudah ${isActive ? 'aktif' : 'nonaktif'}.`);
+    }
+    const updated = await prisma.businessUnit.update({ where: { id: existing.id }, data: { isActive } });
+    const usage = (await unitUsage([existing.id])).get(existing.id)!;
+
+    await recordAuditLog({
+      actorId: req.user!.userId,
+      actorName: req.user!.fullName,
+      actorRole: req.user!.roleCode,
+      action: isActive ? 'BUSINESS_UNIT_ACTIVATED' : 'BUSINESS_UNIT_DEACTIVATED',
+      module: 'ADMIN',
+      entityType: 'BusinessUnit',
+      entityId: updated.id,
+      entityCode: updated.code,
+      summary: `${isActive ? 'Mengaktifkan' : 'Menonaktifkan'} unit bisnis ${updated.code}. Alasan: ${reason}`,
+      beforeData: { isActive: existing.isActive },
+      afterData: { isActive, reason, ...usage },
+      requestId: req.requestId,
+    });
+
+    res.json({ success: true, data: { ...updated, usage }, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+}
+
+masterRouter.post('/business-units/:id/deactivate', requirePermission('admin:manage'), (req, res, next) => setUnitActive(req, res, next, false));
+masterRouter.post('/business-units/:id/activate', requirePermission('admin:manage'), (req, res, next) => setUnitActive(req, res, next, true));
 
 masterRouter.post(
   '/fiscal-periods/:id/close',

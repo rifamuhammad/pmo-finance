@@ -18,6 +18,7 @@ import PenerimaanTargetView from '../modules/PenerimaanTargetView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
 import AccountingView from '../modules/AccountingView.vue';
 import ReportsStrategyView from '../modules/ReportsStrategyView.vue';
+import MasterUnitBisnisView from '../modules/MasterUnitBisnisView.vue';
 import AdminAuditView from '../modules/AdminAuditView.vue';
 import PettyCashView from '../modules/PettyCashView.vue';
 import AssetsView from '../modules/AssetsView.vue';
@@ -196,6 +197,13 @@ export const router = createRouter({
           name: 'reports',
           component: ReportsStrategyView,
           meta: { title: 'Laporan Keuangan', permission: 'report:view' },
+        },
+        {
+          // FIN-38 Master Unit Bisnis
+          path: 'master/unit-bisnis',
+          name: 'master-unit-bisnis',
+          component: MasterUnitBisnisView,
+          meta: { title: 'Unit Bisnis', permission: 'admin:view' },
         },
         {
           path: 'admin',
