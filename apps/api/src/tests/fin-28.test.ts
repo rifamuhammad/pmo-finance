@@ -109,6 +109,9 @@ describe('FIN-28 Riwayat dan Laporan Pengeluaran', () => {
           name: `Tahun Buku ${fiscalYear} (tes FIN-28)`,
           startDate: new Date(`${fiscalYear}-01-01T00:00:00.000Z`),
           endDate: new Date(`${fiscalYear}-12-31T00:00:00.000Z`),
+          // Bukan OPEN supaya accounting-engine tidak memilih periode ini untuk jurnal erp.test.ts yang berjalan paralel.
+          status: 'CLOSED',
+          isClosed: true,
         },
       })
     ).id;
