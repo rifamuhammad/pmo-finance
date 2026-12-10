@@ -34,18 +34,20 @@ describe('FIN-28 Riwayat dan Laporan Pengeluaran', () => {
 
   const as = (k: string) => ({ Authorization: `Bearer ${token[k]}` });
   const get = (k: string, path: string) => request(app).get(`/api/v1/expense-reports${path}`).set(as(k));
-  const actor = (key: string, permissions: string[]) => ({
+  const actor = (key: string, permissions: string[], roleCode = `TEST_${key.toUpperCase()}`) => ({
     userId: `test-${key}-${tag}`,
     email: `${key}@test.local`,
     fullName: `Tes ${key}`,
-    roleCode: `TEST_${key.toUpperCase()}`,
+    roleCode,
     businessUnitId: null,
     permissions,
   });
   const steps: [ReturnType<typeof actor>, CrAction][] = [
     [actor('pur', ['procurement:submit']), 'procure_submit'],
     [actor('cc', ['procurement:control']), 'cc_accept'],
-    [actor('gm', ['procurement:approve']), 'gm_ratify'],
+    // Tahap Manager Keuangan dan GM PMO dibatasi role (FIN-26).
+    [actor('fm', ['procurement:approve'], 'FINANCE_MANAGER'), 'fm_approve'],
+    [actor('gm', ['procurement:approve'], 'GM_PMO'), 'gm_ratify'],
     [actor('bdh', ['procurement:finalize']), 'finalize'],
   ];
 
@@ -177,8 +179,8 @@ describe('FIN-28 Riwayat dan Laporan Pengeluaran', () => {
     });
 
     // Selesai dicatat: Rp 200.000 (fixed). Disahkan GM: Rp 150.000 (variabel). Disetujui unit: Rp 100.000 (campuran). Draft: Rp 50.000.
-    await makeRequest('done', 'Sewa server Januari', [{ line: 'Pos Server', costType: 'FIXED', qty: 1, price: 200000 }], 6);
-    await makeRequest('committed', 'Konsumsi rapat', [{ line: 'Pos Operasional', costType: 'VARIABLE', qty: 3, price: 50000 }], 5);
+    await makeRequest('done', 'Sewa server Januari', [{ line: 'Pos Server', costType: 'FIXED', qty: 1, price: 200000 }], 7);
+    await makeRequest('committed', 'Konsumsi rapat', [{ line: 'Pos Operasional', costType: 'VARIABLE', qty: 3, price: 50000 }], 6);
     await makeRequest(
       'reserved',
       'ATK dan langganan',

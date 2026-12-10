@@ -68,6 +68,7 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   DIKEMBALIKAN: { label: 'Dikembalikan', tone: 'info' },
   DISETUJUI_UNIT: { label: 'Di Purchasing', tone: 'info' },
   MENUNGGU_CC: { label: 'Menunggu Cost Control', tone: 'warn' },
+  MENUNGGU_KEUANGAN: { label: 'Menunggu Manager Keuangan', tone: 'warn' },
   MENUNGGU_GM: { label: 'Menunggu GM PMO', tone: 'warn' },
   MENUNGGU_BENDAHARA: { label: 'Menunggu Bendahara', tone: 'warn' },
   SELESAI: { label: 'Selesai', tone: 'ok' },
@@ -79,10 +80,11 @@ const STAGES = [
   { label: 'Persetujuan Unit', actor: 'Manager Unit' },
   { label: 'Pengadaan', actor: 'Purchasing' },
   { label: 'Cost Control', actor: 'Cost Control' },
+  { label: 'Persetujuan Keuangan', actor: 'Manager Keuangan' },
   { label: 'Pengesahan', actor: 'GM PMO' },
   { label: 'Pembelian dan Pencatatan', actor: 'Bendahara' },
 ];
-const IN_PROCESS = ['DISETUJUI_UNIT', 'MENUNGGU_CC', 'MENUNGGU_GM', 'MENUNGGU_BENDAHARA'];
+const IN_PROCESS = ['DISETUJUI_UNIT', 'MENUNGGU_CC', 'MENUNGGU_KEUANGAN', 'MENUNGGU_GM', 'MENUNGGU_BENDAHARA'];
 const FILTERS: { key: string; label: string; statuses: string[] }[] = [
   { key: '', label: 'Semua', statuses: [] },
   { key: 'unit', label: 'Menunggu Manager Unit', statuses: ['DIAJUKAN'] },
@@ -293,7 +295,7 @@ onMounted(load);
         <h1 class="pg-title">Pengajuan Cost</h1>
         <p class="pg-subtitle">
           Unit mengajukan kebutuhan biaya dari pos DRAUK. Setelah disetujui Manager Unit, pengajuan diproses Purchasing, diperiksa Cost Control,
-          disahkan GM PMO, lalu dibeli dan dicatat Bendahara.
+          disetujui Manager Keuangan, disahkan GM PMO, lalu dibeli dan dicatat Bendahara.
         </p>
       </div>
       <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openForm()">+ Buat Pengajuan</button>
@@ -621,7 +623,7 @@ onMounted(load);
 .note-box.bad { background: #fef2f2; color: #991b1b; }
 .note-box.warn { background: #fffbeb; color: #92400e; }
 .note-box.ok { background: #ecfdf5; color: #065f46; }
-.stage-track { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+.stage-track { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
 .stage-track li { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border-radius: 8px; background: #f9fafb; border: 1px solid #eef0f3; min-width: 0; }
 .st-dot { width: 20px; height: 20px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; background: #e5e7eb; color: #4b5563; }
 .st-label { font-size: 12.5px; font-weight: 500; color: #111827; }
