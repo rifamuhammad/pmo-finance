@@ -42,6 +42,7 @@ const NAV_ICONS: Record<string, string> = {
   "chart-line": "<path d=\"M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z\"/><line x1=\"3\" y1=\"6\" x2=\"21\" y2=\"6\"/><path d=\"M16 10a4 4 0 0 1-8 0\"/>",
   "file-plus": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><polyline points=\"14 2 14 8 20 8\"/><line x1=\"12\" y1=\"12\" x2=\"12\" y2=\"18\"/><line x1=\"9\" y1=\"15\" x2=\"15\" y2=\"15\"/>",
   "cart": "<circle cx=\"9\" cy=\"20\" r=\"1.4\"/><circle cx=\"18\" cy=\"20\" r=\"1.4\"/><path d=\"M2 3h3l2.6 12.4a2 2 0 0 0 2 1.6h8.8a2 2 0 0 0 2-1.6L22 7H6\"/>",
+  "bag": "<path d=\"M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z\"/><line x1=\"3\" y1=\"6\" x2=\"21\" y2=\"6\"/><path d=\"M16 10a4 4 0 0 1-8 0\"/>",
   "history": "<path d=\"M3 12a9 9 0 1 0 3-6.7L3 8\"/><path d=\"M3 3v5h5\"/><path d=\"M12 7v5l3.5 2\"/>",
   "invoice": "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><polyline points=\"14 2 14 8 20 8\"/><line x1=\"16\" y1=\"13\" x2=\"8\" y2=\"13\"/><line x1=\"16\" y1=\"17\" x2=\"8\" y2=\"17\"/>",
   "bar-chart": "<path d=\"M3 3v18h18\"/><rect x=\"7\" y=\"12\" width=\"3\" height=\"6\" rx=\"0.5\"/><rect x=\"12\" y=\"8\" width=\"3\" height=\"10\" rx=\"0.5\"/><rect x=\"17\" y=\"5\" width=\"3\" height=\"13\" rx=\"0.5\"/>",
@@ -110,6 +111,7 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
   if (p.startsWith('/pengeluaran/master')) return 'out-master';
   if (p.startsWith('/budgets')) return 'budgets';
+  if (/^\/pengeluaran\/(pengajuan|pengadaan|pencatatan)/.test(p)) return 'out-belanja';
   if (p.startsWith('/pengeluaran/block-grant')) return 'out-recon';
   if (p.startsWith('/reconciliation') && auth.activeWorkspace === 'PENGELUARAN') return 'out-recon';
   return null;
@@ -411,25 +413,15 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           ],
         },
         {
-          id: 'out-pengajuan',
-          label: 'Pengajuan Cost',
-          to: '/pengeluaran/pengajuan',
-          icon: 'file-plus',
-          permission: 'costrequest:view',
-        },
-        {
-          id: 'out-pengadaan',
-          label: 'Pengadaan',
-          to: '/pengeluaran/pengadaan',
-          icon: 'cart',
-          permission: 'procurement:view',
-        },
-        {
-          id: 'out-pencatatan',
-          label: 'Pencatatan Pengeluaran',
-          to: '/pengeluaran/pencatatan',
-          icon: 'wallet',
-          permission: 'procurement:finalize',
+          // Satu alur pengajuan cost: diajukan unit, diproses Pengadaan, lalu dibayar Bendahara.
+          id: 'out-belanja',
+          label: 'Belanja',
+          icon: 'bag',
+          children: [
+            { id: 'out-pengajuan', label: 'Pengajuan Cost', to: '/pengeluaran/pengajuan', icon: 'file-plus', permission: 'costrequest:view' },
+            { id: 'out-pengadaan', label: 'Pengadaan', to: '/pengeluaran/pengadaan', icon: 'cart', permission: 'procurement:view' },
+            { id: 'out-pencatatan', label: 'Pembayaran', to: '/pengeluaran/pencatatan', icon: 'wallet', permission: 'procurement:finalize' },
+          ],
         },
         {
           id: 'out-laporan',
@@ -438,13 +430,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           icon: 'history',
           permission: 'expense:view',
         },
-        {
-          id: 'procurement',
-          label: 'Tagihan Langsung',
-          to: '/procurement',
-          icon: 'invoice',
-          permission: 'procurement:view',
-        },
+        // Tagihan Langsung (alur PR/PO lama, di luar Iterasi 1) tidak tampil di sidebar. Halaman /procurement tetap ada.
       ],
     },
     {
@@ -581,6 +567,12 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   if (route.path === '/reconciliation') {
     base.push({ label: 'Rekonsiliasi Bank' });
     if (effectiveWorkspace.value !== 'PENERIMAAN') base.push({ label: 'Rekonsiliasi Bulanan' });
+    return base;
+  }
+  const belanja: Record<string, string> = { '/pengeluaran/pengajuan': 'Pengajuan Cost', '/pengeluaran/pengadaan': 'Pengadaan', '/pengeluaran/pencatatan': 'Pembayaran' };
+  if (belanja[route.path]) {
+    base.push({ label: 'Belanja' });
+    base.push({ label: belanja[route.path] });
     return base;
   }
   if (route.path === '/budgets' || route.path === '/budgets/alokasi' || route.path === '/budgets/dokumen') {

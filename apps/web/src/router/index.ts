@@ -89,7 +89,7 @@ export const router = createRouter({
           path: 'pengeluaran/pencatatan',
           name: 'pengeluaran-pencatatan',
           component: PencatatanPage,
-          meta: { title: 'Pencatatan Pengeluaran', permission: 'procurement:finalize' },
+          meta: { title: 'Pembayaran', permission: 'procurement:finalize' },
         },
         {
           // FIN-28: ringkasan DRAUK terhadap realisasi dan riwayat pengeluaran.
