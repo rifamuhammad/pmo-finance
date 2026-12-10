@@ -310,11 +310,11 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 permission: 'revenue:view',
               },
               {
-                id: 'master-target-rab',
-                label: 'Target RAB',
-                to: '/penerimaan/master/target-rab',
+                id: 'target-pendapatan',
+                label: 'Target Pendapatan',
+                to: '/penerimaan/target',
                 icon: 'target',
-                permission: 'revenue:view',
+                permission: 'revenuetarget:view',
               },
             ],
           },
@@ -550,7 +550,6 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     else if (sec === 'coa' || sec === 'coa-pajak') base.push({ label: 'Akun COA' });
     else if (sec === 'bank' || sec === 'bank-pejabat') base.push({ label: 'Rekening Bank' });
     else if (sec === 'penandatangan') base.push({ label: 'Penandatangan' });
-    else if (sec === 'target-rab') base.push({ label: 'Target RAB' });
     else base.push({ label: 'Tarif Layanan' });
     return base;
   }

@@ -13,6 +13,7 @@ import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
 import RekapSumberBayarView from '../modules/RekapSumberBayarView.vue';
 import SelisihRekonsiliasiView from '../modules/SelisihRekonsiliasiView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
+import PenerimaanTargetView from '../modules/PenerimaanTargetView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
 import AccountingView from '../modules/AccountingView.vue';
 import ReportsStrategyView from '../modules/ReportsStrategyView.vue';
@@ -102,6 +103,17 @@ export const router = createRouter({
           name: 'penerimaan-selisih',
           component: SelisihRekonsiliasiView,
           meta: { title: 'Selisih Rekonsiliasi', permission: 'discrepancy:create' },
+        },
+        {
+          // FIN-29 Target Pendapatan per unit, bulan, dan jenis (GM PMO)
+          path: 'penerimaan/target',
+          name: 'penerimaan-target',
+          component: PenerimaanTargetView,
+          meta: { title: 'Target Pendapatan', permission: 'revenuetarget:view' },
+        },
+        {
+          path: 'penerimaan/master/target-rab',
+          redirect: '/penerimaan/target',
         },
         {
           path: 'penerimaan/master/:section?',
