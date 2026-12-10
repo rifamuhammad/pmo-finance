@@ -22,6 +22,7 @@ const MODULES = {
 
 // Modul di luar Iterasi 1. Dikunci penuh: tidak bisa dibuka sampai masuk iterasi berikutnya.
 const COMING_SOON = [
+  { name: 'Akuntansi', desc: 'Jurnal, buku besar, tutup buku, dan laporan keuangan' },
   { name: 'Aset Tetap', desc: 'Kartu aset dan penyusutan bulanan' },
   { name: 'Penggajian', desc: 'Gaji pegawai, PPh 21, dan BPJS' },
 ];
@@ -110,8 +111,9 @@ function enterModule(domain: keyof typeof MODULES) {
           </span>
         </button>
 
-        <!-- MODUL AKUNTANSI (FIN-48, FIN-58) -->
+        <!-- MODUL AKUNTANSI (FIN-48, FIN-58): ditunda, tampil di Coming Soon. Kartu muncul lagi saat canAccessLaporan aktif. -->
         <button
+          v-if="auth.canAccessLaporan"
           type="button"
           class="picker-card"
           :class="{ 'is-locked': !auth.canAccessLaporan }"
@@ -207,7 +209,7 @@ function enterModule(domain: keyof typeof MODULES) {
 
 .picker-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 20px;
 }
 
@@ -375,7 +377,7 @@ function enterModule(domain: keyof typeof MODULES) {
   position: relative;
   overflow: hidden;
   display: grid;
-  grid-template-columns: minmax(240px, 1fr) 1.6fr;
+  grid-template-columns: 1fr;
   align-items: center;
   gap: 24px;
   padding: 26px 28px;
@@ -391,7 +393,7 @@ function enterModule(domain: keyof typeof MODULES) {
 .soon-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(250, 204, 21, 0.16); border: 1px solid rgba(250, 204, 21, 0.45); color: #fde68a; font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .soon-title { margin: 4px 0 0; font-size: 30px; line-height: 1.1; font-weight: 700; letter-spacing: -0.03em; background: linear-gradient(90deg, #fff, #fde68a); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .soon-sub { margin: 0; font-size: 13.5px; color: rgba(255, 255, 255, 0.75); }
-.soon-list { position: relative; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.soon-list { position: relative; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
 .soon-item { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 14px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); backdrop-filter: blur(6px); cursor: not-allowed; user-select: none; }
 .soon-item > div { flex: 1; min-width: 0; }
 .soon-item strong { display: block; font-size: 15px; font-weight: 600; color: #fff; }

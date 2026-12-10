@@ -73,7 +73,7 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
   if (p.startsWith('/pengeluaran/master')) return 'out-master';
   if (p.startsWith('/budgets')) return 'budgets';
-  if (/^\/pengeluaran\/(pengajuan|pengadaan|pencatatan)/.test(p)) return 'out-belanja';
+  if (/^\/pengeluaran\/(pengajuan|pengadaan|pencatatan|buku-pajak)/.test(p)) return 'out-belanja';
   if (p.startsWith('/pengeluaran/block-grant')) return 'out-recon';
   if (p.startsWith('/reconciliation') && auth.activeWorkspace === 'PENGELUARAN') return 'out-recon';
   return null;
@@ -410,6 +410,10 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             { id: 'out-pengajuan', label: 'Pengajuan Cost', to: '/pengeluaran/pengajuan', icon: 'file-plus', permission: 'costrequest:view' },
             { id: 'out-pengadaan', label: 'Pengadaan', to: '/pengeluaran/pengadaan', icon: 'cart', permission: 'procurement:view' },
             { id: 'out-pencatatan', label: 'Pembayaran', to: '/pengeluaran/pencatatan', icon: 'wallet', permission: 'procurement:finalize' },
+            // FIN-54: Buku Pajak pindah ke Pengeluaran selama modul Akuntansi ditunda.
+            ...(['report:view', 'accounting:view', 'procurement:finalize'].some((p) => auth.hasPermission(p))
+              ? [{ id: 'out-pajak', label: 'Buku Pajak', to: '/pengeluaran/buku-pajak', icon: 'file-text' }]
+              : []),
           ],
         },
         {
@@ -540,7 +544,7 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     if (effectiveWorkspace.value !== 'PENERIMAAN') base.push({ label: 'Rekonsiliasi Bulanan' });
     return base;
   }
-  const belanja: Record<string, string> = { '/pengeluaran/pengajuan': 'Pengajuan Cost', '/pengeluaran/pengadaan': 'Pengadaan', '/pengeluaran/pencatatan': 'Pembayaran' };
+  const belanja: Record<string, string> = { '/pengeluaran/pengajuan': 'Pengajuan Cost', '/pengeluaran/pengadaan': 'Pengadaan', '/pengeluaran/pencatatan': 'Pembayaran', '/pengeluaran/buku-pajak': 'Buku Pajak' };
   if (belanja[route.path]) {
     base.push({ label: 'Belanja' });
     base.push({ label: belanja[route.path] });

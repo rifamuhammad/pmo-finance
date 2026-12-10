@@ -142,29 +142,7 @@ const staticShortcuts: NavShortcut[] = [
     badge: 'Bank',
     badgeColor: 'cyan',
     route: '/reconciliation',
-  },
-  {
-    id: 'm-accounting',
-    category: 'Akuntansi',
-    type: 'MODULE',
-    icon: 'pi pi-book',
-    title: 'Akuntansi & Buku Besar (GL)',
-    subtitle: 'Bagan akun COA standar, jurnal umum double-entry',
-    badge: 'Jurnal',
-    badgeColor: 'amber',
-    route: '/accounting',
-  },
-  {
-    id: 'm-reports',
-    category: 'Laporan',
-    type: 'MODULE',
-    icon: 'pi pi-chart-pie',
-    title: 'Laporan Keuangan & Evaluasi Portofolio',
-    subtitle: 'Neraca, laba rugi USALI, dan evaluasi unit bisnis',
-    badge: 'Laporan',
-    badgeColor: 'blue',
-    route: '/reports',
-  },
+  },
   {
     id: 'm-ai',
     category: 'Asisten',

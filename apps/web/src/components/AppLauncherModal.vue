@@ -86,23 +86,7 @@ const appTiles = computed<AppTile[]>(() => [
     permission: 'reconciliation:view',
     gradient: 'linear-gradient(135deg, #0d9488, #115e59)',
     icon: 'reconciliation',
-  },
-  {
-    id: 'accounting',
-    title: 'Akuntansi & Buku Besar',
-    route: '/accounting',
-    permission: 'accounting:view',
-    gradient: 'linear-gradient(135deg, #4f46e5, #3730a3)',
-    icon: 'accounting',
-  },
-  {
-    id: 'reports',
-    title: 'Laporan Keuangan',
-    route: '/reports',
-    permission: 'report:view',
-    gradient: 'linear-gradient(135deg, #2563eb, #1d4ed8)',
-    icon: 'reports',
-  },
+  },
   {
     id: 'admin',
     title: 'Pengaturan & Audit',
