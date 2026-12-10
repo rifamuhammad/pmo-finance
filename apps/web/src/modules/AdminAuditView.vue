@@ -771,7 +771,11 @@
             <label class="form-label" for="edit-usr-unit">Cakupan Unit Bisnis</label>
             <select id="edit-usr-unit" v-model="editUserForm.businessUnitId" class="select">
               <option value="">Semua Unit (Pusat / Konsolidasi)</option>
-              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+              <option
+                v-for="u in masterUnits.filter((x) => x.isActive !== false || x.id === editUserForm.businessUnitId)"
+                :key="u.id"
+                :value="u.id"
+              >{{ u.code }} - {{ u.name }}{{ u.isActive === false ? ' (nonaktif)' : '' }}</option>
             </select>
           </div>
         </div>
@@ -883,7 +887,7 @@
             <label class="form-label" for="usr-unit">Cakupan Unit Bisnis</label>
             <select id="usr-unit" v-model="userForm.businessUnitId" class="select">
               <option value="">Semua Unit (Pusat / Konsolidasi)</option>
-              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+              <option v-for="u in activeMasterUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
             </select>
           </div>
         </div>
@@ -1027,6 +1031,8 @@ const fiscalPeriods = ref<any[]>([]);
 const systemSettings = ref<any[]>([]);
 const roles = ref<any[]>([]);
 const masterUnits = ref<any[]>([]);
+/** FIN-38: unit nonaktif tidak muncul di pilihan form baru. */
+const activeMasterUnits = computed(() => masterUnits.value.filter((u) => u.isActive !== false));
 const users = ref<any[]>([]);
 const menusRegistry = ref<any[]>([]);
 

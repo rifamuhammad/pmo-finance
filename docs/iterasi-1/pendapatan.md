@@ -52,7 +52,8 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Sudah sesuai:** tambah unit bisnis.
 - **Tambah:** ubah dan nonaktifkan unit; halaman master unit.
 - **Titik mulai:** model `BusinessUnit`, `CostCenter`; `POST /master/business-units`.
-- **Aturan:** unit yang sudah punya transaksi dinonaktifkan, tidak dihapus (usulan).
+- **Keputusan (10 Desember 2026):** dikelola Super Admin saja (`admin:manage`). Daftar unit tetap 5 unit di seed (BU-ITS, BU-MICE, BU-TCI, BU-KLINIK, PMO-MGMT). Tidak ada hapus unit, termasuk unit tanpa transaksi; unit hanya dinonaktifkan dan bisa diaktifkan lagi.
+- **Hasil:** `GET /master/business-units` (bawaan hanya unit aktif, `includeInactive=true` untuk `admin:view`), `POST`, `PUT /:id` (kode tidak bisa diubah), `POST /:id/deactivate` dan `/:id/activate` dengan alasan. Helper `assertActiveBusinessUnit` di `apps/api/src/shared/business-unit.ts` untuk endpoint yang membuat data baru. Halaman `/master/unit-bisnis` (menu Sistem > Unit Bisnis).
 
 ### FIN-39 Master Rekening Bank (High)
 

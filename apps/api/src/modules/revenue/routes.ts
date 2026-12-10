@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents, addMoney, subMoney, mulMoney, calcPercentage } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
+import { assertActiveBusinessUnit } from '../../shared/business-unit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import {
   pushNotification,
@@ -422,6 +423,7 @@ async function generateUniqueServiceSku(businessUnitId: string): Promise<string>
 revenueRouter.post('/products', requirePermission('revenue:create'), async (req, res, next) => {
   try {
     const parsed = createProductSchema.parse(req.body);
+    await assertActiveBusinessUnit(prisma, parsed.businessUnitId); // FIN-38
     const cleanName = parsed.name.trim().replace(/\s+/g, ' ');
     const cleanCatInput = parsed.category.trim().replace(/\s+/g, ' ');
 
@@ -604,6 +606,7 @@ revenueRouter.post('/sales-orders', requirePermission('revenue:create'), async (
   try {
     const parsed = createSalesOrderSchema.parse(req.body);
     enforceUnitScope(req.user, parsed.businessUnitId);
+    await assertActiveBusinessUnit(prisma, parsed.businessUnitId); // FIN-38
 
     const productIds = parsed.lines.map((l) => l.productServiceId);
     const products = await prisma.productService.findMany({
