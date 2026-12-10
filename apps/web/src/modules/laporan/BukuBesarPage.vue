@@ -9,6 +9,7 @@ import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
 import { formatRupiah } from '../../utils/format';
 import AlertBanner from '../../components/AlertBanner.vue';
+import StepHint from './StepHint.vue';
 import { acc, buildTrial, fmtDate, sourceLabel, TYPE_LABEL, type LedgerAccount } from './ledger';
 import { downloadLedgerPdf, downloadTrialPdf } from './ledgerPdf';
 
@@ -126,7 +127,7 @@ onMounted(async () => {
     <div class="bb-top">
       <div>
         <h1 class="bb-title">Buku Besar</h1>
-        <p class="bb-subtitle">Neraca saldo dan rincian mutasi setiap akun dari jurnal yang sudah diposting. Jurnal umum dibuat di menu Akuntansi.</p>
+        <p class="bb-subtitle">Neraca saldo dan rincian mutasi setiap akun, dihitung otomatis dari Daftar Jurnal.</p>
       </div>
       <div class="bb-actions">
         <button type="button" class="pill-btn-soft" :disabled="loading || !trial.activeCount" @click="exportCsv">Unduh Excel</button>
@@ -134,6 +135,7 @@ onMounted(async () => {
       </div>
     </div>
 
+    <StepHint :step="2" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
 
     <div v-if="loading && !accounts.length" class="kpi-metric-row" aria-hidden="true">

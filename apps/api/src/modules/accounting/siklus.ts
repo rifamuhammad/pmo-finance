@@ -1,10 +1,12 @@
 /**
  * FIN-58 Siklus akuntansi bulanan dengan kaidah UT (bagan akun UT, ISAK 335).
- * Jurnal penyesuaian, neraca lajur, dan tutup buku bulanan dengan daftar cek dan persetujuan.
- *
- * Alur tutup buku: Akuntansi membuat penyesuaian lalu menandainya selesai, Akuntansi mengajukan tutup buku
- * (bulan LOCKED, jurnal baru ditolak), Manager Keuangan menyetujui (CLOSED) atau mengembalikan (OPEN).
- * TODO: konfirmasi apakah GM PMO ikut menyetujui. Jurnal penutup tahunan menunggu keputusan akun block grant.
+ * PMO tidak punya staf akuntansi, jadi siklusnya dibuat otomatis:
+ * - Jurnal tercatat sendiri dari transaksi (pembayaran, setor pajak, penerimaan).
+ * - Daftar cek tutup buku dihitung sistem.
+ * - Manager Keuangan menutup bulan dengan satu klik. Saat itu penyusutan aset dicatat otomatis lalu bulan dikunci.
+ * - Jurnal koreksi hanya untuk salah catat, dibuat Manager Keuangan.
+ * Keputusan Syah (PM) 10 Desember 2026: yang menutup buku adalah Manager Keuangan.
+ * TODO: jurnal penutup tahunan menunggu keputusan akun block grant.
  */
 import crypto from 'node:crypto';
 import { Router } from 'express';
@@ -13,10 +15,11 @@ import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { createOrGetBalancedJournal, monthPeriodFor } from '../../shared/accounting-engine.js';
-import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
+import { AppError, requireAuth } from '../../middleware/auth.js';
 import { periodRange } from '../../shared/periodFilter.js';
 import { CR_STATUS } from '../costrequest/flow.js';
 import { outstandingPph } from '../costrequest/bukuPajak.js';
+import { runDepreciation } from '../assets/routes.js';
 
 export const siklusRouter = Router();
 siklusRouter.use(requireAuth);
@@ -24,19 +27,24 @@ siklusRouter.use(requireAuth);
 type User = NonNullable<Express.Request['user']>;
 const has = (u: User, p: string) => u.permissions.includes('*') || u.permissions.includes(p);
 const canView = (u: User) => has(u, 'accounting:view') || has(u, 'report:view');
-const APPROVER_ROLES = ['FINANCE_MANAGER', 'SUPER_ADMIN'];
+/** Yang menutup buku dan membuat jurnal koreksi. */
+const CLOSER_ROLES = ['FINANCE_MANAGER', 'SUPER_ADMIN'];
+const isCloser = (u: User) => CLOSER_ROLES.includes(u.roleCode);
 const SHIFT = 7 * 3600 * 1000;
 const money = (c: bigint) => Number(fromCents(c));
 
 function requireView(req: Express.Request) {
-  if (!canView(req.user!)) throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk membuka siklus akuntansi.');
+  if (!canView(req.user!)) throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk membuka tutup buku.');
+}
+function requireCloser(req: Express.Request) {
+  if (!isCloser(req.user!)) throw new AppError(403, 'FORBIDDEN_ROLE', 'Tutup buku dan jurnal koreksi dilakukan oleh Manager Keuangan.');
 }
 
 export const ADJUSTMENT_TYPES = {
+  KOREKSI: 'Koreksi salah catat',
   AKRUAL: 'Akrual (beban atau pendapatan yang belum dicatat)',
   DIBAYAR_DIMUKA: 'Beban dibayar di muka yang sudah terpakai',
   PENYUSUTAN: 'Penyusutan aset tetap',
-  KOREKSI: 'Koreksi kesalahan pencatatan',
 } as const;
 
 /** Rentang bulan dalam jam Jakarta (lihat periodRange). */
@@ -64,7 +72,7 @@ interface Check {
   link?: string;
 }
 
-/** Daftar cek tutup buku satu bulan. Yang wajib harus lolos sebelum diajukan, peringatan hanya diingatkan. */
+/** Daftar cek tutup buku satu bulan. Yang wajib harus lolos sebelum ditutup, peringatan hanya diingatkan. */
 async function checklist(p: Month): Promise<Check[]> {
   const { start, end } = monthRange(p);
   const checks: Check[] = [];
@@ -75,7 +83,7 @@ async function checklist(p: Month): Promise<Check[]> {
     label: 'Bulan sebelumnya sudah ditutup',
     ok: !prev || prev.status === 'CLOSED',
     required: true,
-    detail: !prev ? 'Tidak ada bulan sebelumnya di tahun buku ini.' : prev.status === 'CLOSED' ? `${prev.name} sudah ditutup.` : `${prev.name} ${prev.status === 'LOCKED' ? (prev.closeSubmittedAt ? 'masih menunggu persetujuan' : 'dikunci tetapi belum diajukan tutup buku') : 'masih terbuka'}. Tutup buku dilakukan berurutan.`,
+    detail: !prev ? 'Tidak ada bulan sebelumnya di tahun buku ini.' : prev.status === 'CLOSED' ? `${prev.name} sudah ditutup.` : `${prev.name} belum ditutup. Tutup buku dilakukan berurutan.`,
   });
 
   const imports = await prisma.bankStatementImport.findMany({
@@ -102,7 +110,7 @@ async function checklist(p: Month): Promise<Check[]> {
     label: 'Pengadaan yang sudah disahkan GM sudah dibayar',
     ok: unpaid === 0,
     required: false,
-    detail: unpaid ? `${unpaid} pengadaan disahkan sampai akhir bulan ini tetapi belum dibayar. Pertimbangkan jurnal akrual.` : 'Tidak ada pembayaran yang tertunda.',
+    detail: unpaid ? `${unpaid} pengadaan disahkan sampai akhir bulan ini tetapi belum dibayar. Bebannya baru tercatat saat dibayar.` : 'Tidak ada pembayaran yang tertunda.',
     link: '/pengeluaran/pencatatan',
   });
 
@@ -117,12 +125,13 @@ async function checklist(p: Month): Promise<Check[]> {
     link: '/laporan/buku-pajak',
   });
 
+  const assets = await prisma.fixedAsset.count({ where: { status: 'ACTIVE' } });
   checks.push({
-    key: 'penyesuaian',
-    label: 'Jurnal penyesuaian sudah selesai',
-    ok: Boolean(p.adjustmentsDoneAt),
-    required: true,
-    detail: p.adjustmentsDoneAt ? `Ditandai selesai oleh ${p.adjustmentsDoneByName}.` : 'Akuntansi membuat penyesuaian (akrual, dibayar di muka, penyusutan, koreksi) lalu menandainya selesai, walaupun tidak ada penyesuaian.',
+    key: 'penyusutan',
+    label: 'Penyusutan aset tetap',
+    ok: true,
+    required: false,
+    detail: assets ? `${assets} aset aktif. Penyusutannya dicatat otomatis saat bulan ditutup.` : 'Belum ada aset tetap aktif.',
   });
 
   const sums = await prisma.journalLine.aggregate({
@@ -142,9 +151,8 @@ async function checklist(p: Month): Promise<Check[]> {
   return checks;
 }
 
-/** Dikunci lewat cara lama (status LOCKED tanpa pengajuan tutup buku), misalnya data awal. Bisa langsung diajukan. */
-const legacyLock = (p: Month) => p.status === 'LOCKED' && !p.closeSubmittedAt;
-const editable = (p: Month) => p.status === 'OPEN' || legacyLock(p);
+/** Bulan yang belum ditutup. LOCKED adalah kunci lama dari data awal, tetap bisa ditutup. */
+const editable = (p: Month) => p.status !== 'CLOSED';
 
 function serializeMonth(p: Month, user: User, extra: Record<string, unknown> = {}) {
   return {
@@ -154,19 +162,14 @@ function serializeMonth(p: Month, user: User, extra: Record<string, unknown> = {
     startDate: p.startDate,
     endDate: p.endDate,
     status: p.status,
-    legacyLock: legacyLock(p),
-    adjustmentsDoneAt: p.adjustmentsDoneAt,
-    adjustmentsDoneByName: p.adjustmentsDoneByName,
-    closeSubmittedAt: p.closeSubmittedAt,
-    closeSubmittedByName: p.closeSubmittedByName,
-    closeApprovedByName: p.closeApprovedByName,
     closedAt: p.closedAt,
+    closedByName: p.closedByName,
     closeNote: p.closeNote,
+    reopenReason: p.reopenReason,
     can: {
-      adjust: p.status === 'OPEN' && !p.adjustmentsDoneAt && has(user, 'accounting:post'),
-      markAdjustments: editable(p) && has(user, 'accounting:post'),
-      submit: editable(p) && has(user, 'accounting:post'),
-      decide: p.status === 'LOCKED' && Boolean(p.closeSubmittedAt) && APPROVER_ROLES.includes(user.roleCode) && p.closeSubmittedById !== user.userId,
+      correct: p.status === 'OPEN' && isCloser(user),
+      close: editable(p) && isCloser(user),
+      reopen: p.status === 'CLOSED' && isCloser(user),
     },
     ...extra,
   };
@@ -178,17 +181,7 @@ siklusRouter.get('/bulan', async (req, res, next) => {
     requireView(req);
     const year = Number(req.query.year) || new Date().getFullYear();
     const months = await prisma.fiscalPeriod.findMany({ where: { code: { startsWith: `FP-${year}-` } }, orderBy: { code: 'asc' } });
-    const counts = await prisma.journalEntry.groupBy({
-      by: ['fiscalPeriodId', 'entryKind'],
-      where: { fiscalPeriodId: { in: months.map((m) => m.id) }, status: { in: ['POSTED', 'REVERSED'] } },
-      _count: { _all: true },
-    });
-    const count = (id: string, kind?: string) => counts.filter((c) => c.fiscalPeriodId === id && (!kind || c.entryKind === kind)).reduce((s, c) => s + c._count._all, 0);
-    res.json({
-      success: true,
-      data: months.map((m) => serializeMonth(m, req.user!, { journals: count(m.id), adjustments: count(m.id, 'PENYESUAIAN') })),
-      meta: { requestId: req.requestId },
-    });
+    res.json({ success: true, data: months.map((m) => serializeMonth(m, req.user!)), meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
@@ -198,7 +191,7 @@ siklusRouter.get('/bulan/:id', async (req, res, next) => {
   try {
     requireView(req);
     const p = await loadMonth(req.params.id);
-    const adjustments = await prisma.journalEntry.findMany({
+    const corrections = await prisma.journalEntry.findMany({
       where: { fiscalPeriodId: p.id, entryKind: 'PENYESUAIAN' },
       include: { lines: { include: { account: { select: { name: true } } } }, businessUnit: { select: { code: true } } },
       orderBy: { entryDate: 'asc' },
@@ -211,11 +204,12 @@ siklusRouter.get('/bulan/:id', async (req, res, next) => {
         checks,
         ready: checks.filter((c) => c.required).every((c) => c.ok),
         adjustmentTypes: ADJUSTMENT_TYPES,
-        adjustments: adjustments.map((j) => ({
+        corrections: corrections.map((j) => ({
           id: j.id,
           journalNumber: j.journalNumber,
           entryDate: j.entryDate,
           adjustmentType: j.adjustmentType,
+          sourceType: j.sourceType,
           description: j.description,
           unit: j.businessUnit.code,
           status: j.status,
@@ -231,12 +225,12 @@ siklusRouter.get('/bulan/:id', async (req, res, next) => {
   }
 });
 
-// ---------------------------------------------------------------- Penyesuaian
-const adjustmentSchema = z.object({
-  adjustmentType: z.enum(Object.keys(ADJUSTMENT_TYPES) as [keyof typeof ADJUSTMENT_TYPES]),
+// ---------------------------------------------------------------- Jurnal koreksi
+const correctionSchema = z.object({
+  adjustmentType: z.enum(Object.keys(ADJUSTMENT_TYPES) as [keyof typeof ADJUSTMENT_TYPES]).default('KOREKSI'),
   entryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Tanggal tidak valid.'),
   businessUnitId: z.string().uuid('Pilih unit.'),
-  description: z.string().trim().min(10, 'Tulis keterangan penyesuaian, minimal 10 karakter.').max(300),
+  description: z.string().trim().min(10, 'Tulis alasan koreksi, minimal 10 karakter.').max(300),
   lines: z
     .array(
       z.object({
@@ -246,19 +240,20 @@ const adjustmentSchema = z.object({
         credit: z.number().min(0),
       })
     )
-    .min(2, 'Penyesuaian minimal dua baris: satu debit dan satu kredit.'),
+    .min(2, 'Jurnal minimal dua baris: satu debit dan satu kredit.'),
 });
 
-siklusRouter.post('/bulan/:id/penyesuaian', requirePermission('accounting:post'), async (req, res, next) => {
+/** Jurnal koreksi untuk salah catat. Masuk kolom penyesuaian di neraca lajur. */
+siklusRouter.post('/bulan/:id/koreksi', async (req, res, next) => {
   try {
+    requireCloser(req);
     const user = req.user!;
     const p = await loadMonth(req.params.id);
-    const body = adjustmentSchema.parse(req.body);
-    if (p.status !== 'OPEN') throw new AppError(409, 'PERIOD_NOT_OPEN', `${p.name} sedang ditutup atau sudah ditutup. Penyesuaian tidak bisa ditambah.`);
-    if (p.adjustmentsDoneAt) throw new AppError(409, 'ADJUSTMENTS_DONE', 'Penyesuaian bulan ini sudah ditandai selesai. Batalkan tandanya dulu untuk menambah penyesuaian.');
+    const body = correctionSchema.parse(req.body);
+    if (p.status !== 'OPEN') throw new AppError(409, 'PERIOD_NOT_OPEN', `${p.name} sudah ditutup atau dikunci. Buka kembali dulu untuk menambah koreksi.`);
     const entryDate = new Date(`${body.entryDate}T12:00:00+07:00`);
     const month = await monthPeriodFor(prisma, entryDate);
-    if (month?.id !== p.id) throw new AppError(400, 'DATE_OUTSIDE_PERIOD', `Tanggal penyesuaian harus di dalam ${p.name}.`);
+    if (month?.id !== p.id) throw new AppError(400, 'DATE_OUTSIDE_PERIOD', `Tanggal koreksi harus di dalam ${p.name}.`);
     for (const l of body.lines) {
       if ((l.debit > 0) === (l.credit > 0)) throw new AppError(400, 'INVALID_LINE', 'Setiap baris diisi debit atau kredit saja, tidak keduanya dan tidak kosong.');
     }
@@ -278,7 +273,7 @@ siklusRouter.post('/bulan/:id/penyesuaian', requirePermission('accounting:post')
           sourceType: 'ADJUSTMENT',
           sourceDocNumber: p.code,
           idempotencyKey: `ADJUSTMENT_${crypto.randomUUID()}`,
-          description: `Penyesuaian ${p.name}: ${body.description}`,
+          description: `Koreksi ${p.name}: ${body.description}`,
           createdById: user.userId,
           createdByName: user.fullName,
           lines: body.lines.map((l) => ({ accountCode: l.accountCode, description: l.description || body.description, debit: l.debit.toFixed(2), credit: l.credit.toFixed(2) })),
@@ -290,12 +285,12 @@ siklusRouter.post('/bulan/:id/penyesuaian', requirePermission('accounting:post')
           actorId: user.userId,
           actorName: user.fullName,
           actorRole: user.roleCode,
-          action: 'ADJUSTMENT_POSTED',
+          action: 'CORRECTION_POSTED',
           module: 'ACCOUNTING',
           entityType: 'JournalEntry',
           entityId: j.id,
           entityCode: j.journalNumber,
-          summary: `Jurnal penyesuaian ${j.journalNumber} (${body.adjustmentType}) untuk ${p.name}`,
+          summary: `Jurnal koreksi ${j.journalNumber} (${body.adjustmentType}) untuk ${p.name}`,
           afterData: body as never,
           requestId: req.requestId,
         },
@@ -309,70 +304,70 @@ siklusRouter.post('/bulan/:id/penyesuaian', requirePermission('accounting:post')
   }
 });
 
-siklusRouter.post('/bulan/:id/penyesuaian-selesai', requirePermission('accounting:post'), async (req, res, next) => {
+// ---------------------------------------------------------------- Tutup buku
+const noteSchema = z.object({ note: z.string().trim().max(1000).optional() });
+
+/** Manager Keuangan menutup bulan: cek syarat, catat penyusutan, lalu kunci. */
+siklusRouter.post('/bulan/:id/tutup', async (req, res, next) => {
   try {
+    requireCloser(req);
     const user = req.user!;
+    const { note } = noteSchema.parse(req.body ?? {});
     const p = await loadMonth(req.params.id);
-    const { done } = z.object({ done: z.boolean() }).parse(req.body);
-    if (!editable(p)) throw new AppError(409, 'PERIOD_NOT_OPEN', `${p.name} sedang ditutup atau sudah ditutup.`);
-    const updated = await prisma.fiscalPeriod.update({
-      where: { id: p.id },
-      data: done ? { adjustmentsDoneAt: new Date(), adjustmentsDoneByName: user.fullName } : { adjustmentsDoneAt: null, adjustmentsDoneByName: null },
+    if (!editable(p)) throw new AppError(409, 'ALREADY_CLOSED', `${p.name} sudah ditutup.`);
+    const failed = (await checklist(p)).filter((c) => c.required && !c.ok);
+    if (failed.length) throw new AppError(409, 'CHECKLIST_NOT_MET', `Belum bisa ditutup: ${failed.map((c) => c.label.toLowerCase()).join('; ')}.`, failed);
+
+    // Penyusutan dicatat dulu selagi bulan terbuka. Bulan yang dikunci cara lama dibuka sebentar untuk itu.
+    const original = p.status;
+    if (original !== 'OPEN') await prisma.fiscalPeriod.update({ where: { id: p.id }, data: { status: 'OPEN' } });
+    let depreciation: { count: number; amount: number; journalNumber: string | null };
+    try {
+      const [y, m] = p.code.slice(3).split('-').map(Number);
+      const r = await runDepreciation({ periodYear: y, periodMonth: m, postJournal: true }, { userId: user.userId, fullName: user.fullName, roleCode: user.roleCode });
+      depreciation = { count: r.data.depreciatedCount, amount: r.data.totalDepreciationAmount, journalNumber: r.data.journalEntry?.journalNumber ?? null };
+    } catch (err) {
+      if (original !== 'OPEN') await prisma.fiscalPeriod.update({ where: { id: p.id }, data: { status: original } });
+      throw err;
+    }
+
+    const guarded = await prisma.fiscalPeriod.updateMany({
+      where: { id: p.id, status: 'OPEN' },
+      data: { status: 'CLOSED', isClosed: true, closedAt: new Date(), closedById: user.userId, closedByName: user.fullName, closeNote: note || null, reopenReason: null },
     });
-    await audit(user, req.requestId, p, done ? 'ADJUSTMENTS_DONE' : 'ADJUSTMENTS_REOPENED', done ? `Penyesuaian ${p.name} ditandai selesai` : `Tanda selesai penyesuaian ${p.name} dibatalkan`);
-    res.json({ success: true, data: serializeMonth(updated, user), meta: { requestId: req.requestId } });
+    if (guarded.count !== 1) throw new AppError(409, 'INVALID_STATE', 'Periode ini baru saja diubah orang lain. Muat ulang halaman.');
+    await audit(
+      user,
+      req.requestId,
+      p,
+      'PERIOD_CLOSED',
+      `Tutup buku ${p.name}${depreciation.count ? `, penyusutan ${depreciation.count} aset Rp ${depreciation.amount.toLocaleString('id-ID')}` : ''}`
+    );
+    res.json({ success: true, data: serializeMonth(await loadMonth(p.id), user, { depreciation }), meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
 });
 
-// ---------------------------------------------------------------- Tutup buku
-siklusRouter.post('/bulan/:id/ajukan', requirePermission('accounting:post'), async (req, res, next) => {
+/** Membuka kembali bulan terakhir yang ditutup, misalnya karena ada salah catat. Wajib dengan alasan. */
+siklusRouter.post('/bulan/:id/buka', async (req, res, next) => {
   try {
+    requireCloser(req);
     const user = req.user!;
+    const { reason } = z.object({ reason: z.string().trim().min(10, 'Tulis alasan membuka kembali, minimal 10 karakter.').max(500) }).parse(req.body ?? {});
     const p = await loadMonth(req.params.id);
-    if (!editable(p)) throw new AppError(409, 'PERIOD_NOT_OPEN', `${p.name} sudah diajukan atau sudah ditutup.`);
-    const failed = (await checklist(p)).filter((c) => c.required && !c.ok);
-    if (failed.length) throw new AppError(409, 'CHECKLIST_NOT_MET', `Belum bisa diajukan: ${failed.map((c) => c.label.toLowerCase()).join('; ')}.`, failed);
-    const guarded = await prisma.fiscalPeriod.updateMany({
-      where: { id: p.id, status: p.status, closeSubmittedAt: null },
-      data: { status: 'LOCKED', closeSubmittedAt: new Date(), closeSubmittedById: user.userId, closeSubmittedByName: user.fullName, closeNote: null },
-    });
-    if (guarded.count !== 1) throw new AppError(409, 'INVALID_STATE', 'Periode ini baru saja diubah orang lain. Muat ulang halaman.');
-    await audit(user, req.requestId, p, 'PERIOD_CLOSE_SUBMITTED', `Tutup buku ${p.name} diajukan. Jurnal baru di bulan ini ditolak sampai diputuskan.`);
+    if (p.status !== 'CLOSED') throw new AppError(409, 'NOT_CLOSED', `${p.name} belum ditutup.`);
+    const [y, m] = p.code.slice(3).split('-').map(Number);
+    const nextCode = m === 12 ? `FP-${y + 1}-01` : `FP-${y}-${String(m + 1).padStart(2, '0')}`;
+    const next_ = await prisma.fiscalPeriod.findUnique({ where: { code: nextCode } });
+    if (next_?.status === 'CLOSED') throw new AppError(409, 'NEXT_MONTH_CLOSED', `${next_.name} sudah ditutup. Buka kembali bulan yang paling akhir dulu.`);
+    await prisma.fiscalPeriod.update({ where: { id: p.id }, data: { status: 'OPEN', isClosed: false, closedAt: null, closedById: null, closedByName: null, reopenReason: reason } });
+    await audit(user, req.requestId, p, 'PERIOD_REOPENED', `Buku ${p.name} dibuka kembali: ${reason}`);
     res.json({ success: true, data: serializeMonth(await loadMonth(p.id), user), meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
 });
-
-const decisionSchema = z.object({ note: z.string().trim().max(1000).optional() });
-
-for (const kind of ['setujui', 'kembalikan'] as const) {
-  siklusRouter.post(`/bulan/:id/${kind}`, async (req, res, next) => {
-    try {
-      const user = req.user!;
-      const p = await loadMonth(req.params.id);
-      const { note } = decisionSchema.parse(req.body ?? {});
-      if (!APPROVER_ROLES.includes(user.roleCode)) throw new AppError(403, 'FORBIDDEN_ROLE', 'Tutup buku disetujui oleh Manager Keuangan.');
-      if (p.status !== 'LOCKED' || !p.closeSubmittedAt) throw new AppError(409, 'INVALID_STATE', `${p.name} belum diajukan untuk ditutup.`);
-      if (p.closeSubmittedById === user.userId && process.env.ALLOW_SELF_APPROVAL !== 'true') {
-        throw new AppError(403, 'SEPARATION_OF_DUTIES_VIOLATION', 'Yang mengajukan tutup buku tidak boleh menyetujuinya sendiri.');
-      }
-      if (kind === 'kembalikan' && (!note || note.length < 5)) throw new AppError(400, 'NOTE_REQUIRED', 'Tulis apa yang perlu diperbaiki, minimal 5 karakter.');
-      const data =
-        kind === 'setujui'
-          ? { status: 'CLOSED', isClosed: true, closedAt: new Date(), closedById: user.userId, closeApprovedByName: user.fullName, closeNote: note || null }
-          : { status: 'OPEN', closeSubmittedAt: null, closeSubmittedById: null, closeSubmittedByName: null, adjustmentsDoneAt: null, adjustmentsDoneByName: null, closeNote: note! };
-      const guarded = await prisma.fiscalPeriod.updateMany({ where: { id: p.id, status: 'LOCKED' }, data });
-      if (guarded.count !== 1) throw new AppError(409, 'INVALID_STATE', 'Periode ini baru saja diubah orang lain. Muat ulang halaman.');
-      await audit(user, req.requestId, p, kind === 'setujui' ? 'PERIOD_CLOSED' : 'PERIOD_CLOSE_RETURNED', kind === 'setujui' ? `Tutup buku ${p.name} disetujui` : `Tutup buku ${p.name} dikembalikan: ${note}`);
-      res.json({ success: true, data: serializeMonth(await loadMonth(p.id), user), meta: { requestId: req.requestId } });
-    } catch (err) {
-      next(err);
-    }
-  });
-}
 
 async function audit(user: User, requestId: string, p: Month, action: string, summary: string) {
   await recordAuditLog({

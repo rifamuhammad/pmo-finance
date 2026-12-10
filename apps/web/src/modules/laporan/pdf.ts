@@ -9,6 +9,8 @@ export interface PdfMeta {
   unitLabel: string;
   periodLabel: string;
   printedBy: string;
+  /** FIN-58: bulan dalam periode ini belum semua ditutup, jadi angkanya belum final. */
+  draft?: boolean;
 }
 
 const NAVY: [number, number, number] = [3, 70, 147];
@@ -39,6 +41,13 @@ function header(doc: jsPDF, st: Statement, meta: PdfMeta) {
   doc.text(meta.unitLabel, w / 2, 38, { align: 'center' });
   doc.text(meta.periodLabel, w / 2, 43, { align: 'center' });
   doc.text('(Dalam Rupiah)', w / 2, 48, { align: 'center' });
+  if (meta.draft) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(185, 28, 28);
+    doc.text('SEMENTARA, BELUM TUTUP BUKU', w - 15, 20.5, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+  }
   doc.setDrawColor(...LINE);
   doc.setLineWidth(0.3);
   doc.line(15, 52, w - 15, 52);

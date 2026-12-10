@@ -140,26 +140,29 @@ const sidebarSections = computed<SidebarSection[]>(() => {
   if (effectiveWorkspace.value === 'LAPORAN') {
     return filterSectionsByPermission([
       // FIN-58: modul Akuntansi. Pembukuan mengikuti urutan siklus akuntansi, Laporan adalah hasilnya.
+      // Urutan Pembukuan mengikuti siklus bulanan: jurnal otomatis, cek buku besar, tutup buku. Buku Pajak adalah buku pembantu.
       {
         id: 'lap-pembukuan',
         title: 'PEMBUKUAN',
         items: [
-          { id: 'lap-jurnal', label: 'Jurnal Umum', to: '/laporan/jurnal-umum', icon: 'journal', permission: 'accounting:view' },
+          { id: 'lap-jurnal', label: 'Daftar Jurnal', to: '/laporan/jurnal', icon: 'journal', permission: 'accounting:view' },
           { id: 'lap-buku-besar', label: 'Buku Besar', to: '/laporan/buku-besar', icon: 'book', permission: 'accounting:view' },
+          // FIN-54
+          ...(['report:view', 'accounting:view', 'procurement:finalize'].some((p) => auth.hasPermission(p))
+            ? [{ id: 'lap-pajak', label: 'Buku Pajak', to: '/laporan/buku-pajak', icon: 'file-text' }]
+            : []),
           { id: 'lap-siklus', label: 'Tutup Buku', to: '/laporan/siklus-akuntansi', icon: 'calendar-check', permission: 'accounting:view' },
         ],
       },
       {
         id: 'lap-laporan',
         title: 'LAPORAN',
-        items: [
-          { id: 'lap-keuangan', label: 'Laporan Keuangan', to: '/laporan/keuangan', icon: 'bar-chart', permission: 'report:view' },
-          { id: 'lap-realisasi', label: 'Realisasi Anggaran', to: '/laporan/realisasi', icon: 'pie', permission: 'expense:view' },
-          // FIN-54
-          ...(['report:view', 'accounting:view', 'procurement:finalize'].some((p) => auth.hasPermission(p))
-            ? [{ id: 'lap-pajak', label: 'Buku Pajak', to: '/laporan/buku-pajak', icon: 'file-text' }]
-            : []),
-        ],
+        items: [{ id: 'lap-keuangan', label: 'Laporan Keuangan', to: '/laporan/keuangan', icon: 'bar-chart', permission: 'report:view' }],
+      },
+      {
+        id: 'lap-anggaran',
+        title: 'ANGGARAN',
+        items: [{ id: 'lap-realisasi', label: 'Realisasi Anggaran', to: '/laporan/realisasi', icon: 'pie', permission: 'expense:view' }],
       },
       {
         // Modul lama di luar Iterasi 1, dipindah dari sidebar Pengeluaran. TODO: konfirmasi tetap tampil atau disembunyikan.
@@ -519,12 +522,12 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: effectiveWorkspace.value === 'LAPORAN' ? '/laporan/realisasi' : effectiveWorkspace.value === 'PENGELUARAN' ? '/pengeluaran/ringkasan' : '/dashboard' }];
   // FIN-48
   const laporan: Record<string, [string, string]> = {
-    '/laporan/jurnal-umum': ['Pembukuan', 'Jurnal Umum'],
+    '/laporan/jurnal': ['Pembukuan', 'Daftar Jurnal'],
     '/laporan/buku-besar': ['Pembukuan', 'Buku Besar'],
+    '/laporan/buku-pajak': ['Pembukuan', 'Buku Pajak'],
     '/laporan/siklus-akuntansi': ['Pembukuan', 'Tutup Buku'],
     '/laporan/keuangan': ['Laporan', 'Laporan Keuangan'],
-    '/laporan/realisasi': ['Laporan', 'Realisasi Anggaran'],
-    '/laporan/buku-pajak': ['Laporan', 'Buku Pajak'],
+    '/laporan/realisasi': ['Anggaran', 'Realisasi Anggaran'],
     '/laporan/aset': ['Lainnya', 'Aset Tetap'],
     '/laporan/penggajian': ['Lainnya', 'Penggajian'],
   };

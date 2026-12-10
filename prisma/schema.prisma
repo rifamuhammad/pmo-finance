@@ -79,15 +79,9 @@ model FiscalPeriod {
   closedAt     DateTime?
   closedById   String?
   reopenReason String?
-  // FIN-58: tutup buku bulanan. Akuntansi menyatakan penyesuaian selesai lalu mengajukan (bulan jadi LOCKED),
-  // Manager Keuangan menyetujui (CLOSED) atau mengembalikan (OPEN) dengan catatan.
-  adjustmentsDoneAt     DateTime?
-  adjustmentsDoneByName String?
-  closeSubmittedAt      DateTime?
-  closeSubmittedById    String?
-  closeSubmittedByName  String?
-  closeApprovedByName   String?
-  closeNote             String?
+  // FIN-58: tutup buku bulanan oleh Manager Keuangan.
+  closedByName String?
+  closeNote    String?
   createdAt    DateTime  @default(now())
 
   budgets              Budget[]

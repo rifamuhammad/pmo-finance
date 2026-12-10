@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * FIN-58: Siklus akuntansi bulanan dengan kaidah UT.
- * Tutup Buku Bulanan: daftar cek, jurnal penyesuaian, pengajuan oleh Akuntansi, persetujuan Manager Keuangan.
+ * Tutup Buku Bulanan: daftar cek otomatis, Manager Keuangan menutup bulan dengan satu klik (penyusutan dicatat otomatis),
+ * jurnal koreksi untuk salah catat, dan buka kembali dengan alasan.
  * Neraca Lajur: neraca saldo, penyesuaian, neraca saldo disesuaikan, Laporan Aktivitas, Posisi Keuangan.
  */
 import { ref, computed, onMounted, watch } from 'vue';
@@ -10,30 +11,25 @@ import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
 import { formatRupiah } from '../../utils/format';
 import AlertBanner from '../../components/AlertBanner.vue';
+import StepHint from './StepHint.vue';
 import { acc, fmtDate } from './ledger';
 import { downloadWorksheetPdf, type WorksheetRow, type WorksheetTotals } from './ledgerPdf';
 
 interface Unit { id: string; code: string; name: string }
 interface Coa { code: string; name: string; type: string; isActive?: boolean }
 interface Period { id: string; code: string; name: string; startDate?: string }
-interface Can { adjust: boolean; markAdjustments: boolean; submit: boolean; decide: boolean }
+interface Can { correct: boolean; close: boolean; reopen: boolean }
 interface Month {
   id: string;
   code: string;
   name: string;
   status: 'OPEN' | 'LOCKED' | 'CLOSED';
-  legacyLock?: boolean;
   startDate: string;
   endDate: string;
-  adjustmentsDoneAt: string | null;
-  adjustmentsDoneByName: string | null;
-  closeSubmittedAt: string | null;
-  closeSubmittedByName: string | null;
-  closeApprovedByName: string | null;
   closedAt: string | null;
+  closedByName: string | null;
   closeNote: string | null;
-  journals?: number;
-  adjustments?: number;
+  reopenReason: string | null;
   can: Can;
 }
 interface Check { key: string; label: string; ok: boolean; required: boolean; detail: string; link?: string }
@@ -41,18 +37,19 @@ interface Adjustment {
   id: string;
   journalNumber: string;
   entryDate: string;
-  adjustmentType: string;
+  adjustmentType: string | null;
+  sourceType: string;
   description: string;
   unit: string;
   amount: number;
   createdByName: string;
   lines: { accountCode: string; accountName: string; debit: number; credit: number }[];
 }
-interface MonthDetail extends Omit<Month, 'adjustments'> {
+interface MonthDetail extends Month {
   checks: Check[];
   ready: boolean;
   adjustmentTypes: Record<string, string>;
-  adjustments: Adjustment[];
+  corrections: Adjustment[];
 }
 
 const auth = useAuthStore();
@@ -74,14 +71,16 @@ const detail = ref<MonthDetail | null>(null);
 const loadingMonths = ref(true);
 const loadingDetail = ref(false);
 const busy = ref(false);
-const decisionNote = ref('');
+const closeNote = ref('');
+const reopenReason = ref('');
+const showReopen = ref(false);
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   OPEN: { label: 'Terbuka', cls: 'open' },
-  LOCKED: { label: 'Menunggu persetujuan', cls: 'locked' },
+  LOCKED: { label: 'Dikunci', cls: 'locked' },
   CLOSED: { label: 'Ditutup', cls: 'closed' },
 };
-const statusOf = (m: { status: string; legacyLock?: boolean }) => (m.legacyLock ? { label: 'Dikunci, belum diajukan', cls: 'locked' } : STATUS[m.status] ?? { label: m.status, cls: '' });
+const statusOf = (m: { status: string }) => STATUS[m.status] ?? { label: m.status, cls: '' };
 const pDate = (iso: string) => new Date(iso).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const monthShort = (iso: string) => new Date(iso).toLocaleDateString('id-ID', { month: 'short', timeZone: 'UTC' });
 const monthLong = (iso: string) => new Date(iso).toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -126,7 +125,9 @@ async function act(path: string, body: unknown, success: string) {
   try {
     await api.post(`/siklus/bulan/${detail.value.id}/${path}`, body);
     okMsg.value = success;
-    decisionNote.value = '';
+    closeNote.value = '';
+    reopenReason.value = '';
+    showReopen.value = false;
     await Promise.all([loadMonths(), loadDetail()]);
   } catch (err) {
     errorMsg.value = err instanceof ApiClientError ? err.message : 'Aksi gagal. Coba lagi.';
@@ -144,7 +145,7 @@ const progress = computed(() => {
 // ------------------------------------------------------------ Form penyesuaian
 interface Line { accountCode: string; debit: number | null; credit: number | null }
 const showForm = ref(false);
-const form = ref({ adjustmentType: 'AKRUAL', entryDate: '', businessUnitId: '', description: '', lines: [] as Line[] });
+const form = ref({ adjustmentType: 'KOREKSI', entryDate: '', businessUnitId: '', description: '', lines: [] as Line[] });
 const formError = ref('');
 const activeCoa = computed(() => coa.value.filter((a) => a.isActive !== false));
 const formDebit = computed(() => form.value.lines.reduce((s, l) => s + (Number(l.debit) || 0), 0));
@@ -153,7 +154,7 @@ const formBalanced = computed(() => formDebit.value > 0 && Math.round(formDebit.
 
 function openForm() {
   const end = detail.value?.endDate.slice(0, 10) ?? '';
-  form.value = { adjustmentType: 'AKRUAL', entryDate: end, businessUnitId: units.value[0]?.id ?? '', description: '', lines: [{ accountCode: '', debit: null, credit: null }, { accountCode: '', debit: null, credit: null }] };
+  form.value = { adjustmentType: 'KOREKSI', entryDate: end, businessUnitId: units.value[0]?.id ?? '', description: '', lines: [{ accountCode: '', debit: null, credit: null }, { accountCode: '', debit: null, credit: null }] };
   formError.value = '';
   showForm.value = true;
 }
@@ -171,15 +172,15 @@ async function submitAdjustment() {
   }
   busy.value = true;
   try {
-    await api.post(`/siklus/bulan/${detail.value!.id}/penyesuaian`, {
+    await api.post(`/siklus/bulan/${detail.value!.id}/koreksi`, {
       ...form.value,
       lines: lines.map((l) => ({ accountCode: l.accountCode, debit: Number(l.debit) || 0, credit: Number(l.credit) || 0 })),
     });
     showForm.value = false;
-    okMsg.value = 'Jurnal penyesuaian tercatat.';
+    okMsg.value = 'Jurnal koreksi tercatat.';
     await Promise.all([loadMonths(), loadDetail()]);
   } catch (err) {
-    formError.value = err instanceof ApiClientError ? err.message : 'Gagal menyimpan penyesuaian.';
+    formError.value = err instanceof ApiClientError ? err.message : 'Gagal menyimpan jurnal koreksi.';
   } finally {
     busy.value = false;
   }
@@ -266,7 +267,7 @@ onMounted(async () => {
     <div class="sk-top">
       <div>
         <h1 class="sk-title">Tutup Buku</h1>
-        <p class="sk-subtitle">Tutup buku setiap bulan: cek kelengkapan, catat jurnal penyesuaian, ajukan, lalu Manager Keuangan menyetujui. Bulan yang ditutup tidak menerima jurnal baru.</p>
+        <p class="sk-subtitle">Akhir bulan, sistem mengecek kelengkapan. Setelah semua syarat hijau, Manager Keuangan menutup bulan dengan satu klik. Penyusutan aset dicatat otomatis dan bulan yang ditutup tidak menerima jurnal baru.</p>
       </div>
       <div class="sk-tabs" role="tablist" aria-label="Siklus akuntansi">
         <button type="button" role="tab" :aria-selected="tab === 'tutup'" :class="{ active: tab === 'tutup' }" @click="tab = 'tutup'">Tutup Buku Bulanan</button>
@@ -274,6 +275,7 @@ onMounted(async () => {
       </div>
     </div>
 
+    <StepHint :step="3" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
     <AlertBanner v-if="okMsg" variant="success" title="Berhasil" :message="okMsg" @dismiss="okMsg = ''" />
 
@@ -318,16 +320,14 @@ onMounted(async () => {
           </div>
 
           <div v-if="detail.status === 'CLOSED'" class="sk-state closed">
-            Ditutup {{ dt(detail.closedAt) }}. Diajukan {{ detail.closeSubmittedByName }}, disetujui {{ detail.closeApprovedByName }}.
+            Ditutup {{ detail.closedByName }} pada {{ dt(detail.closedAt) }}. Laporan keuangan bulan ini sudah final.
             <span v-if="detail.closeNote">Catatan: {{ detail.closeNote }}</span>
           </div>
-          <div v-else-if="detail.legacyLock" class="sk-state locked">
-            Bulan ini sudah dikunci sebelum alur tutup buku dipakai, jadi jurnal baru ditolak. Lengkapi daftar cek lalu ajukan supaya Manager Keuangan bisa menutupnya.
-          </div>
           <div v-else-if="detail.status === 'LOCKED'" class="sk-state locked">
-            Diajukan {{ detail.closeSubmittedByName }} pada {{ dt(detail.closeSubmittedAt) }}. Bulan ini dikunci, jurnal baru ditolak sampai Manager Keuangan memutuskan.
+            Bulan ini dikunci sejak data awal, jadi jurnal baru ditolak. Manager Keuangan tetap bisa menutupnya kalau daftar cek sudah hijau.
           </div>
-          <div v-else-if="detail.closeNote" class="sk-state returned">Dikembalikan Manager Keuangan: {{ detail.closeNote }}</div>
+          <div v-else-if="detail.reopenReason" class="sk-state returned">Dibuka kembali: {{ detail.reopenReason }}</div>
+          <div v-else class="sk-state open">Laporan keuangan bulan ini masih sementara sampai bulan ditutup.</div>
 
           <div class="sk-progress" :aria-label="`Kelengkapan ${progress}%`"><span :style="{ width: `${progress}%` }"></span></div>
           <ol class="sk-checks">
@@ -345,43 +345,45 @@ onMounted(async () => {
             </li>
           </ol>
 
-          <div class="sk-actions">
-            <template v-if="detail.can.markAdjustments">
-              <button v-if="!detail.adjustmentsDoneAt" type="button" class="pill-btn-soft" :disabled="busy" @click="act('penyesuaian-selesai', { done: true }, 'Penyesuaian ditandai selesai.')">Tandai penyesuaian selesai</button>
-              <button v-else type="button" class="pill-btn-soft" :disabled="busy" @click="act('penyesuaian-selesai', { done: false }, 'Tanda selesai dibatalkan. Penyesuaian bisa ditambah lagi.')">Batalkan tanda selesai</button>
-            </template>
-            <button
-              v-if="detail.can.submit"
-              type="button"
-              class="pill-btn-navy"
-              :disabled="busy || !detail.ready"
-              :title="detail.ready ? '' : `${requiredLeft} syarat wajib belum terpenuhi`"
-              @click="act('ajukan', {}, 'Tutup buku diajukan. Bulan ini dikunci sampai Manager Keuangan memutuskan.')"
-            >
-              Ajukan tutup buku
-            </button>
-            <span v-if="detail.can.submit && !detail.ready" class="sk-muted">{{ requiredLeft }} syarat wajib belum terpenuhi</span>
-          </div>
-
-          <div v-if="detail.can.decide" class="sk-decide">
-            <label for="sk-note">Catatan untuk Akuntansi</label>
-            <textarea id="sk-note" v-model="decisionNote" class="form-input sk-textarea" rows="2" placeholder="Wajib diisi kalau dikembalikan"></textarea>
+          <div v-if="detail.can.close" class="sk-decide">
+            <label for="sk-note">Catatan tutup buku (opsional)</label>
+            <textarea id="sk-note" v-model="closeNote" class="form-input sk-textarea" rows="2" placeholder="Contoh: sudah dicek bersama Bendahara"></textarea>
             <div class="sk-actions">
-              <button type="button" class="pill-btn-soft" :disabled="busy || decisionNote.trim().length < 5" @click="act('kembalikan', { note: decisionNote }, 'Tutup buku dikembalikan ke Akuntansi.')">Kembalikan</button>
-              <button type="button" class="pill-btn-navy" :disabled="busy" @click="act('setujui', { note: decisionNote || undefined }, 'Tutup buku disetujui. Bulan ini sudah final.')">Setujui tutup buku</button>
+              <button
+                type="button"
+                class="pill-btn-navy"
+                :disabled="busy || !detail.ready"
+                @click="act('tutup', { note: closeNote || undefined }, 'Bulan ditutup. Penyusutan sudah dicatat dan laporan keuangan bulan ini final.')"
+              >
+                Tutup buku {{ monthLong(detail.startDate) }}
+              </button>
+              <span v-if="!detail.ready" class="sk-muted">{{ requiredLeft }} syarat wajib belum terpenuhi</span>
             </div>
+          </div>
+          <p v-else-if="detail.status !== 'CLOSED'" class="sk-muted">Bulan ini ditutup oleh Manager Keuangan.</p>
+
+          <div v-if="detail.can.reopen" class="sk-decide">
+            <button v-if="!showReopen" type="button" class="pill-btn-soft" @click="showReopen = true">Buka kembali bulan ini</button>
+            <template v-else>
+              <label for="sk-reason">Alasan membuka kembali</label>
+              <textarea id="sk-reason" v-model="reopenReason" class="form-input sk-textarea" rows="2" placeholder="Contoh: ada salah catat pembayaran vendor"></textarea>
+              <div class="sk-actions">
+                <button type="button" class="pill-btn-soft" @click="showReopen = false">Batal</button>
+                <button type="button" class="pill-btn-navy" :disabled="busy || reopenReason.trim().length < 10" @click="act('buka', { reason: reopenReason }, 'Bulan dibuka kembali. Jurnal koreksi bisa ditambahkan.')">Buka kembali</button>
+              </div>
+            </template>
           </div>
         </div>
 
         <div class="sk-card">
           <div class="sk-row-head">
             <div>
-              <h2>Jurnal Penyesuaian</h2>
-              <p class="sk-muted">Akrual, beban dibayar di muka yang terpakai, penyusutan, dan koreksi di akhir bulan.</p>
+              <h2>Penyesuaian dan Koreksi</h2>
+              <p class="sk-muted">Penyusutan dicatat otomatis saat tutup buku. Jurnal koreksi hanya untuk salah catat, dibuat Manager Keuangan.</p>
             </div>
             <div class="sk-actions">
               <button type="button" class="pill-btn-soft" @click="openWorksheetFor(detail)">Neraca lajur</button>
-              <button v-if="detail.can.adjust && !showForm" type="button" class="pill-btn-navy" @click="openForm">Tambah penyesuaian</button>
+              <button v-if="detail.can.correct && !showForm" type="button" class="pill-btn-navy" @click="openForm">Buat jurnal koreksi</button>
             </div>
           </div>
 
@@ -402,7 +404,7 @@ onMounted(async () => {
               </label>
             </div>
             <label>Keterangan
-              <input v-model="form.description" class="form-input" maxlength="300" placeholder="Contoh: akrual tagihan listrik Desember yang belum diterima" required />
+              <input v-model="form.description" class="form-input" maxlength="300" placeholder="Contoh: pembayaran PGD-0012 salah akun beban" required />
             </label>
             <table class="sk-lines">
               <thead><tr><th>Akun</th><th class="num">Debit</th><th class="num">Kredit</th><th></th></tr></thead>
@@ -431,17 +433,17 @@ onMounted(async () => {
             <p v-if="formError" class="sk-err">{{ formError }}</p>
             <div class="sk-actions">
               <button type="button" class="pill-btn-soft" @click="showForm = false">Batal</button>
-              <button type="submit" class="pill-btn-navy" :disabled="busy || !formBalanced">Simpan penyesuaian</button>
+              <button type="submit" class="pill-btn-navy" :disabled="busy || !formBalanced">Simpan jurnal koreksi</button>
             </div>
           </form>
 
-          <div v-if="!detail.adjustments.length && !showForm" class="sk-empty">
-            Belum ada penyesuaian di bulan ini. Kalau memang tidak ada, tandai penyesuaian selesai supaya tutup buku bisa diajukan.
+          <div v-if="!detail.corrections.length && !showForm" class="sk-empty">
+            Belum ada penyesuaian atau koreksi di bulan ini. Kalau tidak ada salah catat, bagian ini memang kosong.
           </div>
-          <article v-for="a in detail.adjustments" :key="a.id" class="sk-adj">
+          <article v-for="a in detail.corrections" :key="a.id" class="sk-adj">
             <header>
               <div>
-                <strong>{{ detail.adjustmentTypes[a.adjustmentType]?.split(' (')[0] ?? a.adjustmentType }}</strong>
+                <strong>{{ (a.adjustmentType && detail.adjustmentTypes[a.adjustmentType]?.split(' (')[0]) ?? a.adjustmentType }}</strong>
                 <span>{{ a.journalNumber }} · {{ fmtDate(a.entryDate) }} · {{ a.unit }} · {{ a.createdByName }}</span>
               </div>
               <strong class="sk-amt">{{ formatRupiah(a.amount) }}</strong>
@@ -591,6 +593,7 @@ onMounted(async () => {
 .sk-state.closed { background: #ecfdf5; color: #065f46; }
 .sk-state.locked { background: #fffbeb; color: #92400e; }
 .sk-state.returned { background: #fef2f2; color: #991b1b; }
+.sk-state.open { background: #eff6ff; color: #1e40af; }
 
 .sk-progress { height: 6px; background: #f3f4f6; border-radius: 999px; overflow: hidden; }
 .sk-progress span { display: block; height: 100%; background: #034693; transition: width 0.3s; }

@@ -102,9 +102,26 @@ function sum<T>(rows: T[], key: keyof T) {
 
 const SOURCE_LABEL: Record<string, string> = {
   COST_REQUEST_PAYMENT: 'Pembayaran pengadaan',
+  COST_REQUEST_PAYMENT_REVERSAL: 'Pembatalan pembayaran',
   TAX_REMITTANCE: 'Setor pajak',
   MANUAL: 'Jurnal umum',
+  MANUAL_JOURNAL: 'Jurnal umum',
+  JOURNAL_REVERSAL: 'Jurnal pembalik',
+  ADJUSTMENT: 'Jurnal koreksi',
+  ASSET_DEPRECIATION: 'Penyusutan aset',
   BLOCK_GRANT: 'Block grant',
+  CUSTOMER_INVOICE: 'Tagihan pelanggan',
+  CUSTOMER_INVOICE_VOID: 'Pembatalan tagihan',
+  DIRECT_RECEIPT: 'Penerimaan langsung',
+  PAYMENT: 'Pelunasan tagihan',
+  PAYMENT_VOID: 'Pembatalan pelunasan',
+  CASH_DEPOSIT: 'Setoran kas',
+  REFUND: 'Pengembalian dana',
+  PETTY_CASH: 'Kas kecil',
+  PURCHASE_REQUEST: 'Permintaan pembelian',
+  GOODS_RECEIPT: 'Penerimaan barang',
+  EXPENSE: 'Beban',
+  EXPENSE_REVERSAL: 'Pembatalan beban',
 };
 export const sourceLabel = (s: string | null) => (s ? SOURCE_LABEL[s] ?? s.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase()) : '-');
 

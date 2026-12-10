@@ -85,7 +85,9 @@ accountingRouter.get('/journals', requirePermission('accounting:view'), async (r
   try {
     const { fiscalPeriodId, businessUnitId, status, search } = req.query;
     const where: Record<string, unknown> = {};
-    if (typeof fiscalPeriodId === 'string' && fiscalPeriodId) where.fiscalPeriodId = fiscalPeriodId;
+    // FIN-58: disaring per rentang tanggal periode supaya sama dengan Buku Besar dan laporan.
+    const range = await periodRange(fiscalPeriodId);
+    if (range) where.entryDate = { gte: range.start, lte: range.end };
     if (typeof businessUnitId === 'string' && businessUnitId) where.businessUnitId = businessUnitId;
     if (typeof status === 'string' && status) where.status = status;
     if (typeof search === 'string' && search.trim()) {

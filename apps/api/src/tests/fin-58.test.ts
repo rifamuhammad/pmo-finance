@@ -1,4 +1,14 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+
+// Penyusutan saat tutup buku menyentuh semua aset aktif. Di tes diganti tiruan supaya aset tes lain tidak berubah.
+const depr = vi.hoisted(() => ({ calls: [] as Array<{ periodYear: number; periodMonth: number }> }));
+vi.mock('../modules/assets/routes.js', async (orig) => ({
+  ...(await orig<typeof import('../modules/assets/routes.js')>()),
+  runDepreciation: async (input: { periodYear: number; periodMonth: number }) => {
+    depr.calls.push({ periodYear: input.periodYear, periodMonth: input.periodMonth });
+    return { data: { depreciatedCount: 2, totalDepreciationAmount: 150000, journalEntry: null }, message: 'tiruan' };
+  },
+}));
 import request from 'supertest';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
@@ -7,8 +17,8 @@ import { createOrGetBalancedJournal } from '../shared/accounting-engine.js';
 
 /**
  * FIN-58 Siklus akuntansi bulanan.
- * Jurnal masuk periode bulanan, penyesuaian dicatat terpisah, neraca lajur seimbang,
- * dan tutup buku hanya bisa diajukan setelah daftar cek lolos, lalu disetujui Manager Keuangan.
+ * Jurnal masuk periode bulanan, jurnal koreksi dicatat terpisah, neraca lajur seimbang,
+ * dan Manager Keuangan menutup bulan setelah daftar cek lolos. Penyusutan dicatat saat bulan ditutup.
  * Memakai tahun 2091 dengan periode dan rekening koran sendiri supaya tidak tercampur data lain.
  */
 describe('FIN-58 Siklus Akuntansi', () => {
@@ -74,8 +84,8 @@ describe('FIN-58 Siklus Akuntansi', () => {
     expect(j.entryKind).toBe('UMUM');
   });
 
-  it('penyesuaian dicatat terpisah dan divalidasi', async () => {
-    const url = `/api/v1/siklus/bulan/${periodIds['01']}/penyesuaian`;
+  it('jurnal koreksi hanya oleh Manager Keuangan, dicatat terpisah dan divalidasi', async () => {
+    const url = `/api/v1/siklus/bulan/${periodIds['01']}/koreksi`;
     const body = {
       adjustmentType: 'AKRUAL',
       entryDate: '2091-01-31',
@@ -87,9 +97,10 @@ describe('FIN-58 Siklus Akuntansi', () => {
       ],
     };
     expect((await request(app).post(url).set(auth('staf')).send(body)).status).toBe(403);
-    expect((await request(app).post(url).set(auth('akuntansi')).send({ ...body, entryDate: '2091-02-01' })).body.error?.code).toBe('DATE_OUTSIDE_PERIOD');
-    expect((await request(app).post(url).set(auth('akuntansi')).send({ ...body, lines: [body.lines[0], { ...body.lines[1], credit: 1 }] })).body.error?.code).toBe('UNBALANCED_JOURNAL');
-    const ok = await request(app).post(url).set(auth('akuntansi')).send(body);
+    expect((await request(app).post(url).set(auth('akuntansi')).send(body)).body.error?.code).toBe('FORBIDDEN_ROLE');
+    expect((await request(app).post(url).set(auth('menkeu')).send({ ...body, entryDate: '2091-02-01' })).body.error?.code).toBe('DATE_OUTSIDE_PERIOD');
+    expect((await request(app).post(url).set(auth('menkeu')).send({ ...body, lines: [body.lines[0], { ...body.lines[1], credit: 1 }] })).body.error?.code).toBe('UNBALANCED_JOURNAL');
+    const ok = await request(app).post(url).set(auth('menkeu')).send(body);
     expect(ok.status).toBe(201);
     const j = await prisma.journalEntry.findUniqueOrThrow({ where: { id: ok.body.data.id } });
     expect(j.entryKind).toBe('PENYESUAIAN');
@@ -110,19 +121,22 @@ describe('FIN-58 Siklus Akuntansi', () => {
     expect(d.balanced.final).toBe(true);
   });
 
-  it('tutup buku ditolak selama daftar cek belum lolos', async () => {
-    const detail = await request(app).get(`/api/v1/siklus/bulan/${periodIds['01']}`).set(auth('akuntansi'));
+  it('tutup buku hanya oleh Manager Keuangan dan ditolak selama daftar cek belum lolos', async () => {
+    const detail = await request(app).get(`/api/v1/siklus/bulan/${periodIds['01']}`).set(auth('menkeu'));
     expect(detail.status).toBe(200);
     expect(detail.body.data.ready).toBe(false);
-    const res = await request(app).post(`/api/v1/siklus/bulan/${periodIds['01']}/ajukan`).set(auth('akuntansi'));
+    expect(detail.body.data.can.close).toBe(true);
+    expect((await request(app).post(`/api/v1/siklus/bulan/${periodIds['01']}/tutup`).set(auth('akuntansi')).send({})).body.error?.code).toBe('FORBIDDEN_ROLE');
+    const res = await request(app).post(`/api/v1/siklus/bulan/${periodIds['01']}/tutup`).set(auth('menkeu')).send({});
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('CHECKLIST_NOT_MET');
+    expect(depr.calls.length).toBe(0);
     // Februari tidak bisa ditutup sebelum Januari.
-    const feb = await request(app).get(`/api/v1/siklus/bulan/${periodIds['02']}`).set(auth('akuntansi'));
+    const feb = await request(app).get(`/api/v1/siklus/bulan/${periodIds['02']}`).set(auth('menkeu'));
     expect(feb.body.data.checks.find((c: { key: string }) => c.key === 'bulan_sebelumnya').ok).toBe(false);
   });
 
-  it('alur lengkap: kunci rekening koran, penyesuaian selesai, ajukan, kembalikan, setujui', async () => {
+  it('alur lengkap: kunci rekening koran, tutup satu klik dengan penyusutan, buka kembali dengan alasan', async () => {
     const bank = await prisma.bankAccount.findFirstOrThrow();
     const imp = await prisma.bankStatementImport.create({
       data: {
@@ -139,12 +153,16 @@ describe('FIN-58 Siklus Akuntansi', () => {
     });
     importId = imp.id;
     const base = `/api/v1/siklus/bulan/${periodIds['01']}`;
-    expect((await request(app).post(`${base}/penyesuaian-selesai`).set(auth('akuntansi')).send({ done: true })).status).toBe(200);
-    const detail = await request(app).get(base).set(auth('akuntansi'));
-    expect(detail.body.data.ready).toBe(true);
+    expect((await request(app).get(base).set(auth('menkeu'))).body.data.ready).toBe(true);
 
-    expect((await request(app).post(`${base}/ajukan`).set(auth('akuntansi'))).status).toBe(200);
-    // Bulan terkunci: jurnal baru ditolak.
+    const ok = await request(app).post(`${base}/tutup`).set(auth('menkeu')).send({ note: 'Sesuai' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.status).toBe('CLOSED');
+    expect(ok.body.data.closedByName).toContain('menkeu');
+    expect(ok.body.data.depreciation).toMatchObject({ count: 2, amount: 150000 });
+    expect(depr.calls).toEqual([{ periodYear: 2091, periodMonth: 1 }]);
+
+    // Bulan tertutup: jurnal baru ditolak.
     await expect(
       createOrGetBalancedJournal({
         monthly: true,
@@ -160,26 +178,18 @@ describe('FIN-58 Siklus Akuntansi', () => {
           { accountCode: '110102010300', description: 'x', debit: '0', credit: '1.00' },
         ],
       })
-    ).rejects.toMatchObject({ code: 'FISCAL_PERIOD_LOCKED' });
+    ).rejects.toMatchObject({ code: 'FISCAL_PERIOD_CLOSED' });
 
-    // Yang mengajukan tidak boleh menyetujui sendiri, dan Akuntansi bukan penyetuju.
-    expect((await request(app).post(`${base}/setujui`).set(auth('akuntansi')).send({})).status).toBe(403);
-    // Dikembalikan wajib dengan catatan, lalu bulan terbuka lagi dan penyesuaian perlu dicek ulang.
-    expect((await request(app).post(`${base}/kembalikan`).set(auth('menkeu')).send({})).body.error?.code).toBe('NOTE_REQUIRED');
-    const back = await request(app).post(`${base}/kembalikan`).set(auth('menkeu')).send({ note: 'Akrual listrik belum dicatat' });
-    expect(back.status).toBe(200);
-    expect(back.body.data.status).toBe('OPEN');
-    expect(back.body.data.adjustmentsDoneAt).toBeNull();
-
-    await request(app).post(`${base}/penyesuaian-selesai`).set(auth('akuntansi')).send({ done: true });
-    expect((await request(app).post(`${base}/ajukan`).set(auth('akuntansi'))).status).toBe(200);
-    const ok = await request(app).post(`${base}/setujui`).set(auth('menkeu')).send({ note: 'Sesuai' });
-    expect(ok.status).toBe(200);
-    expect(ok.body.data.status).toBe('CLOSED');
-    expect(ok.body.data.closeApprovedByName).toContain('menkeu');
+    // Buka kembali wajib dengan alasan, lalu ditutup lagi.
+    expect((await request(app).post(`${base}/buka`).set(auth('menkeu')).send({ reason: 'salah' })).status).toBe(400);
+    const reopened = await request(app).post(`${base}/buka`).set(auth('menkeu')).send({ reason: 'Ada salah catat pembayaran vendor' });
+    expect(reopened.status).toBe(200);
+    expect(reopened.body.data.status).toBe('OPEN');
+    expect(reopened.body.data.reopenReason).toContain('salah catat');
+    expect((await request(app).post(`${base}/tutup`).set(auth('menkeu')).send({})).body.data.status).toBe('CLOSED');
 
     // Februari sekarang lolos cek bulan sebelumnya.
-    const feb = await request(app).get(`/api/v1/siklus/bulan/${periodIds['02']}`).set(auth('akuntansi'));
+    const feb = await request(app).get(`/api/v1/siklus/bulan/${periodIds['02']}`).set(auth('menkeu'));
     expect(feb.body.data.checks.find((c: { key: string }) => c.key === 'bulan_sebelumnya').ok).toBe(true);
     const list = await request(app).get('/api/v1/siklus/bulan?year=2091').set(auth('akuntansi'));
     expect(list.body.data.map((m: { code: string; status: string }) => `${m.code}:${m.status}`)).toEqual(['FP-2091-01:CLOSED', 'FP-2091-02:OPEN']);
