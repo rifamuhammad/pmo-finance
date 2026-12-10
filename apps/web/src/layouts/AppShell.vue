@@ -345,6 +345,13 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             icon: 'database',
             permission: 'admin:view',
           },
+          {
+            id: 'master-rekening-bank',
+            label: 'Rekening Bank',
+            to: '/master/rekening-bank',
+            icon: 'card',
+            permission: 'admin:view',
+          },
         ],
       },
     ];
@@ -465,6 +472,13 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           label: 'Unit Bisnis',
           to: '/master/unit-bisnis',
           icon: 'database',
+          permission: 'admin:view',
+        },
+        {
+          id: 'master-rekening-bank',
+          label: 'Rekening Bank',
+          to: '/master/rekening-bank',
+          icon: 'card',
           permission: 'admin:view',
         },
       ],

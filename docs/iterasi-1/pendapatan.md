@@ -61,6 +61,8 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Ubah:** halaman bank di menu Penerimaan (`/penerimaan/master/bank`) dijadikan master bersama.
 - **Tambah:** tambah dan ubah rekening.
 - **Titik mulai:** model `BankAccount`; `GET /reconciliation/bank-accounts`.
+- **Keputusan (10 Desember 2026):** dikelola Super Admin saja (`admin:manage`). Daftar awal tetap 2 rekening seed (BNK-MDR-01 Pendapatan, BNK-BTN-01 Pengeluaran). Rekening bisa dinonaktifkan dan diaktifkan lagi dengan alasan; tidak ada hapus. Akun GL dipilih dari COA aktif berawalan 1101 (Kas dan Bank).
+- **Hasil:** `GET/POST /master/bank-accounts`, `PUT /:id`, `POST /:id/deactivate` dan `/:id/activate`, `GET /gl-options`. Kode rekening tidak bisa diubah; peruntukan hanya bisa diubah selama rekening belum dipakai; rekening aktif terakhir per peruntukan tidak bisa dinonaktifkan. Halaman `/master/rekening-bank` (menu Sistem > Rekening Bank). Halaman bank di Master Pendapatan menjadi hanya baca untuk rekening PMO dan menaut ke master bersama; rekening tujuan setor pajak tetap diatur di sana.
 
 ### FIN-40 Import Rekening Koran (Low)
 

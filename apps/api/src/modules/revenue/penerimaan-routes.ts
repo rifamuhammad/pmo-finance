@@ -3585,11 +3585,9 @@ penerimaanRouter.get('/master/overview', requirePermission('revenue:view'), asyn
         },
         orderBy: { code: 'asc' },
       }),
+      // FIN-39: rekening Pendapatan dibaca dari peruntukan (domain), bukan dari kode atau akun GL.
       prisma.bankAccount.findMany({
-        where: {
-          isActive: true,
-          OR: [{ code: { contains: 'MDR' } }, { glAccountCode: '110102010100' }],
-        },
+        where: { isActive: true, domain: 'PENERIMAAN' },
         include: { businessUnit: true },
         orderBy: { code: 'asc' },
       }),
@@ -3674,14 +3672,6 @@ const updateMasterConfigSchema = z.object({
       letterPrefix: z.string().min(2),
     })
     .optional(),
-  primaryBankAccount: z
-    .object({
-      id: z.string().min(1),
-      bankName: z.string().min(3),
-      accountNumberMasked: z.string().min(5),
-      accountHolder: z.string().min(3),
-    })
-    .optional(),
 });
 
 penerimaanRouter.put('/master/config', requirePermission('payment:approve'), async (req, res, next) => {
@@ -3727,16 +3717,6 @@ penerimaanRouter.put('/master/config', requirePermission('payment:approve'), asy
         },
       });
 
-      if (parsed.primaryBankAccount) {
-        await tx.bankAccount.update({
-          where: { id: parsed.primaryBankAccount.id },
-          data: {
-            bankName: parsed.primaryBankAccount.bankName.trim(),
-            accountNumberMasked: parsed.primaryBankAccount.accountNumberMasked.trim(),
-            accountHolder: parsed.primaryBankAccount.accountHolder.trim(),
-          },
-        });
-      }
 
       await recordAuditLog(
         {

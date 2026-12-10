@@ -7,10 +7,12 @@ import { pushNotification, shortActorName } from '../../shared/notifications.js'
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
 import { CORE_ROLE_CODES, RETIRED_ROLES, isUnitScopedRole } from './syncRoles.js';
 import { BUSINESS_UNIT_TYPES } from '../../shared/business-unit.js';
+import { bankAccountRouter } from './bank-account-routes.js';
 
 export const masterRouter = Router();
 
 masterRouter.use(requireAuth);
+masterRouter.use('/bank-accounts', bankAccountRouter); // FIN-39 Master Rekening Bank
 
 masterRouter.get('/overview', async (req, res, next) => {
   try {
