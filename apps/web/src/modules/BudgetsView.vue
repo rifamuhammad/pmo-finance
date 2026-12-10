@@ -705,7 +705,6 @@ onMounted(loadMasterAndBudgets);
         <p class="rev-subtitle">Semua dokumen anggaran termasuk DRAUK, riwayat revisi Semula-Menjadi, dan ekspor format resmi PBI.</p>
       </div>
       <div class="rev-top-actions">
-        <router-link to="/budgets" class="pill-btn-soft">Kembali ke Anggaran</router-link>
         <button type="button" class="pill-btn-soft" :disabled="loading" @click="loadMasterAndBudgets">Muat Ulang</button>
         <button
           v-if="auth.hasPermission('budget:view')"
