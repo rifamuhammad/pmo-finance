@@ -3911,15 +3911,15 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(activePenerimaanBanks.length).toBe(1);
       expect(activePenerimaanBanks[0].code).toBe('BNK-MDR-01');
 
-      // 4. Tax Recap exposes 4-unit RAB Pendapatan targets + BRI remittance bank
+      // 4. Tax Recap exposes 4-unit target pendapatan (FIN-29: dari RevenueTarget) + BRI remittance bank
       const recapRes = await request(app)
         .get(`/api/v1/revenue/tax-recap?month=${ym}`)
         .set('Authorization', `Bearer ${financeToken}`);
       expect(recapRes.status).toBe(200);
       expect(recapRes.body.data.byUnit.length).toBeGreaterThanOrEqual(4);
       const miceUnit = recapRes.body.data.byUnit.find((u: any) => u.unitCode === 'BU-MICE');
-      expect(miceUnit?.targetRabAnnual).toBe(19599150364);
-      expect(miceUnit?.targetRabMonthly).toBeGreaterThan(1600000000);
+      expect(typeof miceUnit?.targetRabAnnual).toBe('number');
+      expect(typeof miceUnit?.targetEksternalMonthly).toBe('number');
       expect(recapRes.body.data.withdrawal.targetTaxAccountNo).toBe('1173.01.000574.30.4');
 
       // 5. Inspect Excel workbook structure (22-col Buku Harian, 32-col Perincian + Pajak, Surat Penarikan BRI)
@@ -4183,7 +4183,6 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(forbiddenCfg.status).toBe(403);
 
       const origConfig = overviewRes.body.data.config;
-      const testRabMice = 20000000000;
       const updCfg = await request(app)
         .put('/api/v1/revenue/master/config')
         .set('Authorization', `Bearer ${financeToken}`)
@@ -4192,20 +4191,13 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
             ...origConfig.signatory,
             managerName: `Manajer Uji ${runTag}`,
           },
-          rabTargets: {
-            ...origConfig.rabTargets,
-            'BU-MICE': testRabMice,
-          },
         });
       expect(updCfg.status).toBe(200);
-      expect(updCfg.body.data.rabTargets['BU-MICE']).toBe(testRabMice);
 
       const syncedRecap = await request(app)
         .get(`/api/v1/revenue/tax-recap?month=${ym}`)
         .set('Authorization', `Bearer ${financeToken}`);
       expect(syncedRecap.status).toBe(200);
-      const syncedMice = syncedRecap.body.data.byUnit.find((u: any) => u.unitCode === 'BU-MICE');
-      expect(syncedMice?.targetRabAnnual).toBe(testRabMice);
       expect(syncedRecap.body.data.withdrawal.signatory.managerName).toBe(`Manajer Uji ${runTag}`);
 
       // Restore original master config immediately
@@ -4215,7 +4207,6 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
         .send({
           taxRemittanceBank: origConfig.taxRemittanceBank,
           signatory: origConfig.signatory,
-          rabTargets: origConfig.rabTargets,
         });
       expect(restoreCfg.status).toBe(200);
 
