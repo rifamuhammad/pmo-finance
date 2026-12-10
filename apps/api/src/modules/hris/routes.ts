@@ -4,10 +4,13 @@ import { prisma } from '../../shared/prisma.js';
 import { toNumber, toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
+import { moduleAccess } from '../../shared/guards.js';
 
 export const hrisRouter = Router();
 
 hrisRouter.use(requireAuth);
+// FIN-43: data gaji karyawan. Dikunci sesuai menu web (Penggajian, izin admin:view); mengubah hanya GM, Manager Keuangan, Super Admin.
+hrisRouter.use(moduleAccess({ name: 'Penggajian', view: 'admin:view', writeRoles: ['SUPER_ADMIN', 'GM_PMO', 'FINANCE_MANAGER'] }));
 
 // Standar Biaya Masukan (SBM) 2026 Reference Constants
 export const SBM_2026 = {

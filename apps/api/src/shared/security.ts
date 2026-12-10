@@ -33,11 +33,12 @@ export function verifyPassword(plainPassword: string, storedHash: string): boole
 }
 
 export function signAccessToken(payload: AuthTokenPayload): string {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'] });
+  // FIN-43: jwtid dipakai untuk mencabut token saat logout.
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'], jwtid: crypto.randomUUID() });
 }
 
-export function verifyAccessToken(token: string): AuthTokenPayload {
-  return jwt.verify(token, JWT_SECRET) as AuthTokenPayload;
+export function verifyAccessToken(token: string): AuthTokenPayload & { jti?: string; exp?: number } {
+  return jwt.verify(token, JWT_SECRET) as AuthTokenPayload & { jti?: string; exp?: number };
 }
 
 export function computeWebhookSignature(rawPayload: string, secret?: string): string {

@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
-import { verifyPassword, signAccessToken } from '../../shared/security.js';
+import { verifyPassword, signAccessToken, verifyAccessToken } from '../../shared/security.js';
+import { rateLimit } from '../../shared/guards.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { resolveOpenFiscalPeriodForDate } from '../../shared/accounting-engine.js';
 import { getUserUnreadNotificationCount } from '../../shared/notifications.js';
@@ -17,7 +18,16 @@ const loginSchema = z.object({
   password: z.string().min(4, 'Password wajib diisi.'),
 });
 
-authRouter.post('/login', async (req, res, next) => {
+// FIN-43: batas per IP, di samping batas per email di bawah.
+export const loginIpLimit = rateLimit({
+  name: 'login',
+  windowMs: 15 * 60 * 1000,
+  max: Number(process.env.LOGIN_IP_LIMIT || 100),
+  key: (req) => req.ip ?? 'unknown',
+  message: 'Terlalu banyak percobaan login dari jaringan ini. Coba lagi beberapa menit lagi.',
+});
+
+authRouter.post('/login', loginIpLimit, async (req, res, next) => {
   try {
     const parsed = loginSchema.parse(req.body);
     const emailKey = parsed.email.toLowerCase().trim();
@@ -180,6 +190,13 @@ authRouter.get('/me', requireAuth, async (req, res, next) => {
 
 authRouter.post('/logout', requireAuth, async (req, res, next) => {
   try {
+    // FIN-43: cabut token ini supaya tidak bisa dipakai lagi.
+    const payload = verifyAccessToken(req.headers.authorization!.slice(7).trim());
+    if (payload.jti) {
+      const expiresAt = new Date((payload.exp ?? Math.floor(Date.now() / 1000) + 86400) * 1000);
+      await prisma.revokedToken.upsert({ where: { jti: payload.jti }, update: {}, create: { jti: payload.jti, userId: req.user!.userId, expiresAt } });
+      await prisma.revokedToken.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+    }
     await recordAuditLog({
       actorId: req.user!.userId,
       actorName: req.user!.fullName,
@@ -206,7 +223,8 @@ authRouter.post('/logout', requireAuth, async (req, res, next) => {
 // Development-only demo account listing to assist verification across all 9 roles
 authRouter.get('/demo-accounts', async (req, res, next) => {
   try {
-    if (process.env.NODE_ENV === 'production') {
+    // FIN-43: hanya tampil kalau mode demo dinyalakan dengan sengaja.
+    if (process.env.NODE_ENV === 'production' || process.env.DEMO_MODE !== 'true') {
       res.json({ success: true, data: [], meta: { requestId: req.requestId } });
       return;
     }

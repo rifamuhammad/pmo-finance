@@ -9,6 +9,7 @@ import {
   markNotificationReadForUser,
 } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
+import { isUnitScoped, rateLimit } from '../../shared/guards.js';
 import { queryQwenAiAssistant } from '../../shared/qwen.js';
 
 export const reportsRouter = Router();
@@ -16,6 +17,10 @@ export const reportsRouter = Router();
 reportsRouter.use(requireAuth);
 
 // 1. EXECUTIVE & ROLE-AWARE DASHBOARD
+// FIN-43: batas jumlah request per user.
+export const uploadLimit = rateLimit({ name: 'upload', windowMs: 10 * 60 * 1000, max: 60, message: 'Terlalu banyak upload dalam waktu singkat. Coba lagi beberapa menit lagi.' });
+export const aiLimit = rateLimit({ name: 'ai', windowMs: 10 * 60 * 1000, max: 30, message: 'Batas pertanyaan ke AI assistant tercapai. Coba lagi beberapa menit lagi.' });
+
 reportsRouter.get('/dashboard', async (req, res, next) => {
   try {
     const { businessUnitId, fiscalPeriodId, range } = req.query;
@@ -24,7 +29,8 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
       : 'monthly';
     const unitFilter: Record<string, unknown> = {};
 
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    // FIN-43: semua role unit (termasuk Staf Unit) hanya melihat unitnya sendiri.
+    if (isUnitScoped(req.user!)) {
       unitFilter.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       unitFilter.businessUnitId = businessUnitId;
@@ -1538,7 +1544,7 @@ const attachmentSchema = z.object({
   documentType: z.string().default('SUPPORTING_DOC'),
 });
 
-reportsRouter.post('/attachments', async (req, res, next) => {
+reportsRouter.post('/attachments', uploadLimit, async (req, res, next) => {
   try {
     const parsed = attachmentSchema.parse(req.body);
 
@@ -2054,7 +2060,7 @@ reportsRouter.get('/ai-assistant/context', async (req, res, next) => {
   }
 });
 
-reportsRouter.post('/ai-assistant', async (req, res, next) => {
+reportsRouter.post('/ai-assistant', aiLimit, async (req, res, next) => {
   try {
     const { query, history } = aiAssistantSchema.parse(req.body);
     const user = req.user!;
@@ -2088,7 +2094,7 @@ reportsRouter.post('/ai-assistant', async (req, res, next) => {
 });
 
 // 13. SPRINT 6 REVIEW & CROSS-MODULE UAT READINESS AUDIT (KOI-134 / SPRINT-6-REV)
-reportsRouter.get('/sprint6-readiness', async (req, res, next) => {
+reportsRouter.get('/sprint6-readiness', requirePermission('admin:view'), async (req, res, next) => {
   try {
     const [
       businessUnits,
