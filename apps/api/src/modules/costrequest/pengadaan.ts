@@ -61,6 +61,8 @@ const saveSchema = z
     selectedVendorId: z.string().uuid('Vendor tidak valid.').nullable(),
     selectionReason: z.string().trim().max(1000).optional(),
     items: z.array(z.object({ id: z.string().uuid(), unitPrice: moneyString }).strict()).min(1).max(100),
+    // FIN-51: termin bayar vendor dalam hari. Kalau tidak dikirim, nilai sebelumnya dipakai.
+    paymentTermDays: z.number().int('Termin bayar harus bilangan bulat.').min(0, 'Termin bayar tidak boleh negatif.').max(180, 'Termin bayar maksimal 180 hari.').optional(),
     // FIN-49. Kalau tidak dikirim, isian pajak sebelumnya dipakai lagi.
     tax: z
       .object({
@@ -172,6 +174,7 @@ function serializeProcurement(cr: CrProcurement, user: User) {
       totalAmount: Number(i.totalAmount),
     })),
     tax: serializeTax(cr),
+    paymentTermDays: cr.paymentTermDays,
     problems: cr.status === CR_STATUS.DISETUJUI_UNIT ? procurementProblems(cr) : [],
     actions: stageActions(cr, user),
   };
@@ -281,6 +284,7 @@ pengadaanRouter.put('/:id/pengadaan', requirePermission('procurement:create'), a
           ppnIncluded,
           pphType,
           pphRate,
+          paymentTermDays: body.paymentTermDays ?? cr.paymentTermDays,
           ppnAmount: fromCents(tax.ppnCents),
           pphAmount: fromCents(tax.pphCents),
           taxCheckedByName: null,

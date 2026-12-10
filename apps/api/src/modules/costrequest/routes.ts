@@ -20,6 +20,7 @@ import {
   transitionCostRequest,
   unitFunds,
 } from './flow.js';
+import { dueInfo } from './jatuhTempo.js';
 
 /**
  * FIN-25 Pengajuan Cost.
@@ -78,6 +79,8 @@ export function serialize(cr: CrFull, user: User) {
     },
     stage: STAGES.findIndex((st) => (st.statuses as readonly string[]).includes(cr.status)),
     estimatedAmount: Number(cr.estimatedAmount),
+    // FIN-51
+    ...dueInfo(cr),
   };
 }
 

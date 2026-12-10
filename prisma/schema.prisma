@@ -401,6 +401,9 @@ model CostRequest {
   pphAmount          Decimal      @default(0) @db.Decimal(18, 2)
   taxCheckedByName   String?
   taxCheckedAt       DateTime?
+  // FIN-51: termin bayar vendor (hari) diisi Purchasing. Jatuh tempo = tanggal disahkan GM + termin.
+  paymentTermDays    Int          @default(14)
+  ratifiedAt         DateTime?
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
 

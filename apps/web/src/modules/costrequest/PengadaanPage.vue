@@ -58,6 +58,7 @@ interface Procurement {
   quotations: Quote[];
   items: { id: string; name: string; budgetLine: { id: string; description: string }; quantity: number; unit: string | null; unitPrice: number; totalAmount: number }[];
   tax: TaxInfo;
+  paymentTermDays: number;
   problems: string[];
   actions: {
     canEditProcurement: boolean;
@@ -194,6 +195,8 @@ const noteOpen = ref(false);
 const taxPpn = ref(false);
 const taxType = ref('');
 const taxRate = ref(0);
+// FIN-51: termin bayar vendor.
+const termDays = ref(14);
 function onTaxType() {
   taxRate.value = PPH_OPTIONS.find((o) => o.value === taxType.value)?.rate ?? 0;
 }
@@ -276,6 +279,7 @@ function setProcurement(p: Procurement) {
   taxPpn.value = p.tax.ppnIncluded;
   taxType.value = p.tax.pphType ?? '';
   taxRate.value = p.tax.pphRate;
+  termDays.value = p.paymentTermDays;
 }
 
 function procurementBody() {
@@ -291,6 +295,7 @@ function procurementBody() {
     selectedVendorId: filled.some((q) => q.vendorId === selectedVendorId.value) ? selectedVendorId.value : null,
     ...(selectionReason.value.trim() ? { selectionReason: selectionReason.value.trim() } : {}),
     items: (proc.value?.items ?? []).map((i) => ({ id: i.id, unitPrice: money(prices.value[i.id] ?? 0) })),
+    paymentTermDays: Math.max(0, Math.min(180, Math.round(Number(termDays.value) || 0))),
     ...(taxType.value
       ? { tax: { ppnIncluded: taxPpn.value, pphType: taxType.value, pphRate: taxType.value === 'NONE' ? '0' : money(taxRate.value) } }
       : {}),
@@ -730,7 +735,7 @@ onMounted(load);
             <div class="section-title-wrap">
               <span class="step-no">3</span>
               <div>
-                <h3>Pajak</h3>
+                <h3>Pajak dan Termin Bayar</h3>
                 <p class="section-hint">
                   Diisi Purchasing, diperiksa Manager Keuangan. PPh dipotong dari DPP, jadi yang ditransfer Bendahara ke vendor adalah nilai bersih.
                 </p>
@@ -754,8 +759,13 @@ onMounted(load);
               <label class="form-label" for="pgd-pph-rate">Tarif PPh (%)</label>
               <input id="pgd-pph-rate" v-model.number="taxRate" type="number" min="0" max="99" step="0.01" class="form-input" />
             </div>
+            <div class="field tax-rate">
+              <label class="form-label" for="pgd-term">Termin bayar (hari)</label>
+              <input id="pgd-term" v-model.number="termDays" type="number" min="0" max="180" step="1" class="form-input" />
+            </div>
           </div>
-          <p v-else-if="!proc.tax.filled" class="hint-text">Purchasing belum mengisi pajak.</p>
+          <p v-if="!editing && !proc.tax.filled" class="hint-text">Purchasing belum mengisi pajak.</p>
+          <p v-if="!editing" class="hint-text">Termin bayar vendor: <strong>{{ proc.paymentTermDays }} hari</strong> setelah disahkan GM.</p>
           <div v-if="editing ? taxType : proc.tax.filled" class="tax-grid">
             <div><span class="box-label">DPP</span><strong>{{ formatRupiah(editing ? taxPreview.dpp : proc.tax.dpp) }}</strong></div>
             <div>

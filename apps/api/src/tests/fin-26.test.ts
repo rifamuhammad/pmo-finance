@@ -323,11 +323,12 @@ describe('FIN-26 Pengadaan', () => {
   });
 
   it('9. Data lengkap: diteruskan ke Cost Control dengan harga final, estimasi Staff tetap tersimpan', async () => {
-    const saved = await api.save(
-      'purchasing',
-      body([['V1', '450000'], ['V2', '420000'], ['V3', '470000']], 'V1', '160000', '130000', 'Garansi 3 tahun dan pengiriman lebih cepat')
-    );
+    const saved = await api.save('purchasing', {
+      ...body([['V1', '450000'], ['V2', '420000'], ['V3', '470000']], 'V1', '160000', '130000', 'Garansi 3 tahun dan pengiriman lebih cepat'),
+      paymentTermDays: 30,
+    });
     expect(saved.body.data.problems).toEqual([]);
+    expect(saved.body.data.paymentTermDays).toBe(30);
     expect(saved.body.data.quotations.find((q: any) => q.vendorId === vendor.V2).isLowest).toBe(true);
     const res = await api.submit('purchasing');
     expect(res.status).toBe(200);
@@ -380,6 +381,11 @@ describe('FIN-26 Pengadaan', () => {
     const res = await api.act('gm', 'gm-ratify');
     expect(res.status).toBe(200);
     expect(res.body.data.status).toBe('MENUNGGU_BENDAHARA');
+    // FIN-51: jatuh tempo = tanggal disahkan + termin 30 hari, belum lewat.
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+    expect(res.body.data.dueDate).toBe(new Date(Date.parse(`${today}T00:00:00.000Z`) + 30 * 86_400_000).toISOString().slice(0, 10));
+    expect(res.body.data.overdueDays).toBe(-30);
+    expect(res.body.data.aging).toBe('BELUM');
     const b = await prisma.budget.findUniqueOrThrow({ where: { id: budgetId } });
     expect(Number(b.totalCommitted)).toBe(450000);
     const l1 = await prisma.budgetLine.findUniqueOrThrow({ where: { id: line.L1 } });
