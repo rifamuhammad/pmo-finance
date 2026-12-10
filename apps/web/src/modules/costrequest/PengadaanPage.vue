@@ -763,7 +763,7 @@ onMounted(load);
               <strong>{{ formatRupiah(editing ? taxPreview.ppn : proc.tax.ppn) }}</strong>
             </div>
             <div>
-              <span class="box-label">{{ editing ? PPH_OPTIONS.find((o) => o.value === taxType)?.label : proc.tax.pphLabel }}<template v-if="(editing ? taxType : proc.tax.pphType) !== 'NONE'"> {{ (editing ? taxRate : proc.tax.pphRate).toLocaleString('id-ID') }}%</template></span>
+              <span class="box-label">{{ editing ? PPH_OPTIONS.find((o) => o.value === taxType)?.label : proc.tax.pphLabel }}{{ (editing ? taxType : proc.tax.pphType) !== 'NONE' ? ` ${(editing ? taxRate : proc.tax.pphRate).toLocaleString('id-ID')}%` : '' }}</span>
               <strong>{{ formatRupiah(editing ? taxPreview.pph : proc.tax.pph) }}</strong>
             </div>
             <div class="net"><span class="box-label">Dibayar ke vendor</span><strong>{{ formatRupiah(editing ? taxPreview.net : proc.tax.net) }}</strong></div>
