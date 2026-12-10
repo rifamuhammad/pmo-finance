@@ -27,6 +27,10 @@ interface Row {
   decidedAt: string | null;
   paidAt: string | null;
   completedRef: string | null;
+  // FIN-51
+  dueDate: string | null;
+  overdueDays: number | null;
+  aging: 'BELUM' | 'D1_30' | 'D31_60' | 'D60' | null;
   businessUnit: { id: string; code: string; name: string };
   budget: { id: string; docNumber: string };
   history?: { id: string; action: string; summary: string; actorName: string; createdAt: string }[];
@@ -59,6 +63,7 @@ interface Payment {
 const STATUSES = ['MENUNGGU_BENDAHARA', 'SELESAI'];
 const FILTERS = [
   { key: 'todo', label: 'Belum dibayar', statuses: ['MENUNGGU_BENDAHARA'] },
+  { key: 'overdue', label: 'Lewat jatuh tempo', statuses: ['MENUNGGU_BENDAHARA'] },
   { key: 'paid', label: 'Sudah dibayar', statuses: ['SELESAI'] },
   { key: 'all', label: 'Semua', statuses: STATUSES },
 ];
@@ -70,7 +75,30 @@ const rows = ref<Row[]>([]);
 const statusFilter = ref('todo');
 const search = ref('');
 
-const inFilter = (r: Row, key: string) => (FILTERS.find((f) => f.key === key)?.statuses ?? []).includes(r.status);
+const inFilter = (r: Row, key: string) =>
+  (FILTERS.find((f) => f.key === key)?.statuses ?? []).includes(r.status) && (key !== 'overdue' || (r.overdueDays ?? 0) > 0);
+
+// FIN-51: umur utang vendor yang belum dibayar.
+const AGING = [
+  { key: 'BELUM', label: 'Belum jatuh tempo', tone: 'ok' },
+  { key: 'D1_30', label: 'Lewat 1 sampai 30 hari', tone: 'warn' },
+  { key: 'D31_60', label: 'Lewat 31 sampai 60 hari', tone: 'bad' },
+  { key: 'D60', label: 'Lewat lebih dari 60 hari', tone: 'bad' },
+] as const;
+const aging = computed(() =>
+  AGING.map((a) => {
+    const list = rows.value.filter((r) => r.aging === a.key);
+    return { ...a, count: list.length, amount: list.reduce((s, r) => s + r.totalAmount, 0) };
+  })
+);
+function dueText(r: Row) {
+  if (!r.dueDate) return '-';
+  if (r.status !== 'MENUNGGU_BENDAHARA' || r.overdueDays === null) return formatDate(r.dueDate);
+  if (r.overdueDays > 0) return `Lewat ${r.overdueDays} hari`;
+  if (r.overdueDays === 0) return 'Hari ini';
+  return `${-r.overdueDays} hari lagi`;
+}
+const dueTone = (r: Row) => (r.overdueDays === null ? '' : r.overdueDays > 30 ? 'due-bad' : r.overdueDays > 0 ? 'due-warn' : r.overdueDays >= -3 ? 'due-soon' : '');
 const matchesSearch = (r: Row) => {
   const q = search.value.trim().toLowerCase();
   return !q || [r.docNumber, r.title, r.businessUnit.name, r.businessUnit.code, r.createdByName, r.completedRef ?? ''].some((v) => v.toLowerCase().includes(q));
@@ -272,6 +300,14 @@ onMounted(load);
         </div>
       </div>
 
+      <div class="aging-strip" aria-label="Umur utang vendor yang belum dibayar">
+        <div v-for="a in aging" :key="a.key" class="aging-box" :class="[`aging-${a.tone}`, { empty: a.count === 0 }]">
+          <span class="aging-label">{{ a.label }}</span>
+          <strong>{{ formatRupiah(a.amount) }}</strong>
+          <span class="aging-count">{{ a.count }} pengadaan</span>
+        </div>
+      </div>
+
       <div class="range-pills" role="group" aria-label="Filter status bayar">
         <button v-for="f in FILTERS" :key="f.key" type="button" class="range-btn" :class="{ active: statusFilter === f.key }" @click="statusFilter = f.key">
           {{ f.label }}
@@ -295,6 +331,7 @@ onMounted(load);
               <th>Judul</th>
               <th>Unit</th>
               <th class="col-price">Nominal</th>
+              <th>Jatuh tempo</th>
               <th>Tanggal bayar</th>
               <th>No. bukti</th>
               <th>Status</th>
@@ -309,6 +346,10 @@ onMounted(load);
               </td>
               <td>{{ r.businessUnit.code }}</td>
               <td class="col-price"><strong>{{ formatRupiah(r.totalAmount) }}</strong></td>
+              <td>
+                <span :class="dueTone(r)">{{ dueText(r) }}</span>
+                <div v-if="r.dueDate && r.status === 'MENUNGGU_BENDAHARA'" class="cell-sub">{{ formatDate(r.dueDate) }}</div>
+              </td>
               <td>{{ r.paidAt ? formatDate(r.paidAt) : '-' }}</td>
               <td>{{ r.completedRef || '-' }}</td>
               <td>
@@ -577,6 +618,21 @@ onMounted(load);
 .range-btn.active .range-count { background: rgba(255, 255, 255, 0.2); }
 
 .table-wrap { width: 100%; overflow-x: auto; }
+/* FIN-51 umur utang */
+.aging-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.aging-box { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 10px; border: 1px solid #e5e7eb; background: #fff; min-width: 0; }
+.aging-box strong { font-size: 15px; font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; }
+.aging-label { font-size: 12px; color: #6b7280; }
+.aging-count { font-size: 11.5px; color: #6b7280; }
+.aging-box.aging-ok { border-left: 3px solid #10b981; }
+.aging-box.aging-warn { border-left: 3px solid #f59e0b; }
+.aging-box.aging-bad { border-left: 3px solid #ef4444; }
+.aging-box.empty { border-left-color: #e5e7eb; }
+.aging-box.empty strong { color: #9ca3af; }
+.due-soon { color: #b45309; font-weight: 500; }
+.due-warn { color: #d97706; font-weight: 600; }
+.due-bad { color: #dc2626; font-weight: 600; }
+@media (max-width: 900px) { .aging-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .clean-products-table { width: 100%; border-collapse: collapse; }
 .clean-products-table th { text-align: left; font-size: 12px; font-weight: 500; color: #6b7280; background: transparent; padding: 10px 14px; border-bottom: 1px solid #e5e7eb; white-space: nowrap; }
 .clean-products-table td { padding: 12px 14px; font-size: 13.5px; color: #111827; border-bottom: 1px solid #f3f4f6; vertical-align: top; }
