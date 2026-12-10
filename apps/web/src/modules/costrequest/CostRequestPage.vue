@@ -122,6 +122,39 @@ const inFilter = (r: CostRequest, key: string) => {
 const filtered = computed(() => rows.value.filter((r) => inFilter(r, statusFilter.value)));
 const countFor = (k: string) => rows.value.filter((r) => inFilter(r, k)).length;
 
+// Ringkasan di atas tabel (pola kartu KPI DropX).
+const sumOf = (list: CostRequest[]) => list.reduce((t, r) => t + r.totalAmount, 0);
+const kpi = computed(() => {
+  const all = rows.value;
+  const waiting = all.filter((r) => r.actions.canDecide);
+  const process = all.filter((r) => r.status === 'DIAJUKAN' || IN_PROCESS.includes(r.status));
+  const done = all.filter((r) => r.status === 'SELESAI');
+  const fix = all.filter((r) => r.status === 'DRAFT' || r.status === 'DIKEMBALIKAN');
+  return {
+    waiting: waiting.length,
+    waitingAmount: sumOf(waiting),
+    process: process.length,
+    processAmount: sumOf(process),
+    done: done.length,
+    doneAmount: sumOf(done),
+    fix: fix.length,
+    returned: all.filter((r) => r.status === 'DIKEMBALIKAN').length,
+  };
+});
+const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase())
+    .join('') || '?';
+function historyTone(action: string) {
+  if (action.endsWith('REJECTED')) return { tone: 'tone-bad', mark: '✕' };
+  if (action.endsWith('RETURNED')) return { tone: 'tone-warn', mark: '↩' };
+  if (/(APPROVED|CC_ACCEPTED|RATIFIED|COMPLETED|PROCURED)$/.test(action)) return { tone: 'tone-ok', mark: '✓' };
+  return { tone: '', mark: '•' };
+}
+
 async function load() {
   loading.value = true;
   errorMsg.value = '';
@@ -289,7 +322,7 @@ onMounted(load);
 </script>
 
 <template>
-  <div class="pg-page">
+  <div class="pg-page dx-fade-in">
     <div class="pg-top">
       <div>
         <h1 class="pg-title">Pengajuan Cost</h1>
@@ -304,7 +337,52 @@ onMounted(load);
     <AlertBanner v-if="notice" variant="success" title="Berhasil" :message="notice" @dismiss="notice = ''" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
 
+    <div v-if="loading && rows.length === 0" class="kpi-metric-row" aria-hidden="true">
+      <div v-for="i in 4" :key="i" class="dx-skel dx-skel-kpi"></div>
+    </div>
+    <section v-else class="kpi-metric-row dx-stagger" aria-label="Ringkasan pengajuan">
+      <article class="dropx-kpi-card kpi-grad-amber">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Menunggu Keputusan Saya</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+        </div>
+        <strong class="kpi-value">{{ kpi.waiting }} pengajuan</strong>
+        <span class="kpi-foot">{{ kpi.waiting ? `Senilai ${formatRupiah(kpi.waitingAmount)}` : 'Tidak ada yang perlu diputuskan' }}</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-navy">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Dalam Proses</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg></span>
+        </div>
+        <strong class="kpi-value">{{ kpi.process }} pengajuan</strong>
+        <span class="kpi-foot">Senilai {{ formatRupiah(kpi.processAmount) }}</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-emerald">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Selesai Dibeli</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 6L9 17l-5-5"/></svg></span>
+        </div>
+        <strong class="kpi-value">{{ kpi.done }} pengajuan</strong>
+        <span class="kpi-foot">Senilai {{ formatRupiah(kpi.doneAmount) }}</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-ocean">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Draft dan Dikembalikan</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></span>
+        </div>
+        <strong class="kpi-value">{{ kpi.fix }} pengajuan</strong>
+        <span class="kpi-foot">{{ kpi.returned }} dikembalikan untuk diperbaiki</span>
+      </article>
+    </section>
+
     <section class="pg-card">
+      <div class="dx-list-head">
+        <h2 class="dx-card-title">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          Daftar Pengajuan
+        </h2>
+        <span class="cell-sub">{{ filtered.length }} dari {{ rows.length }} pengajuan</span>
+      </div>
       <div class="filter-pills">
         <button
           v-for="f in FILTERS"
@@ -318,7 +396,9 @@ onMounted(load);
         </button>
       </div>
 
-      <div v-if="loading" class="pg-empty">Memuat pengajuan...</div>
+      <div v-if="loading" class="dx-skel-table" aria-busy="true" aria-label="Memuat pengajuan">
+        <div v-for="i in 5" :key="i" class="dx-skel-row"><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span></div>
+      </div>
       <div v-else-if="filtered.length === 0" class="pg-empty">
         {{ rows.length === 0 ? 'Belum ada pengajuan.' : 'Tidak ada pengajuan dengan status ini.' }}
       </div>
@@ -342,8 +422,13 @@ onMounted(load);
             <td>{{ r.businessUnit.name }}</td>
             <td class="col-num">{{ formatRupiah(r.totalAmount) }}</td>
             <td>
-              {{ r.createdByName }}
-              <div class="cell-sub">{{ formatDateTime(r.submittedAt ?? r.createdAt) }}</div>
+              <div class="dx-person">
+                <span class="dx-avatar" aria-hidden="true">{{ initials(r.createdByName) }}</span>
+                <div>
+                  {{ r.createdByName }}
+                  <div class="cell-sub">{{ formatDateTime(r.submittedAt ?? r.createdAt) }}</div>
+                </div>
+              </div>
             </td>
             <td>
               <span class="tag" :class="`tone-${STATUS[r.status]?.tone}`">{{ STATUS[r.status]?.label ?? r.status }}</span>
@@ -436,10 +521,13 @@ onMounted(load);
 
         <div v-if="detail.history?.length" class="history">
           <span class="form-label">Riwayat</span>
-          <ol>
-            <li v-for="h in detail.history" :key="h.id">
-              <span class="cell-sub">{{ formatDateTime(h.createdAt) }} · {{ h.actorName }}</span>
-              <div>{{ h.summary }}</div>
+          <ol class="dx-timeline">
+            <li v-for="h in detail.history" :key="h.id" class="dx-tl-item">
+              <span class="dx-tl-icon" :class="historyTone(h.action).tone" aria-hidden="true">{{ historyTone(h.action).mark }}</span>
+              <div>
+                <p class="dx-tl-text">{{ h.summary }}</p>
+                <p class="dx-tl-time">{{ h.actorName }} · {{ formatDateTime(h.createdAt) }}</p>
+              </div>
             </li>
           </ol>
         </div>
@@ -575,6 +663,7 @@ onMounted(load);
   </div>
 </template>
 
+<style scoped src="../../assets/dropx-kit.css"></style>
 <style scoped>
 .pg-page { width: 100%; max-width: 1440px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; padding-bottom: 28px; }
 .pg-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
@@ -633,7 +722,8 @@ onMounted(load);
 .st-current .st-dot { background: #034693; color: #fff; }
 .st-muted { opacity: 0.55; }
 .hint-text { margin: 0; font-size: 13px; color: #4b5563; }
-.history ol { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #1f2937; }
+.history .dx-timeline { margin-top: 6px; }
+.dx-list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .form-row-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }

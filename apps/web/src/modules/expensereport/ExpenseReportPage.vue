@@ -64,6 +64,7 @@ const tab = ref<'ringkasan' | 'riwayat'>('ringkasan');
 const fiscalYear = ref(thisYear);
 const errorMsg = ref('');
 const loadingSummary = ref(true);
+const pctTone = (pct: number) => (pct > 100 ? 'tone-bad' : pct >= 85 ? 'tone-warn' : '');
 const loadingHistory = ref(true);
 const summary = ref<Summary | null>(null);
 const history = ref<History | null>(null);
@@ -131,7 +132,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="lp-page">
+  <div class="lp-page dx-fade-in">
     <div class="lp-top">
       <div>
         <h1 class="lp-title">Riwayat dan Laporan</h1>
@@ -150,6 +151,44 @@ onMounted(() => {
 
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
 
+    <div v-if="loadingSummary && !summary" class="kpi-metric-row" aria-hidden="true">
+      <div v-for="i in 4" :key="i" class="dx-skel dx-skel-kpi"></div>
+    </div>
+    <section v-else-if="summary && summary.units.length" class="kpi-metric-row dx-stagger" aria-label="Ringkasan anggaran">
+      <article class="dropx-kpi-card kpi-grad-navy">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Pagu DRAUK {{ summary.fiscalYear }}</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg></span>
+        </div>
+        <strong class="kpi-value">{{ formatRupiah(summary.totals.pagu) }}</strong>
+        <span class="kpi-foot">Sisa pagu {{ formatRupiah(summary.totals.remainingPagu) }}</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-emerald">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Dana Diterima Unit</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M18 10v11"/></svg></span>
+        </div>
+        <strong class="kpi-value">{{ formatRupiah(summary.totals.received) }}</strong>
+        <span class="kpi-foot">Dana block grant yang sudah dibagi ke unit</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-amber">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Komitmen dan Dipesan</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+        </div>
+        <strong class="kpi-value">{{ formatRupiah(summary.totals.committed + summary.totals.reserved) }}</strong>
+        <span class="kpi-foot">Pengajuan yang masih berjalan</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-ocean">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Realisasi</span>
+          <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 6L9 17l-5-5"/></svg></span>
+        </div>
+        <strong class="kpi-value">{{ formatRupiah(summary.totals.actual) }}</strong>
+        <span class="kpi-foot"><strong>{{ summary.totals.actualPct.toLocaleString('id-ID') }}%</strong> dari pagu</span>
+      </article>
+    </section>
+
     <div class="lp-tabs" role="tablist">
       <button type="button" role="tab" :aria-selected="tab === 'ringkasan'" :class="{ active: tab === 'ringkasan' }" @click="tab = 'ringkasan'">
         Ringkasan Anggaran
@@ -161,22 +200,13 @@ onMounted(() => {
 
     <!-- Ringkasan -->
     <section v-if="tab === 'ringkasan'" class="lp-card">
-      <div v-if="loadingSummary" class="lp-empty">Memuat ringkasan...</div>
+      <div v-if="loadingSummary" class="dx-skel-table" aria-busy="true" aria-label="Memuat ringkasan">
+        <div v-for="i in 5" :key="i" class="dx-skel-row"><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span></div>
+      </div>
       <div v-else-if="!summary || summary.units.length === 0" class="lp-empty">
         Belum ada DRAUK {{ fiscalYear }}. Bendahara mengimpor DRAUK unit di menu Anggaran.
       </div>
       <template v-else>
-        <div class="lp-kpis">
-          <div><span class="cell-sub">Pagu DRAUK</span><strong>{{ formatRupiah(summary.totals.pagu) }}</strong></div>
-          <div><span class="cell-sub">Dana diterima unit</span><strong>{{ formatRupiah(summary.totals.received) }}</strong></div>
-          <div><span class="cell-sub">Komitmen dan dipesan</span><strong>{{ formatRupiah(summary.totals.committed + summary.totals.reserved) }}</strong></div>
-          <div>
-            <span class="cell-sub">Realisasi</span>
-            <strong>{{ formatRupiah(summary.totals.actual) }}</strong>
-            <span class="cell-sub">{{ summary.totals.actualPct.toLocaleString('id-ID') }}% dari pagu</span>
-          </div>
-          <div><span class="cell-sub">Sisa pagu</span><strong>{{ formatRupiah(summary.totals.remainingPagu) }}</strong></div>
-        </div>
 
         <table class="clean-table">
           <thead>
@@ -211,7 +241,7 @@ onMounted(() => {
                 <td class="col-num">{{ formatRupiah(u.actual) }}</td>
                 <td class="col-num" :class="{ neg: u.remainingPagu < 0 }">{{ formatRupiah(u.remainingPagu) }}</td>
                 <td class="col-bar">
-                  <div class="bar" :title="`${u.actualPct}%`"><span :style="{ width: `${Math.min(100, u.actualPct)}%` }"></span></div>
+                  <div class="dx-progress-track bar" :title="`${u.actualPct}%`"><div class="dx-progress-fill" :class="pctTone(u.actualPct)" :style="{ width: `${Math.min(100, u.actualPct)}%` }"></div></div>
                   <span class="cell-sub">{{ u.actualPct.toLocaleString('id-ID') }}%</span>
                 </td>
               </tr>
@@ -225,7 +255,7 @@ onMounted(() => {
                   <td class="col-num">{{ formatRupiah(l.actual) }}</td>
                   <td class="col-num" :class="{ neg: l.remaining < 0 }">{{ formatRupiah(l.remaining) }}</td>
                   <td class="col-bar">
-                    <div class="bar"><span :style="{ width: `${Math.min(100, l.actualPct)}%` }"></span></div>
+                    <div class="dx-progress-track bar"><div class="dx-progress-fill" :class="pctTone(l.actualPct)" :style="{ width: `${Math.min(100, l.actualPct)}%` }"></div></div>
                     <span class="cell-sub">{{ l.actualPct.toLocaleString('id-ID') }}%</span>
                   </td>
                 </tr>
@@ -280,7 +310,9 @@ onMounted(() => {
         <button type="button" class="link-btn" @click="resetFilters">Hapus filter</button>
       </div>
 
-      <div v-if="loadingHistory" class="lp-empty">Memuat riwayat...</div>
+      <div v-if="loadingHistory" class="dx-skel-table" aria-busy="true" aria-label="Memuat riwayat">
+        <div v-for="i in 5" :key="i" class="dx-skel-row"><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span></div>
+      </div>
       <div v-else-if="!history || history.rows.length === 0" class="lp-empty">Tidak ada pengeluaran dengan filter ini.</div>
       <template v-else>
         <table class="clean-table">
@@ -323,6 +355,7 @@ onMounted(() => {
   </div>
 </template>
 
+<style scoped src="../../assets/dropx-kit.css"></style>
 <style scoped>
 .lp-page { width: 100%; max-width: 1440px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; padding-bottom: 28px; }
 .lp-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
@@ -336,9 +369,6 @@ onMounted(() => {
 .lp-tabs button.active { color: #034693; border-bottom-color: #034693; }
 .lp-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
 .lp-empty { padding: 28px; text-align: center; font-size: 13.5px; color: #6b7280; }
-.lp-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
-.lp-kpis > div { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; border-radius: 10px; background: #f3f6fb; }
-.lp-kpis strong { font-size: 16px; font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; }
 .lp-filters { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
 .lp-filters .field { flex: 0 1 180px; min-width: 150px; }
 .lp-filters .field:first-child { flex-basis: 260px; }
@@ -355,8 +385,7 @@ onMounted(() => {
 .indent { padding-left: 26px; display: inline-block; }
 .expand-btn { width: 20px; height: 20px; border: none; background: none; color: #6b7280; cursor: pointer; margin-right: 6px; padding: 0; }
 .neg { color: #b91c1c; }
-.bar { height: 6px; border-radius: 999px; background: #eef0f3; overflow: hidden; margin-bottom: 3px; }
-.bar span { display: block; height: 100%; background: #034693; border-radius: 999px; }
+.bar { height: 6px; margin-bottom: 3px; }
 .mono-code { font-variant-numeric: tabular-nums; font-size: 12.5px; font-weight: 500; color: #034693; }
 .cell-main { font-weight: 500; color: #111827; margin-top: 2px; }
 .cell-sub { font-size: 12px; color: #6b7280; }
@@ -377,7 +406,6 @@ onMounted(() => {
 .link-btn { height: 38px; background: none; border: none; color: #034693; font-size: 13px; font-weight: 500; cursor: pointer; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 @media (max-width: 1100px) {
-  .lp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .clean-table { display: block; overflow-x: auto; }
 }
 </style>

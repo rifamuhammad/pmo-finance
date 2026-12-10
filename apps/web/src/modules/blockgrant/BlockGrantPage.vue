@@ -76,7 +76,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="bg-page">
+  <div class="bg-page dx-fade-in">
     <div class="bg-top-bar">
       <div>
         <h1 class="bg-title">Dana Block Grant</h1>
@@ -105,7 +105,11 @@ onMounted(() => {
       <button type="button" class="pill-btn-navy" @click="goAllocate(g.id)">Bagi ke Unit</button>
     </div>
 
-    <div v-if="loading" class="bg-loading">Memuat rekening...</div>
+    <div v-if="loading" class="dx-card" aria-busy="true" aria-label="Memuat rekening">
+      <div class="dx-skel-table">
+        <div v-for="i in 5" :key="i" class="dx-skel-row"><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span></div>
+      </div>
+    </div>
     <BlockGrantReconciliationPanel
       v-else-if="account"
       :bank-account-id="account.id"
@@ -117,6 +121,7 @@ onMounted(() => {
   </div>
 </template>
 
+<style scoped src="../../assets/dropx-kit.css"></style>
 <style scoped>
 .bg-page {
   width: 100%;
