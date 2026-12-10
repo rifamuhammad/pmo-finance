@@ -143,7 +143,7 @@ Diturunkan dari use case FIN-17 dan FIN-18. Nama final ditetapkan di FIN-37. Kal
 | FIN-36 | `revenuereport:view` | BENDAHARA, FINANCE_MANAGER, GM_PMO |
 | FIN-36 | `revenuetarget:view` | GM_PMO |
 | FIN-38 | `admin:view` (lihat), `admin:manage` (tambah, ubah, nonaktifkan) | Semua pemegang admin:view; kelola Super Admin saja |
-| FIN-39 | TODO: konfirmasi | TODO: konfirmasi role pengelola master |
+| FIN-39 | `admin:view` (lihat daftar lengkap), `admin:manage` (tambah, ubah, nonaktifkan) | Semua pemegang admin:view; kelola Super Admin saja |
 
 Catatan:
 - Permission lama (`budget:*`, `payment:*`, `cashier:*`, dan lainnya) jangan dipakai ulang untuk fitur baru kalau artinya berbeda. Role lama yang masih memegangnya bisa ikut mendapat akses tanpa sengaja.

@@ -17,6 +17,7 @@ import ReconciliationView from '../modules/ReconciliationView.vue';
 import AccountingView from '../modules/AccountingView.vue';
 import ReportsStrategyView from '../modules/ReportsStrategyView.vue';
 import MasterUnitBisnisView from '../modules/MasterUnitBisnisView.vue';
+import MasterRekeningBankView from '../modules/MasterRekeningBankView.vue';
 import AdminAuditView from '../modules/AdminAuditView.vue';
 import PettyCashView from '../modules/PettyCashView.vue';
 import AssetsView from '../modules/AssetsView.vue';
@@ -184,6 +185,13 @@ export const router = createRouter({
           name: 'master-unit-bisnis',
           component: MasterUnitBisnisView,
           meta: { title: 'Unit Bisnis', permission: 'admin:view' },
+        },
+        {
+          // FIN-39 Master Rekening Bank (bersama Pendapatan dan Pengeluaran)
+          path: 'master/rekening-bank',
+          name: 'master-rekening-bank',
+          component: MasterRekeningBankView,
+          meta: { title: 'Rekening Bank', permission: 'admin:view' },
         },
         {
           path: 'admin',

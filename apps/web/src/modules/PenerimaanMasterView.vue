@@ -552,19 +552,8 @@ async function saveBankConfig() {
   try {
     await apiFetch('/revenue/master/config', {
       method: 'PUT',
-      body: JSON.stringify({
-        ...(primaryBankForm.value.id
-          ? {
-              primaryBankAccount: {
-                id: primaryBankForm.value.id,
-                bankName: primaryBankForm.value.bankName,
-                accountNumberMasked: primaryBankForm.value.accountNumberMasked,
-                accountHolder: primaryBankForm.value.accountHolder,
-              },
-            }
-          : {}),
-        taxRemittanceBank: { ...taxBankForm.value },
-      }),
+      // FIN-39: rekening PMO diubah lewat Master Rekening Bank bersama; di sini hanya rekening tujuan setor pajak.
+      body: JSON.stringify({ taxRemittanceBank: { ...taxBankForm.value } }),
     });
     feedbackMsg.value = 'Konfigurasi rekening bank tersimpan permanen dan langsung aktif di dokumen serta rekonsiliasi.';
     await loadAll();
@@ -970,20 +959,25 @@ onMounted(loadAll);
           <div class="card-head-pad">
             <h2 class="card-title">Rekening Bank Pendapatan (Sumber)</h2>
             <p class="card-sub">Kode {{ primaryBankForm.code }} · COA {{ primaryBankForm.glAccountCode }} · Dipakai pada Kwitansi, Invoice, dan Rekonsiliasi.</p>
+            <p class="card-sub">
+              Rekening PMO dikelola bersama di
+              <RouterLink to="/master/rekening-bank">Master Rekening Bank</RouterLink>
+              (Super Admin). Tampilan di sini hanya baca.
+            </p>
           </div>
           <div class="form-stack">
             <div class="field">
               <label for="mb-name">Nama Bank dan Keterangan Rekening</label>
-              <input id="mb-name" v-model="primaryBankForm.bankName" type="text" class="input" :disabled="!canManageConfig" />
+              <input id="mb-name" v-model="primaryBankForm.bankName" type="text" class="input" disabled />
             </div>
             <div class="form-2col">
               <div class="field">
                 <label for="mb-no">Nomor Rekening</label>
-                <input id="mb-no" v-model="primaryBankForm.accountNumberMasked" type="text" class="input mono-input" :disabled="!canManageConfig" />
+                <input id="mb-no" v-model="primaryBankForm.accountNumberMasked" type="text" class="input mono-input" disabled />
               </div>
               <div class="field">
                 <label for="mb-holder">Atas Nama Rekening</label>
-                <input id="mb-holder" v-model="primaryBankForm.accountHolder" type="text" class="input" :disabled="!canManageConfig" />
+                <input id="mb-holder" v-model="primaryBankForm.accountHolder" type="text" class="input" disabled />
               </div>
             </div>
           </div>
