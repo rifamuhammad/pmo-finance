@@ -322,6 +322,9 @@ async function runTransition(tx: Prisma.TransactionClient, { user, id, action, n
       rejectReason: t.noteRequired === 'reject' ? cleanNote : null,
     });
   }
+  // FIN-49: Manager Keuangan memeriksa pajak saat menyetujui. Kembali ke Purchasing berarti perlu diperiksa ulang.
+  if (action === 'fm_approve') Object.assign(data, { taxCheckedByName: user.fullName, taxCheckedAt: now });
+  if (t.returnedTo === 'PURCHASING') Object.assign(data, { taxCheckedByName: null, taxCheckedAt: null });
   if (action === 'finalize') Object.assign(data, { completedAt: now, completedRef: ref ?? null });
   if (action === 'payment_void') Object.assign(data, { completedAt: null, completedRef: null });
   const updated = await tx.costRequest.update({ where: { id }, data });

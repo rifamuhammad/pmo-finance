@@ -56,6 +56,7 @@ describe('FIN-26 Pengadaan', () => {
       { id: itemIds.a, unitPrice: priceA },
       { id: itemIds.b, unitPrice: priceB },
     ],
+    tax: { ppnIncluded: false, pphType: 'NONE', pphRate: '0' },
   });
 
   beforeAll(async () => {
@@ -283,6 +284,20 @@ describe('FIN-26 Pengadaan', () => {
     expect(await prisma.costRequestQuotation.count({ where: { costRequestId: cr.main } })).toBe(0);
   });
 
+  it('5b. FIN-49: pajak belum diisi, pengadaan belum bisa diteruskan', async () => {
+    const { tax: _tax, ...noTax } = body([['V1', '400000'], ['V2', '420000'], ['V3', '450000']], 'V1', '150000', '100000');
+    await prisma.costRequest.update({ where: { id: cr.main }, data: { pphType: null } });
+    const saved = await api.save('purchasing', noTax);
+    expect(saved.status).toBe(200);
+    expect(saved.body.data.tax.filled).toBe(false);
+    expect(saved.body.data.problems.join(' ')).toContain('Isi pajak');
+    const res = await api.submit('purchasing');
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('PROCUREMENT_INCOMPLETE');
+    const bad = await api.save('purchasing', { ...noTax, tax: { ppnIncluded: false, pphType: 'PPH23', pphRate: '0' } });
+    expect(bad.status).toBe(400);
+  });
+
   it('6. Kurang dari 3 vendor belum bisa diteruskan ke Cost Control', async () => {
     const saved = await api.save('purchasing', body([['V1', '400000'], ['V2', '420000']], 'V1', '150000', '100000'));
     expect(saved.status).toBe(200);
@@ -420,6 +435,7 @@ describe('FIN-26 Pengadaan', () => {
         ],
         selectedVendorId: vendor.V1,
         items: [{ id: itemId, unitPrice: '50000' }],
+        tax: { ppnIncluded: false, pphType: 'NONE', pphRate: '0' },
       },
       id
     );

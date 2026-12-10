@@ -393,6 +393,14 @@ model CostRequest {
   selectedVendorId   String?
   selectedVendor     Vendor?      @relation(fields: [selectedVendorId], references: [id])
   selectionReason    String?
+  // FIN-49: pajak diisi Purchasing, diperiksa Manager Keuangan. pphType null = belum diisi, NONE = tanpa PPh.
+  ppnIncluded        Boolean      @default(false)
+  ppnAmount          Decimal      @default(0) @db.Decimal(18, 2)
+  pphType            String?
+  pphRate            Decimal      @default(0) @db.Decimal(5, 2)
+  pphAmount          Decimal      @default(0) @db.Decimal(18, 2)
+  taxCheckedByName   String?
+  taxCheckedAt       DateTime?
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
 
