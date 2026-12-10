@@ -379,9 +379,16 @@ model CostRequest {
   estimatedAmount    Decimal      @default(0) @db.Decimal(18, 2)
   // Tahap terakhir yang mengembalikan pengajuan: STAFF (ke pengaju) atau PURCHASING.
   returnedTo         String?
-  // Diisi saat Bendahara menyetujui pembelian dan mencatat pengeluaran (FIN-27).
+  // Diisi saat Bendahara mencatat pembayaran (FIN-27). completedRef = nomor bukti bayar.
   completedAt        DateTime?
   completedRef       String?
+  // FIN-27: rekening sumber (penerima block grant), tanggal bayar, dan jurnal pembayaran.
+  paidFromBankAccountId String?
+  paidFromBankAccount   BankAccount? @relation(fields: [paidFromBankAccountId], references: [id])
+  paidAt                DateTime?
+  paymentJournalId      String?
+  // Bertambah tiap kali pembayaran dicatat, untuk kunci idempotensi jurnal setelah pembatalan.
+  paymentCount          Int          @default(0)
   // Diisi Purchasing (FIN-26): vendor terpilih dari penawaran pembanding dan alasan memilihnya.
   selectedVendorId   String?
   selectedVendor     Vendor?      @relation(fields: [selectedVendorId], references: [id])
@@ -1039,6 +1046,8 @@ model BankAccount {
   statementImports BankStatementImport[]
   statementLines   BankStatementLine[]
   blockGrants      BlockGrant[]
+  // FIN-27: pengajuan cost yang dibayar dari rekening ini.
+  costRequestPayments CostRequest[]
 }
 
 model BankStatementImport {

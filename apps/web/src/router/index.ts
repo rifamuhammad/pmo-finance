@@ -14,6 +14,7 @@ import BlockGrantPage from '../modules/blockgrant/BlockGrantPage.vue';
 import CostRequestPage from '../modules/costrequest/CostRequestPage.vue';
 import AnggaranPage from '../modules/budget/AnggaranPage.vue';
 import PengadaanPage from '../modules/costrequest/PengadaanPage.vue';
+import PencatatanPage from '../modules/costrequest/PencatatanPage.vue';
 import ExpenseReportPage from '../modules/expensereport/ExpenseReportPage.vue';
 import PengeluaranMasterView from '../modules/PengeluaranMasterView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
@@ -82,6 +83,13 @@ export const router = createRouter({
           name: 'pengeluaran-pengadaan',
           component: PengadaanPage,
           meta: { title: 'Pengadaan', permission: 'procurement:view' },
+        },
+        {
+          // FIN-27: Bendahara mencatat pembayaran pengadaan yang sudah disahkan GM.
+          path: 'pengeluaran/pencatatan',
+          name: 'pengeluaran-pencatatan',
+          component: PencatatanPage,
+          meta: { title: 'Pencatatan Pengeluaran', permission: 'procurement:finalize' },
         },
         {
           // FIN-28: ringkasan DRAUK terhadap realisasi dan riwayat pengeluaran.
