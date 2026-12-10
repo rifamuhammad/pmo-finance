@@ -137,11 +137,7 @@ describe('FIN-34 Verifikasi Pendapatan', () => {
     it('Dikirim > Terverifikasi > Final, jurnal diposting dan data terkunci', async () => {
       const id = await submitted();
 
-      // Bendahara tidak bisa melompati Manager Unit.
-      const early = await finalize(id, bendaharaToken);
-      expect(early.status).toBe(409);
-      expect(early.body.error.code).toBe('INVALID_STATUS');
-
+      // Catatan lama tetap bisa lewat verifikasi Manager Unit sebelum Bendahara.
       const v = await verify(id, unitManagerToken);
       expect(v.status).toBe(200);
       expect(v.body.data.status).toBe('UNIT_VERIFIED');

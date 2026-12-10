@@ -43,9 +43,9 @@ const selectedMonth = ref(getLocalMonthIso()); // YYYY-MM (local WIB)
 const searchQuery = ref('');
 const stageFilter = ref('');
 const bhDocFilter = ref<'all' | 'KU' | 'TT' | 'DIRECT'>('all');
-// WAIT_UNIT dan WAIT_TREASURER memisahkan antrean menurut siapa yang harus bertindak.
+// WAIT_INVOICE (Staf Unit melengkapi invoice) dan WAIT_TREASURER memisahkan antrean menurut siapa yang harus bertindak.
 const bhApprovalFilter = ref<
-  '' | 'DRAFT' | 'PENDING_APPROVAL' | 'UNIT_VERIFIED' | 'WAIT_UNIT' | 'WAIT_TREASURER' | 'APPROVED' | 'REJECTED' | 'VOID'
+  '' | 'DRAFT' | 'PENDING_APPROVAL' | 'UNIT_VERIFIED' | 'WAIT_INVOICE' | 'WAIT_TREASURER' | 'APPROVED' | 'REJECTED' | 'VOID'
 >('');
 const bhReconFilter = ref<'' | 'RECONCILED' | 'UNRECONCILED'>('');
 const bhProofFilter = ref<'' | 'HAS_PROOF' | 'NO_PROOF'>('');
@@ -124,7 +124,7 @@ function applyRouteQueryFilters() {
     kwPage.value = 1;
   } else if (qTab === 'buku_harian' || qTab === 'buku-harian') {
     activeTab.value = 'buku_harian';
-    bhApprovalFilter.value = ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'WAIT_UNIT', 'WAIT_TREASURER', 'APPROVED', 'REJECTED', 'VOID'].includes(qStatus) ? (qStatus as any) : '';
+    bhApprovalFilter.value = ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'WAIT_INVOICE', 'WAIT_TREASURER', 'APPROVED', 'REJECTED', 'VOID'].includes(qStatus) ? (qStatus as any) : '';
     bhPage.value = 1;
   }
 }
@@ -207,14 +207,21 @@ const isStaffUnit = computed(() => auth.user?.roleCode === 'STAFF_UNIT');
 
 /** Lengkapi Invoice: catatan harian (FIN-30) yang belum tertaut invoice dan belum Final. */
 function needsInvoice(raw: any): boolean {
+  return Boolean(raw?.revenueType) && !raw?.customerInvoiceId && raw?.status !== 'VOID' && raw?.approvalStatus === 'PENDING_APPROVAL';
+}
+/** COA belum pasti selama invoice belum dilengkapi (Draft maupun sudah dikirim). */
+function coaMissing(raw: any): boolean {
   return Boolean(raw?.revenueType) && !raw?.customerInvoiceId && raw?.status !== 'VOID' && raw?.approvalStatus !== 'APPROVED';
+}
+/** Siap difinalisasi Bendahara: sudah berinvoice, atau catatan lama yang sudah Terverifikasi. */
+function readyForTreasurer(raw: any): boolean {
+  return raw?.approvalStatus === 'UNIT_VERIFIED' || (raw?.approvalStatus === 'PENDING_APPROVAL' && Boolean(raw?.customerInvoiceId));
 }
 // Id catatan harian yang sedang dilengkapi invoicenya. Setelah invoice tersimpan, invoice ditautkan ke catatan ini.
 const linkDailyRevenueId = ref<string | null>(null);
 function openLengkapiInvoice(raw: any) {
   openCreateInvoiceFromBukuHarian(raw);
   linkDailyRevenueId.value = raw.id;
-  submitAfterLink.value = false;
 }
 
 // Cek Bukti catatan harian: bukti bayar per sumber dan dokumen pendukung.
@@ -275,19 +282,24 @@ function isSettledForReceipt(raw: any): boolean {
 
 /** Draft yang belum dilengkapi invoice boleh dihapus. */
 function canDeleteDaily(raw: any): boolean {
-  return Boolean(raw?.revenueType) && raw.approvalStatus === 'DRAFT' && !raw.customerInvoiceId && auth.hasPermission('revenue:create');
+  return (
+    Boolean(raw?.revenueType) &&
+    ['DRAFT', 'PENDING_APPROVAL'].includes(raw.approvalStatus) &&
+    !raw.customerInvoiceId &&
+    auth.hasPermission('revenue:create')
+  );
 }
 async function deleteDailyRevenue(raw: any) {
-  if (!window.confirm(`Hapus Draft ${raw.receiptNumber}? Bukti dan dokumen pendukungnya ikut terhapus.`)) return;
+  if (!window.confirm(`Hapus ${raw.receiptNumber}? Bukti dan dokumen pendukungnya ikut terhapus.`)) return;
   errorMsg.value = '';
   feedbackMsg.value = '';
   approvalBusyId.value = raw.id;
   try {
     await apiFetch(`/revenue/daily-revenues/${encodeURIComponent(raw.id)}`, { method: 'DELETE' });
-    feedbackMsg.value = `Draft ${raw.receiptNumber} dihapus.`;
+    feedbackMsg.value = `${raw.receiptNumber} dihapus.`;
     await loadAll();
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal menghapus Draft.';
+    errorMsg.value = err.message || 'Gagal menghapus catatan.';
   } finally {
     approvalBusyId.value = '';
   }
@@ -297,7 +309,7 @@ async function deleteDailyRevenue(raw: any) {
 async function submitDailyRevenue(id: string, receiptNumber: string) {
   try {
     await apiFetch(`/revenue/daily-revenues/${encodeURIComponent(id)}/submit`, { method: 'POST', body: '{}' });
-    feedbackMsg.value = `Pendapatan harian ${receiptNumber} dikirim untuk diverifikasi Manajer Unit.`;
+    feedbackMsg.value = `Pendapatan harian ${receiptNumber} terkirim ke Bendahara.`;
     return true;
   } catch (err: any) {
     errorMsg.value = `${receiptNumber} belum terkirim: ${err.message || 'coba lagi'}.`;
@@ -316,19 +328,9 @@ async function sendDailyRevenue(raw: any) {
   }
 }
 
-// Simpan dan Kirim tanpa invoice: form disimpan, lalu popup Lengkapi Invoice dibuka dan catatan dikirim otomatis.
-const submitAfterLink = ref(false);
-function onDailyNeedInvoice(entry: any) {
-  dailyModalOpen.value = false;
-  openLengkapiInvoice(entry);
-  submitAfterLink.value = true;
-  feedbackMsg.value = `Draft ${entry.receiptNumber} tersimpan. Lengkapi invoice supaya catatan bisa dikirim.`;
-  loadAll();
-}
-
 async function onDailyRevenueSaved(payload: { receiptNumber: string; submitted: boolean }) {
   feedbackMsg.value = payload.submitted
-    ? `Pendapatan harian ${payload.receiptNumber} dikirim untuk diverifikasi.`
+    ? `Pendapatan harian ${payload.receiptNumber} terkirim. Klik Lengkapi Invoice supaya masuk ke Bendahara.`
     : `Draft pendapatan harian ${payload.receiptNumber} tersimpan.`;
   await Promise.all([loadAll(), auth.refreshCounters()]);
 }
@@ -793,6 +795,18 @@ function previewTax(
 }
 
 // ==================== FORMS ====================
+interface InvoiceLineForm {
+  productServiceId: string;
+  description: string;
+  quantity: number;
+  duration: number;
+  durationUnit: string;
+  unitPrice: number;
+}
+function emptyInvoiceLine(): InvoiceLineForm {
+  return { productServiceId: '', description: '', quantity: 1, duration: 1, durationUnit: '', unitPrice: 0 };
+}
+
 const invoiceForm = ref({
   salesOrderId: '',
   businessUnitId: '',
@@ -816,7 +830,7 @@ const invoiceForm = ref({
   dueInDays: 14,
   bankAccountId: '',
   notes: '',
-  lines: [{ productServiceId: '', description: '', quantity: 1, duration: 1, durationUnit: '', unitPrice: 0 }],
+  lines: [emptyInvoiceLine()] as InvoiceLineForm[],
 });
 
 const invoiceTaxPreview = computed(() => {
@@ -1196,13 +1210,16 @@ const cashInRows = computed(() =>
 );
 
 /** Catatan pendapatan harian yang menunggu verifikasi Manajer Unit (FIN-34). */
-function isWaitingUnitManager(e: any): boolean {
-  return e.status !== 'VOID' && e.approvalStatus === 'PENDING_APPROVAL' && Boolean(e.raw?.revenueType);
+/** Dikirim Staf Unit tetapi invoice belum dilengkapi: belum masuk antrean Bendahara. */
+function isWaitingInvoice(e: any): boolean {
+  return e.status !== 'VOID' && e.approvalStatus === 'PENDING_APPROVAL' && Boolean(e.raw?.revenueType) && !e.raw?.customerInvoiceId;
 }
 /** Menunggu Bendahara: pendapatan harian yang sudah diverifikasi, atau Kwitansi/TT lama yang diajukan. */
 function isWaitingTreasurer(e: any): boolean {
   if (e.status === 'VOID') return false;
-  return e.approvalStatus === 'UNIT_VERIFIED' || (e.approvalStatus === 'PENDING_APPROVAL' && !e.raw?.revenueType);
+  if (e.approvalStatus === 'UNIT_VERIFIED') return true;
+  // Pendapatan harian yang sudah dilengkapi invoice langsung ke Bendahara (tanpa Manajer Unit).
+  return e.approvalStatus === 'PENDING_APPROVAL' && (!e.raw?.revenueType || Boolean(e.raw?.customerInvoiceId));
 }
 
 const cashInCounts = computed(() => {
@@ -1211,11 +1228,11 @@ const cashInCounts = computed(() => {
   const tandaTerima = cashInRows.value.filter((e: any) => e.receiptType === 'TANDA_TERIMA').length;
   const langsung = cashInRows.value.filter((e: any) => e.receiptType === 'LANGSUNG').length;
   const pendingApproval = cashInRows.value.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === 'PENDING_APPROVAL').length;
-  const waitUnit = cashInRows.value.filter((e: any) => isWaitingUnitManager(e)).length;
+  const waitInvoice = cashInRows.value.filter((e: any) => isWaitingInvoice(e)).length;
   const waitTreasurer = cashInRows.value.filter((e: any) => isWaitingTreasurer(e)).length;
   const rejected = cashInRows.value.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === 'REJECTED').length;
   const approved = cashInRows.value.filter((e: any) => e.status === 'CONFIRMED' && e.approvalStatus === 'APPROVED').length;
-  return { all, kwitansi, tandaTerima, langsung, pendingApproval, waitUnit, waitTreasurer, rejected, approved };
+  return { all, kwitansi, tandaTerima, langsung, pendingApproval, waitInvoice, waitTreasurer, rejected, approved };
 });
 
 const invPendingApprovalCount = computed(
@@ -1277,8 +1294,8 @@ const visibleBukuHarian = computed(() => {
 
   if (bhApprovalFilter.value === 'VOID') {
     list = list.filter((e: any) => e.status === 'VOID');
-  } else if (bhApprovalFilter.value === 'WAIT_UNIT') {
-    list = list.filter(isWaitingUnitManager);
+  } else if (bhApprovalFilter.value === 'WAIT_INVOICE') {
+    list = list.filter(isWaitingInvoice);
   } else if (bhApprovalFilter.value === 'WAIT_TREASURER') {
     list = list.filter(isWaitingTreasurer);
   } else if (bhApprovalFilter.value) {
@@ -1665,7 +1682,7 @@ function resetInvoiceForm(fromOrder?: any) {
     dueInDays: 14,
     bankAccountId: pickAutoBankAccountId(defaultUnitId, fromOrder?.activityTitle || ''),
     notes: '',
-    lines: [{ productServiceId: '', description: '', quantity: 1, duration: 1, durationUnit: '', unitPrice: 0 }],
+    lines: [emptyInvoiceLine()],
   };
 }
 
@@ -1893,8 +1910,8 @@ function handleInvoiceLineProductChange(idx: number, selectedId?: string | null)
   const targetId = selectedId !== undefined ? selectedId : line.productServiceId;
   const p = products.value.find((x) => x.id === targetId);
   if (!p) return;
+  // Ganti layanan tidak mengubah volume, durasi, dan harga satuan yang sudah diisi.
   line.description = p.name;
-  line.unitPrice = Number(p.unitPrice);
   line.durationUnit = p.unit || '';
   if (idx === 0) {
     invoiceForm.value.rincianLabel = p.location || p.category;
@@ -1909,7 +1926,7 @@ function handleInvoiceLineProductChange(idx: number, selectedId?: string | null)
 }
 
 function addInvoiceLine() {
-  invoiceForm.value.lines.push({ productServiceId: '', description: '', quantity: 1, duration: 1, durationUnit: '', unitPrice: 0 });
+  invoiceForm.value.lines.push(emptyInvoiceLine());
 }
 
 function removeInvoiceLine(idx: number) {
@@ -1962,8 +1979,6 @@ async function submitCreateInvoice() {
     entryModalOpen.value = false;
     const linkId = linkDailyRevenueId.value;
     linkDailyRevenueId.value = null;
-    const wasSubmitAfterLink = submitAfterLink.value;
-    submitAfterLink.value = false;
     if (linkId) {
       // Lengkapi Invoice: tautkan invoice ke catatan harian, COA catatan ikut invoice.
       try {
@@ -1972,9 +1987,8 @@ async function submitCreateInvoice() {
           body: JSON.stringify({ customerInvoiceId: res.data.id }),
         });
         feedbackMsg.value = `Invoice ${res.data.docNumber} dilengkapi untuk ${linked.data.receiptNumber}. COA pendapatan sekarang ${linked.data.revenueAccountCode}.`;
-        if (wasSubmitAfterLink && linked.data.status === 'DRAFT') {
-          const sent = await submitDailyRevenue(linkId, linked.data.receiptNumber);
-          if (sent) feedbackMsg.value = `Invoice ${res.data.docNumber} dilengkapi dan ${linked.data.receiptNumber} dikirim untuk diverifikasi Manajer Unit.`;
+        if (linked.data.status === 'PENDING_APPROVAL') {
+          feedbackMsg.value = `Invoice ${res.data.docNumber} dilengkapi. ${linked.data.receiptNumber} terkirim ke Bendahara.`;
         }
       } catch (linkErr: any) {
         errorMsg.value = `Invoice ${res.data.docNumber} tersimpan, tetapi gagal ditautkan ke catatan harian: ${linkErr.message || 'coba lagi'}.`;
@@ -2322,7 +2336,7 @@ async function submitRejectDocument() {
       rejectTargetType.value === 'INVOICE'
         ? `/revenue/customer-invoices/${rejectTargetRow.value.id}/reject`
         : rejectTargetType.value === 'DAILY'
-          ? `/revenue/daily-revenues/${rejectTargetRow.value.id}/${rejectTargetRow.value.approvalStatus === 'UNIT_VERIFIED' ? 'return-by-treasurer' : 'return-by-unit'}`
+          ? `/revenue/daily-revenues/${rejectTargetRow.value.id}/${auth.hasPermission('revenue:finalize') ? 'return-by-treasurer' : 'return-by-unit'}`
           : `/revenue/payments/${rejectTargetRow.value.id}/reject`;
     await apiFetch(endpoint, {
       method: 'POST',
@@ -3153,13 +3167,13 @@ onMounted(() => {
             <span class="dx-dot dot-emerald"></span> Disetujui <span class="dx-count">{{ cashInCounts.approved }}</span>
           </button>
           <button
-            v-if="cashInCounts.waitUnit > 0 || bhApprovalFilter === 'WAIT_UNIT'"
+            v-if="cashInCounts.waitInvoice > 0 || bhApprovalFilter === 'WAIT_INVOICE'"
             type="button"
             class="dx-filter-tab"
-            :class="{ active: bhApprovalFilter === 'WAIT_UNIT' }"
-            @click="bhDocFilter = 'all'; bhApprovalFilter = bhApprovalFilter === 'WAIT_UNIT' ? '' : 'WAIT_UNIT'"
+            :class="{ active: bhApprovalFilter === 'WAIT_INVOICE' }"
+            @click="bhDocFilter = 'all'; bhApprovalFilter = bhApprovalFilter === 'WAIT_INVOICE' ? '' : 'WAIT_INVOICE'"
           >
-            <span class="dx-dot dot-amber"></span> Menunggu Manajer Unit <span class="dx-count">{{ cashInCounts.waitUnit }}</span>
+            <span class="dx-dot dot-red"></span> Lengkapi Invoice <span class="dx-count">{{ cashInCounts.waitInvoice }}</span>
           </button>
           <button
             type="button"
@@ -3233,12 +3247,14 @@ onMounted(() => {
                   <div class="cell-sub desc-single" :title="item.raw.rejectionReason || ''">
                     {{ item.raw.rejectionReason ? `Dikembalikan: ${item.raw.rejectionReason}` : `Belum dikirim Staf Unit ${unitShort(item)}` }}
                   </div>
-                  <div v-if="needsInvoice(item.raw)" class="cell-warn-red">Lengkapi invoice</div>
+                </template>
+                <template v-else-if="item.approvalStatus === 'PENDING_APPROVAL' && item.raw.revenueType && !item.raw.customerInvoiceId">
+                  <span class="tag-pill danger">Lengkapi Invoice</span>
+                  <div class="cell-sub">Belum terkirim ke Bendahara</div>
                 </template>
                 <template v-else-if="item.approvalStatus === 'PENDING_APPROVAL' && item.raw.revenueType">
-                  <span class="tag-pill warn-soft">Dikirim</span>
-                  <div class="cell-sub">Menunggu verifikasi Manajer Unit {{ unitShort(item) }}</div>
-                  <div v-if="needsInvoice(item.raw)" class="cell-warn-red">Lengkapi invoice</div>
+                  <span class="tag-pill warn-soft">Menunggu Bendahara</span>
+                  <div class="cell-sub">Invoice {{ item.invoiceDocNo }}</div>
                 </template>
                 <template v-else-if="item.approvalStatus === 'UNIT_VERIFIED'">
                   <span class="tag-pill warn-soft">Terverifikasi</span>
@@ -3298,7 +3314,7 @@ onMounted(() => {
                     type="button"
                     class="mini-action-btn ghost-danger"
                     :disabled="approvalBusyId === item.raw.id"
-                    title="Hapus Draft yang belum dilengkapi invoice"
+                    title="Hapus catatan yang belum dilengkapi invoice"
                     @click="deleteDailyRevenue(item.raw)"
                   >
                     Hapus
@@ -3315,7 +3331,7 @@ onMounted(() => {
                   </template>
                   <template v-else-if="item.status !== 'VOID' && item.raw.revenueType && ['PENDING_APPROVAL', 'UNIT_VERIFIED'].includes(item.approvalStatus)">
                     <template
-                      v-if="(item.approvalStatus === 'PENDING_APPROVAL' && auth.hasPermission('revenue:verify')) || (item.approvalStatus === 'UNIT_VERIFIED' && auth.hasPermission('revenue:finalize'))"
+                      v-if="readyForTreasurer(item.raw) && auth.hasPermission('revenue:finalize')"
                     >
                       <button type="button" class="mini-action-btn ghost" title="Lihat rincian per sumber dan bukti" @click="openDailyRevenueModal(item.raw.id)">
                         Tinjau
@@ -3324,10 +3340,10 @@ onMounted(() => {
                         type="button"
                         class="mini-action-btn approve-ok"
                         :disabled="approvalBusyId === item.raw.id"
-                        :title="item.approvalStatus === 'PENDING_APPROVAL' ? 'Verifikasi dan teruskan ke Bendahara' : 'Finalisasi: jurnal diposting, data terkunci'"
-                        @click="advanceDailyRevenue(item.raw, item.approvalStatus === 'PENDING_APPROVAL' ? 'verify' : 'finalize')"
+                        title="Finalisasi: jurnal diposting, data terkunci"
+                        @click="advanceDailyRevenue(item.raw, 'finalize')"
                       >
-                        {{ item.approvalStatus === 'PENDING_APPROVAL' ? 'Verifikasi' : 'Finalisasi' }}
+                        Finalisasi
                       </button>
                       <button
                         type="button"
@@ -4014,7 +4030,6 @@ onMounted(() => {
       :entry-id="dailyEntryId"
       @close="dailyModalOpen = false"
       @saved="onDailyRevenueSaved"
-      @need-invoice="onDailyNeedInvoice"
     />
 
     <ModalDialog
@@ -5298,7 +5313,7 @@ onMounted(() => {
           </div>
           <div class="col-num">
             <span v-if="reviewTargetType === 'PAYMENT' && reviewTargetRow.revenueType" class="tag-pill" :class="reviewTargetRow.approvalStatus === 'APPROVED' ? 'ok' : reviewTargetRow.approvalStatus === 'DRAFT' ? '' : 'warn-soft'">
-              {{ ({ DRAFT: 'Draft', PENDING_APPROVAL: 'Dikirim', UNIT_VERIFIED: 'Terverifikasi', APPROVED: 'Final' } as Record<string, string>)[reviewTargetRow.approvalStatus] || reviewTargetRow.approvalStatus }}
+              {{ needsInvoice(reviewTargetRow) ? 'Lengkapi Invoice' : ({ DRAFT: 'Draft', PENDING_APPROVAL: 'Menunggu Bendahara', UNIT_VERIFIED: 'Terverifikasi', APPROVED: 'Final' } as Record<string, string>)[reviewTargetRow.approvalStatus] || reviewTargetRow.approvalStatus }}
             </span>
             <span v-else class="tag-pill" :class="reviewTargetRow.approvalStatus === 'APPROVED' ? 'ok' : reviewTargetRow.approvalStatus === 'REJECTED' ? 'danger' : 'warn-soft'">
               {{ reviewTargetRow.approvalStatus === 'APPROVED' ? 'Disetujui' : reviewTargetRow.approvalStatus === 'REJECTED' ? 'Perlu Revisi' : 'Menunggu Approval' }}
@@ -5320,10 +5335,10 @@ onMounted(() => {
           </div>
           <div>
             <span>Kode COA Pendapatan</span>
-            <template v-if="reviewTargetType === 'PAYMENT' && needsInvoice(reviewTargetRow)">
+            <template v-if="reviewTargetType === 'PAYMENT' && coaMissing(reviewTargetRow)">
               <strong class="coa-missing">Lengkapi invoice terlebih dahulu</strong>
               <button
-                v-if="auth.hasPermission('revenue:create')"
+                v-if="needsInvoice(reviewTargetRow) && auth.hasPermission('revenue:create')"
                 type="button"
                 class="mini-action-btn approve-ok"
                 style="margin-top: 6px;"
@@ -5413,16 +5428,14 @@ onMounted(() => {
           <template v-if="auth.hasPermission('payment:approve') && reviewTargetRow.status !== 'VOID' && reviewTargetRow.approvalStatus === 'PENDING_APPROVAL'">
             <button
               type="button"
-              class="mini-action-btn revise-warn"
-              style="padding: 8px 16px; font-size: 0.8rem;"
+              class="mini-action-btn revise-warn modal-action-btn"
               @click="reviewModalOpen = false; openRejectModal(reviewTargetType, reviewTargetRow)"
             >
               Minta Revisi
             </button>
             <button
               type="button"
-              class="mini-action-btn approve-ok"
-              style="padding: 8px 18px; font-size: 0.8rem;"
+              class="mini-action-btn approve-ok modal-action-btn"
               :disabled="approvalBusyId === reviewTargetRow.id"
               @click="reviewModalOpen = false; approveDocument(reviewTargetType, reviewTargetRow)"
             >
@@ -6090,6 +6103,18 @@ onMounted(() => {
 .pill-btn-navy:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.mini-action-btn.modal-action-btn {
+  /* Tombol aksi di footer modal disamakan ukurannya dengan pill-btn-soft (Cek Bukti, Tutup). */
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .pill-btn-soft {
@@ -7054,6 +7079,10 @@ onMounted(() => {
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   padding: 12px 14px; border-radius: 14px; background: #eff6ff;
 }
+/* Kolom kanan banner (tanggal atau label di atas, nominal di bawah) supaya tidak menempel. */
+.pay-banner > .col-num {
+  display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0;
+}
 
 .modal-foot {
   position: sticky;
@@ -7087,6 +7116,7 @@ onMounted(() => {
   .pill-btn-navy,
   .pill-btn-soft,
   .pill-btn-danger,
+  .modal-action-btn,
   .dropx-search-input {
     min-height: 44px;
     height: auto;

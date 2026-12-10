@@ -254,13 +254,45 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(row?.approvalStatus).toBe('DRAFT');
     });
 
-    it('Kirim ditolak sebelum invoice dilengkapi (INVOICE_REQUIRED)', async () => {
+    it('Kirim tanpa invoice menunggu Lengkapi Invoice; setelah dilengkapi langsung ke Bendahara tanpa Manager Unit', async () => {
       const draft = await createDraft(staffTciToken);
       const auth = { Authorization: `Bearer ${staffTciToken}` };
       await request(app).post(`${BASE}/${draft.id}/lines/TUNAI/proof`).set(auth).send({ dataUrl: PNG });
-      const res = await request(app).post(`${BASE}/${draft.id}/submit`).set(auth).send({});
-      expect(res.status).toBe(400);
-      expect(res.body.error.code).toBe('INVOICE_REQUIRED');
+      const sent = await request(app).post(`${BASE}/${draft.id}/submit`).set(auth).send({});
+      expect(sent.status).toBe(200);
+      expect(sent.body.data.status).toBe('PENDING_APPROVAL');
+      expect(sent.body.data.invoiceCompleted).toBe(false);
+      // Belum ada invoice: tidak ada notifikasi, Bendahara belum bisa finalisasi atau mengembalikan.
+      expect(await prisma.notification.count({ where: { entityId: draft.id } })).toBe(0);
+      const early = await request(app).post(`${BASE}/${draft.id}/finalize`).set({ Authorization: `Bearer ${bendaharaToken}` }).send({});
+      expect(early.status).toBe(409);
+      const earlyReturn = await request(app)
+        .post(`${BASE}/${draft.id}/return-by-treasurer`)
+        .set({ Authorization: `Bearer ${bendaharaToken}` })
+        .send({ reason: 'Coba kembalikan' });
+      expect(earlyReturn.status).toBe(409);
+
+      const inv = await makeInvoice(unitTciId, { status: 'ISSUED', approvalStatus: 'APPROVED' });
+      const linked = await request(app).post(`${BASE}/${draft.id}/link-invoice`).set(auth).send({ customerInvoiceId: inv.id });
+      expect(linked.status).toBe(200);
+      expect(linked.body.data.status).toBe('PENDING_APPROVAL');
+      expect(await prisma.notification.count({ where: { entityId: draft.id, roleCode: 'BENDAHARA' } })).toBeGreaterThan(0);
+
+      // Bendahara bisa mengembalikan tanpa menunggu Manager Unit.
+      const back = await request(app)
+        .post(`${BASE}/${draft.id}/return-by-treasurer`)
+        .set({ Authorization: `Bearer ${bendaharaToken}` })
+        .send({ reason: 'Nominal perlu dicek' });
+      expect(back.status, JSON.stringify(back.body)).toBe(200);
+      expect(back.body.data.status).toBe('DRAFT');
+    });
+
+    it('catatan terkirim yang belum dilengkapi invoice masih bisa dihapus', async () => {
+      const draft = await createDraft(staffTciToken);
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      await request(app).post(`${BASE}/${draft.id}/lines/TUNAI/proof`).set(auth).send({ dataUrl: PNG });
+      expect((await request(app).post(`${BASE}/${draft.id}/submit`).set(auth).send({})).status).toBe(200);
+      expect((await request(app).delete(`${BASE}/${draft.id}`).set(auth)).status).toBe(200);
     });
 
     it('Draft tanpa invoice bisa dihapus beserta bukti dan dokumennya', async () => {

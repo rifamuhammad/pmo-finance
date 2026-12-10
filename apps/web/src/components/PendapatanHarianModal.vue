@@ -78,8 +78,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'saved', payload: { receiptNumber: string; submitted: boolean }): void;
-  /** Simpan dan Kirim sebelum invoice dilengkapi: induk membuka popup Lengkapi Invoice lalu mengirim catatan. */
-  (e: 'needInvoice', entry: DailyRevenue): void;
 }>();
 
 const auth = useAuthStore();
@@ -185,7 +183,7 @@ function formatTrailTime(iso: string | null): string {
 
 function statusLabel(status: string): string {
   if (status === 'DRAFT') return 'Draft';
-  if (status === 'PENDING_APPROVAL') return 'Dikirim, menunggu verifikasi Manajer Unit';
+  if (status === 'PENDING_APPROVAL') return entry.value?.customerInvoiceId ? 'Menunggu finalisasi Bendahara' : 'Terkirim, lengkapi invoice';
   if (status === 'UNIT_VERIFIED') return 'Terverifikasi Manajer Unit, menunggu finalisasi Bendahara';
   if (status === 'APPROVED') return 'Final';
   if (status === 'REJECTED') return 'Ditolak';
@@ -386,10 +384,6 @@ async function onSubmit() {
   busy.value = true;
   try {
     const saved = await saveDraft();
-    if (!saved.customerInvoiceId) {
-      emit('needInvoice', saved);
-      return;
-    }
     await apiFetch(`/revenue/daily-revenues/${saved.id}/submit`, { method: 'POST', body: '{}' });
     emit('saved', { receiptNumber: saved.receiptNumber, submitted: true });
     emit('close');
@@ -427,7 +421,7 @@ async function onSubmit() {
         <template v-if="entry.customerInvoiceId">
           Invoice <strong>{{ entry.invoiceDocNumber }}</strong> · COA {{ entry.revenueAccountCode }}
         </template>
-        <template v-else>Invoice belum dilengkapi. Klik Simpan dan Kirim, lalu lengkapi invoice supaya catatan terkirim.</template>
+        <template v-else>Invoice belum dilengkapi. Setelah Simpan dan Kirim, klik Lengkapi Invoice di tabel supaya catatan masuk ke Bendahara.</template>
       </div>
 
       <fieldset class="ph-fieldset" :disabled="!canEdit">

@@ -215,10 +215,10 @@ describe('FIN-30 Input Pendapatan Harian', () => {
       expect(sent.status).toBe(200);
       expect(sent.body.data.status).toBe('PENDING_APPROVAL');
 
-      // FIN-34: notifikasi Kirim ke Manager Unit di unit yang sama.
+      // Alur Staf Unit: catatan yang sudah berinvoice langsung ke Bendahara, bukan ke Manager Unit.
       const manager = await prisma.user.findUniqueOrThrow({ where: { email: 'unit.manager@pmoutama.demo.id' } });
-      const notif = await prisma.notification.count({ where: { entityId: draft.id, userId: manager.id } });
-      expect(notif).toBeGreaterThan(0);
+      expect(await prisma.notification.count({ where: { entityId: draft.id, roleCode: 'BENDAHARA' } })).toBeGreaterThan(0);
+      expect(await prisma.notification.count({ where: { entityId: draft.id, userId: manager.id } })).toBe(0);
 
       const auth = { Authorization: `Bearer ${staffTciToken}` };
       expect((await request(app).put(`${BASE}/${draft.id}`).set(auth).send(body())).status).toBe(409);
