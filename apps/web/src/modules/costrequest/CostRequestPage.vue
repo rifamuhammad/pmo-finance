@@ -10,6 +10,7 @@ import { api, ApiClientError } from '../../services/api';
 import { formatRupiah, formatDateTime } from '../../utils/format';
 import ModalDialog from '../../components/ModalDialog.vue';
 import AlertBanner from '../../components/AlertBanner.vue';
+import SimilarRequestsNote from './SimilarRequestsNote.vue';
 import CurrencyInput from '../../components/CurrencyInput.vue';
 
 interface Funds { released: number; used: number; reserved: number; available: number }
@@ -485,6 +486,7 @@ onMounted(load);
           <div><span class="cell-sub">Terpakai dan dipesan</span><strong>{{ formatRupiah(detail.funds.used + detail.funds.reserved) }}</strong></div>
           <div><span class="cell-sub">Tersedia</span><strong>{{ formatRupiah(detail.funds.available) }}</strong></div>
         </div>
+        <SimilarRequestsNote :cost-request-id="detail.id" />
         <div v-if="detail.fundProblems?.length" class="note-box bad">
           <strong>Dana belum cukup untuk diteruskan:</strong>
           <ul>
