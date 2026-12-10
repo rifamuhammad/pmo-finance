@@ -78,6 +78,17 @@ const staticShortcuts: NavShortcut[] = [
     route: '/approvals',
   },
   {
+    id: 'm-block-grant',
+    category: 'Pengeluaran',
+    type: 'MODULE',
+    icon: 'pi pi-wallet',
+    title: 'Block Grant',
+    subtitle: 'Catat dana block grant per triwulan dan cocokkan dengan rekening koran',
+    badge: 'Block Grant',
+    badgeColor: 'emerald',
+    route: '/pengeluaran/block-grant',
+  },
+  {
     id: 'm-budgets',
     category: 'Anggaran',
     type: 'MODULE',
@@ -142,17 +153,6 @@ const staticShortcuts: NavShortcut[] = [
     badge: 'Jurnal',
     badgeColor: 'amber',
     route: '/accounting',
-  },
-  {
-    id: 'm-petty-cash',
-    category: 'Perbendaharaan',
-    type: 'MODULE',
-    icon: 'pi pi-bolt',
-    title: 'Uang Persediaan & SPJ (GUP/TUP)',
-    subtitle: 'Pencairan kas kecil dan pertanggungjawaban nihil',
-    badge: 'Kas Kecil',
-    badgeColor: 'purple',
-    route: '/petty-cash',
   },
   {
     id: 'm-assets',
@@ -284,6 +284,7 @@ const displayedItems = computed(() => {
           i.category?.includes('SPJ') ||
           i.category?.includes('Pengadaan') ||
           i.category?.includes('Anggaran') ||
+          i.category?.includes('Pengeluaran') ||
           i.category?.includes('Jurnal') ||
           i.category?.includes('Bagan Akun') ||
           i.category?.includes('Akuntansi')
@@ -310,7 +311,7 @@ const displayedItems = computed(() => {
   }
   if (activeScope.value === 'FINANCE') {
     return staticShortcuts.filter((s) =>
-      ['m-petty-cash', 'm-procurement', 'm-expenses', 'm-revenue', 'm-reconciliation', 'm-accounting', 'm-budgets'].includes(s.id)
+      ['m-block-grant', 'm-procurement', 'm-expenses', 'm-revenue', 'm-reconciliation', 'm-accounting', 'm-budgets'].includes(s.id)
     );
   }
   if (activeScope.value === 'COA') {

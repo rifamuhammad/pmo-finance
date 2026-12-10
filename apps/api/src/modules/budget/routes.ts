@@ -19,10 +19,44 @@ import {
   enforceUnitScope,
   enforceSeparationOfDuties,
 } from '../../middleware/auth.js';
+import { blockGrantAllocationRouter, releasedCentsForBudget } from './blockGrantAllocation.js';
+import { draukRouter } from './drauk.js';
+import { nextDocNumber } from '../../shared/docNumber.js';
+import { buildDraukSummary } from './draukSummary.js';
 
 export const budgetRouter = Router();
 
 budgetRouter.use(requireAuth);
+// FIN-24: alokasi dana block grant ke unit. Dipasang sebelum rute /:id.
+budgetRouter.use('/block-grant-allocation', blockGrantAllocationRouter);
+budgetRouter.use('/drauk', draukRouter);
+
+// FIN-24: ringkasan DRAUK tiap unit untuk halaman Anggaran. Manager Unit hanya mendapat unitnya.
+budgetRouter.get('/drauk-summary', async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const can = (p: string) => user.permissions.includes('*') || user.permissions.includes(p);
+    if (!can('budget:view') && !can('allocation:view')) {
+      throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk melihat anggaran.');
+    }
+    const fiscalYear = Number(req.query.fiscalYear ?? new Date().getFullYear());
+    if (!Number.isInteger(fiscalYear) || fiscalYear < 2000 || fiscalYear > 2100) {
+      throw new AppError(400, 'INVALID_YEAR', 'Tahun anggaran tidak valid.');
+    }
+    const years = await prisma.fiscalPeriod.findMany({
+      where: { code: { startsWith: 'FY-' }, budgets: { some: { isDrauk: true } } },
+      select: { code: true },
+    });
+    const data = await buildDraukSummary(prisma, user, fiscalYear);
+    res.json({
+      success: true,
+      data: { ...data, yearsWithDrauk: years.map((y) => Number(y.code.slice(3))).filter(Number.isInteger).sort((x, y) => y - x) },
+      meta: { requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 function enrichBudget(b: any) {
   const allocated = fromCents(toCents(b.totalAllocated));
@@ -639,7 +673,8 @@ const createBudgetSchema = z.object({
     .min(1, 'Anggaran wajib memiliki minimal 1 baris mata anggaran.'),
 });
 
-budgetRouter.post('/', requirePermission('budget:create'), async (req, res, next) => {
+// FIN-24: anggaran unit dibuat Bendahara dari DRAUK, bukan disusun unit dari bawah. Izinnya sama dengan alokasi.
+budgetRouter.post('/', requirePermission('allocation:create'), async (req, res, next) => {
   try {
     const parsed = createBudgetSchema.parse(req.body);
     enforceUnitScope(req.user, parsed.businessUnitId);
@@ -651,8 +686,10 @@ budgetRouter.post('/', requirePermission('budget:create'), async (req, res, next
     }
 
     const totalAllocated = addMoney(...parsed.lines.map((l) => l.allocatedAmount));
-    const count = await prisma.budget.count();
-    const docNumber = `BDG-${period.code}-${String(count + 1).padStart(3, '0')}`;
+    // Nomor dari nomor terbesar yang ada, bukan jumlah baris, supaya tidak bentrok setelah ada dokumen yang dihapus.
+    const prefix = `BDG-${period.code}-`;
+    const existing = await prisma.budget.findMany({ where: { docNumber: { startsWith: prefix } }, select: { docNumber: true } });
+    const docNumber = nextDocNumber(existing.map((b) => b.docNumber), prefix, 3);
 
     const created = await prisma.budget.create({
       data: {
@@ -1079,6 +1116,19 @@ budgetRouter.post('/:id/revise', requirePermission('budget:approve'), async (req
 
       const freshLines = await tx.budgetLine.findMany({ where: { budgetId: budget.id } });
       const newTotal = addMoney(...freshLines.map((l) => l.allocatedAmount));
+
+      // FIN-24: pagu DRAUK tidak boleh direvisi di bawah dana block grant yang sudah diterima unit.
+      if (budget.isDrauk) {
+        // Termasuk alokasi yang belum dicek Manager Unit: dananya sudah dibagikan Bendahara.
+        const releasedCents = await releasedCentsForBudget(tx, budget.id, { includeUnchecked: true });
+        if (toCents(newTotal) < releasedCents) {
+          throw new AppError(
+            409,
+            'REVISION_BELOW_RELEASED',
+            `Pagu DRAUK tidak bisa di bawah dana block grant yang sudah diterima unit (Rp ${Number(fromCents(releasedCents)).toLocaleString('id-ID')}).`
+          );
+        }
+      }
 
       await tx.budgetRevision.updateMany({
         where: { budgetId: budget.id, version: budget.version },

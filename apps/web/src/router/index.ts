@@ -10,12 +10,18 @@ import ProcurementView from '../modules/ProcurementView.vue';
 import RevenueCashierView from '../modules/RevenueCashierView.vue';
 import PenerimaanPembukuanView from '../modules/PenerimaanPembukuanView.vue';
 import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
+import BlockGrantPage from '../modules/blockgrant/BlockGrantPage.vue';
+import CostRequestPage from '../modules/costrequest/CostRequestPage.vue';
+import AnggaranPage from '../modules/budget/AnggaranPage.vue';
+import PengadaanPage from '../modules/costrequest/PengadaanPage.vue';
+import PencatatanPage from '../modules/costrequest/PencatatanPage.vue';
+import ExpenseReportPage from '../modules/expensereport/ExpenseReportPage.vue';
+import PengeluaranMasterView from '../modules/PengeluaranMasterView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
 import AccountingView from '../modules/AccountingView.vue';
 import ReportsStrategyView from '../modules/ReportsStrategyView.vue';
 import AdminAuditView from '../modules/AdminAuditView.vue';
-import PettyCashView from '../modules/PettyCashView.vue';
 import AssetsView from '../modules/AssetsView.vue';
 import HrisView from '../modules/HrisView.vue';
 
@@ -58,10 +64,60 @@ export const router = createRouter({
           meta: { title: 'Antrean Persetujuan', permission: 'approval:view' },
         },
         {
+          // Dana Block Grant (per triwulan), dipisah dari Rekonsiliasi Bulanan. Keduanya di bawah menu Rekonsiliasi Bank.
+          path: 'pengeluaran/block-grant',
+          name: 'pengeluaran-block-grant',
+          component: BlockGrantPage,
+          meta: { title: 'Dana Block Grant', permission: 'blockgrant:view' },
+        },
+        {
+          // FIN-25: pengajuan kebutuhan cost dari pos DRAUK unit.
+          path: 'pengeluaran/pengajuan',
+          name: 'pengeluaran-pengajuan',
+          component: CostRequestPage,
+          meta: { title: 'Pengajuan Cost', permission: 'costrequest:view' },
+        },
+        {
+          // FIN-26: Purchasing, Cost Control, Manager Keuangan, dan GM PMO memproses pengajuan yang disetujui unit.
+          path: 'pengeluaran/pengadaan',
+          name: 'pengeluaran-pengadaan',
+          component: PengadaanPage,
+          meta: { title: 'Pengadaan', permission: 'procurement:view' },
+        },
+        {
+          // FIN-27: Bendahara mencatat pembayaran pengadaan yang sudah disahkan GM.
+          path: 'pengeluaran/pencatatan',
+          name: 'pengeluaran-pencatatan',
+          component: PencatatanPage,
+          meta: { title: 'Pembayaran', permission: 'procurement:finalize' },
+        },
+        {
+          // FIN-28: ringkasan DRAUK terhadap realisasi dan riwayat pengeluaran.
+          path: 'pengeluaran/laporan',
+          name: 'pengeluaran-laporan',
+          component: ExpenseReportPage,
+          meta: { title: 'Riwayat dan Laporan', permission: 'expense:view' },
+        },
+        {
+          // FIN-24: Anggaran mengikuti DRAUK dan dana block grant yang dibagi Bendahara.
           path: 'budgets',
           name: 'budgets',
+          component: AnggaranPage,
+          meta: { title: 'Ringkasan DRAUK', permission: 'budget:view' },
+        },
+        {
+          // Bendahara mengimpor DRAUK dan membagi dana block grant ke unit. Manager Unit mengecek dana yang masuk.
+          path: 'budgets/alokasi',
+          name: 'budgets-alokasi',
+          component: AnggaranPage,
+          meta: { title: 'Alokasi Dana', permission: 'allocation:view', view: 'alokasi' },
+        },
+        {
+          // Daftar dokumen anggaran, revisi Semula-Menjadi, dan ekspor format PBI.
+          path: 'budgets/dokumen',
+          name: 'budgets-dokumen',
           component: BudgetsView,
-          meta: { title: 'Anggaran', permission: 'budget:view' },
+          meta: { title: 'Dokumen Anggaran', permission: 'budget:view' },
         },
         {
           path: 'procurement',
@@ -88,6 +144,13 @@ export const router = createRouter({
           meta: { title: 'Laporan Penerimaan', permission: 'revenue:view' },
         },
         {
+          // Izin dicek per bagian di dalam halaman (unit, vendor, akun beban, rekening bank).
+          path: 'pengeluaran/master/:section?',
+          name: 'pengeluaran-master',
+          component: PengeluaranMasterView,
+          meta: { title: 'Master Pengeluaran' },
+        },
+        {
           path: 'penerimaan/master/:section?',
           name: 'penerimaan-master',
           component: PenerimaanMasterView,
@@ -110,10 +173,9 @@ export const router = createRouter({
           meta: { title: 'Buku Besar', permission: 'accounting:view' },
         },
         {
+          // Uang Persediaan (GUP/TUP) dikelola di luar aplikasi sejak Iterasi 1. Link lama diarahkan ke Tagihan Langsung.
           path: 'petty-cash',
-          name: 'petty-cash',
-          component: PettyCashView,
-          meta: { title: 'Uang Persediaan', permission: 'procurement:view' },
+          redirect: '/procurement',
         },
         {
           path: 'assets',
@@ -145,15 +207,15 @@ export const router = createRouter({
         },
         {
           path: 'tax-submission',
-          redirect: '/petty-cash',
+          redirect: '/procurement',
         },
         {
           path: 'uang-persediaan',
-          redirect: '/petty-cash',
+          redirect: '/procurement',
         },
         {
           path: 'gup',
-          redirect: '/petty-cash',
+          redirect: '/procurement',
         },
         {
           path: 'reports',

@@ -96,16 +96,6 @@ const appTiles = computed<AppTile[]>(() => [
     icon: 'accounting',
   },
   {
-    id: 'petty-cash',
-    title: 'Uang Persediaan & SPJ',
-    route: '/petty-cash',
-    permission: 'procurement:view',
-    gradient: 'linear-gradient(135deg, #7c3aed, #5b21b6)',
-    icon: 'petty-cash',
-    badge: 'GUP / TUP',
-    badgeColor: '#0ea5e9',
-  },
-  {
     id: 'assets',
     title: 'Inventaris & Aset PMO',
     route: '/assets',
@@ -344,12 +334,6 @@ onUnmounted(() => {
               </svg>
 
               <!-- Petty Cash Icon -->
-              <svg v-else-if="tile.icon === 'petty-cash'" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="9" y1="15" x2="15" y2="15"></line>
-                <line x1="12" y1="12" x2="12" y2="18"></line>
-              </svg>
 
               <!-- Assets Icon -->
               <svg v-else-if="tile.icon === 'assets'" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

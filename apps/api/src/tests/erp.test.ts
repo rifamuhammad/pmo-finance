@@ -13,6 +13,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
   let accountingToken = '';
   let cashierToken = '';
   let auditorToken = '';
+  let adminToken = '';
 
   let unitDiklatId = '';
   let unitKonsulId = '';
@@ -38,6 +39,8 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     accountingToken = await loginAs('accounting@pmoutama.demo.id');
     cashierToken = await loginAs('kasir@pmoutama.demo.id');
     auditorToken = await loginAs('auditor@pmoutama.demo.id');
+    // FIN-24: anggaran dibuat Bendahara dari DRAUK (izin allocation:create), bukan lagi oleh unit.
+    adminToken = await loginAs('admin@pmoutama.demo.id');
 
     const masterRes = await request(app)
       .get('/api/v1/master/overview')
@@ -100,7 +103,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(res.body.error.code).toBe('AUDITOR_READ_ONLY');
     });
 
-    it('prevents Unit Manager of Diklat from creating a budget for Unit Konsultansi', async () => {
+    it('FIN-24: Manager Unit tidak bisa membuat anggaran, termasuk untuk unit lain', async () => {
       const res = await request(app)
         .post('/api/v1/budgets')
         .set('Authorization', `Bearer ${unitMgrToken}`)
@@ -120,7 +123,6 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
           ],
         });
       expect(res.status).toBe(403);
-      expect(res.body.error.code).toBe('CROSS_UNIT_FORBIDDEN');
     });
 
     it('authenticates and retrieves active profile for all 9 demo roles (Smoke Test RBAC)', async () => {
@@ -160,7 +162,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     it('creates a DRAFT budget and blocks PR creation against an unapproved budget', async () => {
       const createRes = await request(app)
         .post('/api/v1/budgets')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${adminToken}`)
         .send({
           title: 'Anggaran Uji Otomatis Diklat Q4 [DATA DEMO]',
           businessUnitId: unitDiklatId,
@@ -210,7 +212,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // GM PMO creates and submits a budget, then tries to approve it themselves
       const gmCreate = await request(app)
         .post('/api/v1/budgets')
-        .set('Authorization', `Bearer ${gmToken}`)
+        .set('Authorization', `Bearer ${adminToken}`)
         .send({
           title: 'Anggaran Uji SoD GM [DATA DEMO]',
           businessUnitId: unitDiklatId,
@@ -231,12 +233,12 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const subRes = await request(app)
         .post(`/api/v1/budgets/${sodBudgetId}/submit`)
-        .set('Authorization', `Bearer ${gmToken}`);
+        .set('Authorization', `Bearer ${adminToken}`);
       expect(subRes.status).toBe(200);
 
       const selfApprove = await request(app)
         .post(`/api/v1/budgets/${sodBudgetId}/approve`)
-        .set('Authorization', `Bearer ${gmToken}`)
+        .set('Authorization', `Bearer ${adminToken}`)
         .send({ note: 'Coba setujui sendiri' });
       expect(selfApprove.status).toBe(403);
       expect(selfApprove.body.error.code).toBe('SEPARATION_OF_DUTIES_VIOLATION');
@@ -298,7 +300,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     it('supports 4-level volume (V1 x V2 x V3 x V4) and Semula-Menjadi pergeseran calculations', async () => {
       const bRes = await request(app)
         .post('/api/v1/budgets')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${adminToken}`)
         .send({
           title: 'Anggaran Multi-Volume & Semula Menjadi [DATA DEMO]',
           businessUnitId: unitDiklatId,
@@ -384,7 +386,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Create and approve a dedicated budget for procurement flow
       const bRes = await request(app)
         .post('/api/v1/budgets')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${adminToken}`)
         .send({
           title: 'Anggaran Pengadaan Terpadu [DATA DEMO]',
           businessUnitId: unitDiklatId,

@@ -179,7 +179,7 @@ function inferWorkspace(n: { targetUrl: string; entityType: string; category: st
     url.startsWith('/accounting') ||
     url.startsWith('/assets') ||
     url.startsWith('/hris') ||
-    ['Budget', 'PurchaseRequest', 'Expense', 'PettyCashSubmission'].includes(n.entityType)
+    ['Budget', 'PurchaseRequest', 'Expense', 'PettyCashSubmission', 'BlockGrant'].includes(n.entityType)
   ) {
     return 'PENGELUARAN';
   }
@@ -291,6 +291,12 @@ function cleanLegacyTitleAndMessage(n: {
     badgeLabel = 'Info';
     tone = 'neutral';
     needsAction = false;
+  }
+
+  // Block grant memakai istilah Konfirmasi, bukan Persetujuan (FIN-46).
+  if (n.entityType === 'BlockGrant') {
+    if (badgeLabel === 'Perlu Persetujuan') badgeLabel = 'Perlu Konfirmasi';
+    else if (badgeLabel === 'Disetujui') badgeLabel = 'Dikonfirmasi';
   }
 
   // 2. Clean up verbose legacy message phrasing (strip degrees, role brackets, repeated doc no, boilerplate)

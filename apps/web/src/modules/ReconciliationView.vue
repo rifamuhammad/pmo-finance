@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { apiFetch, downloadApiBlob } from '../services/api';
 import { formatRupiah, formatDate } from '../utils/format';
@@ -26,7 +27,7 @@ const autoMatching = ref(false);
 const finalizing = ref(false);
 
 // Table filters & pagination
-const lineStatusFilter = ref<'ALL' | 'UNMATCHED' | 'MATCHED' | 'EXCEPTION' | 'NEEDS_REVIEW'>('ALL');
+const lineStatusFilter = ref<'ALL' | 'UNMATCHED' | 'MATCHED' | 'EXCEPTION' | 'NEEDS_REVIEW' | 'AWAITING_BG'>('ALL');
 const lineSearch = ref('');
 const candidateSearch = ref('');
 const reconPage = ref(1);
@@ -161,13 +162,15 @@ const selectedImportStats = computed(() => {
   let unmatched = 0;
   let exception = 0;
   let review = 0;
+  let awaitingBlockGrant = 0;
   for (const l of lines) {
-    if (l.matchStatus === 'MATCHED') matched++;
+    if (isAwaitingBlockGrant(l)) awaitingBlockGrant++;
+    else if (l.matchStatus === 'MATCHED') matched++;
     else if (l.matchStatus === 'EXCEPTION') exception++;
     else if (l.matchStatus === 'NEEDS_REVIEW') review++;
     else unmatched++;
   }
-  return { total: lines.length, matched, unmatched, exception, review };
+  return { total: lines.length, matched, unmatched, exception, review, awaitingBlockGrant };
 });
 
 const previewTotals = computed(() => {
@@ -190,7 +193,10 @@ const filteredStatementLines = computed(() => {
   const lines = selectedImport.value?.lines || [];
   const q = lineSearch.value.trim().toLowerCase();
   return lines.filter((l: any) => {
-    if (lineStatusFilter.value !== 'ALL' && l.matchStatus !== lineStatusFilter.value) return false;
+    if (lineStatusFilter.value === 'AWAITING_BG' && !isAwaitingBlockGrant(l)) return false;
+    if (lineStatusFilter.value !== 'ALL' && lineStatusFilter.value !== 'AWAITING_BG') {
+      if (l.matchStatus !== lineStatusFilter.value || isAwaitingBlockGrant(l)) return false;
+    }
     if (!q) return true;
     return `${l.referenceNo} ${l.description} ${l.matchedDocNumber || ''} ${l.exceptionNote || ''}`
       .toLowerCase()
@@ -226,9 +232,8 @@ const entityTypeOptions = computed(() => {
     ];
   }
   return [
-    { value: 'Expense', label: 'Pengeluaran Tagihan Vendor (LS)' },
-    { value: 'PettyCashSubmission', label: 'Pencairan Uang Persediaan / Kas Kecil (GUP)' },
-    { value: 'Refund', label: 'Pengembalian Dana (Refund)' },
+    { value: 'Expense', label: 'Tagihan Langsung ke vendor' },
+    { value: 'Refund', label: 'Pengembalian dana' },
   ];
 });
 
@@ -294,9 +299,11 @@ function formatEntityTypeLabel(type?: string | null): string {
     case 'Expense':
       return 'Tagihan Vendor';
     case 'PettyCashSubmission':
-      return 'Kas Kecil GUP';
+      return 'Uang Persediaan (data lama)';
     case 'Refund':
       return 'Pengembalian Dana';
+    case 'BlockGrant':
+      return 'Dana Block Grant';
     default:
       return type || 'Dokumen';
   }
@@ -391,6 +398,20 @@ watch(
     }
   }
 );
+
+const isPengeluaranView = computed(() => selectedAccountDomain.value === 'PENGELUARAN');
+
+// Uang masuk yang kemungkinan dana block grant dikerjakan di menu Dana Block Grant, bukan di rekonsiliasi bulanan.
+// Ditandai server (awaitingBlockGrant), dan bulan tidak bisa dikunci sebelum dicocokkan.
+function isAwaitingBlockGrant(line: any): boolean {
+  return Array.isArray(line?.awaitingBlockGrant) && line.awaitingBlockGrant.length > 0;
+}
+const route = useRoute();
+const router = useRouter();
+// Dibuka dari Dana Block Grant untuk upload rekening koran: setelah upload, kembali ke sana.
+const returnToBlockGrant = computed(() => route.query.from === 'block-grant');
+
+
 
 async function downloadExcelTemplate() {
   errorMsg.value = '';
@@ -701,6 +722,10 @@ async function commitImport() {
     selectedAccountId.value = targetAccId;
     const dupText = res.data.duplicateCount > 0 ? `, ${res.data.duplicateCount} baris duplikat dilewati` : '';
     feedbackMsg.value = `Mutasi ${res.data.importNumber} berhasil disimpan (${res.data.totalLines} baris valid, ${res.data.matchedCount} langsung cocok otomatis${dupText}).`;
+    if (returnToBlockGrant.value) {
+      await router.push({ path: '/pengeluaran/block-grant', query: { uploaded: res.data.importNumber } });
+      return;
+    }
     await loadReconciliation();
     selectedImport.value = accountImports.value[0] || statementImports.value[0] || null;
   } catch (err: any) {
@@ -816,7 +841,10 @@ async function confirmFinalizeReconciliation() {
   }
 }
 
-onMounted(loadReconciliation);
+onMounted(async () => {
+  await loadReconciliation();
+  if (route.query.upload === '1' && auth.hasPermission('reconciliation:manage')) openImportModal('upload');
+});
 </script>
 
 <template>
@@ -829,7 +857,7 @@ onMounted(loadReconciliation);
             auth.activeWorkspace === 'PENERIMAAN'
               ? 'Rekonsiliasi Bank Mandiri'
               : auth.activeWorkspace === 'PENGELUARAN'
-                ? 'Rekonsiliasi Bank Pengeluaran'
+                ? 'Rekonsiliasi Bulanan'
                 : 'Rekonsiliasi Rekening Bank'
           }}
         </h1>
@@ -838,14 +866,14 @@ onMounted(loadReconciliation);
             auth.activeWorkspace === 'PENERIMAAN'
               ? 'Cocokkan mutasi rekening koran Bank Mandiri Penerimaan (164-00-2022-999-5) dengan transaksi Buku Harian yang sudah disetujui.'
               : auth.activeWorkspace === 'PENGELUARAN'
-                ? 'Cocokkan mutasi rekening koran Bank Pengeluaran dengan pelunasan pengadaan, kas kecil (GUP/TUP), dan gaji.'
+                ? 'Di akhir bulan, cocokkan semua mutasi rekening koran BTN dengan catatan aplikasi, lalu kunci bulannya.'
                 : 'Cocokkan mutasi rekening koran bank resmi PMO terhadap catatan Buku Harian dan Buku Besar.'
           }}
         </p>
       </div>
       <div class="recon-top-actions">
         <button type="button" class="pill-btn-soft" @click="downloadExcelTemplate">
-          Unduh Template Excel (.xlsx)
+          {{ isPengeluaranView ? 'Unduh Contoh File' : 'Unduh Template Excel (.xlsx)' }}
         </button>
         <button type="button" class="pill-btn-soft" :disabled="loading" @click="loadReconciliation">
           {{ loading ? 'Memuat...' : 'Muat Ulang' }}
@@ -856,10 +884,11 @@ onMounted(loadReconciliation);
           class="pill-btn-navy"
           @click="openImportModal('upload')"
         >
-          + Upload Mutasi Bank
+          {{ isPengeluaranView ? '+ Upload Rekening Koran' : '+ Upload Mutasi Bank' }}
         </button>
       </div>
     </div>
+
 
     <AlertBanner
       v-if="feedbackMsg"
@@ -878,7 +907,9 @@ onMounted(loadReconciliation);
     />
 
     <!-- Bank Account Selector Cards -->
-    <section v-if="visibleBankAccounts.length > 0" class="bank-selector-grid" aria-label="Pilih Rekening Bank">
+    <section
+      v-if="visibleBankAccounts.length > 0 && !(isPengeluaranView && visibleBankAccounts.length === 1)"
+      class="bank-selector-grid" aria-label="Pilih Rekening Bank">
       <button
         v-for="acc in visibleBankAccounts"
         :key="acc.id"
@@ -907,11 +938,18 @@ onMounted(loadReconciliation);
     </section>
 
     <!-- DropX Luminous 3-Card Balance Comparison Summary -->
+
     <section v-if="accountSummary" class="kpi-metric-row">
       <div class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
           <span class="kpi-label">
-            {{ accountSummary.bookBalanceBasis === 'APPROVED_PAYMENTS_PER_ACCOUNT' ? 'Saldo Buku Harian (Disetujui)' : 'Saldo Catatan Buku Kas (GL)' }}
+            {{
+              accountSummary.bookBalanceBasis === 'APPROVED_PAYMENTS_PER_ACCOUNT'
+                ? 'Saldo Buku Harian (Disetujui)'
+                : isPengeluaranView
+                  ? 'Saldo Tercatat di Aplikasi'
+                  : 'Saldo Catatan Buku Kas (GL)'
+            }}
           </span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
@@ -922,32 +960,40 @@ onMounted(loadReconciliation);
           {{
             accountSummary.bookBalanceBasis === 'APPROVED_PAYMENTS_PER_ACCOUNT'
               ? 'Total transaksi rekening ini yang sudah disetujui Manajer Keuangan'
-              : `Akumulasi jurnal posted pada COA ${accountSummary.glAccountCode}`
+              : isPengeluaranView
+                ? 'Dari transaksi yang sudah dibukukan di Buku Besar'
+                : `Akumulasi jurnal posted pada COA ${accountSummary.glAccountCode}`
           }}
         </span>
       </div>
 
       <div class="dropx-kpi-card kpi-grad-ocean">
         <div class="kpi-top-row">
-          <span class="kpi-label">Saldo Rekening Koran Bank</span>
+          <span class="kpi-label">{{ isPengeluaranView ? 'Saldo Rekening Koran BTN' : 'Saldo Rekening Koran Bank' }}</span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M18 10v11"/></svg>
           </span>
         </div>
         <div class="kpi-value money">{{ formatRupiah(accountSummary.bankBalance) }}</div>
         <span class="kpi-foot">
-          {{
-            accountSummary.totalImports > 0
-              ? `Dari ${accountSummary.totalImports} batch mutasi bank yang diimpor`
-              : 'Belum ada mutasi bank yang diimpor'
-          }}
+          <template v-if="isPengeluaranView">
+            No. Rek {{ selectedAccount?.accountNumberMasked }} &middot;
+            {{ accountSummary.totalImports > 0 ? `${accountSummary.totalImports} rekening koran diupload` : 'Belum ada rekening koran' }}
+          </template>
+          <template v-else>
+            {{
+              accountSummary.totalImports > 0
+                ? `Dari ${accountSummary.totalImports} batch mutasi bank yang diimpor`
+                : 'Belum ada mutasi bank yang diimpor'
+            }}
+          </template>
         </span>
       </div>
 
       <div class="dropx-kpi-card" :class="accountSummary.isBalanced ? 'kpi-grad-emerald' : 'kpi-grad-amber'">
         <div class="kpi-top-row">
           <span class="kpi-label">
-            Selisih Buku vs Bank ({{ accountSummary.isBalanced ? 'Seimbang' : 'Ada Selisih' }})
+            {{ isPengeluaranView ? 'Selisih Aplikasi vs Bank' : 'Selisih Buku vs Bank' }} ({{ accountSummary.isBalanced ? 'Seimbang' : 'Ada Selisih' }})
           </span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
@@ -958,6 +1004,7 @@ onMounted(loadReconciliation);
       </div>
     </section>
 
+
     <!-- Loading State -->
     <StateBanner
       v-if="loading"
@@ -966,24 +1013,39 @@ onMounted(loadReconciliation);
       message="Mengambil data rekening, riwayat impor mutasi, dan antrean transaksi..."
     />
 
+    <AlertBanner
+      v-if="!loading && selectedImport && selectedImportStats.awaitingBlockGrant > 0 && selectedImport.status !== 'FINALIZED'"
+      variant="info"
+      title="Ada dana block grant yang belum dicocokkan"
+      :message="`${selectedImportStats.awaitingBlockGrant} uang masuk di bulan ini kemungkinan dana block grant. Cocokkan dulu di menu Dana Block Grant, setelah itu bulan ini bisa dikunci.`"
+    />
+
     <!-- Main Content: Imported Bank Statement Lines -->
-    <section v-else-if="selectedImport" class="poital-card table-card-flush">
+    <section
+      v-else-if="selectedImport"
+      class="poital-card table-card-flush"
+    >
       <div class="recon-card-head">
         <div class="card-head-row">
           <div class="batch-meta-col">
             <div class="batch-title-row">
-              <span class="mono-pill">{{ selectedImport.importNumber }}</span>
+              <span v-if="!isPengeluaranView" class="mono-pill">{{ selectedImport.importNumber }}</span>
               <span class="tag-pill" :class="selectedImport.status === 'FINALIZED' ? 'ok' : 'info'">
-                {{ selectedImport.status === 'FINALIZED' ? 'Terkunci Resmi' : 'Sedang Dicocokkan' }}
+                {{ selectedImport.status === 'FINALIZED' ? 'Sudah dikunci' : 'Masih dicocokkan' }}
               </span>
-              <span class="batch-period">{{ selectedImport.periodLabel }}</span>
+              <span class="batch-period">File {{ selectedImport.fileName }}</span>
             </div>
-            <h2 class="card-title">Mutasi Rekening Koran: {{ selectedImport.fileName }}</h2>
+            <h2 class="card-title">Mutasi rekening koran {{ selectedImport.periodLabel }}</h2>
             <span class="card-sub">
-              Total {{ selectedImportStats.total }} baris &middot;
-              Cocok: <strong>{{ selectedImportStats.matched }}</strong> &middot;
-              Belum Cocok: <strong>{{ selectedImportStats.unmatched }}</strong> &middot;
-              Catatan Khusus: <strong>{{ selectedImportStats.exception }}</strong>
+              <strong>{{ selectedImportStats.total }}</strong> mutasi &middot;
+              <strong>{{ selectedImportStats.matched }}</strong> sudah cocok &middot;
+              <strong>{{ selectedImportStats.unmatched }}</strong> belum cocok
+              <template v-if="selectedImportStats.awaitingBlockGrant > 0">
+                &middot; <strong>{{ selectedImportStats.awaitingBlockGrant }}</strong> menunggu Dana Block Grant
+              </template>
+              <template v-if="selectedImportStats.exception > 0">
+                &middot; <strong>{{ selectedImportStats.exception }}</strong> catatan khusus
+              </template>
               <template v-if="selectedImport.duplicateCount > 0">
                 &middot; Duplikat dilewati: <strong>{{ selectedImport.duplicateCount }}</strong>
               </template>
@@ -995,10 +1057,10 @@ onMounted(loadReconciliation);
               v-if="accountImports.length > 1"
               v-model="selectedImport"
               class="pill-select batch-select"
-              aria-label="Pilih batch impor mutasi"
+              aria-label="Pilih bulan rekening koran"
             >
               <option v-for="imp in accountImports" :key="imp.id" :value="imp">
-                {{ imp.importNumber }} - {{ imp.periodLabel }} ({{ imp.fileName }})
+                {{ isPengeluaranView ? `${imp.periodLabel} · ${imp.fileName}` : `${imp.importNumber} - ${imp.periodLabel} (${imp.fileName})` }}
               </option>
             </select>
 
@@ -1019,7 +1081,7 @@ onMounted(loadReconciliation);
               :disabled="finalizing"
               @click="requestFinalizeReconciliation"
             >
-              Finalisasi &amp; Kunci
+              Selesai &amp; Kunci
             </button>
           </div>
         </div>
@@ -1036,8 +1098,23 @@ onMounted(loadReconciliation);
             <button type="button" class="filter-pill" :class="{ active: lineStatusFilter === 'MATCHED' }" @click="lineStatusFilter = 'MATCHED'">
               Cocok ({{ selectedImportStats.matched }})
             </button>
-            <button type="button" class="filter-pill" :class="{ active: lineStatusFilter === 'EXCEPTION' }" @click="lineStatusFilter = 'EXCEPTION'">
+            <button
+              v-if="selectedImportStats.exception > 0 || lineStatusFilter === 'EXCEPTION'"
+              type="button"
+              class="filter-pill"
+              :class="{ active: lineStatusFilter === 'EXCEPTION' }"
+              @click="lineStatusFilter = 'EXCEPTION'"
+            >
               Catatan Khusus ({{ selectedImportStats.exception }})
+            </button>
+            <button
+              v-if="selectedImportStats.awaitingBlockGrant > 0 || lineStatusFilter === 'AWAITING_BG'"
+              type="button"
+              class="filter-pill"
+              :class="{ active: lineStatusFilter === 'AWAITING_BG' }"
+              @click="lineStatusFilter = 'AWAITING_BG'"
+            >
+              Menunggu Dana Block Grant ({{ selectedImportStats.awaitingBlockGrant }})
             </button>
             <button
               v-if="selectedImportStats.review > 0"
@@ -1056,31 +1133,34 @@ onMounted(loadReconciliation);
             placeholder="Cari no. referensi, uraian, atau kwitansi..."
           />
         </div>
+        <p v-if="selectedImport.status === 'FINALIZED'" class="locked-note">
+          Mutasi bulan ini sudah dikunci, jadi tidak bisa diubah lagi.
+        </p>
       </div>
 
       <div class="table-wrap">
         <table class="clean-table">
           <thead>
             <tr>
-              <th>Tgl &amp; Ref Bank</th>
-              <th>Uraian Mutasi</th>
+              <th>Tanggal</th>
+              <th>Keterangan dari Bank</th>
               <th>Jenis</th>
               <th class="col-num">Nominal</th>
-              <th>Dokumen</th>
+              <th>Dicocokkan dengan</th>
               <th>Status</th>
-              <th class="col-num">Aksi</th>
+              <th v-if="selectedImport.status !== 'FINALIZED'" class="col-num">Aksi</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="paginatedStatementLines.length === 0">
-              <td colspan="7" class="empty-cell">
+              <td :colspan="selectedImport.status === 'FINALIZED' ? 6 : 7" class="empty-cell">
                 Tidak ada baris mutasi yang cocok dengan filter saat ini.
               </td>
             </tr>
             <tr v-for="line in paginatedStatementLines" :key="line.id">
               <td>
-                <div class="mono-code ref-clamp" :title="line.referenceNo">{{ line.referenceNo }}</div>
-                <div class="cell-sub">{{ formatDate(line.transactionDate) }}</div>
+                <div class="nowrap-doc">{{ formatDate(line.transactionDate) }}</div>
+                <div class="cell-sub ref-clamp" :title="line.referenceNo">{{ line.referenceNo }}</div>
               </td>
               <td>
                 <div class="row-main-text recon-desc-clamp" :title="line.description">{{ line.description }}</div>
@@ -1103,16 +1183,27 @@ onMounted(loadReconciliation);
                   <div class="mono-code nowrap-doc">{{ line.matchedDocNumber }}</div>
                   <div class="cell-sub">{{ formatEntityTypeLabel(line.matchedEntityType) }}</div>
                 </template>
-                <span v-else class="cell-sub">Belum cocok</span>
+                <span v-else class="cell-sub">-</span>
               </td>
               <td class="nowrap-doc">
-                <span class="tag-pill" :class="getMatchStatusClass(line.matchStatus)">
+                <span v-if="isAwaitingBlockGrant(line)" class="tag-pill info" :title="`Kemungkinan dana ${line.awaitingBlockGrant.join(', ')}`">
+                  Menunggu Dana Block Grant
+                </span>
+                <span v-else class="tag-pill" :class="getMatchStatusClass(line.matchStatus)">
                   {{ formatMatchStatusLabel(line.matchStatus) }}
                 </span>
               </td>
-              <td class="col-num nowrap-doc">
+              <td v-if="selectedImport.status !== 'FINALIZED'" class="col-num nowrap-doc">
+                <span v-if="line.matchedEntityType === 'BlockGrant'" class="cell-sub">Lewat Dana Block Grant</span>
+                <router-link
+                  v-else-if="isAwaitingBlockGrant(line) && auth.hasPermission('blockgrant:view')"
+                  to="/pengeluaran/block-grant"
+                  class="mini-action-btn soft link-btn"
+                >
+                  Buka Dana Block Grant
+                </router-link>
                 <button
-                  v-if="selectedImport.status !== 'FINALIZED' && auth.hasPermission('reconciliation:manage')"
+                  v-else-if="selectedImport.status !== 'FINALIZED' && auth.hasPermission('reconciliation:manage')"
                   type="button"
                   class="mini-action-btn"
                   :class="line.matchStatus === 'UNMATCHED' ? 'navy' : 'soft'"
@@ -1120,7 +1211,7 @@ onMounted(loadReconciliation);
                 >
                   {{ line.matchStatus === 'UNMATCHED' ? 'Cocokkan' : 'Ubah' }}
                 </button>
-                <span v-else class="cell-sub">Terkunci</span>
+                <span v-else class="cell-sub">-</span>
               </td>
             </tr>
           </tbody>
@@ -1135,7 +1226,10 @@ onMounted(loadReconciliation);
     </section>
 
     <!-- Honest Empty State when no import batch exists yet -->
-    <section v-else class="poital-card empty-recon-card">
+    <section
+      v-else
+      class="poital-card empty-recon-card"
+    >
       <div class="empty-recon-inner">
         <h2>Belum Ada Mutasi Bank di {{ getFriendlyAccountTitle(selectedAccount) }}</h2>
         <p>
@@ -1639,6 +1733,9 @@ onMounted(loadReconciliation);
 </template>
 
 <style scoped>
+.link-btn { text-decoration: none; display: inline-flex; align-items: center; }
+.locked-note { margin: 10px 0 0; font-size: 12.5px; color: #6b7280; }
+
 .poital-recon {
   width: 100%;
   max-width: 1440px;

@@ -7,6 +7,7 @@ import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, shortActorName, compactParts } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
+import { blockGrantsBlockingFinalize, blockGrantsForLine, findOpenBlockGrants } from '../blockgrant/monthlyGuard.js';
 
 export const reconciliationRouter = Router();
 
@@ -166,6 +167,7 @@ reconciliationRouter.get('/imports', requirePermission('reconciliation:view'), a
       },
       orderBy: { createdAt: 'desc' },
     });
+    const openBlockGrants = await findOpenBlockGrants(prisma, [...new Set(imports.map((imp) => imp.bankAccountId))]);
 
     res.json({
       success: true,
@@ -173,6 +175,9 @@ reconciliationRouter.get('/imports', requirePermission('reconciliation:view'), a
         ...imp,
         lines: imp.lines.map((l) => ({
           ...l,
+          // Uang masuk yang kemungkinan dana block grant: dikerjakan di Dana Block Grant, bukan di rekonsiliasi bulanan.
+          // Di bulan yang sudah dikunci mutasi tidak bisa dipakai block grant, jadi tidak ditandai.
+          awaitingBlockGrant: imp.status === 'FINALIZED' ? [] : blockGrantsForLine(l, openBlockGrants).map((bg) => bg.code),
           amount: Number(l.amount),
           runningBalance: l.runningBalance !== null ? Number(l.runningBalance) : null,
         })),
@@ -200,7 +205,7 @@ const previewImportSchema = z.object({
 });
 
 async function analyzeStatementRows(bankAccountId: string, rows: Array<z.infer<typeof statementRowSchema>>) {
-  const [payments, deposits, expenses, pettyCash, refunds, existingLines, alreadyMatchedPaymentLines] = await Promise.all([
+  const [payments, deposits, expenses, refunds, existingLines, alreadyMatchedPaymentLines] = await Promise.all([
     prisma.payment.findMany({
       where: {
         status: 'CONFIRMED',
@@ -211,7 +216,6 @@ async function analyzeStatementRows(bankAccountId: string, rows: Array<z.infer<t
     }),
     prisma.cashDeposit.findMany({ where: { status: 'VERIFIED', bankAccountId } }),
     prisma.expense.findMany({ where: { status: { in: ['PAID', 'POSTED'] } } }),
-    prisma.pettyCashSubmission.findMany({ where: { status: { in: ['APPROVED', 'DISBURSED', 'SETTLED', 'CLOSED'] } } }),
     prisma.refund.findMany({ where: { status: 'PROCESSED' } }),
     prisma.bankStatementLine.findMany({ where: { bankAccountId }, select: { fingerprint: true } }),
     prisma.bankStatementLine.findMany({
@@ -289,29 +293,17 @@ async function analyzeStatementRows(bankAccountId: string, rows: Array<z.infer<t
           suggestedDocNumber = matchedExpense.docNumber;
           matchStatus = 'MATCHED';
         } else {
-          const matchedPettyCash = pettyCash.find(
-            (pc) =>
-              (pc.submissionNo && pc.submissionNo.toUpperCase() === row.referenceNo.trim().toUpperCase()) ||
-              toCents(pc.netDisbursement) === toCents(amountStr) ||
-              toCents(pc.totalTransaction) === toCents(amountStr)
+          // Uang Persediaan (GUP/TUP) dikelola di luar aplikasi, jadi tidak lagi disarankan di sini.
+          const matchedRefund = refunds.find(
+            (r) =>
+              (r.refundNumber && r.refundNumber.toUpperCase() === row.referenceNo.trim().toUpperCase()) ||
+              toCents(r.amount) === toCents(amountStr)
           );
-          if (matchedPettyCash) {
-            suggestedEntityType = 'PettyCashSubmission';
-            suggestedEntityId = matchedPettyCash.id;
-            suggestedDocNumber = matchedPettyCash.submissionNo;
+          if (matchedRefund) {
+            suggestedEntityType = 'Refund';
+            suggestedEntityId = matchedRefund.id;
+            suggestedDocNumber = matchedRefund.refundNumber;
             matchStatus = 'MATCHED';
-          } else {
-            const matchedRefund = refunds.find(
-              (r) =>
-                (r.refundNumber && r.refundNumber.toUpperCase() === row.referenceNo.trim().toUpperCase()) ||
-                toCents(r.amount) === toCents(amountStr)
-            );
-            if (matchedRefund) {
-              suggestedEntityType = 'Refund';
-              suggestedEntityId = matchedRefund.id;
-              suggestedDocNumber = matchedRefund.refundNumber;
-              matchStatus = 'MATCHED';
-            }
           }
         }
       }
@@ -1299,6 +1291,15 @@ reconciliationRouter.post('/lines/:id/match', requirePermission('reconciliation:
       );
     }
 
+    // FIN-23: mutasi yang dicocokkan ke block grant dikelola lewat rekonsiliasi block grant.
+    if (line.matchedEntityType === 'BlockGrant' || parsed.matchedEntityType === 'BlockGrant') {
+      throw new AppError(
+        409,
+        'MANAGED_BY_BLOCK_GRANT',
+        'Mutasi ini dipakai untuk block grant. Ubah atau batalkan dari panel Block Grant di halaman ini.'
+      );
+    }
+
     if (parsed.matchStatus === 'EXCEPTION' && (!parsed.exceptionNote || parsed.exceptionNote.trim().length < 4)) {
       throw new AppError(400, 'EXCEPTION_NOTE_REQUIRED', 'Catatan alasan selisih/exception wajib diisi.');
     }
@@ -1377,6 +1378,15 @@ reconciliationRouter.post('/imports/:id/finalize', requirePermission('reconcilia
     if (!imp) throw new AppError(404, 'IMPORT_NOT_FOUND', 'Sesi impor rekonsiliasi tidak ditemukan.');
     if (imp.status === 'FINALIZED') {
       throw new AppError(409, 'ALREADY_FINALIZED', 'Sesi rekonsiliasi ini sudah difinalisasi.');
+    }
+    // Mutasi di bulan yang terkunci tidak bisa dipakai block grant lagi, jadi block grant dicocokkan dulu.
+    const blocking = await blockGrantsBlockingFinalize(prisma, imp.id, imp.bankAccountId);
+    if (blocking.length > 0) {
+      throw new AppError(
+        409,
+        'BLOCK_GRANT_NOT_MATCHED',
+        `Bulan ini belum bisa dikunci. Ada uang masuk yang kemungkinan dana ${blocking.join(', ')} dan belum dicocokkan. Cocokkan dulu di menu Dana Block Grant.`
+      );
     }
 
     const updated = await prisma.bankStatementImport.update({

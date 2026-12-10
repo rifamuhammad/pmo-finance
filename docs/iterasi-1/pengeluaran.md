@@ -72,14 +72,15 @@ Format: **Ubah** = kode sekarang belum sesuai flow. **Tambah** = belum ada. **Su
 - **Ubah:** approval satu langkah berdasarkan nominal (GM PMO jika di atas Rp25 juta, selain itu Manager Keuangan) menjadi berlapis: Manager Keuangan dan GM PMO, lalu Bendahara; permintaan pembelian diambil dari Pengajuan Cost yang disetujui Manager Unit.
 - **Tambah:** ubah data vendor; persetujuan akhir Bendahara; kembalikan ke Purchasing untuk konfirmasi ulang.
 - **Titik mulai:** model `Vendor`, `PurchaseRequest`, `VendorQuotation`, `PurchaseOrder`, `GoodsReceipt`, `VendorInvoice`; `procurement/routes.ts`; `ProcurementView.vue`.
-- **TODO:** urutan approval Manager Keuangan dan GM PMO (berurutan atau paralel); jumlah minimal vendor pembanding.
+- **Keputusan (FIN-26):** approval Manager Keuangan dan GM PMO berurutan, setelah Cost Control. Minimal 3 vendor pembanding dari master vendor, satu vendor satu penawaran. Lihat `catatan-di-luar-requirement.md` bagian alur pengajuan.
 
 ### FIN-27 Pencatatan Pengeluaran
 - **Sudah sesuai:** pembayaran mengurangi sisa anggaran dan membuat jurnal; pembatalan membalik transaksi.
 - **Ubah:** hak mencatat pembayaran dipindah ke Bendahara; bukti bayar dari teks menjadi file (pakai FIN-41).
 - **Tambah:** field rekening sumber; daftar pengadaan Disetujui yang belum dibayar.
 - **Titik mulai:** endpoint `POST /expenses/:id/pay` di `procurement/routes.ts`, `shared/accounting-engine.ts`.
-- **TODO:** nominal bayar boleh berbeda dari nilai pengadaan atau tidak.
+- **Keputusan (FIN-27):** nominal bayar harus sama dengan harga final yang disahkan GM PMO; kalau harga berubah, Bendahara mengembalikan ke Purchasing. Rekening sumber hanya rekening yang menerima block grant untuk DRAUK pengajuan itu. Pembatalan pembayaran membalik jurnal, realisasi kembali jadi komitmen, dan pengajuan kembali ke antrean Bendahara (alasan wajib). Tanggal bayar tidak boleh setelah hari ini dan harus masuk periode akuntansi yang terbuka. Pencatatan memakai dokumen Pengajuan Cost yang sama (`costrequest/pembayaran.ts`), bukan endpoint `/expenses/:id/pay` lama.
+- **Belum:** bukti bayar berupa file menunggu komponen upload FIN-41 masuk ke branch `pengeluaran` (sekarang baru di `penerimaan`). Untuk sementara nomor bukti bayar diisi sebagai teks.
 
 ### FIN-28 Riwayat dan Laporan Pengeluaran
 - **Sudah sesuai:** daftar pengeluaran dibatasi per unit untuk Manager Unit; export Excel anggaran.
