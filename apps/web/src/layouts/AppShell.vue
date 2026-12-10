@@ -503,9 +503,6 @@ function navigateTo(to: string) {
   router.push(to);
 }
 
-// Modul di luar Iterasi 1. Halamannya tetap ada sebagai pratinjau, dibuka dari Segera Hadir di halaman Pilih Modul.
-const COMING_SOON: Record<string, string> = { '/laporan/aset': 'Aset Tetap', '/laporan/penggajian': 'Penggajian' };
-
 // Dynamic Breadcrumb rendered inside <main> above H1 (DropX 1:1 pattern!)
 const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   const domainLabel = { PENERIMAAN: 'Penerimaan', PENGELUARAN: 'Pengeluaran', LAPORAN: 'Akuntansi' }[effectiveWorkspace.value];
@@ -519,7 +516,6 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     '/laporan/keuangan': ['Laporan', 'Laporan Keuangan'],
     '/laporan/realisasi': ['Laporan', 'Realisasi Anggaran'],
   };
-  if (COMING_SOON[route.path]) return [{ label: 'Segera Hadir', to: '/' }, { label: COMING_SOON[route.path] }];
   if (laporan[route.path]) {
     base.push({ label: laporan[route.path][0] }, { label: laporan[route.path][1] });
     return base;
@@ -1311,9 +1307,6 @@ onUnmounted(() => {
           </template>
         </nav>
 
-        <div v-if="COMING_SOON[route.path]" class="soon-banner" role="status">
-          <strong>Segera hadir.</strong> {{ COMING_SOON[route.path] }} belum masuk Iterasi 1. Halaman ini hanya pratinjau dan datanya belum dipakai untuk operasional.
-        </div>
         <router-view />
       </main>
     </div>
@@ -2514,5 +2507,4 @@ onUnmounted(() => {
     font-size: 12.5px;
   }
 }
-.soon-banner { margin: 0 0 16px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; border-radius: 10px; padding: 10px 14px; font-size: 13px; line-height: 1.5; }
 </style>

@@ -29,8 +29,6 @@ import DaftarJurnalPage from '../modules/laporan/DaftarJurnalPage.vue';
 import RingkasanPengeluaranPage from '../modules/costrequest/RingkasanPengeluaranPage.vue';
 import AntreanTugasPage from '../modules/costrequest/AntreanTugasPage.vue';
 import AdminAuditView from '../modules/AdminAuditView.vue';
-import AssetsView from '../modules/AssetsView.vue';
-import HrisView from '../modules/HrisView.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -109,8 +107,9 @@ export const router = createRouter({
         { path: 'laporan/jurnal', name: 'laporan-jurnal', component: DaftarJurnalPage, meta: { title: 'Daftar Jurnal', permission: 'accounting:view' } },
         { path: 'laporan/siklus-akuntansi', name: 'laporan-siklus-akuntansi', component: SiklusAkuntansiPage, meta: { title: 'Siklus Akuntansi', permission: 'accounting:view' } },
         { path: 'laporan/buku-besar', name: 'laporan-buku-besar', component: BukuBesarPage, meta: { title: 'Buku Besar', permission: 'accounting:view' } },
-        { path: 'laporan/aset', name: 'laporan-aset', component: AssetsView, meta: { title: 'Aset Tetap', permission: 'accounting:view' } },
-        { path: 'laporan/penggajian', name: 'laporan-penggajian', component: HrisView, meta: { title: 'Penggajian', permission: 'admin:view' } },
+        // Aset Tetap dan Penggajian di luar Iterasi 1: dikunci, tampil sebagai Coming Soon di halaman Pilih Modul.
+        { path: 'laporan/aset', redirect: '/' },
+        { path: 'laporan/penggajian', redirect: '/' },
         {
           // FIN-28: ringkasan DRAUK terhadap realisasi dan riwayat pengeluaran.
           path: 'pengeluaran/laporan',
@@ -197,12 +196,8 @@ export const router = createRouter({
           path: 'petty-cash',
           redirect: '/procurement',
         },
-        {
-          path: 'assets',
-          name: 'assets',
-          component: AssetsView,
-          meta: { title: 'Aset Tetap', permission: 'accounting:view' },
-        },
+        // Aset Tetap dan Penggajian dikunci (Coming Soon di halaman Pilih Modul).
+        { path: 'assets', redirect: '/' },
         {
           path: 'inventaris',
           redirect: '/assets',
@@ -211,12 +206,7 @@ export const router = createRouter({
           path: 'fixed-assets',
           redirect: '/assets',
         },
-        {
-          path: 'hris',
-          name: 'hris',
-          component: HrisView,
-          meta: { title: 'Penggajian', permission: 'admin:view' },
-        },
+        { path: 'hris', redirect: '/' },
         {
           path: 'payroll',
           redirect: '/hris',
