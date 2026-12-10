@@ -77,6 +77,7 @@ describe('FIN-26 Pengadaan', () => {
       ['staffPur', roles.staffPur.code, 0],
       ['fm', 'FINANCE_MANAGER', null],
       ['gm', 'GM_PMO', null],
+      ['admin', 'SUPER_ADMIN', null],
     ];
     for (const [k, role, u] of people) {
       await prisma.user.create({
@@ -94,10 +95,12 @@ describe('FIN-26 Pengadaan', () => {
       token[k] = res.body.data.token;
     }
 
+    // Kode diawali ZZ supaya urut paling akhir. erp.test.ts mengambil vendor aktif pertama (urut kode),
+    // jadi vendor sementara ini tidak boleh terambil tes lain yang berjalan paralel.
     const mkVendor = (k: string, extra: Partial<Prisma.VendorCreateInput> = {}) =>
       prisma.vendor.create({
         data: {
-          code: `TV-${tag}-${k}`,
+          code: `ZZ-T26-${tag}-${k}`,
           name: `Vendor ${k} ${tag}`,
           legalName: `PT Vendor ${k} ${tag}`,
           taxIdNpwp: `NPWP-${tag}-${k}`,
@@ -117,6 +120,9 @@ describe('FIN-26 Pengadaan', () => {
     vendor.OFF = (await mkVendor('OFF', { status: 'INACTIVE' })).id;
     vendor.COI = (await mkVendor('COI', { hasConflictOfInterest: true, conflictNote: 'Keluarga pejabat pengadaan' })).id;
 
+    // Periode dibuat tertutup. Kalau OPEN, accounting-engine bisa memilihnya sebagai periode cadangan
+    // (startDate paling akhir), lalu jurnal erp.test.ts yang berjalan paralel masuk ke sini dan periode tidak bisa dihapus.
+    // Alur pengajuan tidak memeriksa status periode, jadi tes ini tidak terpengaruh.
     periodId = (
       await prisma.fiscalPeriod.create({
         data: {
@@ -124,6 +130,8 @@ describe('FIN-26 Pengadaan', () => {
           name: `Tahun Buku ${fiscalYear} (tes FIN-26)`,
           startDate: new Date(`${fiscalYear}-01-01T00:00:00.000Z`),
           endDate: new Date(`${fiscalYear}-12-31T00:00:00.000Z`),
+          status: 'CLOSED',
+          isClosed: true,
         },
       })
     ).id;
@@ -211,6 +219,8 @@ describe('FIN-26 Pengadaan', () => {
     await prisma.notification.deleteMany({ where: { entityType: 'CostRequest', entityId: { in: ids } } });
     await prisma.auditLog.deleteMany({ where: { entityId: { in: [...ids, ...Object.values(vendor)] } } });
     await prisma.costRequest.deleteMany({ where: { id: { in: ids } } });
+    // Pengaman: penawaran PR lama yang sempat memakai vendor tes ini ikut dibersihkan sebelum vendornya dihapus.
+    await prisma.vendorQuotation.deleteMany({ where: { vendorId: { in: Object.values(vendor) } } });
     await prisma.vendor.deleteMany({ where: { id: { in: Object.values(vendor) } } });
     await prisma.budgetAllocation.deleteMany({ where: { blockGrantId: bgId } });
     await prisma.blockGrant.deleteMany({ where: { id: bgId } });
@@ -394,5 +404,47 @@ describe('FIN-26 Pengadaan', () => {
     expect((await request(app).patch(`/api/v1/procurement/vendors/${vendor.V4}`).set(as('purchasing')).send({})).status).toBe(400);
     expect((await request(app).patch(`/api/v1/procurement/vendors/${vendor.V4}`).set(as('purchasing')).send({ code: 'X' })).status).toBe(400);
     expect((await request(app).patch(`/api/v1/procurement/vendors/${vendor.V4}`).set(as('staff')).send({ phone: '0211111111' })).status).toBe(403);
+  });
+
+  it('16. Super Admin bisa menjalankan tahap Manager Keuangan dan GM PMO, audit mencatat actorRole SUPER_ADMIN', async () => {
+    // Pakai pengajuan dari tes 14 (dibuat staffPur, sudah disetujui Manager Unit).
+    const id = cr.own;
+    const itemId = (await prisma.costRequestItem.findFirstOrThrow({ where: { costRequestId: id } })).id;
+    const saved = await api.save(
+      'purchasing',
+      {
+        quotations: [
+          { vendorId: vendor.V1, totalAmount: '50000', quotationNumber: 'PNW-1', deliveryDays: 7 },
+          { vendorId: vendor.V2, totalAmount: '55000', quotationNumber: 'PNW-2', deliveryDays: 7 },
+          { vendorId: vendor.V3, totalAmount: '60000', quotationNumber: 'PNW-3', deliveryDays: 7 },
+        ],
+        selectedVendorId: vendor.V1,
+        items: [{ id: itemId, unitPrice: '50000' }],
+      },
+      id
+    );
+    expect(saved.status).toBe(200);
+    expect((await api.submit('purchasing', id)).status).toBe(200);
+    expect((await api.act('cc', 'cc-accept', {}, id)).status).toBe(200);
+
+    // Role lain tetap dikunci.
+    expect((await api.act('gm', 'finance-approve', {}, id)).body.error.code).toBe('WRONG_STAGE_ROLE');
+
+    expect((await api.detail('admin', id)).body.data.actions.canFinanceApprove).toBe(true);
+    const fm = await api.act('admin', 'finance-approve', {}, id);
+    expect(fm.status).toBe(200);
+    expect(fm.body.data.status).toBe('MENUNGGU_GM');
+    expect((await api.act('fm', 'gm-ratify', {}, id)).body.error.code).toBe('WRONG_STAGE_ROLE');
+
+    expect((await api.detail('admin', id)).body.data.actions.canRatify).toBe(true);
+    const gm = await api.act('admin', 'gm-ratify', {}, id);
+    expect(gm.status).toBe(200);
+    expect(gm.body.data.status).toBe('MENUNGGU_BENDAHARA');
+
+    const logs = await prisma.auditLog.findMany({
+      where: { entityId: id, action: { in: ['COST_REQUEST_FINANCE_APPROVED', 'COST_REQUEST_RATIFIED'] } },
+    });
+    expect(logs).toHaveLength(2);
+    expect(logs.every((l) => l.actorRole === 'SUPER_ADMIN')).toBe(true);
   });
 });
