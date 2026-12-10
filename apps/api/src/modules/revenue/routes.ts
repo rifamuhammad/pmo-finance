@@ -1,3 +1,4 @@
+import { invoiceNotYetForReviewerWhere } from './review-visibility.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -879,7 +880,7 @@ revenueRouter.post('/sales-orders/:id/deliver', requirePermission('revenue:creat
 revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async (req, res, next) => {
   try {
     const { status, businessUnitId, search } = req.query;
-    const where: Record<string, unknown> = {};
+    const where: Record<string, unknown> = { ...invoiceNotYetForReviewerWhere(req.user!.roleCode) };
     if (req.user!.businessUnitId && isUnitScopedRole(req.user!.roleCode)) {
       where.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
@@ -1086,6 +1087,25 @@ revenueRouter.post('/payments', requirePermission('payment:create'), async (req,
     const depDate = parsed.depositDate ? new Date(parsed.depositDate) : payDate;
 
     const result = await prisma.$transaction(async (tx) => {
+      // Satu invoice hanya boleh punya satu pembayaran yang belum diputuskan Bendahara,
+      // supaya kwitansi tidak tercatat dobel saat Simpan diklik lebih dari sekali.
+      await tx.$executeRaw`SELECT id FROM "CustomerInvoice" WHERE id = ${invoice.id} FOR UPDATE`;
+      const pendingPayment = await tx.payment.findFirst({
+        where: {
+          customerInvoiceId: invoice.id,
+          status: { not: 'VOID' },
+          approvalStatus: { in: ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED'] },
+        },
+        select: { receiptNumber: true },
+      });
+      if (pendingPayment) {
+        throw new AppError(
+          409,
+          'PAYMENT_ALREADY_PENDING',
+          `Pembayaran invoice ${invoice.docNumber} sudah dicatat (${pendingPayment.receiptNumber}) dan masih menunggu persetujuan Bendahara.`
+        );
+      }
+
       let targetSessionId = parsed.cashierSessionId || null;
       if (parsed.method === 'CASH' && !targetSessionId) {
         const session = await tx.cashierSession.findFirst({

@@ -256,7 +256,7 @@ const canRecordDiscrepancy = computed(
   () => canEditDetail.value && detail.value?.result === 'SELISIH' && detail.value?.discrepancy?.status !== 'SELISIH'
 );
 
-const canEditDetail = computed(() => Boolean(detail.value && !detail.value.locked && detail.value.status === 'UNIT_VERIFIED'));
+const canEditDetail = computed(() => Boolean(detail.value && !detail.value.locked && ['UNIT_VERIFIED', 'PENDING_APPROVAL'].includes(detail.value.status)));
 
 onMounted(load);
 </script>
@@ -267,7 +267,7 @@ onMounted(load);
       <div>
         <h2 class="card-title">Rekonsiliasi Tiga Sumber Data</h2>
         <span class="card-sub">
-          Pendapatan harian yang sudah diverifikasi Manajer Unit dicocokkan ke mutasi rekening koran, invoice, dan faktur pajak.
+          Pendapatan harian yang sudah sampai di Bendahara (invoice sudah dilengkapi) dicocokkan ke mutasi rekening koran, invoice, dan faktur pajak.
           Nominal harus sama persis. Tunai diperiksa dari bukti yang diunggah.
         </span>
       </div>

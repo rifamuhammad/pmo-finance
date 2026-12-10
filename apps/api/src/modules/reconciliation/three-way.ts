@@ -1,3 +1,4 @@
+import { READY_FOR_TREASURER_WHERE, isReadyForTreasurerPayment } from '../revenue/review-visibility.js';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
@@ -313,7 +314,7 @@ export async function autoMatchDailyRevenueLines(
       source: { not: 'TUNAI' },
       payment: {
         revenueType: { not: null },
-        approvalStatus: UNIT_VERIFIED,
+        ...READY_FOR_TREASURER_WHERE,
         status: { not: 'VOID' },
         paymentDate: { gte: new Date((minDay - MAX_BANK_LAG_DAYS) * DAY_MS), lt: new Date((maxDay + 1) * DAY_MS) },
       },
@@ -459,7 +460,7 @@ function audit(req: Request, data: { action: string; entityType: string; entityI
 async function loadEditableSourceLine(db: Prisma.TransactionClient | typeof prisma, id: string) {
   const line = await db.paymentSourceLine.findUnique({
     where: { id },
-    include: { payment: { select: { id: true, receiptNumber: true, approvalStatus: true, revenueType: true, status: true, paymentDate: true } } },
+    include: { payment: { select: { id: true, receiptNumber: true, approvalStatus: true, customerInvoiceId: true, revenueType: true, status: true, paymentDate: true } } },
   });
   if (!line || !line.payment.revenueType || line.payment.status === 'VOID') {
     throw new AppError(404, 'SOURCE_LINE_NOT_FOUND', 'Sumber bayar pendapatan tidak ditemukan.');
@@ -467,8 +468,8 @@ async function loadEditableSourceLine(db: Prisma.TransactionClient | typeof pris
   if (line.payment.approvalStatus === FINAL) {
     throw new AppError(409, 'LOCKED_FINAL', `Pendapatan ${line.payment.receiptNumber} sudah Final dan terkunci.`);
   }
-  if (line.payment.approvalStatus !== UNIT_VERIFIED) {
-    throw new AppError(409, 'NOT_READY_FOR_RECONCILIATION', `Pendapatan ${line.payment.receiptNumber} belum diverifikasi Manager Unit.`);
+  if (!isReadyForTreasurerPayment(line.payment)) {
+    throw new AppError(409, 'NOT_READY_FOR_RECONCILIATION', `Pendapatan ${line.payment.receiptNumber} belum sampai di Bendahara (invoice belum dilengkapi).`);
   }
   return line;
 }
@@ -482,7 +483,7 @@ threeWayRouter.get('/', requirePermission('revenue:reconcile'), async (req, res,
     const range = resolveRange(q.from, q.to);
     const rows = await computeThreeWay(prisma, {
       revenueType: { not: null },
-      approvalStatus: { in: RECONCILABLE_STATUSES },
+      OR: [...READY_FOR_TREASURER_WHERE.OR, { approvalStatus: FINAL }],
       status: { not: 'VOID' },
       paymentDate: { gte: range.start, lt: range.endExclusive },
       ...(q.businessUnitId ? { businessUnitId: q.businessUnitId } : {}),
@@ -682,7 +683,7 @@ threeWayRouter.post('/source-lines/:id/cash-check', requirePermission('revenue:r
       const line = await loadEditableSourceLine(tx, id);
       if (line.source !== 'TUNAI') throw new AppError(400, 'NOT_CASH_SOURCE', 'Pemeriksaan manual hanya untuk sumber Tunai.');
       const changed = await tx.paymentSourceLine.updateMany({
-        where: { id: line.id, payment: { approvalStatus: UNIT_VERIFIED } },
+        where: { id: line.id, payment: READY_FOR_TREASURER_WHERE },
         data: {
           cashCheckStatus: body.result,
           cashCheckNote: body.result === 'SELISIH' ? body.note! : body.note || null,
@@ -804,7 +805,7 @@ threeWayRouter.post('/source-lines/:id/mdr', requirePermission('revenue:reconcil
         );
       }
       const changed = await tx.paymentSourceLine.updateMany({
-        where: { id: line.id, payment: { approvalStatus: UNIT_VERIFIED } },
+        where: { id: line.id, payment: READY_FOR_TREASURER_WHERE },
         data: { mdrFeeAmount: fromCents(fee), mdrRecordedById: req.user!.userId, mdrRecordedByName: req.user!.fullName, mdrRecordedAt: new Date() },
       });
       if (changed.count !== 1) throw new AppError(409, 'STATUS_CHANGED', 'Status pendapatan sudah berubah. Muat ulang halaman.');

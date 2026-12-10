@@ -357,6 +357,7 @@ async function saveDraft(): Promise<DailyRevenue> {
 }
 
 async function onSaveDraft() {
+  if (busy.value) return;
   errorMsg.value = '';
   busy.value = true;
   try {
@@ -371,6 +372,7 @@ async function onSaveDraft() {
 }
 
 async function onSubmit() {
+  if (busy.value) return;
   errorMsg.value = '';
   const invalid = validate();
   if (invalid) {

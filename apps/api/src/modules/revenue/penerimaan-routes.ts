@@ -1,3 +1,4 @@
+import { notYetForReviewerWhere } from './review-visibility.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -1291,6 +1292,78 @@ penerimaanRouter.post('/customer-invoices/:id/reissue', requirePermission('reven
   }
 });
 
+/**
+ * Menyetujui invoice: jurnal pengakuan (Piutang/Pendapatan/Pajak), status ISSUED, notifikasi, audit.
+ * Dipakai tombol Setujui di menu Invoice dan finalisasi Buku Harian (invoice dari Lengkapi Invoice
+ * ikut disetujui saat Bendahara memfinalisasi catatannya).
+ */
+export async function approveCustomerInvoiceInTx(
+  tx: any,
+  inv: any,
+  actor: { userId: string; fullName: string; roleCode: string; requestId?: string }
+) {
+  await postOfficialInvoiceRecognitionJournal(tx, inv, {
+    userId: actor.userId,
+    fullName: actor.fullName,
+  });
+
+  const nextInv = await tx.customerInvoice.update({
+    where: { id: inv.id },
+    data: {
+      status: 'ISSUED',
+      approvalStatus: 'APPROVED',
+      approvedById: actor.userId,
+      approvedByName: actor.fullName,
+      approvedAt: new Date(),
+      rejectedById: null,
+      rejectedByName: null,
+      rejectedAt: null,
+      rejectionReason: null,
+    },
+    include: { customer: true, businessUnit: true, lines: true },
+  });
+
+  // Auto-clear stale pending/reminder notifications for this invoice
+  await resolveEntityNotifications(tx, 'CustomerInvoice', inv.id);
+
+  if (inv.createdById && inv.createdById !== actor.userId) {
+    await pushNotification(tx, {
+      userId: inv.createdById,
+      category: 'APPROVAL_APPROVED',
+      title: `Invoice ${inv.docNumber}`,
+      message: compactParts([
+        `Disetujui ${shortActorName(actor.fullName)}`,
+        inv.customer.name,
+        formatIdrCompact(inv.totalAmount),
+        'Siap dicetak.',
+      ]),
+      severity: 'INFO',
+      targetUrl: '/revenue?tab=invoices',
+      entityType: 'CustomerInvoice',
+      entityId: inv.id,
+    });
+  }
+
+  await recordAuditLog(
+    {
+      actorId: actor.userId,
+      actorName: actor.fullName,
+      actorRole: actor.roleCode,
+      action: 'OFFICIAL_INVOICE_APPROVED',
+      module: 'REVENUE',
+      entityType: 'CustomerInvoice',
+      entityId: inv.id,
+      entityCode: inv.docNumber,
+      summary: `Menyetujui penerbitan Invoice ${inv.docNumber} (${inv.businessUnit.code}, ${inv.customer.name}) sebesar Rp ${Number(inv.totalAmount).toLocaleString('id-ID')}`,
+      afterData: { status: 'ISSUED', approvalStatus: 'APPROVED', approvedByName: actor.fullName },
+      requestId: actor.requestId,
+    },
+    tx as any
+  );
+
+  return nextInv;
+}
+
 // Approve Invoice (Manager Finance) -> posts balanced AR/Revenue/Tax GL journal & unlocks print/payment
 penerimaanRouter.post('/customer-invoices/:id/approve', requirePermission('payment:approve'), async (req, res, next) => {
   try {
@@ -1309,68 +1382,14 @@ penerimaanRouter.post('/customer-invoices/:id/approve', requirePermission('payme
       throw new AppError(409, 'INVALID_APPROVAL_STATE', `Invoice ${inv.docNumber} berstatus ${inv.approvalStatus}. Ajukan ulang terlebih dahulu sebelum disetujui.`);
     }
 
-    const updated = await prisma.$transaction(async (tx) => {
-      await postOfficialInvoiceRecognitionJournal(tx, inv, {
+    const updated = await prisma.$transaction((tx) =>
+      approveCustomerInvoiceInTx(tx, inv, {
         userId: req.user!.userId,
         fullName: req.user!.fullName,
-      });
-
-      const nextInv = await tx.customerInvoice.update({
-        where: { id: inv.id },
-        data: {
-          status: 'ISSUED',
-          approvalStatus: 'APPROVED',
-          approvedById: req.user!.userId,
-          approvedByName: req.user!.fullName,
-          approvedAt: new Date(),
-          rejectedById: null,
-          rejectedByName: null,
-          rejectedAt: null,
-          rejectionReason: null,
-        },
-        include: { customer: true, businessUnit: true, lines: true },
-      });
-
-      // Auto-clear stale pending/reminder notifications for this invoice
-      await resolveEntityNotifications(tx, 'CustomerInvoice', inv.id);
-
-      if (inv.createdById && inv.createdById !== req.user!.userId) {
-        await pushNotification(tx, {
-          userId: inv.createdById,
-          category: 'APPROVAL_APPROVED',
-          title: `Invoice ${inv.docNumber}`,
-          message: compactParts([
-            `Disetujui ${shortActorName(req.user!.fullName)}`,
-            inv.customer.name,
-            formatIdrCompact(inv.totalAmount),
-            'Siap dicetak.',
-          ]),
-          severity: 'INFO',
-          targetUrl: '/revenue?tab=invoices',
-          entityType: 'CustomerInvoice',
-          entityId: inv.id,
-        });
-      }
-
-      await recordAuditLog(
-        {
-          actorId: req.user!.userId,
-          actorName: req.user!.fullName,
-          actorRole: req.user!.roleCode,
-          action: 'OFFICIAL_INVOICE_APPROVED',
-          module: 'REVENUE',
-          entityType: 'CustomerInvoice',
-          entityId: inv.id,
-          entityCode: inv.docNumber,
-          summary: `Menyetujui penerbitan Invoice ${inv.docNumber} (${inv.businessUnit.code}, ${inv.customer.name}) sebesar Rp ${Number(inv.totalAmount).toLocaleString('id-ID')}`,
-          afterData: { status: 'ISSUED', approvalStatus: 'APPROVED', approvedByName: req.user!.fullName },
-          requestId: req.requestId,
-        },
-        tx as any
-      );
-
-      return nextInv;
-    });
+        roleCode: req.user!.roleCode,
+        requestId: req.requestId,
+      })
+    );
 
     res.json({ success: true, data: updated, meta: { requestId: req.requestId } });
   } catch (err) {
@@ -2764,6 +2783,7 @@ async function loadMonthlyBukuHarianData(params: {
         // DRAFT dan UNIT_VERIFIED dari pendapatan harian (FIN-30, FIN-34) ikut tampil di tabel Buku Harian.
         status: { in: ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'CONFIRMED', 'REJECTED', 'VOID'] },
         paymentDate: { gte: start, lt: end },
+        ...notYetForReviewerWhere(params.user?.roleCode),
       }
     : {
         status: 'CONFIRMED',

@@ -262,6 +262,33 @@ async function openInvoiceDocs(inv: any) {
     dailyDocsLoading.value = false;
   }
 }
+// Cek Bukti: pratinjau di dalam popup (expand ke bawah) atau buka di tab baru.
+const docPreview = ref<{ key: string; url: string; mime: string } | null>(null);
+const docPreviewLoading = ref('');
+function closeDocPreview() {
+  if (docPreview.value) URL.revokeObjectURL(docPreview.value.url);
+  docPreview.value = null;
+}
+async function toggleDocPreview(key: string, path: string) {
+  if (docPreview.value?.key === key) {
+    closeDocPreview();
+    return;
+  }
+  closeDocPreview();
+  docPreviewLoading.value = key;
+  try {
+    const { blob, contentType } = await fetchApiBlob(path);
+    docPreview.value = { key, url: URL.createObjectURL(blob), mime: contentType || blob.type };
+  } catch (err: any) {
+    dailyDocsError.value = err.message || 'Gagal memuat bukti.';
+  } finally {
+    docPreviewLoading.value = '';
+  }
+}
+watch(dailyDocsOpen, (open) => {
+  if (!open) closeDocPreview();
+});
+
 async function openDailyFile(path: string) {
   try {
     const { blob } = await fetchApiBlob(path);
@@ -340,6 +367,19 @@ const issueReceiptModalOpen = ref(false);
 const issueReceiptSelectedId = ref('');
 const issueReceiptType = ref<'KUITANSI' | 'KUITANSI_UM'>('KUITANSI');
 const issueReceiptBusy = ref(false);
+// Cegah simpan dobel: selama satu form sedang dikirim, klik atau Enter berikutnya diabaikan.
+const formBusy = ref(false);
+function once<A extends any[]>(fn: (...args: A) => Promise<unknown> | unknown) {
+  return async (...args: A) => {
+    if (formBusy.value) return;
+    formBusy.value = true;
+    try {
+      await fn(...args);
+    } finally {
+      formBusy.value = false;
+    }
+  };
+}
 const issueReceiptError = ref('');
 const issueReceiptLockedRow = ref<any>(null);
 const importCsvModalOpen = ref(false);
@@ -2878,6 +2918,19 @@ onMounted(() => {
   applyRouteQueryFilters();
   loadAll();
 });
+const submitCreateInvoiceOnce = once(submitCreateInvoice);
+const submitDirectReceiptOnce = once(submitDirectReceipt);
+const submitIssueReceiptFromBhOnce = once(submitIssueReceiptFromBh);
+const submitImportCsvOnce = once(submitImportCsv);
+const submitPaymentOnce = once(submitPayment);
+const submitVoidInvoiceOnce = once(submitVoidInvoice);
+const submitEditProductOnce = once(submitEditProduct);
+const submitAddProductOnce = once(submitAddProduct);
+const submitAddCustomerOnce = once(submitAddCustomer);
+const submitSlipUpdateOnce = once(submitSlipUpdate);
+const submitRejectDocumentOnce = once(submitRejectDocument);
+const submitResubmitDocumentOnce = once(submitResubmitDocument);
+const submitVoidPaymentOnce = once(submitVoidPayment);
 </script>
 
 <template>
@@ -4048,7 +4101,7 @@ onMounted(() => {
       />
 
       <!-- MODE A: BUAT INVOICE -->
-      <form v-if="entryMode === 'INVOICE'" class="clean-form" @submit.prevent="submitCreateInvoice">
+      <form v-if="entryMode === 'INVOICE'" class="clean-form" @submit.prevent="submitCreateInvoiceOnce" :class="{ 'form-busy': formBusy }">
         <div class="form-req-legend">
           <span><span class="req-star">*</span> Wajib diisi</span>
           <span class="legend-dot">&middot;</span>
@@ -4299,7 +4352,7 @@ onMounted(() => {
       </form>
 
       <!-- MODE B: INPUT BUKU HARIAN (CLEAN REQUIRED/OPTIONAL HIERARCHY + 2-COL SUMMARY/UPLOAD) -->
-      <form v-else class="clean-form" @submit.prevent="submitDirectReceipt">
+      <form v-else class="clean-form" @submit.prevent="submitDirectReceiptOnce" :class="{ 'form-busy': formBusy }">
         <div class="form-req-legend">
           <span><span class="req-star">*</span> Wajib diisi</span>
           <span class="legend-dot">&middot;</span>
@@ -4603,7 +4656,7 @@ onMounted(() => {
         @dismiss="issueReceiptError = ''"
       />
 
-      <form class="clean-form" @submit.prevent="submitIssueReceiptFromBh">
+      <form class="clean-form" @submit.prevent="submitIssueReceiptFromBhOnce" :class="{ 'form-busy': formBusy }">
         <!-- Case A: Triggered directly from a Buku Harian row -->
         <div v-if="issueReceiptLockedRow" class="pay-banner">
           <div>
@@ -4686,7 +4739,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 3: IMPORT CSV BUKU HARIAN ==================== -->
     <ModalDialog :open="importCsvModalOpen" title="Import Rekap Harian (CSV)" maxWidth="780px" @close="importCsvModalOpen = false">
-      <form class="clean-form" @submit.prevent="submitImportCsv">
+      <form class="clean-form" @submit.prevent="submitImportCsvOnce" :class="{ 'form-busy': formBusy }">
         <div class="form-2col">
           <div class="field">
             <label>Unit Bisnis</label>
@@ -4733,7 +4786,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 4: CATAT PEMBAYARAN INVOICE ==================== -->
     <ModalDialog :open="paymentModalOpen" title="Catat Pembayaran Invoice" maxWidth="720px" @close="paymentModalOpen = false">
-      <form v-if="selectedInvoiceForPay" class="clean-form" @submit.prevent="submitPayment">
+      <form v-if="selectedInvoiceForPay" class="clean-form" @submit.prevent="submitPaymentOnce" :class="{ 'form-busy': formBusy }">
         <div class="pay-banner">
           <div>
             <strong>{{ selectedInvoiceForPay.docNumber }}</strong>
@@ -4861,7 +4914,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 5: HANGUS (VOID) INVOICE ==================== -->
     <ModalDialog :open="voidModalOpen" title="Batalkan (HANGUS) Invoice" maxWidth="480px" @close="voidModalOpen = false">
-      <form v-if="selectedInvoiceForVoid" class="clean-form" @submit.prevent="submitVoidInvoice">
+      <form v-if="selectedInvoiceForVoid" class="clean-form" @submit.prevent="submitVoidInvoiceOnce" :class="{ 'form-busy': formBusy }">
         <p class="cell-sub">
           Invoice <strong>{{ selectedInvoiceForVoid.docNumber }}</strong> akan ditandai <strong>HANGUS</strong> dan jurnal piutangnya otomatis dibalik.
         </p>
@@ -4878,7 +4931,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 6: EDIT LAYANAN & COA ==================== -->
     <ModalDialog :open="editProdModalOpen" title="Edit Layanan, Tarif & Mapping COA" maxWidth="780px" @close="editProdModalOpen = false">
-      <form v-if="selectedProdForEdit" class="clean-form" @submit.prevent="submitEditProduct">
+      <form v-if="selectedProdForEdit" class="clean-form" @submit.prevent="submitEditProductOnce" :class="{ 'form-busy': formBusy }">
         <div class="auto-sku-strip">
           <span>Kode Layanan (Sistem):</span>
           <strong class="mono-code">{{ selectedProdForEdit.sku }}</strong>
@@ -4962,7 +5015,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 7: TAMBAH LAYANAN BARU ==================== -->
     <ModalDialog :open="addProdModalOpen" title="Tambah Layanan Baru" maxWidth="780px" @close="addProdModalOpen = false">
-      <form class="clean-form" @submit.prevent="submitAddProduct">
+      <form class="clean-form" @submit.prevent="submitAddProductOnce" :class="{ 'form-busy': formBusy }">
         <div class="auto-sku-strip">
           <span>Kode Layanan:</span>
           <strong class="mono-code">{{ addProdSkuPreview }}</strong>
@@ -5055,7 +5108,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 8: PELANGGAN BARU ==================== -->
     <ModalDialog :open="addCustModalOpen" title="Daftarkan Pelanggan / Instansi" maxWidth="600px" @close="addCustModalOpen = false">
-      <form class="clean-form" @submit.prevent="submitAddCustomer">
+      <form class="clean-form" @submit.prevent="submitAddCustomerOnce" :class="{ 'form-busy': formBusy }">
         <div class="form-2col">
           <div class="field">
             <label>Nama Pelanggan / Instansi</label>
@@ -5107,7 +5160,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 9: BUKTI POTONG & TAMPUNGAN ==================== -->
     <ModalDialog :open="slipModalOpen" title="Update Bukti Potong & Status Tampungan" maxWidth="480px" @close="slipModalOpen = false">
-      <form v-if="selectedRowForSlip" class="clean-form" @submit.prevent="submitSlipUpdate">
+      <form v-if="selectedRowForSlip" class="clean-form" @submit.prevent="submitSlipUpdateOnce" :class="{ 'form-busy': formBusy }">
         <div class="field">
           <label>Nomor Bukti Potong PPh / PPN dari Klien</label>
           <input v-model="slipForm.withholdingSlipNo" type="text" class="input" placeholder="Contoh: BP-23-2026-0091" />
@@ -5207,7 +5260,7 @@ onMounted(() => {
       maxWidth="480px"
       @close="rejectModalOpen = false"
     >
-      <form v-if="rejectTargetRow" class="clean-form" @submit.prevent="submitRejectDocument">
+      <form v-if="rejectTargetRow" class="clean-form" @submit.prevent="submitRejectDocumentOnce" :class="{ 'form-busy': formBusy }">
         <p class="cell-sub">
           Dokumen <strong>{{ rejectTargetType === 'INVOICE' ? rejectTargetRow.docNumber : rejectTargetRow.receiptNumber }}</strong>
           <template v-if="rejectTargetType === 'DAILY'">akan dikembalikan ke Staff Unit dengan status <strong>Draft</strong> untuk diperbaiki lalu dikirim ulang.</template>
@@ -5231,7 +5284,7 @@ onMounted(() => {
       maxWidth="680px"
       @close="resubmitModalOpen = false"
     >
-      <form v-if="resubmitTargetRow" class="clean-form" @submit.prevent="submitResubmitDocument">
+      <form v-if="resubmitTargetRow" class="clean-form" @submit.prevent="submitResubmitDocumentOnce" :class="{ 'form-busy': formBusy }">
         <div v-if="resubmitTargetRow.rejectionReason" class="overpay-note" style="margin-top: 0;">
           <strong>Catatan Bendahara:</strong> {{ resubmitTargetRow.rejectionReason }}
         </div>
@@ -5277,7 +5330,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 13: BATALKAN (VOID) DOKUMEN BUKU HARIAN ==================== -->
     <ModalDialog :open="voidPayModalOpen" title="Batalkan Dokumen Buku Harian" maxWidth="480px" @close="voidPayModalOpen = false">
-      <form v-if="selectedPaymentForVoid" class="clean-form" @submit.prevent="submitVoidPayment">
+      <form v-if="selectedPaymentForVoid" class="clean-form" @submit.prevent="submitVoidPaymentOnce" :class="{ 'form-busy': formBusy }">
         <p class="cell-sub">
           Dokumen <strong>{{ selectedPaymentForVoid.receiptNumber }}</strong> akan dibatalkan.
           <template v-if="selectedPaymentForVoid.status === 'CONFIRMED'">
@@ -5461,14 +5514,20 @@ onMounted(() => {
           <div class="lines-head"><strong>Bukti Invoice</strong></div>
           <div class="cell-sub" style="padding: 8px 12px; display: flex; justify-content: space-between; align-items: center;">
             <span>{{ dailyDocsInvoice.invoiceProof ? dailyDocsInvoice.invoiceProof.displayName || 'Lampiran invoice' : 'Tidak ada lampiran di invoice.' }}</span>
-            <button
-              v-if="dailyDocsInvoice.invoiceProof"
-              type="button"
-              class="mini-action-btn ghost"
-              @click="openDailyFile(`/revenue/customer-invoices/${dailyDocsInvoice.id}/proof`)"
-            >
-              Lihat
-            </button>
+            <template v-if="dailyDocsInvoice.invoiceProof">
+              <span class="doc-btns">
+                <button type="button" class="row-ico-btn" :class="{ active: docPreview?.key === 'inv' }" :disabled="docPreviewLoading === 'inv'" title="Lihat di sini" aria-label="Lihat di sini" @click="toggleDocPreview('inv', `/revenue/customer-invoices/${dailyDocsInvoice.id}/proof`)">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+                <button type="button" class="row-ico-btn" title="Buka di tab baru" aria-label="Buka di tab baru" @click="openDailyFile(`/revenue/customer-invoices/${dailyDocsInvoice.id}/proof`)">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg>
+                </button>
+              </span>
+            </template>
+          </div>
+          <div v-if="docPreview?.key === 'inv'" style="padding: 0 12px 12px;">
+            <img v-if="docPreview.mime.startsWith('image/')" :src="docPreview.url" alt="Pratinjau bukti" class="doc-preview-img" />
+            <iframe v-else :src="docPreview.url" title="Pratinjau bukti" class="doc-preview-frame"></iframe>
           </div>
         </div>
         <div v-if="dailyDocsInvoice && !dailyDocsLoading && dailyDocsEntries.length === 0" class="cell-sub">
@@ -5481,22 +5540,31 @@ onMounted(() => {
             </div>
             <table class="clean-table compact">
               <tbody>
-                <tr v-for="l in entry.lines" :key="l.id">
-                  <td>{{ DAILY_SOURCE_LABEL[l.source] || l.source }}</td>
-                  <td class="col-num money">{{ formatRupiah(l.amount) }}</td>
-                  <td class="col-num">
-                    <button
-                      v-if="l.proof"
-                      type="button"
-                      class="mini-action-btn ghost"
-                      :title="l.proof.displayName"
-                      @click="openDailyFile(`/revenue/daily-revenues/${entry.id}/lines/${l.source}/proof`)"
-                    >
-                      Lihat
-                    </button>
-                    <span v-else class="cell-warn-red">Belum ada bukti</span>
-                  </td>
-                </tr>
+                <template v-for="l in entry.lines" :key="l.id">
+                  <tr>
+                    <td>{{ DAILY_SOURCE_LABEL[l.source] || l.source }}</td>
+                    <td class="col-num money">{{ formatRupiah(l.amount) }}</td>
+                    <td class="col-num">
+                      <template v-if="l.proof">
+                        <span class="doc-btns">
+                          <button type="button" class="row-ico-btn" :class="{ active: docPreview?.key === `line-${l.id}` }" :disabled="docPreviewLoading === `line-${l.id}`" title="Lihat di sini" aria-label="Lihat di sini" @click="toggleDocPreview(`line-${l.id}`, `/revenue/daily-revenues/${entry.id}/lines/${l.source}/proof`)">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                          </button>
+                          <button type="button" class="row-ico-btn" title="Buka di tab baru" aria-label="Buka di tab baru" @click="openDailyFile(`/revenue/daily-revenues/${entry.id}/lines/${l.source}/proof`)">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg>
+                          </button>
+                        </span>
+                      </template>
+                      <span v-else class="cell-warn-red">Belum ada bukti</span>
+                    </td>
+                  </tr>
+                  <tr v-if="docPreview?.key === `line-${l.id}`" class="doc-preview-row">
+                    <td :colspan="3">
+                      <img v-if="docPreview.mime.startsWith('image/')" :src="docPreview.url" alt="Pratinjau bukti" class="doc-preview-img" />
+                      <iframe v-else :src="docPreview.url" title="Pratinjau bukti" class="doc-preview-frame"></iframe>
+                    </td>
+                  </tr>
+                </template>
               </tbody>
             </table>
           </div>
@@ -5506,14 +5574,27 @@ onMounted(() => {
             </div>
             <table v-if="entry.documents?.length" class="clean-table compact">
               <tbody>
-                <tr v-for="d in entry.documents" :key="d.id">
-                  <td>{{ d.name }}</td>
-                  <td class="col-num">
-                    <button type="button" class="mini-action-btn ghost" @click="openDailyFile(`/revenue/daily-revenues/${entry.id}/documents/${d.id}`)">
-                      Lihat
-                    </button>
-                  </td>
-                </tr>
+                <template v-for="d in entry.documents" :key="d.id">
+                  <tr>
+                    <td>{{ d.name }}</td>
+                    <td class="col-num">
+                      <span class="doc-btns">
+                        <button type="button" class="row-ico-btn" :class="{ active: docPreview?.key === `doc-${d.id}` }" :disabled="docPreviewLoading === `doc-${d.id}`" title="Lihat di sini" aria-label="Lihat di sini" @click="toggleDocPreview(`doc-${d.id}`, `/revenue/daily-revenues/${entry.id}/documents/${d.id}`)">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                        </button>
+                        <button type="button" class="row-ico-btn" title="Buka di tab baru" aria-label="Buka di tab baru" @click="openDailyFile(`/revenue/daily-revenues/${entry.id}/documents/${d.id}`)">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg>
+                        </button>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr v-if="docPreview?.key === `doc-${d.id}`" class="doc-preview-row">
+                    <td :colspan="2">
+                      <img v-if="docPreview.mime.startsWith('image/')" :src="docPreview.url" alt="Pratinjau bukti" class="doc-preview-img" />
+                      <iframe v-else :src="docPreview.url" title="Pratinjau bukti" class="doc-preview-frame"></iframe>
+                    </td>
+                  </tr>
+                </template>
               </tbody>
             </table>
             <div v-else class="cell-sub" style="padding: 8px 12px;">Tidak ada dokumen pendukung.</div>
@@ -6577,6 +6658,12 @@ onMounted(() => {
 .cell-warn { font-size: 12px; color: #d97706; font-weight: 500; margin-top: 2px; }
 .cell-warn-red { font-size: 12px; color: #dc2626; font-weight: 600; margin-top: 2px; }
 .coa-missing { color: #dc2626; font-weight: 600; }
+.form-busy button[type='submit'] { pointer-events: none; opacity: 0.6; }
+.doc-btns { display: inline-flex; gap: 6px; justify-content: flex-end; }
+.row-ico-btn.active { background: #e0ecff; color: #1d4ed8; }
+.doc-preview-row td { background: #f8fafc; padding: 10px 12px; }
+.doc-preview-img { display: block; max-width: 100%; max-height: 420px; margin: 0 auto; border-radius: 8px; object-fit: contain; }
+.doc-preview-frame { display: block; width: 100%; height: 420px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; }
 .link-mini-btn { margin-left: 8px; border: 0; background: none; padding: 0; color: #1d4ed8; font-size: 0.78rem; font-weight: 600; cursor: pointer; text-decoration: underline; }
 .manual-customer { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 8px; }
 .unit-mini-tag {

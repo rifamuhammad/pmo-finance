@@ -1,3 +1,4 @@
+import { notYetForReviewerWhere } from './review-visibility.js';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -22,6 +23,7 @@ import {
   REVENUE_APPROVER_ROLE,
   postDirectReceiptJournal,
   postDailyRevenueInvoiceSettlement,
+  approveCustomerInvoiceInTx,
   postReconAdjustmentJournal,
   generateOfficialDocNo,
   getDefaultRevenueCoaForUnit,
@@ -216,7 +218,7 @@ const LINKABLE_INVOICE_STATUSES = ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE', 'SENT'
 /**
  * FIN-32: invoice yang ditautkan harus milik unit yang sama, sudah disetujui, dan belum lunas atau batal.
  * `allowPending`: invoice yang dibuat lewat Lengkapi Invoice boleh tertaut walau belum disetujui Bendahara.
- * Finalisasi tetap menolak invoice yang belum disetujui (postDailyRevenueInvoiceSettlement).
+ * Invoice yang masih menunggu persetujuan ikut disetujui saat catatan difinalisasi Bendahara.
  */
 async function loadLinkableInvoice(tx: any, unitId: string, invoiceId: string, opts?: { allowPending?: boolean }) {
   const inv = await tx.customerInvoice.findUnique({ where: { id: invoiceId } });
@@ -516,7 +518,7 @@ export async function createDailyRevenueDraft(
 dailyRevenueRouter.get('/', requirePermission('revenue:view'), async (req, res, next) => {
   try {
     const q = listQuerySchema.parse(req.query);
-    const where: any = { revenueType: { not: null } };
+    const where: any = { revenueType: { not: null }, ...notYetForReviewerWhere(req.user!.roleCode) };
     if (isUnitScopedRole(req.user!.roleCode)) {
       where.businessUnitId = requireOwnUnitId(req); // query businessUnitId diabaikan untuk role unit
     } else if (q.businessUnitId) {
@@ -1164,6 +1166,17 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
       }
 
       const actor = { userId: req.user!.userId, fullName: req.user!.fullName };
+      // Invoice dari Lengkapi Invoice ikut disetujui saat catatan difinalisasi (satu keputusan Bendahara).
+      if (payment.customerInvoiceId) {
+        await tx.$executeRaw`SELECT id FROM "CustomerInvoice" WHERE id = ${payment.customerInvoiceId} FOR UPDATE`;
+        const inv = await tx.customerInvoice.findUnique({
+          where: { id: payment.customerInvoiceId },
+          include: { customer: true, businessUnit: true, lines: true },
+        });
+        if (inv && inv.status !== 'VOID' && inv.approvalStatus === 'PENDING_APPROVAL') {
+          await approveCustomerInvoiceInTx(tx, inv, { ...actor, roleCode: req.user!.roleCode, requestId: req.requestId });
+        }
+      }
       const journal = payment.customerInvoiceId
         ? await postDailyRevenueInvoiceSettlement(tx, payment, actor)
         : await postDirectReceiptJournal(tx, payment, actor);
