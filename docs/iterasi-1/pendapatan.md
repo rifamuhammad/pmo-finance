@@ -137,7 +137,8 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Tambah:** periode harian, mingguan, triwulan, tahunan; filter jenis pendapatan dan sumber bayar; akses Bendahara, Manager Keuangan, GM PMO.
 - **Titik mulai:** `PenerimaanLaporanView.vue`, `penerimaan-routes.ts`.
 - **Aturan:** laporan hanya menghitung data Final (usulan). Target tidak ditampilkan di laporan harian dan mingguan (usulan).
-- **TODO:** Manager Unit perlu akses laporan unitnya atau tidak.
+- **Keputusan (10 Desember 2026):** Manager Unit boleh melihat laporan dan target unitnya sendiri. Export .xlsx untuk semua periode. Laporan hanya menghitung data Final. Target tampil di laporan bulanan, triwulan, dan tahunan untuk Bendahara, Manager Keuangan, GM PMO, dan Manager Unit (unit sendiri); tidak tampil di harian dan mingguan.
+- **Hasil:** `GET /revenue/reports/periodic` dan `/periodic/export.xlsx`, halaman `/penerimaan/laporan/periodik` (menu Laporan Periodik). `revenuetarget:view` dan `revenuereport:view` diperluas, lihat security.md.
 
 ## 6. Tambahan hasil meeting 8 Desember 2026
 

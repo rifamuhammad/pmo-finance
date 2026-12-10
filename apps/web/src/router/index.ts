@@ -11,6 +11,7 @@ import RevenueCashierView from '../modules/RevenueCashierView.vue';
 import PenerimaanPembukuanView from '../modules/PenerimaanPembukuanView.vue';
 import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
 import RekapSumberBayarView from '../modules/RekapSumberBayarView.vue';
+import LaporanPeriodikView from '../modules/LaporanPeriodikView.vue';
 import SelisihRekonsiliasiView from '../modules/SelisihRekonsiliasiView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
 import PenerimaanTargetView from '../modules/PenerimaanTargetView.vue';
@@ -90,6 +91,13 @@ export const router = createRouter({
           name: 'penerimaan-laporan',
           component: PenerimaanLaporanView,
           meta: { title: 'Laporan Pendapatan', permission: 'revenue:view' },
+        },
+        {
+          // FIN-36 Laporan periodik dan target vs realisasi
+          path: 'penerimaan/laporan/periodik',
+          name: 'penerimaan-laporan-periodik',
+          component: LaporanPeriodikView,
+          meta: { title: 'Laporan Periodik', permission: 'revenuereport:view' },
         },
         {
           // FIN-31 Rekap per tanggal dan per sumber bayar (Bendahara)
