@@ -1,3 +1,4 @@
+import { shiftInclude, serializeSpecial } from './khusus.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
@@ -86,6 +87,7 @@ const noteSchema = z.object({ note: z.string().trim().max(1000).optional() }).st
 // -------------------------------------------------------------
 const procurementInclude = {
   items: { include: { budgetLine: { select: { id: true, description: true } } } },
+  shifts: shiftInclude,
   quotations: {
     include: { vendor: { select: { id: true, code: true, name: true, status: true, hasConflictOfInterest: true } } },
     orderBy: { totalAmount: 'asc' },
@@ -150,6 +152,8 @@ function serializeProcurement(cr: CrProcurement, user: User) {
     minVendors: MIN_VENDORS,
     totalAmount: Number(cr.totalAmount),
     estimatedAmount: Number(cr.estimatedAmount),
+    // FIN-52
+    ...serializeSpecial(cr),
     selectedVendorId: cr.selectedVendorId,
     selectedVendor: cr.selectedVendor,
     selectionReason: cr.selectionReason,
@@ -264,6 +268,7 @@ pengadaanRouter.put('/:id/pengadaan', requirePermission('procurement:create'), a
         id: cr.id,
         budgetId: cr.budgetId,
         items: finalItems.map((i) => ({ budgetLineId: i.budgetLineId, totalAmount: new Prisma.Decimal(i.totalAmount) })),
+        shifts: await tx.costRequestShift.findMany({ where: { costRequestId: cr.id } }),
       });
       if (problems.length) {
         throw new AppError(

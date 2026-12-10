@@ -12,11 +12,15 @@ import { formatRupiah, formatDateTime } from '../../utils/format';
 import Drawer from 'primevue/drawer';
 import AlertBanner from '../../components/AlertBanner.vue';
 import SimilarRequestsNote from './SimilarRequestsNote.vue';
+import SpecialRequestNote, { type Shift } from './SpecialRequestNote.vue';
 import { PPH_OPTIONS, previewTax, type TaxInfo } from './pajak';
 import StateBanner from '../../components/StateBanner.vue';
 import CurrencyInput from '../../components/CurrencyInput.vue';
 
 interface Row {
+  isSpecial?: boolean;
+  specialReason?: string | null;
+  shifts?: Shift[];
   id: string;
   docNumber: string;
   title: string;
@@ -582,6 +586,7 @@ onMounted(load);
           <strong>Dikembalikan ke Purchasing:</strong> {{ detail.returnNote }}
         </p>
         <p v-if="detail.rejectReason" class="note-box bad"><strong>Alasan ditolak:</strong> {{ detail.rejectReason }}</p>
+        <SpecialRequestNote v-if="detail.isSpecial" :reason="detail.specialReason ?? null" :shifts="detail.shifts ?? []" />
         <SimilarRequestsNote :cost-request-id="detail.id" />
         <div v-if="detail.fundProblems?.length" class="note-box bad">
           <strong>Dana belum cukup untuk diteruskan:</strong>

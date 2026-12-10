@@ -11,6 +11,7 @@ import { formatRupiah, formatDateTime } from '../../utils/format';
 import ModalDialog from '../../components/ModalDialog.vue';
 import AlertBanner from '../../components/AlertBanner.vue';
 import SimilarRequestsNote from './SimilarRequestsNote.vue';
+import SpecialRequestNote, { type Shift } from './SpecialRequestNote.vue';
 import CurrencyInput from '../../components/CurrencyInput.vue';
 
 interface Funds { released: number; used: number; reserved: number; available: number }
@@ -50,6 +51,9 @@ interface CostRequest {
   budget: { id: string; docNumber: string };
   budgetId: string;
   items: Item[];
+  isSpecial?: boolean;
+  specialReason?: string | null;
+  shifts?: (Shift & { fromLineId: string; toLineId: string })[];
   actions: { canEdit: boolean; canSubmit: boolean; canDecide: boolean; canDuplicate: boolean; canDelete?: boolean; canWithdraw?: boolean };
   history?: { id: string; action: string; summary: string; actorName: string; createdAt: string }[];
   funds?: Funds;
@@ -253,6 +257,8 @@ const options = ref<{ units: { id: string; code: string; name: string }[]; busin
   drauks: [],
 });
 const form = ref({ businessUnitId: '', budgetId: '', title: '', neededDate: '', notes: '', items: [] as Item[] });
+// FIN-52: pengajuan khusus. sources memetakan pos yang kurang ke pos sumber geseran.
+const special = ref({ enabled: false, reason: '', sources: {} as Record<string, string> });
 
 const emptyItem = (): Item => ({ budgetLineId: '', name: '', costType: 'VARIABLE', quantity: 1, unit: '', unitPrice: 0, note: '' });
 const drauk = computed(() => options.value.drauks.find((d) => d.budgetId === form.value.budgetId) ?? null);
@@ -260,11 +266,26 @@ const lineById = (id: string) => drauk.value?.lines.find((l) => l.id === id);
 const itemTotal = (i: Item) => Math.round((Number(i.quantity) || 0) * (Number(i.unitPrice) || 0));
 const formTotal = computed(() => form.value.items.reduce((s, i) => s + itemTotal(i), 0));
 const availableAfter = computed(() => (drauk.value?.funds.available ?? 0) - formTotal.value);
-const lineOver = computed(() => {
+const overLines = computed(() => {
   const per = new Map<string, number>();
   for (const i of form.value.items) per.set(i.budgetLineId, (per.get(i.budgetLineId) ?? 0) + itemTotal(i));
-  return [...per].filter(([id, amt]) => id && amt > (lineById(id)?.available ?? 0)).map(([id]) => lineById(id)?.description ?? '');
+  return [...per]
+    .filter(([id, amt]) => id && amt > (lineById(id)?.available ?? 0))
+    .map(([id, amt]) => ({ id, description: lineById(id)?.description ?? '', shortfall: amt - (lineById(id)?.available ?? 0) }));
 });
+// Pos yang bisa jadi sumber geseran: tidak dipakai item di pengajuan ini.
+const sourceLines = computed(() => (drauk.value?.lines ?? []).filter((l) => !form.value.items.some((i) => i.budgetLineId === l.id)));
+const shiftsCovered = computed(() => {
+  if (!special.value.enabled) return false;
+  const need = new Map<string, number>();
+  for (const o of overLines.value) {
+    const src = special.value.sources[o.id];
+    if (!src) return false;
+    need.set(src, (need.get(src) ?? 0) + o.shortfall);
+  }
+  return [...need].every(([src, amt]) => amt <= (lineById(src)?.available ?? 0));
+});
+const lineOver = computed(() => (shiftsCovered.value ? [] : overLines.value.map((o) => o.description)));
 const overBudget = computed(() => availableAfter.value < 0 || lineOver.value.length > 0);
 
 async function loadOptions(unitId = '') {
@@ -287,6 +308,11 @@ async function openForm(existing?: CostRequest) {
     neededDate: existing?.neededDate ? existing.neededDate.slice(0, 10) : '',
     notes: existing?.notes ?? '',
     items: existing ? existing.items.map((i) => ({ ...i, unit: i.unit ?? '', note: i.note ?? '' })) : [emptyItem()],
+  };
+  special.value = {
+    enabled: Boolean(existing?.isSpecial),
+    reason: existing?.specialReason ?? '',
+    sources: Object.fromEntries((existing?.shifts ?? []).map((s) => [s.toLineId, s.fromLineId])),
   };
   try {
     await loadOptions(form.value.businessUnitId);
@@ -323,6 +349,13 @@ async function saveForm(submit: boolean) {
       unitPrice: Number(i.unitPrice),
       note: (i.note ?? '').trim() || undefined,
     })),
+    special:
+      special.value.enabled && overLines.value.length
+        ? {
+            reason: special.value.reason.trim(),
+            shifts: overLines.value.map((o) => ({ fromLineId: special.value.sources[o.id] ?? '', toLineId: o.id, amount: o.shortfall })),
+          }
+        : undefined,
   };
   busy.value = true;
   try {
@@ -512,6 +545,7 @@ onMounted(load);
           <div><span class="cell-sub">Terpakai dan dipesan</span><strong>{{ formatRupiah(detail.funds.used + detail.funds.reserved) }}</strong></div>
           <div><span class="cell-sub">Tersedia</span><strong>{{ formatRupiah(detail.funds.available) }}</strong></div>
         </div>
+        <SpecialRequestNote v-if="detail.isSpecial" :reason="detail.specialReason ?? null" :shifts="detail.shifts ?? []" />
         <SimilarRequestsNote :cost-request-id="detail.id" />
         <div v-if="detail.fundProblems?.length" class="note-box bad">
           <strong>Dana belum cukup untuk diteruskan:</strong>
@@ -675,6 +709,35 @@ onMounted(load);
           <textarea id="pg-notes" v-model="form.notes" class="form-input pg-notes" rows="2" maxlength="1000" />
         </div>
 
+        <section v-if="overLines.length" class="special-box">
+          <label class="special-toggle">
+            <input v-model="special.enabled" type="checkbox" />
+            <span><strong>Ajukan sebagai pengajuan khusus</strong>, misalnya untuk event. Kekurangan pagu ditutup dengan menggeser sisa pagu dari pos lain di DRAUK yang sama, dan disahkan GM PMO.</span>
+          </label>
+          <template v-if="special.enabled">
+            <div class="field">
+              <label class="form-label" for="pg-sp-reason">Alasan pengajuan khusus</label>
+              <textarea id="pg-sp-reason" v-model="special.reason" class="form-input pg-notes" rows="2" maxlength="1000" placeholder="Contoh: Konsumsi wisuda semester ganjil, peserta bertambah 200 orang" />
+            </div>
+            <div v-for="o in overLines" :key="o.id" class="shift-row">
+              <div class="shift-need">
+                <span class="cell-sub">Pos {{ o.description }} kurang</span>
+                <strong>{{ formatRupiah(o.shortfall) }}</strong>
+              </div>
+              <div class="field">
+                <label class="form-label" :for="`pg-sp-${o.id}`">Ambil dari pos</label>
+                <select :id="`pg-sp-${o.id}`" v-model="special.sources[o.id]" class="form-input">
+                  <option :value="undefined" disabled>Pilih pos sumber</option>
+                  <option v-for="l in sourceLines" :key="l.id" :value="l.id" :disabled="l.available < o.shortfall">
+                    {{ l.description }} · sisa {{ formatRupiah(l.available) }}
+                  </option>
+                </select>
+              </div>
+            </div>
+            <p v-if="!sourceLines.some((l) => l.available > 0)" class="note-box warn">Tidak ada pos lain yang masih punya sisa. Minta Bendahara merevisi DRAUK.</p>
+          </template>
+        </section>
+
         <div v-if="drauk" class="funds-row" :class="{ over: overBudget }">
           <div><span class="cell-sub">Dana unit tersedia</span><strong>{{ formatRupiah(drauk.funds.available) }}</strong></div>
           <div><span class="cell-sub">Total pengajuan</span><strong>{{ formatRupiah(formTotal) }}</strong></div>
@@ -682,7 +745,7 @@ onMounted(load);
         </div>
         <p v-if="overBudget" class="note-box warn">
           <template v-if="availableAfter < 0">Total melebihi dana unit yang sudah diterima dari block grant.</template>
-          <template v-if="lineOver.length"> Pos {{ lineOver.join(', ') }} melebihi sisa pagunya.</template>
+          <template v-if="lineOver.length"> Pos {{ lineOver.join(', ') }} melebihi sisa pagunya.{{ special.enabled ? ' Pilih pos sumber yang sisanya cukup.' : ' Kalau memang perlu, centang pengajuan khusus untuk menggeser pagu dari pos lain.' }}</template>
           Pengajuan tetap bisa diajukan, tapi Manager Unit baru bisa menyetujui setelah dananya cukup.
         </p>
 
@@ -786,6 +849,12 @@ onMounted(load);
 .c-4 { grid-column: span 4; }
 .c-6 { grid-column: span 6; }
 .form-input.num { text-align: right; }
+.special-box { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid #c7d8ee; border-radius: 10px; background: #f5f8fc; }
+.special-toggle { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; color: #1e3a5f; line-height: 1.5; cursor: pointer; }
+.special-toggle input { margin-top: 3px; }
+.shift-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 14px; align-items: end; }
+.shift-need { display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; }
+.shift-need strong { font-size: 14px; color: #b45309; font-variant-numeric: tabular-nums; }
 .add-item { height: 40px; border: 1px dashed #c7d2e0; border-radius: 10px; background: #fff; color: #034693; font-size: 13px; font-weight: 500; cursor: pointer; }
 .add-item:hover:not(:disabled) { background: #f5f8fc; border-color: #034693; }
 .add-item:disabled { color: #9ca3af; cursor: not-allowed; }
