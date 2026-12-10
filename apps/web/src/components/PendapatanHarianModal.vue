@@ -31,6 +31,9 @@ interface DailyRevenue {
   activityTitle: string;
   rincianLabel: string;
   externalInvoiceNo: string | null;
+  // FIN-32: invoice di sistem yang dibayar lewat pendapatan ini
+  customerInvoiceId: string | null;
+  invoiceDocNumber: string | null;
   referenceNo: string;
   notes: string | null;
   grossAmount: string;
@@ -80,6 +83,7 @@ function emptyForm() {
     activityTitle: '',
     rincianLabel: '',
     externalInvoiceNo: '',
+    customerInvoiceId: '',
     referenceNo: '',
     notes: '',
     amounts: { TRANSFER: 0, QRIS: 0, DEBIT: 0, KREDIT: 0, TUNAI: 0 } as Record<Source, number>,
@@ -87,6 +91,25 @@ function emptyForm() {
 }
 
 const form = ref(emptyForm());
+
+// FIN-32: pilihan invoice unit untuk rekonsiliasi tiga sumber.
+interface InvoiceOption {
+  id: string;
+  docNumber: string;
+  customerName: string | null;
+  totalAmount: string;
+  balanceDue: string;
+}
+const invoiceOptions = ref<InvoiceOption[]>([]);
+async function loadInvoiceOptions() {
+  if (!auth.hasPermission('revenue:create')) return;
+  try {
+    invoiceOptions.value = (await apiFetch<InvoiceOption[]>('/revenue/daily-revenues/invoice-options')).data;
+  } catch {
+    invoiceOptions.value = [];
+  }
+}
+const selectedInvoice = computed(() => invoiceOptions.value.find((i) => i.id === form.value.customerInvoiceId) ?? null);
 const entry = ref<DailyRevenue | null>(null);
 const pendingFiles = ref<Partial<Record<Source, { dataUrl: string; fileName: string }>>>({});
 const loading = ref(false);
@@ -138,6 +161,7 @@ function fillFrom(data: DailyRevenue) {
     activityTitle: data.activityTitle || '',
     rincianLabel: data.rincianLabel || '',
     externalInvoiceNo: data.externalInvoiceNo || '',
+    customerInvoiceId: data.customerInvoiceId || '',
     referenceNo: data.referenceNo && data.referenceNo !== data.receiptNumber ? data.referenceNo : '',
     notes: data.notes || '',
     amounts,
@@ -152,6 +176,7 @@ watch(
     pendingFiles.value = {};
     entry.value = null;
     form.value = emptyForm();
+    loadInvoiceOptions();
     if (!id) return;
     loading.value = true;
     try {
@@ -210,6 +235,7 @@ function buildPayload() {
     activityTitle: form.value.activityTitle.trim(),
     rincianLabel: form.value.rincianLabel.trim(),
     ...(form.value.externalInvoiceNo.trim() ? { externalInvoiceNo: form.value.externalInvoiceNo.trim() } : {}),
+    customerInvoiceId: form.value.customerInvoiceId || null,
     ...(form.value.referenceNo.trim() ? { referenceNo: form.value.referenceNo.trim() } : {}),
     ...(form.value.notes.trim() ? { notes: form.value.notes.trim() } : {}),
     lines: activeSources.value.map((s) => ({ source: s.value, amount: toMoneyString(form.value.amounts[s.value]) })),
@@ -334,6 +360,22 @@ async function onSubmit() {
             <span>No. referensi</span>
             <input v-model="form.referenceNo" type="text" class="input" maxlength="100" />
           </label>
+          <label class="ph-field ph-span-2">
+            <span>Invoice</span>
+            <select v-if="canEdit" v-model="form.customerInvoiceId" class="input">
+              <option value="">Tanpa invoice</option>
+              <option v-if="entry?.customerInvoiceId && !invoiceOptions.some((i) => i.id === entry!.customerInvoiceId)" :value="entry.customerInvoiceId">
+                {{ entry.invoiceDocNumber || 'Invoice tertaut' }}
+              </option>
+              <option v-for="inv in invoiceOptions" :key="inv.id" :value="inv.id">
+                {{ inv.docNumber }} · {{ inv.customerName || '-' }} · sisa {{ formatIdr(inv.balanceDue) }}
+              </option>
+            </select>
+            <input v-else type="text" class="input" :value="entry?.invoiceDocNumber || 'Tanpa invoice'" readonly />
+            <small v-if="selectedInvoice && Math.round(Number(selectedInvoice.totalAmount) * 100) !== Math.round(total * 100)" class="ph-hint">
+              Total invoice {{ formatIdr(selectedInvoice.totalAmount) }} berbeda dengan total pendapatan; akan tercatat Selisih saat rekonsiliasi.
+            </small>
+          </label>
         </div>
       </fieldset>
 
@@ -402,6 +444,7 @@ async function onSubmit() {
 .ph-span-2 { grid-column: span 2; }
 .ph-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.84rem; font-weight: 600; }
 .ph-req { color: #c2410c; }
+.ph-hint { color: #b45309; font-size: 0.78rem; }
 .ph-sources { border: 1px solid var(--border, #e2e8f0); border-radius: 10px; overflow: hidden; }
 .ph-sources-head,
 .ph-source-row,

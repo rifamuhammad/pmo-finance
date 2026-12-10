@@ -727,6 +727,9 @@ model CustomerInvoice {
   rejectionReason       String?
   lastRemindedAt        DateTime?
   reminderCount         Int          @default(0)
+  /// FIN-35: pengingat penagihan dari Manajer Keuangan (terpisah dari pengingat persetujuan invoice).
+  collectionReminderCount  Int       @default(0)
+  lastCollectionRemindedAt DateTime?
   serviceDelivered      Boolean      @default(false)
   bankAccountId         String?
   voidReason            String?
@@ -739,6 +742,7 @@ model CustomerInvoice {
   updatedAt             DateTime     @updatedAt
 
   lines    CustomerInvoiceLine[]
+  fakturPajak FakturPajak?
   payments Payment[]
   refunds  Refund[]
 }
@@ -837,6 +841,7 @@ model Payment {
   createdAt           DateTime         @default(now())
 
   refunds     Refund[]
+  discrepancies RevenueDiscrepancy[]
   sourceLines PaymentSourceLine[]
 }
 
@@ -849,10 +854,70 @@ model PaymentSourceLine {
   /// TRANSFER, QRIS, DEBIT, KREDIT, TUNAI
   source    String
   amount    Decimal  @db.Decimal(18, 2)
+  /// FIN-32: hasil pemeriksaan bukti Tunai oleh Bendahara (COCOK atau SELISIH). Kosong = belum diperiksa.
+  cashCheckStatus   String?
+  cashCheckNote     String?
+  cashCheckedById   String?
+  cashCheckedByName String?
+  cashCheckedAt     DateTime?
+  /// FIN-33: potongan MDR yang dicatat Bendahara (nominal pendapatan dikurangi mutasi bank). Dijurnal ke beban admin bank saat Final.
+  mdrFeeAmount      Decimal?  @db.Decimal(18, 2)
+  mdrRecordedById   String?
+  mdrRecordedByName String?
+  mdrRecordedAt     DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@unique([paymentId, source])
+}
+
+/// FIN-33: selisih hasil rekonsiliasi tiga sumber satu pendapatan harian.
+/// Status: SELISIH (dicatat Bendahara, menunggu Manager Unit) > DIKONFIRMASI_MU (dijawab Manager Unit)
+/// > DIKOREKSI (data diperbaiki Staf Unit dan diverifikasi ulang) atau BELUM_TERVERIFIKASI (diterima Bendahara apa adanya).
+model RevenueDiscrepancy {
+  id                    String    @id @default(uuid())
+  docNumber             String    @unique
+  paymentId             String
+  payment               Payment   @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  businessUnitId        String
+  status                String    @default("SELISIH")
+  amount                Decimal   @db.Decimal(18, 2)
+  cause                 String
+  reasonsSnapshot       Json?
+  createdById           String
+  createdByName         String
+  unitExplanation       String?
+  unitRespondedById     String?
+  unitRespondedByName   String?
+  unitRespondedAt       DateTime?
+  returnedForCorrection Boolean   @default(false)
+  correctedAt           DateTime?
+  resolutionNote        String?
+  resolvedById          String?
+  resolvedByName        String?
+  resolvedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([paymentId])
+  @@index([businessUnitId, status])
+}
+
+/// FIN-32: faktur pajak keluaran per invoice, diisi Bendahara untuk rekonsiliasi tiga sumber.
+model FakturPajak {
+  id                String          @id @default(uuid())
+  customerInvoiceId String          @unique
+  customerInvoice   CustomerInvoice @relation(fields: [customerInvoiceId], references: [id], onDelete: Cascade)
+  nomorFaktur       String          @unique
+  tanggalFaktur     DateTime
+  dpp               Decimal         @db.Decimal(18, 2)
+  ppn               Decimal         @db.Decimal(18, 2)
+  createdById       String
+  createdByName     String
+  updatedById       String
+  updatedByName     String
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
 }
 
 model Refund {

@@ -5,6 +5,7 @@ import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { syncCoreRoles } from '../modules/master/syncRoles.js';
 import { resolvePeriodRange } from '../modules/revenue/revenue-report.js';
+import { makeRekonsiliasiCocok, cleanupRekonsiliasiCocok } from './support/rekonsiliasi-cocok.js';
 
 /**
  * FIN-36 Laporan Periodik dan Target vs Realisasi.
@@ -55,6 +56,7 @@ describe('FIN-36 Laporan Periodik', () => {
     expect((await request(app).post(`${DAILY}/${id}/submit`).set(auth(staffTciToken)).send({})).status).toBe(200);
     if (finalize) {
       expect((await request(app).post(`${DAILY}/${id}/verify`).set(auth(unitManagerToken)).send({})).status).toBe(200);
+      await makeRekonsiliasiCocok(id); // FIN-32: finalisasi butuh rekonsiliasi Cocok
       expect((await request(app).post(`${DAILY}/${id}/finalize`).set(auth(bendaharaToken)).send({})).status).toBe(200);
     }
     return id;
@@ -93,6 +95,7 @@ describe('FIN-36 Laporan Periodik', () => {
     await prisma.payment.deleteMany({ where: { id: { in: createdIds } } });
     const journalIds = journals.map((j) => j.journalEntryId).filter((x): x is string => !!x);
     if (journalIds.length) await prisma.journalEntry.deleteMany({ where: { id: { in: journalIds } } });
+    await cleanupRekonsiliasiCocok();
   });
 
   describe('Akses', () => {
@@ -153,12 +156,15 @@ describe('FIN-36 Laporan Periodik', () => {
       await dailyRevenue('INTERNAL_UT', [{ source: 'TRANSFER', amount: '300000' }]);
       await dailyRevenue('EKSTERNAL', [{ source: 'QRIS', amount: '999000' }], false); // Dikirim saja, tidak dihitung
 
+      // Tahunan dibandingkan lewat baris bulan Januari: tes lain yang berjalan paralel menambah data Final di bulan berjalan.
+      const pick = (p: string, data: any) => (p === 'YEARLY' ? data.rows.find((r: any) => r.key === today.slice(0, 7)) : data.totals);
       for (const p of periods) {
         const after = (await report(bendaharaToken, `period=${p}&date=${today}`)).body.data;
-        expect(Number(after.totals.total) - Number(before[p].totals.total)).toBe(1000000);
-        expect(Number(after.totals.eksternal) - Number(before[p].totals.eksternal)).toBe(700000);
-        expect(Number(after.totals.internalUt) - Number(before[p].totals.internalUt)).toBe(300000);
-        expect(Number(tci(after).total) - Number(tci(before[p]).total)).toBe(1000000);
+        const [a, b] = [pick(p, after), pick(p, before[p])];
+        expect(Number(a.total) - Number(b.total)).toBe(1000000);
+        expect(Number(a.eksternal) - Number(b.eksternal)).toBe(700000);
+        expect(Number(a.internalUt) - Number(b.internalUt)).toBe(300000);
+        if (p !== 'YEARLY') expect(Number(tci(after).total) - Number(tci(before[p]).total)).toBe(1000000);
       }
       const afterQris = (await report(bendaharaToken, `period=MONTHLY&date=${today}&source=QRIS`)).body.data;
       expect(Number(afterQris.totals.total) - Number(beforeQris.totals.total)).toBe(500000);

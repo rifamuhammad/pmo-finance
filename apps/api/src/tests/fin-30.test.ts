@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
+import { makeRekonsiliasiCocok, cleanupRekonsiliasiCocok } from './support/rekonsiliasi-cocok.js';
 
 /**
  * FIN-30 Input Pendapatan Harian. Butuh database yang sudah di-seed dengan prisma/seed.ts.
@@ -65,6 +66,8 @@ describe('FIN-30 Input Pendapatan Harian', () => {
     financeToken = await loginAs('finance@pmoutama.demo.id');
     unitTciId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'BU-TCI' } })).id;
   });
+
+  afterAll(cleanupRekonsiliasiCocok);
 
   afterAll(async () => {
     const lines = await prisma.paymentSourceLine.findMany({ where: { paymentId: { in: createdIds } }, select: { id: true } });
@@ -279,6 +282,7 @@ describe('FIN-30 Input Pendapatan Harian', () => {
       // FIN-34: Manager Unit verifikasi, lalu Bendahara finalisasi (jurnal diposting saat Final).
       const verified = await request(app).post(`${BASE}/${draft.id}/verify`).set('Authorization', `Bearer ${unitManagerToken}`).send({});
       expect(verified.status).toBe(200);
+      await makeRekonsiliasiCocok(draft.id); // FIN-32: finalisasi butuh rekonsiliasi Cocok
       const approved = await request(app).post(`${BASE}/${draft.id}/finalize`).set('Authorization', `Bearer ${bendaharaToken}`).send({});
       expect(approved.body.error ?? null).toBeNull();
       expect(approved.status).toBe(200);
