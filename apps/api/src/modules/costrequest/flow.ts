@@ -125,10 +125,14 @@ type Cat = Parameters<typeof pushNotification>[1]['category'];
 type User = NonNullable<Express.Request['user']>;
 const rp = (c: bigint) => `Rp ${Number(fromCents(c)).toLocaleString('id-ID')}`;
 export const hasPermission = (u: User, p: string) => Boolean(u.permissions?.includes('*') || u.permissions?.includes(p));
-/** Role user cocok dengan role tahap (kalau tahapnya dibatasi role). Permission tetap dicek terpisah. */
+/**
+ * Role user cocok dengan role tahap (kalau tahapnya dibatasi role). Permission tetap dicek terpisah.
+ * SUPER_ADMIN boleh menjalankan semua tahap supaya satu akun bisa mencoba alur dari awal sampai akhir
+ * (permintaan review PR #32). Pemisahan tugas tetap berlaku, dan audit log mencatat actorRole SUPER_ADMIN.
+ */
 export const canActAsStageRole = (u: User, action: CrAction) => {
   const roles = TRANSITIONS[action].roles;
-  return !roles || roles.includes(u.roleCode);
+  return !roles || u.roleCode === 'SUPER_ADMIN' || roles.includes(u.roleCode);
 };
 
 // -------------------------------------------------------------

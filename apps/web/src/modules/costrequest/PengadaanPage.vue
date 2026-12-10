@@ -95,8 +95,9 @@ const myStatuses = computed(() => {
   const s: string[] = [];
   if (auth.hasPermission('procurement:submit')) s.push('DISETUJUI_UNIT');
   if (auth.hasPermission('procurement:control')) s.push('MENUNGGU_CC');
-  if (auth.hasPermission('procurement:approve') && auth.hasAnyRole('FINANCE_MANAGER')) s.push('MENUNGGU_KEUANGAN');
-  if (auth.hasPermission('procurement:approve') && auth.hasAnyRole('GM_PMO')) s.push('MENUNGGU_GM');
+  // SUPER_ADMIN boleh menjalankan semua tahap (sama dengan canActAsStageRole di server).
+  if (auth.hasPermission('procurement:approve') && auth.hasAnyRole('FINANCE_MANAGER', 'SUPER_ADMIN')) s.push('MENUNGGU_KEUANGAN');
+  if (auth.hasPermission('procurement:approve') && auth.hasAnyRole('GM_PMO', 'SUPER_ADMIN')) s.push('MENUNGGU_GM');
   return s;
 });
 const APPROVAL_STATUSES = ['MENUNGGU_CC', 'MENUNGGU_KEUANGAN', 'MENUNGGU_GM'];
