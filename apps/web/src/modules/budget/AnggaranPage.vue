@@ -12,6 +12,7 @@ import { api, ApiClientError } from '../../services/api';
 import { formatRupiah } from '../../utils/format';
 import AlertBanner from '../../components/AlertBanner.vue';
 import BlockGrantAllocationPanel from '../blockgrant/BlockGrantAllocationPanel.vue';
+import DraukImportDialog from './DraukImportDialog.vue';
 
 interface Line { id: string; description: string; accountCode: string; pagu: number; reserved: number; committed: number; actual: number; remaining: number }
 interface UnitSummary {
@@ -53,6 +54,7 @@ const notice = ref('');
 const expanded = ref<Set<string>>(new Set());
 const unitFilter = ref('');
 const panelKey = ref(0);
+const importOpen = ref(false);
 
 const years = computed(() => [...new Set([thisYear + 1, thisYear, ...(summary.value?.yearsWithDrauk ?? [])])].sort((a, b) => b - a));
 const isSingleUnit = computed(() => summary.value?.units.length === 1);
@@ -86,6 +88,12 @@ async function load() {
   }
 }
 
+async function onImported(message: string, year: number) {
+  importOpen.value = false;
+  notice.value = message;
+  if (fiscalYear.value !== year) fiscalYear.value = year;
+  else await load();
+}
 function onPanelChanged(message: string) {
   notice.value = message;
   load();
@@ -119,15 +127,18 @@ onMounted(async () => {
           Bendahara mengimpor DRAUK dan membagi dana block grant tiap triwulan ke unit. Manager Unit mengecek dana yang masuk ke unitnya.
         </p>
         <p v-else class="rev-subtitle">
-          Pagu tiap unit mengikuti DRAUK. Di sini terlihat dana yang sudah diterima unit, yang terpakai, dan sisanya.
+          Pagu tiap unit mengikuti DRAUK yang diimpor Bendahara. Di sini terlihat dana yang sudah diterima unit, yang terpakai, dan sisanya.
         </p>
       </div>
       <div v-if="!isAlokasi" class="rev-top-actions">
         <select v-model.number="fiscalYear" class="pill-month-input" aria-label="Tahun anggaran">
           <option v-for="y in years" :key="y" :value="y">DRAUK {{ y }}</option>
         </select>
+        <button v-if="canImport" type="button" class="pill-btn-navy" @click="importOpen = true">Impor DRAUK</button>
       </div>
     </div>
+
+    <DraukImportDialog v-if="canImport && !isAlokasi" :open="importOpen" :master="master" :year="fiscalYear" @close="importOpen = false" @imported="onImported" />
 
     <AlertBanner v-if="isAlokasi && notice" variant="success" title="Berhasil" :message="notice" @dismiss="notice = ''" />
     <AlertBanner v-if="isAlokasi && errorMsg" variant="danger" title="Perhatian" :message="errorMsg" @dismiss="errorMsg = ''" />
@@ -281,7 +292,7 @@ onMounted(async () => {
             <tr v-if="!shownUnits.length">
               <td colspan="7" class="empty-cell">
                 Belum ada DRAUK {{ fiscalYear }}.
-                {{ canImport ? 'Impor file DRAUK lewat menu Anggaran, Alokasi Dana.' : 'DRAUK diimpor oleh Bendahara.' }}
+                {{ canImport ? 'Impor file DRAUK lewat tombol Impor DRAUK di kanan atas.' : 'DRAUK diimpor oleh Bendahara.' }}
               </td>
             </tr>
             <template v-for="u in shownUnits" :key="u.budgetId">

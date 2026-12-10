@@ -56,9 +56,9 @@ const canAllocate = computed(() => auth.hasPermission('allocation:create'));
 const loading = ref(true);
 const loadError = ref('');
 const sources = ref<Source[]>([]);
-const showAll = ref(false);
+const showAll = ref(true);
 
-// Yang belum selesai dibagi tampil dulu. Yang sudah habis bisa dibuka lewat tombol.
+// Yang belum selesai dibagi tampil paling atas. Riwayat yang sudah selesai dibagi ikut tampil, bisa disembunyikan.
 const isDone = (s: Source) => s.remaining !== null && s.remaining <= 0 && s.isAllocated && s.returnedCount === 0;
 const UNIT_STATUS: Record<string, { label: string; tone: string }> = {
   MENUNGGU: { label: 'Menunggu dicek', tone: 'warn' },
@@ -111,8 +111,10 @@ async function submitReturn() {
     decideBusy.value = false;
   }
 }
-const visibleSources = computed(() => (showAll.value ? sources.value : sources.value.filter((s) => !isDone(s))));
-const hiddenCount = computed(() => sources.value.length - visibleSources.value.length);
+const visibleSources = computed(() =>
+  showAll.value ? [...sources.value].sort((a, b) => Number(isDone(a)) - Number(isDone(b))) : sources.value.filter((s) => !isDone(s))
+);
+const doneCount = computed(() => sources.value.filter(isDone).length);
 const pct = (s: Source) => (s.amount ? Math.min(100, Math.round(((s.allocated ?? 0) / s.amount) * 100)) : 0);
 
 async function load() {
@@ -176,7 +178,7 @@ async function saveAllocation() {
     const code = allocTarget.value.code;
     allocOpen.value = false;
     await load();
-    emit('allocated', `Dana ${code} sudah dibagi ke unit sesuai DRAUK. Unit bisa langsung memakainya untuk pengajuan.`);
+    emit('allocated', `Dana ${code} sudah dibagi ke unit sesuai DRAUK. Manager Unit tiap unit perlu mengecek dan menerimanya sebelum dana bisa dipakai.`);
   } catch (err) {
     allocError.value = err instanceof ApiClientError ? err.message : 'Gagal menyimpan pembagian.';
   } finally {
@@ -184,115 +186,10 @@ async function saveAllocation() {
   }
 }
 
-// ---------------- Impor DRAUK ----------------
-interface PreviewUnit {
-  businessUnitId: string;
-  code: string;
-  name: string;
-  lineCount: number;
-  pagu: number;
-  zeroPaguLines: number;
-  missingCoaLines: number;
-  existingDocNumber: string | null;
-  existingInUse: boolean;
-}
-interface Preview {
-  fileName: string | null;
-  fiscalYear: number;
-  sheetName: string;
-  hasUnitColumn: boolean;
-  periodReady: boolean;
-  totalLines: number;
-  totalPagu: number;
-  units: PreviewUnit[];
-  errors: { rowNumber: number; message: string }[];
-  errorCount: number;
-}
-const importOpen = ref(false);
-const importYear = ref(new Date().getFullYear());
-const importUnitId = ref('');
-const importFile = ref<{ name: string; base64: string } | null>(null);
-const preview = ref<Preview | null>(null);
-const importError = ref('');
-const importBusy = ref(false);
-
-const needsUnit = computed(() => Boolean(preview.value && !preview.value.hasUnitColumn));
-const blockedUnits = computed(() => (preview.value?.units ?? []).filter((u) => u.existingInUse));
-const canImport = computed(
-  () =>
-    preview.value &&
-    preview.value.errorCount === 0 &&
-    preview.value.periodReady &&
-    preview.value.units.length > 0 &&
-    blockedUnits.value.length === 0
-);
-
-function openImport(year?: number) {
-  importYear.value = year ?? sources.value[0]?.fiscalYear ?? new Date().getFullYear();
-  importUnitId.value = '';
-  importFile.value = null;
-  preview.value = null;
-  importError.value = '';
-  importOpen.value = true;
-}
-
-function onFile(e: Event) {
-  const f = (e.target as HTMLInputElement).files?.[0];
-  preview.value = null;
-  importError.value = '';
-  if (!f) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    importFile.value = { name: f.name, base64: String(reader.result) };
-    runPreview();
-  };
-  reader.readAsDataURL(f);
-}
-
-const importBody = () => ({
-  fileBase64: importFile.value!.base64,
-  fileName: importFile.value!.name,
-  fiscalYear: Number(importYear.value),
-  businessUnitId: importUnitId.value || undefined,
-});
-
-async function runPreview() {
-  if (!importFile.value) return;
-  importBusy.value = true;
-  importError.value = '';
-  try {
-    const res = await api.post<Preview>('/budgets/drauk/preview', importBody());
-    preview.value = res.data ?? null;
-  } catch (err) {
-    preview.value = null;
-    importError.value = err instanceof ApiClientError ? err.message : 'File tidak bisa dibaca.';
-  } finally {
-    importBusy.value = false;
-  }
-}
-
-async function runImport() {
-  importBusy.value = true;
-  importError.value = '';
-  try {
-    const res = await api.post<{ documents: { docNumber: string }[] }>('/budgets/drauk/import', importBody());
-    importOpen.value = false;
-    await load();
-    emit('allocated', `DRAUK ${importYear.value} tersimpan: ${(res.data?.documents ?? []).map((d) => d.docNumber).join(', ')}.`);
-  } catch (err) {
-    importError.value = err instanceof ApiClientError ? err.message : 'Gagal mengimpor DRAUK.';
-  } finally {
-    importBusy.value = false;
-  }
-}
-
 onMounted(async () => {
   await load();
   const target = props.openFor ? sources.value.find((s) => s.id === props.openFor) : undefined;
-  if (target && canAllocate.value) {
-    if (target.drauk.available) openAllocate(target);
-    else openImport(target.fiscalYear);
-  }
+  if (target && canAllocate.value && target.drauk.available) openAllocate(target);
 });
 
 defineExpose({ reload: load });
@@ -308,7 +205,6 @@ defineExpose({ reload: load });
         </p>
         <p class="alk-sub" v-else>Bagian dana block grant yang diterima unit, sesuai DRAUK.</p>
       </div>
-      <button v-if="canAllocate" type="button" class="pill-btn-soft" @click="openImport()">Impor DRAUK</button>
     </div>
 
     <AlertBanner v-if="loadError" variant="danger" title="Gagal" :message="loadError" @dismiss="loadError = ''" />
@@ -334,9 +230,7 @@ defineExpose({ reload: load });
             </div>
           </div>
           <template v-if="canAllocate">
-            <button v-if="!s.drauk.available" type="button" class="pill-btn-soft" @click="openImport(s.fiscalYear)">
-              Impor DRAUK {{ s.fiscalYear }}
-            </button>
+            <router-link v-if="!s.drauk.available" to="/budgets" class="pill-btn-soft">Impor DRAUK {{ s.fiscalYear }} dulu</router-link>
             <button v-else type="button" :class="s.isAllocated ? 'pill-btn-soft' : 'pill-btn-navy'" @click="openAllocate(s)">
               {{ s.isAllocated ? 'Ubah Pembagian' : 'Bagi Sesuai DRAUK' }}
             </button>
@@ -395,8 +289,8 @@ defineExpose({ reload: load });
         <p v-else class="cell-sub alk-none">Belum ada DRAUK untuk unit Anda di tahun ini.</p>
       </article>
 
-      <button v-if="hiddenCount > 0 || showAll" type="button" class="alk-toggle" @click="showAll = !showAll">
-        {{ showAll ? 'Sembunyikan yang sudah selesai dibagi' : `Tampilkan ${hiddenCount} block grant yang sudah selesai dibagi` }}
+      <button v-if="doneCount > 0" type="button" class="alk-toggle" @click="showAll = !showAll">
+        {{ showAll ? 'Sembunyikan yang sudah selesai dibagi' : `Tampilkan ${doneCount} block grant yang sudah selesai dibagi` }}
       </button>
     </div>
 
@@ -473,80 +367,6 @@ defineExpose({ reload: load });
       </form>
     </ModalDialog>
 
-    <!-- Modal: impor DRAUK -->
-    <ModalDialog :open="importOpen" title="Impor DRAUK" maxWidth="820px" @close="importOpen = false">
-      <div class="modal-body">
-        <AlertBanner v-if="importError" variant="danger" title="Gagal" :message="importError" @dismiss="importError = ''" />
-        <p class="hint-text">
-          Pakai file Excel DRAUK format Tabel Semula-Menjadi. Pagu tiap pos dihitung dari volume dikali harga satuan.
-          Kalau file berisi beberapa unit, unit dibaca dari kolom PMO.
-        </p>
-        <div class="form-row-2">
-          <div class="field">
-            <label class="form-label" for="drauk-year">Tahun Anggaran</label>
-            <input id="drauk-year" v-model.number="importYear" class="form-input" type="number" min="2020" max="2100" @change="runPreview" />
-          </div>
-          <div class="field">
-            <label class="form-label" for="drauk-file">File DRAUK (.xlsx)</label>
-            <input id="drauk-file" class="form-input file-input" type="file" accept=".xlsx" @change="onFile" />
-          </div>
-        </div>
-        <div v-if="needsUnit" class="field">
-          <label class="form-label" for="drauk-unit">Unit untuk file ini</label>
-          <select id="drauk-unit" v-model="importUnitId" class="form-input" @change="runPreview">
-            <option value="" disabled>Pilih unit</option>
-            <option v-for="u in master.businessUnits" :key="u.id" :value="u.id">{{ u.name }}</option>
-          </select>
-          <span class="cell-sub">File ini tidak punya kolom unit, jadi semua posnya masuk ke unit yang dipilih.</span>
-        </div>
-
-        <div v-if="importBusy" class="cell-sub">Membaca file...</div>
-        <template v-if="preview && !importBusy">
-          <div class="cell-sub">Sheet {{ preview.sheetName }} · {{ preview.totalLines }} pos · total pagu {{ formatRupiah(preview.totalPagu) }}</div>
-          <table v-if="preview.units.length" class="clean-table compact">
-            <thead>
-              <tr>
-                <th>Unit</th>
-                <th class="col-num">Pos</th>
-                <th class="col-num">Pagu</th>
-                <th>Perlu dicek</th>
-                <th>Dokumen</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="u in preview.units" :key="u.businessUnitId">
-                <td>{{ u.name }}</td>
-                <td class="col-num">{{ u.lineCount }}</td>
-                <td class="col-num">{{ formatRupiah(u.pagu) }}</td>
-                <td>
-                  <span v-if="u.zeroPaguLines" class="warn-text">{{ u.zeroPaguLines }} pos tanpa harga</span>
-                  <span v-if="u.zeroPaguLines && u.missingCoaLines"> · </span>
-                  <span v-if="u.missingCoaLines" class="warn-text">{{ u.missingCoaLines }} pos tanpa COA</span>
-                  <span v-if="!u.zeroPaguLines && !u.missingCoaLines" class="cell-sub">Lengkap</span>
-                </td>
-                <td>
-                  <span v-if="u.existingInUse" class="warn-text">Sudah dipakai, ubah lewat Revisi</span>
-                  <span v-else-if="u.existingDocNumber" class="cell-sub">Mengganti {{ u.existingDocNumber }}</span>
-                  <span v-else class="cell-sub">Baru</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <p v-if="!preview.periodReady" class="alk-over-text">Tahun buku FY-{{ preview.fiscalYear }} belum ada atau sudah ditutup.</p>
-          <div v-if="preview.errorCount" class="alk-errors">
-            <strong>{{ preview.errorCount }} baris belum bisa dibaca</strong>
-            <ul>
-              <li v-for="e in preview.errors.slice(0, 8)" :key="e.rowNumber">Baris {{ e.rowNumber }}: {{ e.message }}</li>
-            </ul>
-          </div>
-        </template>
-
-        <div class="modal-footer">
-          <button type="button" class="pill-btn-soft" :disabled="importBusy" @click="importOpen = false">Batal</button>
-          <button type="button" class="pill-btn-navy" :disabled="importBusy || !canImport" @click="runImport">Impor DRAUK</button>
-        </div>
-      </div>
-    </ModalDialog>
   </section>
 </template>
 
