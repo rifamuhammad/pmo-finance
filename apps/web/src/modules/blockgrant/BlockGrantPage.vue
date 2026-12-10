@@ -57,7 +57,7 @@ async function loadReadyToAllocate() {
 }
 
 function goAllocate(id: string) {
-  router.push({ path: '/budgets', query: { allocate: id } });
+  router.push({ path: '/budgets/alokasi', query: { allocate: id } });
 }
 
 function goUpload() {

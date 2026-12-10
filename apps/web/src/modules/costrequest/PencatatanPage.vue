@@ -207,7 +207,7 @@ onMounted(load);
   <div class="pgd-page">
     <section class="overview-header">
       <div>
-        <h1 class="page-title">Pencatatan Pengeluaran</h1>
+        <h1 class="page-title">Pembayaran</h1>
         <p class="page-subtitle">
           Bendahara mencatat pembayaran pengadaan yang sudah disahkan GM PMO. Pembayaran mengurangi sisa anggaran unit dan langsung membuat jurnal.
         </p>

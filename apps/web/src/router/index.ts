@@ -89,7 +89,7 @@ export const router = createRouter({
           path: 'pengeluaran/pencatatan',
           name: 'pengeluaran-pencatatan',
           component: PencatatanPage,
-          meta: { title: 'Pencatatan Pengeluaran', permission: 'procurement:finalize' },
+          meta: { title: 'Pembayaran', permission: 'procurement:finalize' },
         },
         {
           // FIN-28: ringkasan DRAUK terhadap realisasi dan riwayat pengeluaran.
@@ -103,7 +103,14 @@ export const router = createRouter({
           path: 'budgets',
           name: 'budgets',
           component: AnggaranPage,
-          meta: { title: 'Anggaran', permission: 'budget:view' },
+          meta: { title: 'Ringkasan DRAUK', permission: 'budget:view' },
+        },
+        {
+          // Bendahara mengimpor DRAUK dan membagi dana block grant ke unit. Manager Unit mengecek dana yang masuk.
+          path: 'budgets/alokasi',
+          name: 'budgets-alokasi',
+          component: AnggaranPage,
+          meta: { title: 'Alokasi Dana', permission: 'allocation:view', view: 'alokasi' },
         },
         {
           // Daftar dokumen anggaran, revisi Semula-Menjadi, dan ekspor format PBI.
