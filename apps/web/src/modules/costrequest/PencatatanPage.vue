@@ -11,6 +11,7 @@ import { formatRupiah, formatDateTime, formatDate } from '../../utils/format';
 import Drawer from 'primevue/drawer';
 import AlertBanner from '../../components/AlertBanner.vue';
 import StateBanner from '../../components/StateBanner.vue';
+import type { TaxInfo } from './pajak';
 
 interface Row {
   id: string;
@@ -38,6 +39,9 @@ interface Payment {
   amount: number;
   today: string;
   lines: { accountCode: string; description: string; amount: number }[];
+  // FIN-49
+  tax: TaxInfo;
+  pphLine: { accountCode: string; amount: number } | null;
   accounts: BankOption[];
   vendor: { id: string; code: string; name: string; bankName?: string | null; bankAccountNo?: string | null; bankAccountHolder?: string | null } | null;
   payment: {
@@ -341,7 +345,10 @@ onMounted(load);
           <div class="dropx-kpi-card mini kpi-grad-navy">
             <span class="kpi-label">Nominal Dibayar</span>
             <div class="kpi-value">{{ formatRupiah(pay.amount) }}</div>
-            <span class="kpi-foot">Sama dengan harga final yang disahkan GM</span>
+            <span class="kpi-foot">
+              <template v-if="pay.tax.pph > 0">Harga final {{ formatRupiah(pay.tax.total) }} dikurangi {{ pay.tax.pphLabel }} {{ formatRupiah(pay.tax.pph) }}</template>
+              <template v-else>Sama dengan harga final yang disahkan GM</template>
+            </span>
           </div>
           <div class="dropx-kpi-card mini kpi-grad-emerald">
             <span class="kpi-label">Vendor</span>
@@ -453,6 +460,12 @@ onMounted(load);
                   <td>Rekening sumber</td>
                   <td class="money-col">-</td>
                   <td class="money-col">{{ formatRupiah(pay.amount) }}</td>
+                </tr>
+                <tr v-if="pay.pphLine">
+                  <td class="doc-no">{{ pay.pphLine.accountCode }}</td>
+                  <td>Utang {{ pay.tax.pphLabel }} ({{ pay.tax.pphRate.toLocaleString('id-ID') }}% dari DPP {{ formatRupiah(pay.tax.dpp) }})</td>
+                  <td class="money-col">-</td>
+                  <td class="money-col">{{ formatRupiah(pay.pphLine.amount) }}</td>
                 </tr>
               </tbody>
             </table>

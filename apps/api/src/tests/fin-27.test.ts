@@ -349,4 +349,34 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     expect(res.body.data.returnedTo).toBe('PURCHASING');
     expect((await funds()).committed).toBe(before.committed - 100000);
   });
+
+  // FIN-49: Purchasing mengisi pajak, Bendahara membayar nilai bersih, PPh dicatat sebagai utang pajak.
+  it('FIN-49 a. Harga termasuk PPN dan dipotong PPh 23: yang dibayar nilai bersih', async () => {
+    // 555.000 termasuk PPN 11%: DPP 500.000, PPN 55.000. PPh 23 2% dari DPP = 10.000. Bersih 545.000.
+    cr.pph = await ratified('staff', 555000);
+    await prisma.costRequest.update({ where: { id: cr.pph }, data: { ppnIncluded: true, pphType: 'PPH23', pphRate: new Prisma.Decimal('2') } });
+    const res = await api.detail('bendahara', cr.pph);
+    expect(res.status).toBe(200);
+    expect(res.body.data.amount).toBe(545000);
+    expect(res.body.data.tax).toMatchObject({ total: 555000, dpp: 500000, ppn: 55000, pph: 10000, net: 545000, pphType: 'PPH23' });
+    expect(res.body.data.pphLine).toEqual({ accountCode: '210201010300', amount: 10000 });
+
+    const wrong = await api.record('bendahara', valid({ amount: '555000', paymentRef: 'BKK-PPH-1' }), cr.pph);
+    expect(wrong.status).toBe(409);
+    expect(wrong.body.error.code).toBe('PAYMENT_AMOUNT_MISMATCH');
+  });
+
+  it('FIN-49 b. Jurnal: beban sebesar total, bank sebesar nilai bersih, utang PPh 23 sebesar potongan', async () => {
+    const res = await api.record('bendahara', valid({ amount: '545000', paymentRef: 'BKK-PPH-2' }), cr.pph);
+    expect(res.status).toBe(200);
+    const row = await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.pph } });
+    const journal = await prisma.journalEntry.findUniqueOrThrow({ where: { id: row.paymentJournalId! }, include: { lines: true } });
+    const sum = (code: string, side: 'debit' | 'credit') => journal.lines.filter((l) => l.accountCode === code).reduce((t, l) => t + Number(l[side]), 0);
+    expect(sum(expenseCoa, 'debit')).toBe(555000);
+    expect(sum(bankCoa, 'credit')).toBe(545000);
+    expect(sum('210201010300', 'credit')).toBe(10000);
+    // Realisasi DRAUK tetap total tagihan, bukan nilai bersih.
+    const line = await prisma.budgetLine.findUniqueOrThrow({ where: { id: lineId } });
+    expect(Number(line.actualAmount)).toBeGreaterThanOrEqual(555000);
+  });
 });

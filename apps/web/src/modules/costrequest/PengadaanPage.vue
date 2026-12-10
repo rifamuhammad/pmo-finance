@@ -12,6 +12,7 @@ import { formatRupiah, formatDateTime } from '../../utils/format';
 import Drawer from 'primevue/drawer';
 import AlertBanner from '../../components/AlertBanner.vue';
 import SimilarRequestsNote from './SimilarRequestsNote.vue';
+import { PPH_OPTIONS, previewTax, type TaxInfo } from './pajak';
 import StateBanner from '../../components/StateBanner.vue';
 import CurrencyInput from '../../components/CurrencyInput.vue';
 
@@ -57,6 +58,7 @@ interface Procurement {
   selectionReason: string | null;
   quotations: Quote[];
   items: { id: string; name: string; budgetLine: { id: string; description: string }; quantity: number; unit: string | null; unitPrice: number; totalAmount: number }[];
+  tax: TaxInfo;
   problems: string[];
   actions: {
     canEditProcurement: boolean;
@@ -189,6 +191,13 @@ const selectedVendorId = ref<string | null>(null);
 const selectionReason = ref('');
 const prices = ref<Record<string, number>>({});
 const noteOpen = ref(false);
+// FIN-49: pajak diisi Purchasing, diperiksa Manager Keuangan.
+const taxPpn = ref(false);
+const taxType = ref('');
+const taxRate = ref(0);
+function onTaxType() {
+  taxRate.value = PPH_OPTIONS.find((o) => o.value === taxType.value)?.rate ?? 0;
+}
 
 const editing = computed(() => Boolean(proc.value?.actions.canEditProcurement));
 const finalTotal = computed(() =>
@@ -224,8 +233,11 @@ const formChecks = computed(() => {
       list.push('Vendor terpilih bukan penawaran termurah. Tulis alasan memilihnya, minimal 10 karakter.');
     }
   }
+  if (!taxType.value) list.push('Isi pajak: harga sudah termasuk PPN atau belum, dan jenis PPh yang dipotong.');
+  else if (taxType.value !== 'NONE' && !(taxRate.value > 0)) list.push('Isi tarif PPh lebih dari 0%.');
   return list;
 });
+const taxPreview = computed(() => previewTax(finalTotal.value, taxPpn.value, taxType.value, taxRate.value));
 
 const money = (n: number) => String(Math.round((Number(n) || 0) * 100) / 100);
 
@@ -262,6 +274,9 @@ function setProcurement(p: Procurement) {
   selectedVendorId.value = p.selectedVendorId;
   selectionReason.value = p.selectionReason ?? '';
   prices.value = Object.fromEntries(p.items.map((i) => [i.id, i.unitPrice]));
+  taxPpn.value = p.tax.ppnIncluded;
+  taxType.value = p.tax.pphType ?? '';
+  taxRate.value = p.tax.pphRate;
 }
 
 function procurementBody() {
@@ -277,6 +292,9 @@ function procurementBody() {
     selectedVendorId: filled.some((q) => q.vendorId === selectedVendorId.value) ? selectedVendorId.value : null,
     ...(selectionReason.value.trim() ? { selectionReason: selectionReason.value.trim() } : {}),
     items: (proc.value?.items ?? []).map((i) => ({ id: i.id, unitPrice: money(prices.value[i.id] ?? 0) })),
+    ...(taxType.value
+      ? { tax: { ppnIncluded: taxPpn.value, pphType: taxType.value, pphRate: taxType.value === 'NONE' ? '0' : money(taxRate.value) } }
+      : {}),
   };
 }
 
@@ -708,6 +726,52 @@ onMounted(load);
           </div>
         </div>
 
+        <!-- 3. Pajak (FIN-49) -->
+        <div class="drawer-section">
+          <div class="section-header-custom">
+            <div class="section-title-wrap">
+              <span class="step-no">3</span>
+              <div>
+                <h3>Pajak</h3>
+                <p class="section-hint">
+                  Diisi Purchasing, diperiksa Manager Keuangan. PPh dipotong dari DPP, jadi yang ditransfer Bendahara ke vendor adalah nilai bersih.
+                </p>
+              </div>
+            </div>
+            <span v-if="!editing && proc.tax.checkedByName" class="tag tone-ok small">Diperiksa {{ proc.tax.checkedByName }}</span>
+          </div>
+          <div v-if="editing" class="tax-form">
+            <label class="tax-check">
+              <input v-model="taxPpn" type="checkbox" />
+              Harga final sudah termasuk PPN 11%
+            </label>
+            <div class="field">
+              <label class="form-label" for="pgd-pph">PPh yang dipotong</label>
+              <select id="pgd-pph" v-model="taxType" class="form-input" @change="onTaxType">
+                <option value="" disabled>Pilih jenis PPh</option>
+                <option v-for="o in PPH_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+              </select>
+            </div>
+            <div v-if="taxType && taxType !== 'NONE'" class="field tax-rate">
+              <label class="form-label" for="pgd-pph-rate">Tarif PPh (%)</label>
+              <input id="pgd-pph-rate" v-model.number="taxRate" type="number" min="0" max="99" step="0.01" class="form-input" />
+            </div>
+          </div>
+          <p v-else-if="!proc.tax.filled" class="hint-text">Purchasing belum mengisi pajak.</p>
+          <div v-if="editing ? taxType : proc.tax.filled" class="tax-grid">
+            <div><span class="box-label">DPP</span><strong>{{ formatRupiah(editing ? taxPreview.dpp : proc.tax.dpp) }}</strong></div>
+            <div>
+              <span class="box-label">PPN {{ (editing ? taxPpn : proc.tax.ppnIncluded) ? '11%' : '(tidak ada)' }}</span>
+              <strong>{{ formatRupiah(editing ? taxPreview.ppn : proc.tax.ppn) }}</strong>
+            </div>
+            <div>
+              <span class="box-label">{{ editing ? PPH_OPTIONS.find((o) => o.value === taxType)?.label : proc.tax.pphLabel }}{{ (editing ? taxType : proc.tax.pphType) !== 'NONE' ? ` ${(editing ? taxRate : proc.tax.pphRate).toLocaleString('id-ID')}%` : '' }}</span>
+              <strong>{{ formatRupiah(editing ? taxPreview.pph : proc.tax.pph) }}</strong>
+            </div>
+            <div class="net"><span class="box-label">Dibayar ke vendor</span><strong>{{ formatRupiah(editing ? taxPreview.net : proc.tax.net) }}</strong></div>
+          </div>
+        </div>
+
         <!-- Riwayat -->
         <div v-if="detail.history?.length" class="drawer-section">
           <div class="section-header-custom">
@@ -986,6 +1050,15 @@ onMounted(load);
 .compare-bar strong { font-size: 1rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .compare-bar.ok { background: #ecfdf5; border-color: #d1fae5; color: #047857; }
 .compare-bar.warn { background: #fffbeb; border-color: #fef3c7; color: #b45309; }
+.tax-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; }
+.tax-form .field { flex: 1 1 220px; }
+.tax-form .tax-rate { flex: 0 1 140px; }
+.tax-check { display: inline-flex; align-items: center; gap: 8px; font-size: 0.84rem; color: #0f172a; height: 36px; flex: 1 1 100%; }
+.tax-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 12px 16px; border-radius: 14px; background: #f8fafc; border: 1px solid #e2e8f0; color: #334155; }
+.tax-grid > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tax-grid strong { font-size: 0.95rem; font-weight: 700; color: #0f172a; font-variant-numeric: tabular-nums; }
+.tax-grid .net strong { color: #034693; }
+@media (max-width: 680px) { .tax-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .total-line { display: flex; justify-content: flex-end; align-items: baseline; gap: 16px; padding: 4px 14px 0; font-size: 0.85rem; color: #64748b; }
 .total-line strong { font-size: 1.05rem; font-weight: 800; color: #0f172a; }
 

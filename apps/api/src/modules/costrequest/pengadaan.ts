@@ -7,6 +7,7 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { AppError, requireAuth, requirePermission, enforceSeparationOfDuties } from '../../middleware/auth.js';
 import { CR_STATUS, ENTITY_TYPE, TRANSITIONS, type CrAction, canActAsStageRole, fundProblems, hasPermission, transitionCostRequest } from './flow.js';
 import { loadOrThrow, requireView, serialize } from './routes.js';
+import { PPH_TYPE_KEYS, computeTax, serializeTax } from './pajak.js';
 
 /**
  * FIN-26 Pengadaan, di atas alur Pengajuan Cost (flow.ts):
@@ -60,6 +61,19 @@ const saveSchema = z
     selectedVendorId: z.string().uuid('Vendor tidak valid.').nullable(),
     selectionReason: z.string().trim().max(1000).optional(),
     items: z.array(z.object({ id: z.string().uuid(), unitPrice: moneyString }).strict()).min(1).max(100),
+    // FIN-49. Kalau tidak dikirim, isian pajak sebelumnya dipakai lagi.
+    tax: z
+      .object({
+        ppnIncluded: z.boolean(),
+        pphType: z.enum(PPH_TYPE_KEYS, { errorMap: () => ({ message: 'Pilih jenis PPh, atau Tanpa PPh.' }) }),
+        pphRate: z
+          .string()
+          .trim()
+          .regex(/^\d{1,2}(\.\d{1,2})?$/, 'Tarif PPh berupa persen, maksimal 2 angka di belakang koma.'),
+      })
+      .strict()
+      .refine((t) => t.pphType === 'NONE' || Number(t.pphRate) > 0, { message: 'Isi tarif PPh lebih dari 0%.', path: ['pphRate'] })
+      .optional(),
   })
   .strict();
 
@@ -87,6 +101,7 @@ export function procurementProblems(cr: CrProcurement): string[] {
     if (q.vendor.status !== 'ACTIVE') problems.push(`Vendor ${q.vendor.name} tidak aktif lagi. Ganti dengan vendor aktif.`);
   }
   const selected = quotes.find((q) => q.vendorId === cr.selectedVendorId);
+  if (cr.pphType === null) problems.push('Isi pajak: harga sudah termasuk PPN atau belum, dan jenis PPh yang dipotong.');
   if (!cr.selectedVendorId || !selected) {
     problems.push('Pilih vendor dari daftar penawaran.');
     return problems;
@@ -156,6 +171,7 @@ function serializeProcurement(cr: CrProcurement, user: User) {
       unitPrice: Number(i.unitPrice),
       totalAmount: Number(i.totalAmount),
     })),
+    tax: serializeTax(cr),
     problems: cr.status === CR_STATUS.DISETUJUI_UNIT ? procurementProblems(cr) : [],
     actions: stageActions(cr, user),
   };
@@ -254,9 +270,21 @@ pengadaanRouter.put('/:id/pengadaan', requirePermission('procurement:create'), a
         );
       }
 
+      const ppnIncluded = body.tax ? body.tax.ppnIncluded : cr.ppnIncluded;
+      const pphType = body.tax ? body.tax.pphType : cr.pphType;
+      const pphRate = body.tax ? (body.tax.pphType === 'NONE' ? '0' : body.tax.pphRate) : cr.pphRate.toString();
+      const tax = computeTax(totalCents, ppnIncluded, pphType, pphRate);
+
       const guarded = await tx.costRequest.updateMany({
         where: { id, status: CR_STATUS.DISETUJUI_UNIT },
         data: {
+          ppnIncluded,
+          pphType,
+          pphRate,
+          ppnAmount: fromCents(tax.ppnCents),
+          pphAmount: fromCents(tax.pphCents),
+          taxCheckedByName: null,
+          taxCheckedAt: null,
           totalAmount: fromCents(totalCents),
           selectedVendorId: body.selectedVendorId,
           selectionReason: body.selectionReason || null,
@@ -294,6 +322,7 @@ pengadaanRouter.put('/:id/pengadaan', requirePermission('procurement:create'), a
         },
         {
           totalAmount: fromCents(totalCents),
+          tax: { ppnIncluded, pphType, pphRate, ppn: fromCents(tax.ppnCents), pph: fromCents(tax.pphCents) },
           selectedVendorId: body.selectedVendorId,
           quotations: body.quotations.map((q) => ({ vendorId: q.vendorId, totalAmount: fromCents(toCents(q.totalAmount)) })),
         }

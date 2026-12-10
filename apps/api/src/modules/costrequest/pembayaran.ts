@@ -9,6 +9,7 @@ import { AppError, requireAuth, requirePermission } from '../../middleware/auth.
 import { UNIT_STATUS } from '../budget/blockGrantAllocation.js';
 import { CR_STATUS, ENTITY_TYPE, TRANSITIONS, type CrAction, hasPermission, transitionCostRequest } from './flow.js';
 import { loadOrThrow, requireView, serialize } from './routes.js';
+import { computeTax, pphAccountCode, serializeTax } from './pajak.js';
 
 /**
  * FIN-27 Pencatatan Pengeluaran, tahap terakhir alur Pengajuan Cost (flow.ts):
@@ -105,6 +106,13 @@ async function missingAccounts(db: Db, codes: string[]) {
   return unique.filter((c) => !found.some((f) => f.code === c));
 }
 
+/** FIN-49: nilai bersih ke vendor dan baris utang PPh. */
+function taxOf(cr: CrPayment) {
+  const t = computeTax(toCents(cr.totalAmount), cr.ppnIncluded, cr.pphType, cr.pphRate.toString());
+  const account = pphAccountCode(cr.pphType);
+  return { ...t, pphAccountCode: t.pphCents > 0n ? account : null };
+}
+
 function paymentActions(cr: { status: string; createdById: string }, user: User) {
   const can = (a: CrAction) => cr.createdById !== user.userId && TRANSITIONS[a].from.includes(cr.status) && hasPermission(user, TRANSITIONS[a].permission);
   return { canRecord: can('finalize'), canReturn: can('bendahara_return'), canVoid: can('payment_void') };
@@ -142,6 +150,7 @@ pembayaranRouter.get('/:id/pembayaran', requireView, async (req, res, next) => {
     const cr = await loadPayment(prisma, id);
     const actions = paymentActions(cr, user);
     const lines = perLine(cr);
+    const tax = taxOf(cr);
     const [accounts, journal] = await Promise.all([
       actions.canRecord ? eligibleAccounts(prisma, cr.budgetId) : Promise.resolve([]),
       cr.paymentJournalId
@@ -151,7 +160,11 @@ pembayaranRouter.get('/:id/pembayaran', requireView, async (req, res, next) => {
     const problems: string[] = [];
     if (actions.canRecord) {
       if (accounts.length === 0) problems.push('Belum ada rekening penerima block grant untuk DRAUK ini, jadi pembayaran belum bisa dicatat.');
-      const missing = await missingAccounts(prisma, [...lines.map((l) => l.accountCode), ...accounts.map((a) => a.glAccountCode)]);
+      const missing = await missingAccounts(prisma, [
+        ...lines.map((l) => l.accountCode),
+        ...accounts.map((a) => a.glAccountCode),
+        ...(tax.pphAccountCode ? [tax.pphAccountCode] : []),
+      ]);
       if (missing.length) problems.push(`Kode akun ${missing.join(', ')} belum ada di bagan akun. Minta Akuntansi menambahkannya dulu.`);
     }
     res.json({
@@ -160,7 +173,10 @@ pembayaranRouter.get('/:id/pembayaran', requireView, async (req, res, next) => {
         id: cr.id,
         docNumber: cr.docNumber,
         status: cr.status,
-        amount: Number(cr.totalAmount),
+        // FIN-49: yang ditransfer ke vendor adalah nilai bersih setelah PPh dipotong.
+        amount: Number(fromCents(tax.netCents)),
+        tax: serializeTax(cr),
+        pphLine: tax.pphAccountCode ? { accountCode: tax.pphAccountCode, amount: Number(fromCents(tax.pphCents)) } : null,
         today: todayJakarta(),
         lines: lines.map((l) => ({ accountCode: l.accountCode, description: l.description, amount: Number(fromCents(l.cents)) })),
         accounts,
@@ -203,15 +219,22 @@ pembayaranRouter.post('/:id/pembayaran', requirePermission('procurement:finalize
       const cr = await loadPayment(tx, id);
 
       const total = toCents(cr.totalAmount);
-      if (toCents(body.amount) !== total) {
-        throw new AppError(409, 'PAYMENT_AMOUNT_MISMATCH', `Nominal bayar harus sama dengan harga final yang disahkan GM, yaitu ${rp(total)}. Muat ulang halaman.`);
+      const tax = taxOf(cr);
+      if (toCents(body.amount) !== tax.netCents) {
+        throw new AppError(
+          409,
+          'PAYMENT_AMOUNT_MISMATCH',
+          tax.pphCents > 0n
+            ? `Nominal bayar harus ${rp(tax.netCents)}, yaitu harga final ${rp(total)} dikurangi PPh ${rp(tax.pphCents)}. Muat ulang halaman.`
+            : `Nominal bayar harus sama dengan harga final yang disahkan GM, yaitu ${rp(total)}. Muat ulang halaman.`
+        );
       }
       const account = (await eligibleAccounts(tx, cr.budgetId)).find((a) => a.id === body.bankAccountId);
       if (!account) {
         throw new AppError(400, 'BANK_ACCOUNT_NOT_ALLOWED', 'Rekening sumber harus rekening aktif yang menerima block grant untuk DRAUK pengajuan ini.');
       }
       const lines = perLine(cr);
-      const missing = await missingAccounts(tx, [...lines.map((l) => l.accountCode), account.glAccountCode]);
+      const missing = await missingAccounts(tx, [...lines.map((l) => l.accountCode), account.glAccountCode, ...(tax.pphAccountCode ? [tax.pphAccountCode] : [])]);
       if (missing.length) {
         throw new AppError(409, 'COA_NOT_FOUND', `Kode akun ${missing.join(', ')} belum ada di bagan akun. Minta Akuntansi menambahkannya dulu.`);
       }
@@ -245,8 +268,11 @@ pembayaranRouter.post('/:id/pembayaran', requirePermission('procurement:finalize
               accountCode: account.glAccountCode,
               description: `Pembayaran dari ${account.bankName} ${account.accountNumberMasked}`,
               debit: '0',
-              credit: fromCents(total),
+              credit: fromCents(tax.netCents),
             },
+            ...(tax.pphAccountCode
+              ? [{ accountCode: tax.pphAccountCode, description: `PPh dipotong ${cr.docNumber} (${cr.pphType} ${cr.pphRate.toString()}%)`, debit: '0', credit: fromCents(tax.pphCents) }]
+              : []),
           ],
         },
         tx
@@ -258,11 +284,12 @@ pembayaranRouter.post('/:id/pembayaran', requirePermission('procurement:finalize
       });
       if (guarded.count !== 1) throw new AppError(409, 'INVALID_STATE', 'Pembayaran ini baru saja diubah orang lain. Muat ulang halaman.');
 
-      await audit(tx, user, req.requestId, cr, 'COST_REQUEST_PAYMENT_POSTED', `Jurnal ${journal.journalNumber} diposting: ${rp(total)} dari ${account.bankName} ${account.accountNumberMasked}`, {
+      await audit(tx, user, req.requestId, cr, 'COST_REQUEST_PAYMENT_POSTED', `Jurnal ${journal.journalNumber} diposting: ${rp(tax.netCents)} dari ${account.bankName} ${account.accountNumberMasked}`, {
         bankAccountId: account.id,
         paidAt: body.paidAt,
         paymentRef: body.paymentRef,
-        amount: fromCents(total),
+        amount: fromCents(tax.netCents),
+        pph: fromCents(tax.pphCents),
         journalNumber: journal.journalNumber,
       });
     });
