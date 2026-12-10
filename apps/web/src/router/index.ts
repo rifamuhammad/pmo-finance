@@ -91,6 +91,12 @@ export const router = createRouter({
           component: PencatatanPage,
           meta: { title: 'Pembayaran', permission: 'procurement:finalize' },
         },
+        // FIN-48: modul Laporan Keuangan. Memakai halaman yang sudah ada di path /laporan.
+        { path: 'laporan/realisasi', name: 'laporan-realisasi', component: ExpenseReportPage, meta: { title: 'Realisasi Anggaran', permission: 'expense:view' } },
+        { path: 'laporan/keuangan', name: 'laporan-keuangan', component: ReportsStrategyView, meta: { title: 'Laporan Keuangan', permission: 'report:view' } },
+        { path: 'laporan/buku-besar', name: 'laporan-buku-besar', component: AccountingView, meta: { title: 'Buku Besar', permission: 'accounting:view' } },
+        { path: 'laporan/aset', name: 'laporan-aset', component: AssetsView, meta: { title: 'Aset Tetap', permission: 'accounting:view' } },
+        { path: 'laporan/penggajian', name: 'laporan-penggajian', component: HrisView, meta: { title: 'Penggajian', permission: 'admin:view' } },
         {
           // FIN-28: ringkasan DRAUK terhadap realisasi dan riwayat pengeluaran.
           path: 'pengeluaran/laporan',

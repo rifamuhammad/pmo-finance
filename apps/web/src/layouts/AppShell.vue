@@ -98,7 +98,8 @@ watch(sidebarCollapsed, (val) => {
   }
 });
 
-const effectiveWorkspace = computed<'PENERIMAAN' | 'PENGELUARAN'>(() => {
+const effectiveWorkspace = computed<'PENERIMAAN' | 'PENGELUARAN' | 'LAPORAN'>(() => {
+  if (auth.activeWorkspace === 'LAPORAN' && auth.canAccessLaporan) return 'LAPORAN';
   if (auth.activeWorkspace === 'PENGELUARAN' && auth.canAccessPengeluaran) return 'PENGELUARAN';
   if (auth.activeWorkspace === 'PENERIMAAN' && auth.canAccessPenerimaan) return 'PENERIMAAN';
   if (auth.canAccessPenerimaan) return 'PENERIMAAN';
@@ -135,6 +136,33 @@ function backToModulePicker() {
 
 // DropX Admin Exact Sidebar Hierarchy (RBAC-filtered)
 const sidebarSections = computed<SidebarSection[]>(() => {
+  // FIN-48: modul Laporan Keuangan, hanya untuk melihat.
+  if (effectiveWorkspace.value === 'LAPORAN') {
+    return filterSectionsByPermission([
+      {
+        id: 'lap-anggaran',
+        title: 'ANGGARAN',
+        items: [{ id: 'lap-realisasi', label: 'Realisasi Anggaran', to: '/laporan/realisasi', icon: 'pie', permission: 'expense:view' }],
+      },
+      {
+        id: 'lap-akuntansi',
+        title: 'AKUNTANSI',
+        items: [
+          { id: 'lap-keuangan', label: 'Laporan Keuangan', to: '/laporan/keuangan', icon: 'bar-chart', permission: 'report:view' },
+          { id: 'lap-buku-besar', label: 'Buku Besar', to: '/laporan/buku-besar', icon: 'book', permission: 'accounting:view' },
+        ],
+      },
+      {
+        // Modul lama di luar Iterasi 1, dipindah dari sidebar Pengeluaran. TODO: konfirmasi tetap tampil atau disembunyikan.
+        id: 'lap-lainnya',
+        title: 'LAINNYA',
+        items: [
+          { id: 'lap-aset', label: 'Aset Tetap', to: '/laporan/aset', icon: 'box', permission: 'accounting:view' },
+          { id: 'lap-gaji', label: 'Penggajian', to: '/laporan/penggajian', icon: 'users', permission: 'admin:view' },
+        ],
+      },
+    ]);
+  }
   if (effectiveWorkspace.value === 'PENERIMAAN') {
     const sections: SidebarSection[] = [
       {
@@ -396,40 +424,6 @@ const sidebarSections = computed<SidebarSection[]>(() => {
       ],
     },
     {
-      id: 'akuntansi-out',
-      title: 'AKUNTANSI',
-      items: [
-        {
-          id: 'accounting',
-          label: 'Buku Besar',
-          to: '/accounting',
-          icon: 'book',
-          permission: 'accounting:view',
-        },
-        {
-          id: 'assets',
-          label: 'Aset Tetap',
-          to: '/assets',
-          icon: 'box',
-          permission: 'accounting:view',
-        },
-        {
-          id: 'hris',
-          label: 'Penggajian',
-          to: '/hris',
-          icon: 'users',
-          permission: 'admin:view',
-        },
-        {
-          id: 'reports',
-          label: 'Laporan Keuangan',
-          to: '/reports',
-          icon: 'bar-chart',
-          permission: 'report:view',
-        },
-      ],
-    },
-    {
       id: 'master-pengeluaran',
       title: 'MASTER DATA',
       items: [
@@ -512,8 +506,20 @@ function navigateTo(to: string) {
 
 // Dynamic Breadcrumb rendered inside <main> above H1 (DropX 1:1 pattern!)
 const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
-  const domainLabel = effectiveWorkspace.value === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran';
-  const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: '/dashboard' }];
+  const domainLabel = { PENERIMAAN: 'Penerimaan', PENGELUARAN: 'Pengeluaran', LAPORAN: 'Laporan Keuangan' }[effectiveWorkspace.value];
+  const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: effectiveWorkspace.value === 'LAPORAN' ? '/laporan/realisasi' : '/dashboard' }];
+  // FIN-48
+  const laporan: Record<string, [string, string]> = {
+    '/laporan/realisasi': ['Anggaran', 'Realisasi Anggaran'],
+    '/laporan/keuangan': ['Akuntansi', 'Laporan Keuangan'],
+    '/laporan/buku-besar': ['Akuntansi', 'Buku Besar'],
+    '/laporan/aset': ['Lainnya', 'Aset Tetap'],
+    '/laporan/penggajian': ['Lainnya', 'Penggajian'],
+  };
+  if (laporan[route.path]) {
+    base.push({ label: laporan[route.path][0] }, { label: laporan[route.path][1] });
+    return base;
+  }
 
   if (route.path === '/dashboard') {
     return [{ label: 'Dashboard' }];
@@ -795,6 +801,8 @@ watch(
     if (p === '/revenue' || p.startsWith('/penerimaan')) {
       if (auth.canAccessPenerimaan) auth.setWorkspace('PENERIMAAN');
     }
+    if (p.startsWith('/laporan') && auth.canAccessLaporan) auth.setWorkspace('LAPORAN');
+    if (p.startsWith('/pengeluaran') && auth.activeWorkspace === 'LAPORAN' && auth.canAccessPengeluaran) auth.setWorkspace('PENGELUARAN');
     setSingleOpenGroup(getActiveGroupForPath(p));
   },
   { immediate: true }
@@ -862,7 +870,7 @@ onUnmounted(() => {
       </div>
 
       <!-- Compact Workspace Switcher (Shown ONLY for dual-workspace roles; single-workspace roles go straight to menu) -->
-      <div v-if="!sidebarCollapsed && hasDualWorkspace" class="sb-ws-zone">
+      <div v-if="!sidebarCollapsed && hasDualWorkspace && effectiveWorkspace !== 'LAPORAN'" class="sb-ws-zone">
         <div
           class="sb-ws-switcher"
           role="tablist"
