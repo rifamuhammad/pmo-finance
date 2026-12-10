@@ -245,6 +245,58 @@ costRequestRouter.get('/:id', requireView, async (req, res, next) => {
   }
 });
 
+/**
+ * FIN-50: pengajuan lain dari unit yang sama dalam 30 hari sebelum atau sesudah pengajuan ini, yang memakai
+ * pos DRAUK dengan nama item yang sama, atau nominalnya sama. Hanya peringatan, tidak memblokir.
+ * Draft dan pengajuan yang ditolak tidak dihitung.
+ */
+export const SIMILAR_WINDOW_DAYS = 30;
+const normName = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+
+costRequestRouter.get('/:id/serupa', requireView, async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const cr = await loadOrThrow(prisma, req.params.id, user);
+    const ref = cr.submittedAt ?? cr.createdAt;
+    const span = SIMILAR_WINDOW_DAYS * 86_400_000;
+    const others = await prisma.costRequest.findMany({
+      where: {
+        id: { not: cr.id },
+        businessUnitId: cr.businessUnitId,
+        status: { notIn: [CR_STATUS.DRAFT, CR_STATUS.DITOLAK] },
+        createdAt: { gte: new Date(ref.getTime() - span), lte: new Date(ref.getTime() + span) },
+      },
+      include: { items: { include: { budgetLine: { select: { description: true } } } } },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+    const mine = new Set(cr.items.map((i) => `${i.budgetLineId}|${normName(i.name)}`));
+    const myTotal = toCents(cr.totalAmount);
+    const data = others.flatMap((o) => {
+      const reasons: string[] = [];
+      const sameItems = o.items.filter((i) => mine.has(`${i.budgetLineId}|${normName(i.name)}`));
+      for (const i of sameItems.slice(0, 3)) reasons.push(`Item "${i.name}" di pos ${i.budgetLine.description}`);
+      if (sameItems.length > 3) reasons.push(`dan ${sameItems.length - 3} item sama lainnya`);
+      if (myTotal > 0n && toCents(o.totalAmount) === myTotal) reasons.push(`Nominal sama, ${rp(myTotal)}`);
+      if (!reasons.length) return [];
+      return [{
+        id: o.id,
+        docNumber: o.docNumber,
+        title: o.title,
+        status: o.status,
+        createdByName: o.createdByName,
+        createdAt: o.createdAt,
+        submittedAt: o.submittedAt,
+        totalAmount: Number(o.totalAmount),
+        reasons,
+      }];
+    });
+    res.json({ success: true, data, meta: { requestId: req.requestId, windowDays: SIMILAR_WINDOW_DAYS } });
+  } catch (err) {
+    next(err);
+  }
+});
+
 costRequestRouter.post('/', requirePermission('costrequest:create'), async (req, res, next) => {
   try {
     const user = req.user!;
