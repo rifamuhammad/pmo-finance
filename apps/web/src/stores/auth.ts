@@ -120,7 +120,7 @@ export const useAuthStore = defineStore('auth', () => {
   // FIN-48: modul Laporan Keuangan untuk memantau keuangan PMO. Hanya melihat, pencatatan tetap di Penerimaan dan Pengeluaran.
   const canAccessLaporan = computed<boolean>(() => {
     if (!user.value) return false;
-    return hasPermission('report:view') || hasPermission('accounting:view') || hasPermission('expense:view');
+    return hasPermission('report:view') || hasPermission('accounting:view') || hasPermission('expense:view') || hasPermission('procurement:finalize');
   });
 
   function setWorkspace(ws: FinanceWorkspace): boolean {

@@ -1065,6 +1065,7 @@ model BankAccount {
   blockGrants      BlockGrant[]
   // FIN-27: pengajuan cost yang dibayar dari rekening ini.
   costRequestPayments CostRequest[]
+  taxRemittances      TaxRemittance[]
 }
 
 model BankStatementImport {
@@ -1549,4 +1550,23 @@ model CostRequestShift {
   @@index([costRequestId])
   @@index([fromLineId])
   @@index([toLineId])
+}
+
+/// FIN-54: setor PPh yang dipotong dari vendor ke negara, per masa pajak (bulan) dan jenis PPh.
+/// Jurnal dibuat per unit: debit Utang PPh, kredit Bank. Rinciannya di kolom units.
+model TaxRemittance {
+  id            String      @id @default(uuid())
+  period        String
+  pphType       String
+  amount        Decimal     @db.Decimal(18, 2)
+  paidAt        DateTime
+  reference     String
+  bankAccountId String
+  bankAccount   BankAccount @relation(fields: [bankAccountId], references: [id])
+  units         Json
+  createdById   String
+  createdByName String
+  createdAt     DateTime    @default(now())
+
+  @@index([period, pphType])
 }
