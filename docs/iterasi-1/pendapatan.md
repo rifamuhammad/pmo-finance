@@ -85,7 +85,8 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Ubah:** target tahunan yang disimpan sebagai pengaturan (`rabTargets`) diubah menjadi data target per unit per bulan; hak menetapkan target dipindah ke GM PMO.
 - **Tambah:** daftar target per unit dan periode; ubah target selama periode belum berjalan (usulan).
 - **Titik mulai:** `penerimaan-routes.ts` (`OFFICIAL_UNIT_RAB_TARGETS`, `PUT /revenue/master/config`), halaman `/penerimaan/master/target-rab`, `PenerimaanLaporanView.vue`.
-- **TODO:** penetap target GM PMO saja atau Manager Keuangan input lalu GM PMO approve; target dipisah per jenis Eksternal/Internal UT atau total.
+- **Keputusan (10 Desember 2026):** target ditetapkan GM PMO saja, tanpa approval. Target per unit, per bulan, dipisah per jenis Eksternal dan Internal UT. Target hanya bisa diubah sebelum bulannya berjalan; bulan berjalan dan bulan lalu terkunci.
+- **Hasil:** tabel `RevenueTarget`, API `GET/PUT /revenue/targets`, halaman `/penerimaan/target` (menu Target Pendapatan). Pengaturan `rabTargets` dan halaman `/penerimaan/master/target-rab` dihapus.
 
 ### FIN-30 Input Pendapatan Harian
 
@@ -138,7 +139,8 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Tambah:** periode harian, mingguan, triwulan, tahunan; filter jenis pendapatan dan sumber bayar; akses Bendahara, Manager Keuangan, GM PMO.
 - **Titik mulai:** `PenerimaanLaporanView.vue`, `penerimaan-routes.ts`.
 - **Aturan:** laporan hanya menghitung data Final (usulan). Target tidak ditampilkan di laporan harian dan mingguan (usulan).
-- **TODO:** Manager Unit perlu akses laporan unitnya atau tidak.
+- **Keputusan (10 Desember 2026):** Manager Unit boleh melihat laporan dan target unitnya sendiri. Export .xlsx untuk semua periode. Laporan hanya menghitung data Final. Target tampil di laporan bulanan, triwulan, dan tahunan untuk Bendahara, Manager Keuangan, GM PMO, dan Manager Unit (unit sendiri); tidak tampil di harian dan mingguan.
+- **Hasil:** `GET /revenue/reports/periodic` dan `/periodic/export.xlsx`, halaman `/penerimaan/laporan/periodik` (menu Laporan Periodik). `revenuetarget:view` dan `revenuereport:view` diperluas, lihat security.md.
 
 ## 6. Tambahan hasil meeting 8 Desember 2026
 

@@ -13,7 +13,7 @@ import TablePagination from '../components/TablePagination.vue';
 const auth = useAuthStore();
 const route = useRoute();
 
-type MasterSection = 'layanan' | 'pelanggan' | 'coa' | 'bank' | 'penandatangan' | 'target-rab';
+type MasterSection = 'layanan' | 'pelanggan' | 'coa' | 'bank' | 'penandatangan';
 
 const activeSection = computed<MasterSection>(() => {
   const s = String(route.params.section || route.query.section || 'layanan');
@@ -21,7 +21,6 @@ const activeSection = computed<MasterSection>(() => {
   if (s === 'coa' || s === 'coa-pajak') return 'coa';
   if (s === 'bank' || s === 'bank-pejabat') return 'bank';
   if (s === 'penandatangan') return 'penandatangan';
-  if (s === 'target-rab') return 'target-rab';
   return 'layanan';
 });
 
@@ -42,7 +41,6 @@ const coaAccounts = ref<any[]>([]);
 const bankAccounts = ref<any[]>([]);
 const taxSchemes = ref<any[]>([]);
 const collectorProfiles = ref<any[]>([]);
-const rabUnits = ref<Array<{ id: string; code: string; name: string; annualTarget: number; monthlyTarget: number }>>([]);
 
 // Filters & pagination
 const searchQuery = ref('');
@@ -54,7 +52,7 @@ const prodPage = ref(1);
 const custPage = ref(1);
 const pageSize = ref(15);
 
-// Config forms (Bank, Pejabat, Target RAB)
+// Config forms (Bank, Pejabat). FIN-29: Target pindah ke halaman Target Pendapatan.
 const primaryBankForm = ref({
   id: '',
   code: 'BNK-MDR-01',
@@ -176,11 +174,6 @@ const pageMeta = computed(() => {
         title: 'Pejabat Penandatangan',
         subtitle: 'Konfigurasi pejabat penandatangan dan format nomor surat resmi untuk Kwitansi, Invoice, serta Surat Pajak.',
       };
-    case 'target-rab':
-      return {
-        title: 'Target RAB Pendapatan',
-        subtitle: 'Target pendapatan tahunan dan bulanan 4 unit bisnis yang tersambung langsung ke Laporan Realisasi.',
-      };
     default:
       return {
         title: 'Tarif Layanan',
@@ -244,8 +237,6 @@ const filteredCoas = computed(() => {
   });
 });
 
-const totalRabAnnual = computed(() => rabUnits.value.reduce((s, u) => s + (Number(u.annualTarget) || 0), 0));
-const totalRabMonthly = computed(() => Math.round(totalRabAnnual.value / 12));
 
 function getTaxSchemeShort(scheme?: string | null): string {
   switch (scheme) {
@@ -325,13 +316,6 @@ async function loadAll() {
     bankAccounts.value = ov.bankAccounts || [];
     taxSchemes.value = ov.taxSchemes || [];
     collectorProfiles.value = ov.collectorProfiles || [];
-    rabUnits.value = (ov.businessUnits || []).map((u: any) => ({
-      id: u.id,
-      code: u.code,
-      name: u.name,
-      annualTarget: Number(u.annualTarget || 0),
-      monthlyTarget: Math.round(Number(u.annualTarget || 0) / 12),
-    }));
 
     const primaryBank = bankAccounts.value[0];
     if (primaryBank) {
@@ -585,29 +569,6 @@ async function saveSignatoryConfig() {
   }
 }
 
-// RAB Targets Save
-async function saveRabTargets() {
-  saving.value = true;
-  errorMsg.value = '';
-  feedbackMsg.value = '';
-  try {
-    const rabTargets: Record<string, number> = {};
-    for (const u of rabUnits.value) {
-      rabTargets[u.code] = Math.round(Number(u.annualTarget || 0));
-    }
-    await apiFetch('/revenue/master/config', {
-      method: 'PUT',
-      body: JSON.stringify({ rabTargets }),
-    });
-    feedbackMsg.value = 'Target RAB Pendapatan 4 unit bisnis tersimpan permanen dan langsung tersinkron ke Laporan Realisasi & Export Excel.';
-    await loadAll();
-  } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal menyimpan Target RAB Pendapatan.';
-  } finally {
-    saving.value = false;
-  }
-}
-
 watch(activeSection, () => {
   searchQuery.value = '';
   selectedUnitId.value = '';
@@ -672,15 +633,6 @@ onMounted(loadAll);
           @click="saveSignatoryConfig"
         >
           {{ saving ? 'Menyimpan...' : 'Simpan Penandatangan' }}
-        </button>
-        <button
-          v-else-if="activeSection === 'target-rab' && canManageConfig"
-          type="button"
-          class="pill-btn-navy"
-          :disabled="saving"
-          @click="saveRabTargets"
-        >
-          {{ saving ? 'Menyimpan...' : 'Simpan Target RAB' }}
         </button>
       </div>
     </div>
@@ -1060,48 +1012,6 @@ onMounted(loadAll);
         </div>
       </section>
     </div>
-
-    <!-- ==================== 5. TARGET RAB PENDAPATAN ==================== -->
-    <section v-else class="master-card table-card-flush">
-      <div class="rab-summary-bar">
-        <div>
-          <span class="rab-label">Total Target Tahunan (4 Unit)</span>
-          <strong class="rab-val money">{{ formatRupiah(totalRabAnnual) }}</strong>
-        </div>
-        <div>
-          <span class="rab-label">Rata-rata Target Bulanan</span>
-          <strong class="rab-val money">{{ formatRupiah(totalRabMonthly) }}</strong>
-        </div>
-      </div>
-
-      <div class="table-wrap">
-        <table class="clean-table">
-          <thead>
-            <tr>
-              <th>Kode Unit</th>
-              <th>Nama Unit Bisnis</th>
-              <th style="width: 260px;">Target RAB Tahunan (Rp)</th>
-              <th class="col-num">Target Bulanan (÷ 12)</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="u in rabUnits" :key="u.code">
-              <td class="mono-code nowrap">{{ u.code }}</td>
-              <td><strong>{{ u.name }}</strong></td>
-              <td>
-                <CurrencyInput
-                  v-if="canManageConfig"
-                  v-model="u.annualTarget"
-                  :min="0"
-                />
-                <strong v-else class="money">{{ formatRupiah(u.annualTarget) }}</strong>
-              </td>
-              <td class="col-num"><strong class="money">{{ formatRupiah(Math.round((Number(u.annualTarget) || 0) / 12)) }}</strong></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
 
     <!-- ==================== MODAL: TAMBAH / EDIT LAYANAN ==================== -->
     <ModalDialog
@@ -1540,30 +1450,6 @@ onMounted(loadAll);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
-}
-
-.rab-summary-bar {
-  padding: 16px 20px;
-  display: flex;
-  align-items: center;
-  gap: 32px;
-  flex-wrap: wrap;
-  background: #ffffff;
-}
-
-.rab-label {
-  display: block;
-  font-size: 12px;
-  color: #6b7280;
-}
-
-.rab-val {
-  display: block;
-  margin-top: 2px;
-  font-size: 18px;
-  font-weight: 600;
-  color: #111827;
-  letter-spacing: -0.02em;
 }
 
 .form-stack { display: flex; flex-direction: column; gap: 14px; }

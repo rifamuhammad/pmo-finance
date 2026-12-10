@@ -37,6 +37,7 @@ model BusinessUnit {
   strategicEvaluations StrategicEvaluation[]
   pettyCashSubmissions PettyCashSubmission[]
   employees            Employee[]
+  revenueTargets       RevenueTarget[]
 }
 
 model CostCenter {
@@ -1441,4 +1442,23 @@ model HrisPeriodLock {
 
   @@unique([periodYear, periodMonth, businessUnitId])
   @@index([periodYear, periodMonth, isLocked])
+}
+
+/// FIN-29: target pendapatan per unit, per bulan, per jenis (EKSTERNAL / INTERNAL_UT). Ditetapkan GM PMO.
+/// Hanya bisa diubah sebelum bulannya berjalan.
+model RevenueTarget {
+  id             String       @id @default(uuid())
+  businessUnitId String
+  businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
+  year           Int
+  month          Int
+  revenueType    String
+  amount         Decimal      @default(0) @db.Decimal(18, 2)
+  createdById    String
+  updatedById    String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([businessUnitId, year, month, revenueType])
+  @@index([year, month])
 }

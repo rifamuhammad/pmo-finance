@@ -140,8 +140,8 @@ Diturunkan dari use case FIN-17 dan FIN-18. Nama final ditetapkan di FIN-37. Kal
 | FIN-34 | `revenue:verify` | UNIT_MANAGER (unit sendiri) |
 | FIN-34 | `revenue:finalize` | BENDAHARA |
 | FIN-35 | `receivable:view`, `receivable:remind` | FINANCE_MANAGER |
-| FIN-36 | `revenuereport:view` | BENDAHARA, FINANCE_MANAGER, GM_PMO |
-| FIN-36 | `revenuetarget:view` | GM_PMO |
+| FIN-36 | `revenuereport:view` | BENDAHARA, FINANCE_MANAGER, GM_PMO, UNIT_MANAGER (unit sendiri) |
+| FIN-36 | `revenuetarget:view` | GM_PMO, BENDAHARA, FINANCE_MANAGER, UNIT_MANAGER (unit sendiri) |
 | FIN-38 | `admin:view` (lihat), `admin:manage` (tambah, ubah, nonaktifkan) | Semua pemegang admin:view; kelola Super Admin saja |
 | FIN-39 | `admin:view` (lihat daftar lengkap), `admin:manage` (tambah, ubah, nonaktifkan) | Semua pemegang admin:view; kelola Super Admin saja |
 

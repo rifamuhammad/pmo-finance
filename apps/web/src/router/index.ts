@@ -11,8 +11,10 @@ import RevenueCashierView from '../modules/RevenueCashierView.vue';
 import PenerimaanPembukuanView from '../modules/PenerimaanPembukuanView.vue';
 import PenerimaanLaporanView from '../modules/PenerimaanLaporanView.vue';
 import RekapSumberBayarView from '../modules/RekapSumberBayarView.vue';
+import LaporanPeriodikView from '../modules/LaporanPeriodikView.vue';
 import SelisihRekonsiliasiView from '../modules/SelisihRekonsiliasiView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
+import PenerimaanTargetView from '../modules/PenerimaanTargetView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
 import AccountingView from '../modules/AccountingView.vue';
 import ReportsStrategyView from '../modules/ReportsStrategyView.vue';
@@ -92,6 +94,13 @@ export const router = createRouter({
           meta: { title: 'Laporan Pendapatan', permission: 'revenue:view' },
         },
         {
+          // FIN-36 Laporan periodik dan target vs realisasi
+          path: 'penerimaan/laporan/periodik',
+          name: 'penerimaan-laporan-periodik',
+          component: LaporanPeriodikView,
+          meta: { title: 'Laporan Periodik', permission: 'revenuereport:view' },
+        },
+        {
           // FIN-31 Rekap per tanggal dan per sumber bayar (Bendahara)
           path: 'penerimaan/laporan/rekap-sumber',
           name: 'penerimaan-rekap-sumber',
@@ -104,6 +113,17 @@ export const router = createRouter({
           name: 'penerimaan-selisih',
           component: SelisihRekonsiliasiView,
           meta: { title: 'Selisih Rekonsiliasi', permission: 'discrepancy:create' },
+        },
+        {
+          // FIN-29 Target Pendapatan per unit, bulan, dan jenis (GM PMO)
+          path: 'penerimaan/target',
+          name: 'penerimaan-target',
+          component: PenerimaanTargetView,
+          meta: { title: 'Target Pendapatan', permission: 'revenuetarget:view' },
+        },
+        {
+          path: 'penerimaan/master/target-rab',
+          redirect: '/penerimaan/target',
         },
         {
           path: 'penerimaan/master/:section?',

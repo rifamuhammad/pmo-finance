@@ -35,7 +35,7 @@ const pageTitle = computed(() =>
 const pageSubtitle = computed(() =>
   activeTab.value === 'aging'
     ? 'Monitoring umur piutang faktur klien yang belum lunas (0-30, 31-60, 61-90, dan > 90 hari)'
-    : 'Capaian realisasi penerimaan 4 unit bisnis (MICE, Klinik, ITS, TCI) terhadap target RAB dan pivot akun COA resmi'
+    : 'Capaian realisasi penerimaan 4 unit bisnis (MICE, Klinik, ITS, TCI) terhadap target pendapatan dan pivot akun COA resmi'
 );
 
 const loading = ref(true);
@@ -290,8 +290,8 @@ onMounted(() => {
       <section class="poital-card">
         <div class="card-head-row">
           <div>
-            <h2 class="card-title">Realisasi vs Target RAB Pendapatan per Unit · {{ recapData?.period?.label }}</h2>
-            <span class="card-sub">Perbandingan penerimaan 4 unit bisnis terhadap Target RAB Pendapatan Resmi (non-valuasi internal)</span>
+            <h2 class="card-title">Realisasi vs Target Pendapatan per Unit · {{ recapData?.period?.label }}</h2>
+            <span class="card-sub">Perbandingan penerimaan 4 unit bisnis terhadap target bulanan yang ditetapkan GM PMO, per jenis Eksternal dan Internal UT</span>
           </div>
         </div>
         <div class="table-wrap">
@@ -300,7 +300,7 @@ onMounted(() => {
               <tr>
                 <th>Unit Bisnis</th>
                 <th class="col-num">Trx / Rekon</th>
-                <th class="col-num">Target RAB / Bulan</th>
+                <th class="col-num">Target / Bulan</th>
                 <th class="col-num">Realisasi Masuk</th>
                 <th class="col-num">Pajak UT</th>
                 <th class="col-num">Bersih PMO</th>
@@ -318,8 +318,16 @@ onMounted(() => {
                   <div class="cell-sub" v-if="u.targetRabAnnual > 0">Target Tahunan: {{ formatRupiah(u.targetRabAnnual) }}</div>
                 </td>
                 <td class="col-num">{{ u.count }} <span class="cell-sub">({{ u.reconciledCount }} rekon)</span></td>
-                <td class="col-num money">{{ formatRupiah(u.targetRabMonthly || 0) }}</td>
-                <td class="col-num"><strong class="money">{{ formatRupiah(u.totalReceived) }}</strong></td>
+                <td class="col-num money">
+                  {{ formatRupiah(u.targetRabMonthly || 0) }}
+                  <div class="cell-sub" v-if="u.targetRabMonthly > 0">Eks {{ formatRupiah(u.targetEksternalMonthly || 0) }} · Int UT {{ formatRupiah(u.targetInternalUtMonthly || 0) }}</div>
+                </td>
+                <td class="col-num">
+                  <strong class="money">{{ formatRupiah(u.totalReceived) }}</strong>
+                  <div class="cell-sub" v-if="u.targetRabMonthly > 0">
+                    Eks {{ formatRupiah(u.receivedEksternal || 0) }} ({{ (u.realizationPercentEksternal || 0).toFixed(1) }}%) · Int UT {{ formatRupiah(u.receivedInternalUt || 0) }} ({{ (u.realizationPercentInternalUt || 0).toFixed(1) }}%)
+                  </div>
+                </td>
                 <td class="col-num money">{{ formatRupiah(u.totalTaxUt) }}</td>
                 <td class="col-num"><strong class="money text-pos">{{ formatRupiah(u.netClean) }}</strong></td>
                 <td class="col-num">

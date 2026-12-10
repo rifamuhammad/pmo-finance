@@ -29,6 +29,7 @@ import {
   buildAgingReceivablesWorkbook,
   type BukuHarianRowExport,
 } from './penerimaan-export.js';
+import { loadRevenueTargetsForPeriod, currentJakartaPeriod } from './revenue-target.js';
 import {
   savePaymentProofFromDataUrl,
   loadPaymentProofBinary,
@@ -128,12 +129,13 @@ function getDeferredCoaForUnit(unitCode?: string | null): string {
   return '210401020900';
 }
 
-// Target RAB Pendapatan Cash-Earning Resmi (Sumber: COA PMO per Unit 5 sheet v4.xlsx - Sheet RAB Pendapatan 2027)
-const OFFICIAL_UNIT_RAB_TARGETS: Record<string, { unitName: string; annualTarget: number; internalValuation: number }> = {
-  'BU-MICE': { unitName: 'Divisi MICE (Wisma, Ballroom & F&B)', annualTarget: 19599150364, internalValuation: 1567932029 },
-  'BU-ITS': { unitName: 'Divisi IT Solution', annualTarget: 12776000000, internalValuation: 0 },
-  'BU-TCI': { unitName: 'Divisi TCI (Training, Certification & Innovation)', annualTarget: 8050000000, internalValuation: 0 },
-  'BU-KLINIK': { unitName: 'Divisi Klinik Pratama', annualTarget: 1387750008, internalValuation: 0 },
+// 4 unit operasional yang selalu tampil di laporan target vs realisasi.
+// FIN-29: nilai target tidak lagi disimpan di sini, tetapi di tabel RevenueTarget (per unit, bulan, jenis).
+const OFFICIAL_REVENUE_UNITS: Record<string, { unitName: string }> = {
+  'BU-MICE': { unitName: 'Divisi MICE (Wisma, Ballroom & F&B)' },
+  'BU-ITS': { unitName: 'Divisi IT Solution' },
+  'BU-TCI': { unitName: 'Divisi TCI (Training, Certification & Innovation)' },
+  'BU-KLINIK': { unitName: 'Divisi Klinik Pratama' },
 };
 
 const PENERIMAAN_MASTER_SETTING_KEY = 'PENERIMAAN_MASTER_CONFIG';
@@ -154,7 +156,6 @@ interface PenerimaanMasterConfig {
     recipientTitle: string;
     letterPrefix: string;
   };
-  rabTargets: Record<string, number>;
 }
 
 const DEFAULT_PENERIMAAN_MASTER_CONFIG: PenerimaanMasterConfig = {
@@ -172,12 +173,6 @@ const DEFAULT_PENERIMAAN_MASTER_CONFIG: PenerimaanMasterConfig = {
     headNip: 'NIP. 198612162022031003',
     recipientTitle: 'Kepala Pusat Pengelolaan Keuangan, Universitas Terbuka',
     letterPrefix: 'UN31.PMO/KU',
-  },
-  rabTargets: {
-    'BU-MICE': OFFICIAL_UNIT_RAB_TARGETS['BU-MICE'].annualTarget,
-    'BU-ITS': OFFICIAL_UNIT_RAB_TARGETS['BU-ITS'].annualTarget,
-    'BU-TCI': OFFICIAL_UNIT_RAB_TARGETS['BU-TCI'].annualTarget,
-    'BU-KLINIK': OFFICIAL_UNIT_RAB_TARGETS['BU-KLINIK'].annualTarget,
   },
 };
 
@@ -215,10 +210,6 @@ async function loadPenerimaanMasterConfig(): Promise<PenerimaanMasterConfig> {
           ...DEFAULT_PENERIMAAN_MASTER_CONFIG.signatory,
           ...(parsed.signatory || {}),
         },
-        rabTargets: {
-          ...DEFAULT_PENERIMAAN_MASTER_CONFIG.rabTargets,
-          ...(parsed.rabTargets || {}),
-        },
       };
     }
   } catch {
@@ -227,7 +218,6 @@ async function loadPenerimaanMasterConfig(): Promise<PenerimaanMasterConfig> {
   return {
     taxRemittanceBank: { ...DEFAULT_PENERIMAAN_MASTER_CONFIG.taxRemittanceBank },
     signatory: { ...DEFAULT_PENERIMAAN_MASTER_CONFIG.signatory },
-    rabTargets: { ...DEFAULT_PENERIMAAN_MASTER_CONFIG.rabTargets },
   };
 }
 
@@ -3007,31 +2997,53 @@ async function loadMonthlyBukuHarianData(params: {
       netClean: number;
       targetRabAnnual: number;
       targetRabMonthly: number;
+      targetEksternalMonthly: number;
+      targetInternalUtMonthly: number;
+      receivedEksternal: number;
+      receivedInternalUt: number;
+      realizationPercentEksternal: number;
+      realizationPercentInternalUt: number;
       realizationPercentAnnual: number;
       realizationPercentMonthly: number;
     }
   >();
   const masterConfig = await loadPenerimaanMasterConfig();
 
-  // Pre-seed all 4 official operational units so Target RAB vs Realisasi is always visible when unfiltered
+  // FIN-29: target per unit per bulan per jenis dari RevenueTarget (ditetapkan GM PMO).
+  const [targetYear, targetMonth] = ym.split('-').map(Number);
+  // FIN-36: angka target hanya untuk pemegang revenuetarget:view.
+  const userPerms: string[] = params.user?.permissions ?? [];
+  const canSeeTarget = userPerms.includes('revenuetarget:view') || userPerms.includes('*');
+  const targetsByUnit = canSeeTarget ? await loadRevenueTargetsForPeriod(targetYear, targetMonth) : new Map();
+  const newUnitRow = (unitCode: string, unitName: string) => {
+    const t = targetsByUnit.get(unitCode);
+    return {
+      unitCode,
+      unitName,
+      count: 0,
+      reconciledCount: 0,
+      totalReceived: 0,
+      totalBruto: 0,
+      totalTaxUt: 0,
+      totalOverpayment: 0,
+      netClean: 0,
+      targetRabAnnual: t?.annualTotal ?? 0,
+      targetRabMonthly: t?.monthTotal ?? 0,
+      targetEksternalMonthly: t?.monthEksternal ?? 0,
+      targetInternalUtMonthly: t?.monthInternalUt ?? 0,
+      receivedEksternal: 0,
+      receivedInternalUt: 0,
+      realizationPercentEksternal: 0,
+      realizationPercentInternalUt: 0,
+      realizationPercentAnnual: 0,
+      realizationPercentMonthly: 0,
+    };
+  };
+
+  // Pre-seed all 4 official operational units so Target vs Realisasi is always visible when unfiltered
   if (!scopedUnitId) {
-    for (const [uCode, meta] of Object.entries(OFFICIAL_UNIT_RAB_TARGETS)) {
-      const annualTarget = Number(masterConfig.rabTargets[uCode] ?? meta.annualTarget);
-      unitMap.set(uCode, {
-        unitCode: uCode,
-        unitName: meta.unitName,
-        count: 0,
-        reconciledCount: 0,
-        totalReceived: 0,
-        totalBruto: 0,
-        totalTaxUt: 0,
-        totalOverpayment: 0,
-        netClean: 0,
-        targetRabAnnual: annualTarget,
-        targetRabMonthly: Math.round(annualTarget / 12),
-        realizationPercentAnnual: 0,
-        realizationPercentMonthly: 0,
-      });
+    for (const [uCode, meta] of Object.entries(OFFICIAL_REVENUE_UNITS)) {
+      unitMap.set(uCode, newUnitRow(uCode, meta.unitName));
     }
   }
   const coaTaxMatrix: Record<string, { ppn: number; pph42: number; pph23: number; pph23Rate15: number; pph21: number; pb1: number }> = {};
@@ -3066,28 +3078,18 @@ async function loadMonthlyBukuHarianData(params: {
     pv.totalTaxUt += taxUt;
 
     if (!unitMap.has(r.businessUnitCode)) {
-      const rabMeta = OFFICIAL_UNIT_RAB_TARGETS[r.businessUnitCode];
-      const annualTarget = Number(masterConfig.rabTargets[r.businessUnitCode] ?? rabMeta?.annualTarget ?? 0);
-      unitMap.set(r.businessUnitCode, {
-        unitCode: r.businessUnitCode,
-        unitName: r.businessUnitName,
-        count: 0,
-        reconciledCount: 0,
-        totalReceived: 0,
-        totalBruto: 0,
-        totalTaxUt: 0,
-        totalOverpayment: 0,
-        netClean: 0,
-        targetRabAnnual: annualTarget,
-        targetRabMonthly: annualTarget > 0 ? Math.round(annualTarget / 12) : 0,
-        realizationPercentAnnual: 0,
-        realizationPercentMonthly: 0,
-      });
+      unitMap.set(r.businessUnitCode, newUnitRow(r.businessUnitCode, r.businessUnitName));
     }
     const uv = unitMap.get(r.businessUnitCode)!;
     uv.count += 1;
     if (r.isReconciled) uv.reconciledCount += 1;
     uv.totalReceived += r.bankReceivedAmount;
+    // Jenis pendapatan FIN-30; catatan lama tanpa jenis memakai profil pemungut Internal UT.
+    if (r.revenueType === 'INTERNAL_UT' || (!r.revenueType && r.taxCollectorProfile === 'INTERNAL_UT')) {
+      uv.receivedInternalUt += r.bankReceivedAmount;
+    } else {
+      uv.receivedEksternal += r.bankReceivedAmount;
+    }
     uv.totalBruto += r.brutoDocumentAmount;
     uv.totalTaxUt += taxUt;
     uv.totalOverpayment += r.overpaymentAmount;
@@ -3124,6 +3126,8 @@ async function loadMonthlyBukuHarianData(params: {
   for (const uv of unitMap.values()) {
     uv.realizationPercentAnnual = uv.targetRabAnnual > 0 ? Math.round((uv.totalReceived / uv.targetRabAnnual) * 10000) / 100 : 0;
     uv.realizationPercentMonthly = uv.targetRabMonthly > 0 ? Math.round((uv.totalReceived / uv.targetRabMonthly) * 10000) / 100 : 0;
+    uv.realizationPercentEksternal = uv.targetEksternalMonthly > 0 ? Math.round((uv.receivedEksternal / uv.targetEksternalMonthly) * 10000) / 100 : 0;
+    uv.realizationPercentInternalUt = uv.targetInternalUtMonthly > 0 ? Math.round((uv.receivedInternalUt / uv.targetInternalUtMonthly) * 10000) / 100 : 0;
   }
 
   const unitOrder = ['BU-MICE', 'BU-KLINIK', 'BU-ITS', 'BU-TCI'];
@@ -3217,6 +3221,10 @@ async function loadMonthlyBukuHarianData(params: {
       totalNetClean,
       totalRabAnnualTarget: byUnit.reduce((s, u) => s + u.targetRabAnnual, 0),
       totalRabMonthlyTarget: byUnit.reduce((s, u) => s + u.targetRabMonthly, 0),
+      totalTargetEksternalMonthly: byUnit.reduce((s, u) => s + u.targetEksternalMonthly, 0),
+      totalTargetInternalUtMonthly: byUnit.reduce((s, u) => s + u.targetInternalUtMonthly, 0),
+      totalReceivedEksternal: byUnit.reduce((s, u) => s + u.receivedEksternal, 0),
+      totalReceivedInternalUt: byUnit.reduce((s, u) => s + u.receivedInternalUt, 0),
       totalUangMuka: rows.filter((r) => r.paymentStage === 'UANG_MUKA').reduce((s, r) => s + r.bankReceivedAmount, 0),
       totalPelunasan: rows.filter((r) => r.paymentStage !== 'UANG_MUKA').reduce((s, r) => s + r.bankReceivedAmount, 0),
       directReceiptCount: rawRecords.filter((r) => !r.customerInvoiceId && r.status === 'CONFIRMED' && r.approvalStatus === 'APPROVED').length,
@@ -3591,6 +3599,13 @@ penerimaanRouter.get('/master/overview', requirePermission('revenue:view'), asyn
 
     const unitOrder = ['BU-MICE', 'BU-KLINIK', 'BU-ITS', 'BU-TCI'];
     const orderedUnits = [...units].sort((a, b) => unitOrder.indexOf(a.code) - unitOrder.indexOf(b.code));
+    const nowPeriod = currentJakartaPeriod();
+    // FIN-36: angka target hanya untuk pemegang revenuetarget:view.
+    const perms = req.user!.permissions;
+    const currentTargets =
+      perms.includes('revenuetarget:view') || perms.includes('*')
+        ? await loadRevenueTargetsForPeriod(nowPeriod.year, nowPeriod.month)
+        : new Map<string, never>();
 
     res.json({
       success: true,
@@ -3619,13 +3634,14 @@ penerimaanRouter.get('/master/overview', requirePermission('revenue:view'), asyn
         taxSchemes: PENERIMAAN_TAX_SCHEMES_CATALOG,
         collectorProfiles: PENERIMAAN_COLLECTOR_PROFILES_CATALOG,
         businessUnits: orderedUnits.map((u) => {
-          const annualTarget = Number(config.rabTargets[u.code] ?? OFFICIAL_UNIT_RAB_TARGETS[u.code]?.annualTarget ?? 0);
+          // FIN-29: target tahun berjalan dari RevenueTarget, bulan berjalan sebagai target bulanan.
+          const t = currentTargets.get(u.code);
           return {
             id: u.id,
             code: u.code,
             name: u.name,
-            annualTarget,
-            monthlyTarget: Math.round(annualTarget / 12),
+            annualTarget: t?.annualTotal ?? 0,
+            monthlyTarget: t?.monthTotal ?? 0,
           };
         }),
       },
@@ -3656,7 +3672,6 @@ const updateMasterConfigSchema = z.object({
       letterPrefix: z.string().min(2),
     })
     .optional(),
-  rabTargets: z.record(z.string(), z.number().nonnegative()).optional(),
 });
 
 penerimaanRouter.put('/master/config', requirePermission('payment:approve'), async (req, res, next) => {
@@ -3684,14 +3699,6 @@ penerimaanRouter.put('/master/config', requirePermission('payment:approve'), asy
             letterPrefix: parsed.signatory.letterPrefix.trim(),
           }
         : current.signatory,
-      rabTargets: parsed.rabTargets
-        ? {
-            ...current.rabTargets,
-            ...Object.fromEntries(
-              Object.entries(parsed.rabTargets).map(([k, v]) => [k, Math.round(Number(v) || 0)])
-            ),
-          }
-        : current.rabTargets,
     };
 
     await prisma.$transaction(async (tx) => {
@@ -3705,7 +3712,7 @@ penerimaanRouter.put('/master/config', requirePermission('payment:approve'), asy
           key: PENERIMAAN_MASTER_SETTING_KEY,
           value: JSON.stringify(nextConfig),
           category: 'PENERIMAAN',
-          description: 'Master Data Penerimaan: Rekening Tujuan Pajak, Pejabat Penandatangan, dan Target RAB 4 Unit',
+          description: 'Master Data Penerimaan: Rekening Tujuan Pajak dan Pejabat Penandatangan',
           updatedById: req.user!.userId,
         },
       });
