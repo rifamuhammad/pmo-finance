@@ -762,8 +762,11 @@ watch(
 
 async function handleLogout() {
   profileMenuOpen.value = false;
-  await auth.logout();
-  router.push('/login');
+  try {
+    await auth.logout();
+  } finally {
+    router.replace('/login');
+  }
 }
 
 function handleGlobalKeydown(e: KeyboardEvent) {
@@ -809,13 +812,18 @@ watch(
       if (auth.canAccessPenerimaan) auth.setWorkspace('PENERIMAAN');
     }
     if (p.startsWith('/laporan') && auth.canAccessLaporan) auth.setWorkspace('LAPORAN');
-    if (p.startsWith('/pengeluaran') && auth.activeWorkspace === 'LAPORAN' && auth.canAccessPengeluaran) auth.setWorkspace('PENGELUARAN');
+    // Halaman Pengeluaran dibuka dari tautan (Antrean Tugas, notifikasi): sidebar ikut pindah ke Pengeluaran.
+    if ((p.startsWith('/pengeluaran') || p.startsWith('/budgets')) && auth.activeWorkspace !== 'PENGELUARAN' && auth.canAccessPengeluaran) {
+      auth.setWorkspace('PENGELUARAN');
+    }
     setSingleOpenGroup(getActiveGroupForPath(p));
   },
   { immediate: true }
 );
 
 onMounted(() => {
+  // Profil, penghitung, dan flag dev disegarkan tiap aplikasi dibuka, bukan hanya saat login.
+  if (auth.token) auth.fetchMe();
   loadMasterContext();
   window.addEventListener('keydown', handleGlobalKeydown);
   document.addEventListener('click', handleOutsideClick);

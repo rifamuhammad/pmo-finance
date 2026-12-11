@@ -2214,17 +2214,6 @@ reportsRouter.get('/sprint6-readiness', requirePermission('admin:view'), async (
       globalDiscrepancy < 1 && unitTrialBalances.every((u) => u.isBalanced);
 
     const readinessChecklist = {
-      pbiExcelExport60Columns: {
-        ticketKey: 'KOI-130',
-        code: 'PMO-161',
-        ready: budgets.length > 0 && budgetLinesCount > 0,
-        columnsCount: 60,
-        activeBudgetsCount: budgets.length,
-        budgetLinesCount,
-        totalSemulaAmount,
-        totalPergeseranAmount,
-        totalMenjadiAmount,
-      },
       forensicAuditTrail: {
         ticketKey: 'KOI-131',
         code: 'PMO-171',
@@ -2277,7 +2266,6 @@ reportsRouter.get('/sprint6-readiness', requirePermission('admin:view'), async (
     };
 
     const isUatReady =
-      readinessChecklist.pbiExcelExport60Columns.ready &&
       readinessChecklist.forensicAuditTrail.ready &&
       readinessChecklist.omnisearchAndAppLauncher.ready &&
       readinessChecklist.contextAwareAiAssistant.ready &&

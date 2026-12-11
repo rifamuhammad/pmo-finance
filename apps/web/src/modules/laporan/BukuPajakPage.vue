@@ -42,6 +42,7 @@ interface Row {
   dpp: number;
   ppn: number;
   pph: number;
+  borne?: boolean;
 }
 interface Data {
   year: number;
@@ -294,7 +295,7 @@ onMounted(load);
               <td>{{ formatDate(r.paidAt) }}</td>
               <td><strong class="doc">{{ r.docNumber }}</strong><span class="sub">{{ r.unit.code }} · {{ r.title }}</span></td>
               <td>{{ r.vendor }}<span class="sub">NPWP {{ r.npwp ?? 'belum diisi' }}</span></td>
-              <td>{{ r.pphLabel }}</td>
+              <td>{{ r.pphLabel }}<span v-if="r.borne" class="sub borne">Ditanggung PMO</span></td>
               <td class="num">{{ formatRupiah(r.dpp) }}</td>
               <td class="num">{{ r.rate.toLocaleString('id-ID') }}%</td>
               <td class="num"><strong>{{ formatRupiah(r.pph) }}</strong></td>
@@ -366,6 +367,7 @@ onMounted(load);
 .sub { display: block; font-size: 12px; color: #9ca3af; margin-top: 2px; }
 .doc { font-variant-numeric: tabular-nums; color: #034693; }
 .masa-row { cursor: pointer; }
+.sub.borne { color: #b45309; font-weight: 500; }
 .masa-row:hover td, .masa-row.open td { background: #f9fafb; }
 .masa-detail td { background: #f9fafb; padding-top: 0; }
 .masa-detail ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #374151; }

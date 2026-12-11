@@ -29,6 +29,8 @@ export const useAuthStore = defineStore('auth', () => {
   // FIN-55: jumlah tugas alur Pengeluaran baru (lencana Antrean Persetujuan).
   const pengeluaranTaskCount = ref<number>(0);
   const settings = ref<Record<string, string>>({});
+  // Dev: pembuat boleh memproses dokumennya sendiri (ALLOW_SELF_APPROVAL di server).
+  const allowSelfApproval = ref(false);
   const selectedBusinessUnitId = ref<string>('');
   const theme = ref<'light'>('light');
   const accessDeniedAlert = ref<{ show: boolean; moduleName: string; roleName: string } | null>(null);
@@ -193,6 +195,7 @@ export const useAuthStore = defineStore('auth', () => {
         unreadNotifications: number;
         pendingApprovalsCount?: number;
         pengeluaranTaskCount?: number;
+        allowSelfApproval?: boolean;
         settings: Record<string, string>;
       }>('/auth/me');
       user.value = res.data.user;
@@ -201,6 +204,7 @@ export const useAuthStore = defineStore('auth', () => {
       pendingApprovalsCount.value = res.data.pendingApprovalsCount ?? 0;
       pengeluaranTaskCount.value = res.data.pengeluaranTaskCount ?? 0;
       settings.value = res.data.settings || {};
+      allowSelfApproval.value = Boolean(res.data.allowSelfApproval);
       localStorage.setItem('pmo_erp_user', JSON.stringify(res.data.user));
     } catch {
       logoutLocal();
@@ -225,6 +229,8 @@ export const useAuthStore = defineStore('auth', () => {
       if (token.value) {
         await apiFetch('/auth/logout', { method: 'POST' });
       }
+    } catch {
+      // Token yang sudah kedaluwarsa ditolak server. Sesi lokal tetap dihapus.
     } finally {
       logoutLocal();
     }
@@ -254,6 +260,7 @@ export const useAuthStore = defineStore('auth', () => {
     triggerAccessDenied,
     dismissAccessDenied,
     isAuthenticated,
+    allowSelfApproval,
     applyTheme,
     toggleTheme,
     hasPermission,

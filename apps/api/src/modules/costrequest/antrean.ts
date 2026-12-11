@@ -6,7 +6,7 @@ import { Router } from 'express';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents } from '../../shared/decimal.js';
-import { requireAuth } from '../../middleware/auth.js';
+import { requireAuth, isSelfApprovalAllowed } from '../../middleware/auth.js';
 import { isUnitScoped } from '../../shared/guards.js';
 import { CR_STATUS, TRANSITIONS, type CrAction, canActAsStageRole, hasPermission } from './flow.js';
 import { STATUS as BG_STATUS } from '../blockgrant/shared.js';
@@ -29,6 +29,8 @@ export interface Task {
   action: string;
   since: Date;
   link: string;
+  /** Langkah terakhir di dokumen ini (dari audit log), supaya terlihat apa yang baru saja terjadi. */
+  lastStep?: { label: string; actorName: string; byMe: boolean; at: Date } | null;
 }
 
 /** Tugas pengajuan yang bisa dijalankan user ini, satu baris per pengajuan. Urutan = tahap di alur. */
@@ -46,7 +48,7 @@ function canRun(user: User, action: CrAction, cr: { createdById: string; busines
   if (!hasPermission(user, t.permission) || !canActAsStageRole(user, action)) return false;
   if (t.unitScoped && isUnitScoped(user) && user.businessUnitId !== cr.businessUnitId) return false;
   // Pemisahan tugas: pembuat tidak memutuskan pengajuannya sendiri.
-  if (action === 'unit_approve' && cr.createdById === user.userId && process.env.ALLOW_SELF_APPROVAL !== 'true') return false;
+  if (action === 'unit_approve' && cr.createdById === user.userId && !isSelfApprovalAllowed()) return false;
   return true;
 }
 
@@ -73,14 +75,14 @@ export async function buildQueue(user: User): Promise<Task[]> {
   if (hasPermission(user, 'blockgrant:approve')) {
     const bgs = await prisma.blockGrant.findMany({ where: { status: BG_STATUS.MENUNGGU_APPROVAL_GM }, orderBy: { updatedAt: 'asc' } });
     for (const b of bgs) {
-      tasks.push({ kind: 'BLOCK_GRANT', id: b.id, docNumber: b.code, title: `Block grant ${b.stage} ${b.fiscalYear}`, unit: null, amount: Number(b.amount), status: b.status, action: 'Konfirmasi rekonsiliasi block grant', since: b.updatedAt, link: '/pengeluaran/block-grant' });
+      tasks.push({ kind: 'BLOCK_GRANT', id: b.id, docNumber: b.code, title: `Block grant ${b.stage} ${b.fiscalYear}`, unit: null, amount: Number(b.amount), status: b.status, action: 'Konfirmasi rekonsiliasi block grant', since: b.updatedAt, link: `/pengeluaran/block-grant?buka=${b.id}` });
     }
   }
   if (hasPermission(user, 'blockgrant:reconcile')) {
     const bgs = await prisma.blockGrant.findMany({ where: { status: { in: [BG_STATUS.MENUNGGU_REKONSILIASI, BG_STATUS.SESUAI] } }, orderBy: { updatedAt: 'asc' } });
     for (const b of bgs) {
       const action = b.status === BG_STATUS.SESUAI ? 'Kirim ke GM PMO untuk dikonfirmasi' : 'Cocokkan dengan rekening koran';
-      tasks.push({ kind: 'BLOCK_GRANT', id: b.id, docNumber: b.code, title: `Block grant ${b.stage} ${b.fiscalYear}`, unit: null, amount: Number(b.amount), status: b.status, action, since: b.updatedAt, link: '/pengeluaran/block-grant' });
+      tasks.push({ kind: 'BLOCK_GRANT', id: b.id, docNumber: b.code, title: `Block grant ${b.stage} ${b.fiscalYear}`, unit: null, amount: Number(b.amount), status: b.status, action, since: b.updatedAt, link: `/pengeluaran/block-grant?buka=${b.id}` });
     }
   }
 
@@ -92,7 +94,7 @@ export async function buildQueue(user: User): Promise<Task[]> {
       orderBy: { createdAt: 'asc' },
     });
     for (const a of allocs) {
-      tasks.push({ kind: 'ALOKASI', id: a.id, docNumber: a.budget.docNumber, title: `Alokasi dari ${a.blockGrant.code}`, unit: a.budget.businessUnit.code, amount: Number(a.amount), status: a.unitStatus, action: 'Cek dan terima alokasi dana', since: a.createdAt, link: '/budgets/alokasi' });
+      tasks.push({ kind: 'ALOKASI', id: a.id, docNumber: a.budget.docNumber, title: `Alokasi dari ${a.blockGrant.code}`, unit: a.budget.businessUnit.code, amount: Number(a.amount), status: a.unitStatus, action: 'Cek dan terima alokasi dana', since: a.createdAt, link: `/budgets/alokasi?buka=${a.blockGrantId}` });
     }
   }
   if (hasPermission(user, 'allocation:create')) {
@@ -102,15 +104,38 @@ export async function buildQueue(user: User): Promise<Task[]> {
       orderBy: { updatedAt: 'asc' },
     });
     for (const a of allocs) {
-      tasks.push({ kind: 'ALOKASI', id: a.id, docNumber: a.budget.docNumber, title: `Alokasi dari ${a.blockGrant.code} dikembalikan unit`, unit: a.budget.businessUnit.code, amount: Number(a.amount), status: a.unitStatus, action: 'Perbaiki alokasi yang dikembalikan', since: a.updatedAt, link: '/budgets/alokasi' });
+      tasks.push({ kind: 'ALOKASI', id: a.id, docNumber: a.budget.docNumber, title: `Alokasi dari ${a.blockGrant.code} dikembalikan unit`, unit: a.budget.businessUnit.code, amount: Number(a.amount), status: a.unitStatus, action: 'Perbaiki alokasi yang dikembalikan', since: a.updatedAt, link: `/budgets/alokasi?buka=${a.blockGrantId}` });
     }
   }
   return tasks;
 }
 
+/**
+ * Tambahkan langkah terakhir tiap dokumen dari audit log, misalnya "Menyetujui oleh Siti, 5 menit lalu".
+ * Alokasi dicatat per DRAUK unit, jadi langkah terakhirnya tidak ditampilkan di sini.
+ */
+async function withLastStep(tasks: Task[], user: User): Promise<Task[]> {
+  const ids = tasks.filter((t) => t.kind !== 'ALOKASI').map((t) => t.id);
+  if (!ids.length) return tasks;
+  const logs = await prisma.auditLog.findMany({
+    where: { entityId: { in: ids } },
+    orderBy: { createdAt: 'desc' },
+    distinct: ['entityId'],
+    select: { entityId: true, entityCode: true, summary: true, actorId: true, actorName: true, createdAt: true },
+  });
+  const byId = new Map(logs.map((l) => [l.entityId, l]));
+  return tasks.map((t) => {
+    const l = byId.get(t.id);
+    if (!l) return { ...t, lastStep: null };
+    // Ringkasan audit berbentuk "<aksi> <nomor dokumen>: <catatan>". Ambil aksinya saja.
+    const label = (l.entityCode ? l.summary.replace(l.entityCode, '') : l.summary).split(':')[0].replace(/\s+/g, ' ').trim();
+    return { ...t, lastStep: { label, actorName: l.actorName, byMe: l.actorId === user.userId, at: l.createdAt } };
+  });
+}
+
 antreanRouter.get('/antrean', async (req, res, next) => {
   try {
-    const tasks = await buildQueue(req.user!);
+    const tasks = await withLastStep(await buildQueue(req.user!), req.user!);
     res.json({ success: true, data: { tasks, count: tasks.length }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);

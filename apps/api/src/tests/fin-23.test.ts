@@ -340,7 +340,8 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     });
     await addLine('c-dana', impC.id, accC.id, 'CREDIT', '500000000.00', '2091-03-05');
     await addLine('c-bayar', impC.id, accC.id, 'DEBIT', '25000.00', '2091-03-06');
-    // Uang masuk lain (misalnya bunga) dengan nominal berbeda bukan dana block grant: tidak ditandai, tidak menahan kunci bulan.
+    // Uang masuk lain (misalnya bunga) dengan nominal berbeda bukan dana block grant: tidak ditandai sebagai block grant,
+    // tapi tetap harus dicatat (Catatan Khusus) sebelum bulan dikunci.
     await addLine('c-bunga', impC.id, accC.id, 'CREDIT', '1875000.00', '2091-03-07');
     const id = await createBlockGrant('bendahara', '500000000.00', 'Triwulan tes C', accC.id);
     const code = (await prisma.blockGrant.findUniqueOrThrow({ where: { id }, select: { code: true } })).code;
@@ -365,6 +366,18 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     expect(rec.status).toBe(200);
     flags = await linesOf();
     expect(flags[line['c-dana']]).toEqual([]);
+
+    // Rekening Pengeluaran: mutasi lain yang belum cocok tetap menahan kunci bulan.
+    const stillOpen = await request(app).post(`/api/v1/reconciliation/imports/${impC.id}/finalize`).set(as('bendahara'));
+    expect(stillOpen.status).toBe(409);
+    expect(stillOpen.body.error.code).toBe('LINES_NOT_RECONCILED');
+    for (const k of ['c-bayar', 'c-bunga']) {
+      const m = await request(app)
+        .post(`/api/v1/reconciliation/lines/${line[k]}/match`)
+        .set(as('bendahara'))
+        .send({ matchStatus: 'EXCEPTION', exceptionNote: k === 'c-bunga' ? 'Bunga jasa giro (tes)' : 'Biaya bank (tes)' });
+      expect(m.status).toBe(200);
+    }
 
     const ok = await request(app).post(`/api/v1/reconciliation/imports/${impC.id}/finalize`).set(as('bendahara'));
     expect(ok.status).toBe(200);

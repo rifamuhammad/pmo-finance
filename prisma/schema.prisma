@@ -406,6 +406,16 @@ model CostRequest {
   pphAmount          Decimal      @default(0) @db.Decimal(18, 2)
   taxCheckedByName   String?
   taxCheckedAt       DateTime?
+  // Pajak otomatis dari jenis belanja dan status PKP vendor. taxManual = Purchasing mengubah hasil otomatis, wajib beralasan.
+  spendType          String?
+  taxManual          Boolean      @default(false)
+  taxManualReason    String?
+  // Dasar harga vendor: INCL_PPN (sudah termasuk PPN), EXCL_PPN (PPN ditambah di atas harga), NON_PKP (tanpa PPN).
+  // null = data lama, ikut ppnIncluded. pphBorne = PPh ditanggung PMO (gross-up), vendor menerima tagihan penuh.
+  // priceAmount = jumlah harga vendor. totalAmount = beban PMO (tagihan + PPh yang ditanggung), yang membebani pagu.
+  priceBasis         String?
+  pphBorne           Boolean      @default(false)
+  priceAmount        Decimal?     @db.Decimal(18, 2)
   // FIN-51: termin bayar vendor (hari) diisi Purchasing. Jatuh tempo = tanggal disahkan GM + termin.
   paymentTermDays    Int          @default(14)
   // FIN-52: pengajuan khusus (event) yang menggeser sisa pagu dari pos lain di DRAUK yang sama.
@@ -434,7 +444,10 @@ model CostRequestItem {
   quantity      Decimal     @db.Decimal(12, 2)
   unit          String?
   unitPrice     Decimal     @db.Decimal(18, 2)
+  // totalAmount = beban item ke pagu (harga + bagian PPN di atas harga atau PPh yang ditanggung PMO).
+  // priceAmount = harga vendor (jumlah x harga satuan). null = data lama, sama dengan totalAmount.
   totalAmount   Decimal     @db.Decimal(18, 2)
+  priceAmount   Decimal?    @db.Decimal(18, 2)
   note          String?
 
   @@index([budgetLineId])
@@ -488,6 +501,8 @@ model Vendor {
   completenessScore     Int      @default(100)
   hasConflictOfInterest Boolean  @default(false)
   conflictNote          String?
+  // Pengusaha Kena Pajak: harga dari vendor PKP dianggap sudah termasuk PPN 11% saat pajak dihitung otomatis.
+  isPkp                 Boolean  @default(true)
   evaluationRating      Decimal  @default(4.50) @db.Decimal(3, 2)
   evaluationNote        String?
   status                String   @default("ACTIVE")

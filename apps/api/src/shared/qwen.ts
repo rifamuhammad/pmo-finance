@@ -154,7 +154,7 @@ ${context.unpaidInvoices.map((inv, i) => `  ${i + 1}. [${inv.docNumber}] ${inv.c
 - Register Kasir Sedang Buka (Open Sessions): ${context.openCashierSessionsCount} register loket aktif.
 
 ATURAN TATA KELOLA KEUANGAN & REGULASI PTNBH UT:
-1. Format PBI 60 Kolom (Semula-Menjadi): Mendukung perhitungan multi-volume 4 dimensi (Vol 1 x Vol 2 x Vol 3 x Vol 4) dan revisi pergeseran anggaran tanpa ketik ulang.
+1. DRAUK Semula-Menjadi: Mendukung perhitungan multi-volume 4 dimensi (Vol 1 x Vol 2 x Vol 3 x Vol 4) dan revisi pergeseran anggaran.
 2. Hierarki 5 Level COA Pertor 310 & Laporan ISAK 335: Akun 12 digit terhubung ke Laporan Posisi Keuangan (Aset Neto Tanpa/Dengan Pembatasan), Laporan Aktivitas, dan Arus Kas.
 3. Jurnal Umum & Storno: Jurnal yang sudah POSTED bersifat immutable; koreksi wajib melalui Jurnal Pembalik (Storno).
 4. Kas Kecil (GUP/TUP) & Panjar UMK: SLA pertanggungjawaban SPJ maksimal 5 Hari Kerja sebelum akun pemohon terkunci otomatis.
@@ -232,7 +232,7 @@ GAYA JAWABAN:
   ) {
     fallbackReply =
       `### 📑 Analisis Pagu PBI Semula-Menjadi & Pergeseran Anggaran (Qwen Copilot Engine)\n\n` +
-      `Berikut status **Rencana Bisnis & Anggaran (Format PBI 60 Kolom)** untuk lingkup **${context.user.businessUnitName || 'Kantor Pusat PMO'}**:\n\n` +
+      `Berikut status **Rencana Bisnis & Anggaran (Semula-Menjadi)** untuk lingkup **${context.user.businessUnitName || 'Kantor Pusat PMO'}**:\n\n` +
       `- **Total Pagu Semula**: ${formatRupiah(totalSemula)}\n` +
       `- **Net Pergeseran / Revisi**: ${totalPergeseran >= 0 ? '+' : ''}${formatRupiah(totalPergeseran)}\n` +
       `- **Total Pagu Menjadi (Aktif)**: **${formatRupiah(totalMenjadi)}**\n` +
@@ -250,7 +250,7 @@ GAYA JAWABAN:
             .join('\n') +
           `\n\n`
         : '') +
-      `💡 *Langkah Berikutnya:* Anda dapat mengekspor tabel penuh **60 Kolom Standar PBI (.xlsx)** langsung dari modul **Anggaran & Revisi** tanpa ketik ulang.`;
+      `💡 *Langkah Berikutnya:* Rincian per baris anggaran ada di menu **Anggaran > Dokumen dan Revisi**.`;
   } else if (
     qLower.includes('rga') ||
     qLower.includes('target') ||

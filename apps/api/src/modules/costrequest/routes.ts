@@ -5,7 +5,7 @@ import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents } from '../../shared/decimal.js';
 import { shiftInclude, serializeSpecial } from './khusus.js';
 import { recordAuditLog } from '../../shared/audit.js';
-import { AppError, requireAuth, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
+import { AppError, requireAuth, requirePermission, enforceUnitScope, isSelfApprovalAllowed } from '../../middleware/auth.js';
 import { DRAUK_ACTIVE_STATUSES } from '../budget/drauk.js';
 import { nextDocNumber, withDocNumberRetry } from '../../shared/docNumber.js';
 import {
@@ -63,6 +63,8 @@ type CrFull = Prisma.CostRequestGetPayload<{ include: typeof include }>;
 
 export function serialize(cr: CrFull, user: User) {
   const isCreator = cr.createdById === user.userId;
+  // Pemisahan tugas: pembuat tidak memutuskan pengajuannya sendiri, kecuali di dev (ALLOW_SELF_APPROVAL).
+  const blockedAsCreator = isCreator && !isSelfApprovalAllowed();
   const can = (p: string) => user.permissions?.includes('*') || user.permissions?.includes(p);
   return {
     ...cr,
@@ -76,7 +78,7 @@ export function serialize(cr: CrFull, user: User) {
     actions: {
       canEdit: EDITABLE.includes(cr.status) && isCreator && Boolean(can('costrequest:create')),
       canSubmit: EDITABLE.includes(cr.status) && isCreator && Boolean(can('costrequest:submit')),
-      canDecide: cr.status === CR_STATUS.DIAJUKAN && !isCreator && Boolean(can('costrequest:approve')),
+      canDecide: cr.status === CR_STATUS.DIAJUKAN && !blockedAsCreator && Boolean(can('costrequest:approve')),
       canDuplicate: Boolean(can('costrequest:create')),
       // FIN-53
       canDelete: EDITABLE.includes(cr.status) && isCreator && Boolean(can('costrequest:create')),

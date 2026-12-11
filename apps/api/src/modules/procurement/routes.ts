@@ -76,6 +76,7 @@ const createVendorSchema = z.object({
   bankAccountNo: z.string().min(5),
   bankAccountHolder: z.string().min(3),
   hasConflictOfInterest: z.boolean().default(false),
+  isPkp: z.boolean().default(true),
   conflictNote: z.string().optional(),
   status: z.enum(['DRAFT', 'UNDER_REVIEW', 'ACTIVE', 'INACTIVE', 'BLOCKED']).default('ACTIVE'),
 });
@@ -106,6 +107,7 @@ procurementRouter.post('/vendors', requirePermission('procurement:create'), asyn
         bankAccountNo: parsed.bankAccountNo.trim(),
         bankAccountHolder: parsed.bankAccountHolder.trim(),
         hasConflictOfInterest: parsed.hasConflictOfInterest,
+        isPkp: parsed.isPkp,
         conflictNote: parsed.conflictNote?.trim() ?? null,
         status: parsed.status,
       },
@@ -146,6 +148,7 @@ const updateVendorSchema = z
     bankAccountNo: z.string().trim().min(5).max(40),
     bankAccountHolder: z.string().trim().min(3).max(200),
     hasConflictOfInterest: z.boolean(),
+    isPkp: z.boolean(),
     conflictNote: z.string().trim().max(500).nullable(),
     status: z.enum(['DRAFT', 'UNDER_REVIEW', 'ACTIVE', 'INACTIVE', 'BLOCKED']),
   })

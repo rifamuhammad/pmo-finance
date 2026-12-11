@@ -94,6 +94,16 @@ async function buildSummary(db: Db, bg: { id: string; code: string; fiscalYear: 
 
 const money = (c: bigint) => Number(fromCents(c));
 
+function allocatableCents(s: Awaited<ReturnType<typeof buildSummary>>): bigint {
+  const left = s.danaCents - s.allocatedCents;
+  if (left <= 0n) return 0n;
+  const headroom = s.units.reduce((sum, u) => {
+    const room = u.roomCents - (u.thisAlloc ? toCents(u.thisAlloc.amount) : 0n);
+    return sum + (room > 0n ? room : 0n);
+  }, 0n);
+  return left < headroom ? left : headroom;
+}
+
 // -------------------------------------------------------------
 // GET: dana block grant yang sudah dikonfirmasi, DRAUK tahunnya, dan pembagian per unit
 // -------------------------------------------------------------
@@ -145,6 +155,9 @@ blockGrantAllocationRouter.get('/', requirePermission('allocation:view'), async 
         amount: unitScoped ? null : money(s.danaCents),
         allocated: unitScoped ? null : money(s.allocatedCents),
         remaining: unitScoped ? null : money(s.danaCents - s.allocatedCents),
+        // Yang masih benar-benar bisa dibagi: sisa dana, dibatasi ruang pagu DRAUK unit yang belum penuh.
+        // Sisa di atas itu tidak bisa dibagi sampai pagu DRAUK ditambah.
+        allocatable: unitScoped ? null : money(allocatableCents(s)),
         isAllocated: s.units.some((u) => u.thisAlloc),
         returnedCount: unitScoped ? 0 : s.units.filter((u) => u.thisAlloc?.unitStatus === UNIT_STATUS.DIKEMBALIKAN).length,
         drauk: {

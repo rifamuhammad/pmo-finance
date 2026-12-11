@@ -1,5 +1,12 @@
 const API_BASE = '/api/v1';
 
+// Dipanggil saat server menolak sesi (401). Router yang mendaftarkannya:
+// sesi lokal dihapus lalu pengguna diarahkan ke halaman login.
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(handler: () => void): void {
+  unauthorizedHandler = handler;
+}
+
 export class ApiClientError extends Error {
   status: number;
   code: string;
@@ -37,6 +44,9 @@ export async function apiFetch<T = any>(
 
   if (!response.ok || !json || json.success === false) {
     const errObj = json?.error || {};
+    if (response.status === 401 && token && !path.startsWith('/auth/') && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
     throw new ApiClientError(
       response.status,
       errObj.code || `HTTP_${response.status}`,
@@ -123,35 +133,6 @@ export async function fetchApiBlob(path: string): Promise<{ blob: Blob; contentT
   const match = cd?.match(/filename="?([^"]+)"?/i);
   return { blob, contentType, fileName: match?.[1] || 'bukti-pembayaran' };
 }
-
-export async function downloadPbiExcel(budgetId?: string, docNumber?: string): Promise<void> {
-  const token = localStorage.getItem('pmo_erp_token');
-  const path = budgetId
-    ? `${API_BASE}/budgets/${encodeURIComponent(budgetId)}/export/pbi-excel`
-    : `${API_BASE}/budgets/export/pbi-excel`;
-  const response = await fetch(path, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
-
-  if (!response.ok) {
-    const json = await response.json().catch(() => null);
-    throw new Error(json?.error?.message || 'Gagal mengunduh file format resmi PBI Excel.');
-  }
-
-  const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  const fileName = docNumber
-    ? `Format_Resmi_PBI_60_Kolom_${docNumber}_${new Date().toISOString().slice(0, 10)}.xlsx`
-    : `Format_Resmi_PBI_60_Kolom_Semula_Menjadi_${new Date().toISOString().slice(0, 10)}.xlsx`;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
-
 
 export async function downloadAuditCsv(params: Record<string, string> = {}): Promise<void> {
   const token = localStorage.getItem('pmo_erp_token');

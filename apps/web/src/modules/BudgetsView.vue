@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
 import { useAuthStore } from '../stores/auth';
-import { apiFetch, downloadPbiExcel } from '../services/api';
+import { apiFetch } from '../services/api';
 import { formatRupiah, formatDateTime } from '../utils/format';
 import { usePagination } from '../composables/usePagination';
 import StatusBadge from '../components/StatusBadge.vue';
@@ -25,26 +25,7 @@ const feedbackMsg = ref('');
 const budgets = ref<any[]>([]);
 const selectedBudget = ref<any>(null);
 const isDrawerOpen = ref(false);
-const isExporting = ref(false);
 
-async function handleExportPbiExcel(budget?: any) {
-  try {
-    isExporting.value = true;
-    errorMsg.value = '';
-    feedbackMsg.value = '';
-    if (budget) {
-      await downloadPbiExcel(budget.id, budget.docNumber);
-      feedbackMsg.value = `Berhasil mengunduh Format Resmi PBI (Tabel 60 Kolom) untuk anggaran ${budget.docNumber}.`;
-    } else {
-      await downloadPbiExcel();
-      feedbackMsg.value = 'Berhasil mengunduh Format Resmi PBI (Tabel 60 Kolom) konsolidasi seluruh anggaran.';
-    }
-  } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal mengekspor Format Resmi PBI Excel.';
-  } finally {
-    isExporting.value = false;
-  }
-}
 const master = ref<any>({ businessUnits: [], costCenters: [], fundSources: [], fiscalPeriods: [], chartOfAccounts: [] });
 
 const statusFilter = ref('');
@@ -702,19 +683,10 @@ onMounted(loadMasterAndBudgets);
     <header class="rev-top-bar">
       <div>
         <h1 class="rev-title">Dokumen Anggaran dan Revisi</h1>
-        <p class="rev-subtitle">Semua dokumen anggaran termasuk DRAUK, riwayat revisi Semula-Menjadi, dan ekspor format resmi PBI.</p>
+        <p class="rev-subtitle">Semua dokumen anggaran termasuk DRAUK, dan riwayat revisi Semula-Menjadi.</p>
       </div>
       <div class="rev-top-actions">
         <button type="button" class="pill-btn-soft" :disabled="loading" @click="loadMasterAndBudgets">Muat Ulang</button>
-        <button
-          v-if="auth.hasPermission('budget:view')"
-          type="button"
-          class="pill-btn-soft"
-          :disabled="loading || isExporting"
-          @click="handleExportPbiExcel()"
-        >
-          {{ isExporting ? 'Mengekspor...' : 'Ekspor Format PBI' }}
-        </button>
         <button v-if="auth.hasPermission('allocation:create')" type="button" class="pill-btn-navy" @click="openCreateBudget">
           + Buat Draft Anggaran
         </button>
@@ -1004,18 +976,6 @@ onMounted(loadMasterAndBudgets);
 
           <!-- Action Buttons Bar -->
           <div class="drawer-actions-bar">
-            <button
-              v-if="auth.hasPermission('budget:view')"
-              type="button"
-              class="btn-drawer-action btn-drawer-emerald"
-              :disabled="isExporting"
-              @click="handleExportPbiExcel(selectedBudget)"
-              title="Unduh Format Resmi PBI 60 Kolom untuk Dokumen Ini"
-            >
-              <i class="pi pi-file-excel" :class="{ 'pi-spin': isExporting }"></i>
-              <span>Ekspor PBI 60 Kolom</span>
-            </button>
-
             <button
               v-if="['DRAFT', 'REJECTED'].includes(selectedBudget.status) && auth.hasPermission('budget:submit')"
               type="button"
@@ -2699,8 +2659,6 @@ onMounted(loadMasterAndBudgets);
 .btn-drawer-success:hover { background: #059669; }
 .btn-drawer-warn { background: #f59e0b; color: #ffffff; }
 .btn-drawer-warn:hover { background: #d97706; }
-.btn-drawer-emerald { background: #059669; color: #ffffff; }
-.btn-drawer-emerald:hover { background: #047857; }
 
 .drawer-meter-card {
   background: #ffffff;

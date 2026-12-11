@@ -10,7 +10,7 @@ import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
 import { formatRupiah } from '../../utils/format';
 import AlertBanner from '../../components/AlertBanner.vue';
-import { KIND_LABEL, waited, type Task } from './taskTypes';
+import { KIND_LABEL, CR_STAGE_TOTAL, ago, stageOf, waited, type Task } from './taskTypes';
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -22,6 +22,8 @@ const kind = ref<'' | Task['kind']>('');
 const kinds = computed(() => (Object.keys(KIND_LABEL) as Task['kind'][]).map((k) => ({ key: k, label: KIND_LABEL[k], count: tasks.value.filter((t) => t.kind === k).length })).filter((k) => k.count));
 const shown = computed(() => tasks.value.filter((t) => !kind.value || t.kind === kind.value));
 const total = computed(() => shown.value.reduce((s, t) => s + t.amount, 0));
+// Dokumen yang baru diproses user ini lalu muncul lagi di tahap berikutnya (Super Admin menjalankan semua tahap).
+const reappeared = computed(() => tasks.value.filter((t) => t.lastStep?.byMe).length);
 const oldest = computed(() => (tasks.value.length ? waited(tasks.value.reduce((a, t) => (t.since < a ? t.since : a), tasks.value[0].since)) : '-'));
 
 async function load() {
@@ -52,6 +54,10 @@ onMounted(load);
     </div>
 
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
+    <p v-if="reappeared" class="at-note">
+      {{ reappeared }} dokumen di bawah sudah Anda proses di tahap sebelumnya, lalu masuk lagi karena tahap berikutnya juga bisa Anda kerjakan.
+      Lihat kolom Posisi untuk tahap yang sekarang.
+    </p>
 
     <section class="kpi-metric-row dx-stagger" aria-label="Ringkasan antrean">
       <article class="dropx-kpi-card kpi-grad-navy">
@@ -88,6 +94,7 @@ onMounted(load);
             <tr>
               <th>Dokumen</th>
               <th>Jenis</th>
+              <th>Posisi</th>
               <th>Yang perlu dilakukan</th>
               <th>Unit</th>
               <th class="num">Nilai</th>
@@ -99,7 +106,18 @@ onMounted(load);
             <tr v-for="t in shown" :key="t.kind + t.id" tabindex="0" @click="router.push(t.link)" @keydown.enter="router.push(t.link)">
               <td><strong class="doc">{{ t.docNumber }}</strong><span class="sub">{{ t.title }}</span></td>
               <td>{{ KIND_LABEL[t.kind] }}</td>
-              <td>{{ t.action }}</td>
+              <td class="pos">
+                <span class="stage-tag" :class="`kind-${t.kind.toLowerCase()}`">{{ stageOf(t).label }}</span>
+                <span v-if="stageOf(t).step" class="stage-step" :aria-label="`Tahap ${stageOf(t).step} dari ${CR_STAGE_TOTAL}`">
+                  <i v-for="n in CR_STAGE_TOTAL" :key="n" :class="{ done: n < stageOf(t).step!, now: n === stageOf(t).step }"></i>
+                </span>
+              </td>
+              <td>
+                <span class="todo">{{ t.action }}</span>
+                <span v-if="t.lastStep" class="last" :class="{ mine: t.lastStep.byMe }">
+                  Terakhir: {{ t.lastStep.label }} oleh {{ t.lastStep.byMe ? 'Anda' : t.lastStep.actorName }}, {{ ago(t.lastStep.at) }}
+                </span>
+              </td>
               <td>{{ t.unit ?? 'PMO' }}</td>
               <td class="num">{{ formatRupiah(t.amount) }}</td>
               <td class="num">{{ waited(t.since) }}</td>
@@ -138,6 +156,18 @@ onMounted(load);
 .at-table .act { width: 1%; text-align: right; }
 .doc { color: #034693; font-variant-numeric: tabular-nums; }
 .sub { display: block; margin-top: 2px; font-size: 12px; color: #9ca3af; }
+.at-note { margin: 0; padding: 10px 14px; border: 1px solid #c7d7ee; border-radius: 10px; background: #f3f6fb; font-size: 13px; color: #1f2937; line-height: 1.5; }
+.pos { white-space: nowrap; }
+.stage-tag { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: #fffbeb; color: #b45309; }
+.stage-tag.kind-block_grant { background: #eff6ff; color: #034693; }
+.stage-tag.kind-alokasi { background: #ecfdf5; color: #047857; }
+.stage-step { display: flex; gap: 3px; margin-top: 7px; }
+.stage-step i { width: 12px; height: 4px; border-radius: 2px; background: #e5e7eb; }
+.stage-step i.done { background: #10b981; }
+.stage-step i.now { background: #f59e0b; }
+.todo { display: block; }
+.last { display: block; margin-top: 3px; font-size: 12px; color: #6b7280; }
+.last.mine { color: #047857; }
 .go { font-size: 12.5px; font-weight: 500; color: #034693; }
 @media (max-width: 900px) { .kpi-metric-row { grid-template-columns: 1fr; } }
 </style>

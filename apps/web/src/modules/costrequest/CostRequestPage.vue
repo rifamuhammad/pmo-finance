@@ -5,6 +5,7 @@
  * Batas dana: dana block grant yang sudah diterima unit (FIN-24) dan sisa pagu tiap pos DRAUK.
  */
 import { useRoute } from 'vue-router';
+import { useSorot } from '../../composables/useSorot';
 import { ref, computed, watch, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
@@ -182,6 +183,7 @@ const decisionNote = ref('');
 const busy = ref(false);
 
 async function openDetail(id: string) {
+  tandai(id);
   detailError.value = '';
   decisionNote.value = '';
   try {
@@ -381,9 +383,17 @@ async function saveForm(submit: boolean) {
 
 // FIN-55: tautan dari Antrean Tugas membuka detail pengajuan langsung (?buka=<id>).
 const route = useRoute();
+// Antrean Tugas membuka halaman ini dengan ?buka=<id>: baris dokumennya ditandai di daftar.
+const { sorotId, tandai, tampilkan } = useSorot();
+const tampilkanSorot = () =>
+  tampilkan({
+    terlihat: () => filtered.value.some((r) => r.id === sorotId.value),
+    tampilkanSemua: () => { statusFilter.value = ''; },
+  });
 onMounted(async () => {
   await load();
-  if (typeof route.query.buka === 'string' && route.query.buka) openDetail(route.query.buka);
+  await tampilkanSorot();
+  if (sorotId.value) openDetail(sorotId.value);
 });
 </script>
 
@@ -480,7 +490,7 @@ onMounted(async () => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="r in filtered" :key="r.id" class="clickable" @click="openDetail(r.id)">
+          <tr v-for="r in filtered" :key="r.id" class="clickable" :class="{ 'is-sorot': r.id === sorotId }" @click="openDetail(r.id)">
             <td>
               <div class="mono-code">{{ r.docNumber }}</div>
               <div class="cell-main">{{ r.title }}</div>
@@ -880,5 +890,4 @@ onMounted(async () => {
   .pg-grid.cols-3, .pg-grid.cols-2, .item-grid { grid-template-columns: 1fr; }
   .stage-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .c-1, .c-2, .c-4, .c-6 { grid-column: auto; }
-}
-</style>
+}</style>

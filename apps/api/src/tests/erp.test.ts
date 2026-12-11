@@ -1054,13 +1054,42 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(summaryRes.body.data.bookBalance).toBeTypeOf('number');
       expect(summaryRes.body.data.bankBalance).toBeTypeOf('number');
 
-      // 5. Finalize reconciliation session
+      // 5. Rekening Pengeluaran (BTN): bulan tidak bisa dikunci selama masih ada mutasi yang belum cocok.
+      const blocked = await request(app)
+        .post(`/api/v1/reconciliation/imports/${importId}/finalize`)
+        .set('Authorization', `Bearer ${financeToken}`);
+      expect(blocked.status).toBe(409);
+      expect(blocked.body.error.code).toBe('LINES_NOT_RECONCILED');
+
+      // Mutasi yang tersisa dicatat sebagai Catatan Khusus, lalu bulan bisa dikunci.
+      const open = await prisma.bankStatementLine.findMany({ where: { importId, matchStatus: { in: ['UNMATCHED', 'NEEDS_REVIEW'] } } });
+      for (const l of open) {
+        const m = await request(app)
+          .post(`/api/v1/reconciliation/lines/${l.id}/match`)
+          .set('Authorization', `Bearer ${financeToken}`)
+          .send({ matchStatus: 'EXCEPTION', exceptionNote: 'Biaya administrasi bank (tes)' });
+        expect(m.status).toBe(200);
+      }
       const finRes = await request(app)
         .post(`/api/v1/reconciliation/imports/${importId}/finalize`)
         .set('Authorization', `Bearer ${financeToken}`);
 
       expect(finRes.status).toBe(200);
       expect(finRes.body.data.status).toBe('FINALIZED');
+
+      // 6. Manager Keuangan bisa membuka kunci dengan alasan, tercatat di audit.
+      const noReason = await request(app)
+        .post(`/api/v1/reconciliation/imports/${importId}/reopen`)
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({ reason: 'salah' });
+      expect(noReason.status).toBe(400);
+      const reopen = await request(app)
+        .post(`/api/v1/reconciliation/imports/${importId}/reopen`)
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({ reason: 'Ada mutasi yang perlu dicocokkan ulang (tes).' });
+      expect(reopen.status).toBe(200);
+      expect(reopen.body.data.status).toBe('RECONCILING');
+      expect(await prisma.auditLog.count({ where: { action: 'RECONCILIATION_REOPENED', entityId: importId } })).toBe(1);
     });
   });
 
@@ -2781,116 +2810,6 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
   });
 
   // =========================================================================
-  // 22. [KOI-130] [PMO-161] Generator Ekspor Excel Format Resmi PBI (Tabel 60 Kolom) (3)
-  // =========================================================================
-  describe('22. [KOI-130] [PMO-161] Generator Ekspor Excel Format Resmi PBI (Tabel 60 Kolom)', () => {
-    it('exports consolidated 60-column PBI Excel file with valid XLSX binary stream and official column headers', async () => {
-      const res = await request(app)
-        .get('/api/v1/budgets/export/pbi-excel')
-        .set('Authorization', `Bearer ${financeToken}`)
-        .responseType('blob');
-
-      expect(res.status).toBe(200);
-      expect(res.headers['content-type']).toContain('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      expect(res.headers['content-disposition']).toContain('.xlsx');
-      expect(res.body).toBeDefined();
-
-      const ExcelJS = await import('exceljs');
-      const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.load(res.body);
-
-      const worksheet = workbook.getWorksheet('PBI Semula - Menjadi') || workbook.worksheets[0];
-      expect(worksheet).toBeDefined();
-      if (!worksheet) return;
-
-      expect(worksheet.columns.length).toBe(60);
-
-      // Verify Row 4 (Group Headers)
-      const groupHeaderRow = worksheet.getRow(4);
-      expect(groupHeaderRow.getCell(1).value).toContain('INFORMASI MATA ANGGARAN');
-      expect(groupHeaderRow.getCell(14).value).toContain('PAGU ANGGARAN SEMULA');
-      expect(groupHeaderRow.getCell(26).value).toContain('PAGU ANGGARAN MENJADI');
-      expect(groupHeaderRow.getCell(48).value).toContain('EVALUASI REALISASI');
-
-      // Verify Row 5 (60 Detail Headers)
-      const detailHeaderRow = worksheet.getRow(5);
-      expect(detailHeaderRow.getCell(1).value).toBe('No.');
-      expect(detailHeaderRow.getCell(2).value).toBe('KODE IKPS');
-      expect(detailHeaderRow.getCell(12).value).toBe('KODE COA');
-      expect(detailHeaderRow.getCell(23).value).toContain('HARGA SATUAN');
-      expect(detailHeaderRow.getCell(24).value).toContain('JUMLAH BIAYA');
-      expect(detailHeaderRow.getCell(25).value).toBe('JUMLAH PAGU SEMULA');
-      expect(detailHeaderRow.getCell(46).value).toContain('JUMLAH BIAYA');
-      expect(detailHeaderRow.getCell(47).value).toBe('JUMLAH PAGU MENJADI');
-      expect(detailHeaderRow.getCell(48).value).toContain('SELISIH PERGESERAN');
-      expect(detailHeaderRow.getCell(49).value).toBe('REALISASI BEBAN AKTUAL');
-      expect(detailHeaderRow.getCell(52).value).toBe('SISA PAGU TERSEDIA');
-      expect(detailHeaderRow.getCell(53).value).toBe('DAYA SERAP (%)');
-      expect(detailHeaderRow.getCell(60).value).toBe('STATUS EVALUASI');
-    });
-
-    it('exports single budget 60-column PBI Excel file and verifies formulas & multi-volume line items', async () => {
-      const budgetsRes = await request(app)
-        .get('/api/v1/budgets')
-        .set('Authorization', `Bearer ${financeToken}`);
-      expect(budgetsRes.status).toBe(200);
-      expect(budgetsRes.body.data.length).toBeGreaterThan(0);
-
-      const targetBudget = budgetsRes.body.data[0];
-      const res = await request(app)
-        .get(`/api/v1/budgets/${targetBudget.id}/export/pbi-excel`)
-        .set('Authorization', `Bearer ${financeToken}`)
-        .responseType('blob');
-
-      expect(res.status).toBe(200);
-      expect(res.headers['content-type']).toContain('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      expect(res.headers['content-disposition']).toContain(targetBudget.docNumber);
-
-      const ExcelJS = await import('exceljs');
-      const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.load(res.body);
-
-      const worksheet = workbook.getWorksheet('PBI Semula - Menjadi') || workbook.worksheets[0];
-      expect(worksheet).toBeDefined();
-      if (!worksheet) return;
-
-      // Title row check (Row 2 has docNumber in metadata string)
-      expect(worksheet.getRow(2).getCell(1).value).toContain(targetBudget.docNumber);
-
-      // Verify Total row exists and contains Excel formula
-      const rowCount = worksheet.rowCount;
-      const totalRow = worksheet.getRow(rowCount);
-      expect(totalRow.getCell(1).value).toContain('TOTAL');
-
-      // Cell 25 (Pagu Semula total) should have formula SUM
-      const cellSemula = totalRow.getCell(25);
-      expect(cellSemula.value).toHaveProperty('formula');
-      expect(String((cellSemula.value as any).formula)).toContain('SUM');
-
-      // Cell 47 (Pagu Menjadi total) should have formula SUM
-      const cellMenjadi = totalRow.getCell(47);
-      expect(cellMenjadi.value).toHaveProperty('formula');
-      expect(String((cellMenjadi.value as any).formula)).toContain('SUM');
-
-      // Cell 48 (Selisih total) should have formula
-      const cellSelisih = totalRow.getCell(48);
-      expect(cellSelisih.value).toHaveProperty('formula');
-    });
-
-    it('enforces RBAC permissions on PBI Excel export (requires budget:view)', async () => {
-      const noAuthRes = await request(app)
-        .get('/api/v1/budgets/export/pbi-excel');
-      expect(noAuthRes.status).toBe(401);
-
-      const authorizedRes = await request(app)
-        .get('/api/v1/budgets/export/pbi-excel')
-        .set('Authorization', `Bearer ${financeToken}`)
-        .responseType('blob');
-      expect(authorizedRes.status).toBe(200);
-    });
-  });
-
-  // =========================================================================
   // 23. [KOI-131] [PMO-171] Perekaman Otomatis Mutasi Data & Jejak Audit (Forensic Audit Trail) (3)
   // =========================================================================
   describe('23. [KOI-131] [PMO-171] Perekaman Otomatis Mutasi Data & Jejak Audit (Forensic Audit Trail)', () => {
@@ -3184,8 +3103,6 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(res.body.data.isUatReady).toBe(true);
 
       const { checklist } = res.body.data;
-      expect(checklist.pbiExcelExport60Columns.ready).toBe(true);
-      expect(checklist.pbiExcelExport60Columns.columnsCount).toBe(60);
       expect(checklist.forensicAuditTrail.ready).toBe(true);
       expect(checklist.forensicAuditTrail.immutabilityGuardCode).toBe('AUDIT_LOG_IMMUTABLE');
       expect(checklist.omnisearchAndAppLauncher.ready).toBe(true);
@@ -3194,13 +3111,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(checklist.contextAwareAiAssistant.ready).toBe(true);
     });
 
-    it('verifies end-to-end cross-module workflow: PBI 60-Col Export -> Forensic Audit Trail Recording -> Omnisearch Discovery -> Context-Aware AI Verification', async () => {
-      // 1. Trigger consolidated 60-column PBI Excel Export
-      const exportRes = await request(app)
-        .get('/api/v1/budgets/export/pbi-excel')
-        .set('Authorization', `Bearer ${gmToken}`);
-      expect(exportRes.status).toBe(200);
-
+    it('verifies end-to-end cross-module workflow: Forensic Audit Trail Recording -> Omnisearch Discovery -> Context-Aware AI Verification', async () => {
       // 2. Verify Forensic Audit Trail recorded actions and blocks deletion
       const auditRes = await request(app)
         .get('/api/v1/audit/logs')

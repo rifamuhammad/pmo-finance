@@ -9,7 +9,7 @@ import { AppError, requireAuth, requirePermission } from '../../middleware/auth.
 import { UNIT_STATUS } from '../budget/blockGrantAllocation.js';
 import { CR_STATUS, ENTITY_TYPE, TRANSITIONS, type CrAction, hasPermission, transitionCostRequest } from './flow.js';
 import { loadOrThrow, requireView, serialize } from './routes.js';
-import { computeTax, pphAccountCode, serializeTax } from './pajak.js';
+import { computeTax, pphAccountCode, serializeTax, taxInputOf } from './pajak.js';
 
 /**
  * FIN-27 Pencatatan Pengeluaran, tahap terakhir alur Pengajuan Cost (flow.ts):
@@ -108,7 +108,7 @@ async function missingAccounts(db: Db, codes: string[]) {
 
 /** FIN-49: nilai bersih ke vendor dan baris utang PPh. */
 function taxOf(cr: CrPayment) {
-  const t = computeTax(toCents(cr.totalAmount), cr.ppnIncluded, cr.pphType, cr.pphRate.toString());
+  const t = computeTax(taxInputOf(cr));
   const account = pphAccountCode(cr.pphType);
   return { ...t, pphAccountCode: t.pphCents > 0n ? account : null };
 }
@@ -218,14 +218,16 @@ pembayaranRouter.post('/:id/pembayaran', requirePermission('procurement:finalize
       await transitionCostRequest({ user, id, action: 'finalize', note: body.note, ref: body.paymentRef, requestId: req.requestId }, tx);
       const cr = await loadPayment(tx, id);
 
-      const total = toCents(cr.totalAmount);
       const tax = taxOf(cr);
+      const total = tax.totalCents;
       if (toCents(body.amount) !== tax.netCents) {
         throw new AppError(
           409,
           'PAYMENT_AMOUNT_MISMATCH',
           tax.pphCents > 0n
-            ? `Nominal bayar harus ${rp(tax.netCents)}, yaitu harga final ${rp(total)} dikurangi PPh ${rp(tax.pphCents)}. Muat ulang halaman.`
+            ? cr.pphBorne
+              ? `Nominal bayar harus ${rp(tax.netCents)}, yaitu tagihan vendor ${rp(total)}. PPh ${rp(tax.pphCents)} ditanggung PMO, tidak dipotong. Muat ulang halaman.`
+              : `Nominal bayar harus ${rp(tax.netCents)}, yaitu tagihan vendor ${rp(total)} dikurangi PPh ${rp(tax.pphCents)}. Muat ulang halaman.`
             : `Nominal bayar harus sama dengan harga final yang disahkan GM, yaitu ${rp(total)}. Muat ulang halaman.`
         );
       }

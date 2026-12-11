@@ -159,6 +159,7 @@ const VENDOR_FIELDS = [
   'bankAccountHolder',
   'hasConflictOfInterest',
   'conflictNote',
+  'isPkp',
   'status',
 ] as const;
 type VendorForm = Record<(typeof VENDOR_FIELDS)[number], any>;
@@ -171,7 +172,7 @@ const vendorBusy = ref(false);
 function openVendorEdit(v: any) {
   vendorError.value = '';
   vendorEditing.value = v;
-  vendorForm.value = Object.fromEntries(VENDOR_FIELDS.map((k) => [k, v[k] ?? (k === 'hasConflictOfInterest' ? false : '')])) as VendorForm;
+  vendorForm.value = Object.fromEntries(VENDOR_FIELDS.map((k) => [k, v[k] ?? (k === 'hasConflictOfInterest' ? false : k === 'isPkp' ? true : '')])) as VendorForm;
 }
 
 async function saveVendor() {
@@ -184,7 +185,7 @@ async function saveVendor() {
     let val = vendorForm.value[k];
     if (typeof val === 'string') val = val.trim();
     if (k === 'conflictNote' && val === '') val = null;
-    if (val !== (v[k] ?? (k === 'conflictNote' ? null : ''))) changes[k] = val;
+    if (val !== (v[k] ?? (k === 'conflictNote' ? null : k === 'isPkp' ? true : ''))) changes[k] = val;
   }
   if (Object.keys(changes).length === 0) {
     vendorEditing.value = null;
@@ -321,6 +322,7 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
                   {{ (VENDOR_STATUS[v.status] ?? { label: v.status }).label }}
                 </span>
                 <span v-if="v.hasConflictOfInterest" class="tag-pill danger">Konflik kepentingan</span>
+                <span v-if="v.isPkp === false" class="tag-pill muted">Bukan PKP</span>
               </td>
               <td v-if="canEditVendor" class="nowrap">
                 <button type="button" class="pill-btn-soft small" @click="openVendorEdit(v)">Ubah</button>
@@ -412,6 +414,7 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
           <label class="field">Bank<input v-model="vendorForm.bankName" class="form-input" maxlength="120" required /></label>
           <label class="field">Nomor rekening<input v-model="vendorForm.bankAccountNo" class="form-input" maxlength="40" required /></label>
           <label class="field span-2">Atas nama rekening<input v-model="vendorForm.bankAccountHolder" class="form-input" maxlength="200" required /></label>
+          <label class="check span-2"><input v-model="vendorForm.isPkp" type="checkbox" /> Vendor Pengusaha Kena Pajak (PKP): harga penawarannya sudah termasuk PPN 11%</label>
           <label class="check span-2"><input v-model="vendorForm.hasConflictOfInterest" type="checkbox" /> Vendor punya konflik kepentingan (tidak bisa dipilih di pengadaan)</label>
           <label v-if="vendorForm.hasConflictOfInterest" class="field span-2">
             Keterangan konflik<input v-model="vendorForm.conflictNote" class="form-input" maxlength="500" />

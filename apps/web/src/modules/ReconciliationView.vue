@@ -23,11 +23,20 @@ const selectedImport = ref<any>(null);
 const selectedAccountId = ref<string>('');
 const accountSummary = ref<any>(null);
 const penerimaanCandidates = ref<any>(null);
+// Rekening Pengeluaran: pembayaran vendor yang belum dicocokkan dengan mutasi bank.
+const pengeluaranCandidates = ref<any[]>([]);
+// Buka kunci bulan (Manager Keuangan atau GM PMO), alasan wajib.
+const reopenModalOpen = ref(false);
+const reopenReason = ref('');
+const reopening = ref(false);
 const autoMatching = ref(false);
 const finalizing = ref(false);
 
 // Table filters & pagination
 const lineStatusFilter = ref<'ALL' | 'UNMATCHED' | 'MATCHED' | 'EXCEPTION' | 'NEEDS_REVIEW' | 'AWAITING_BG'>('ALL');
+// Rekening Pengeluaran: jenis tiap mutasi, supaya dana block grant, pembayaran vendor, dan biaya bank tidak tercampur.
+type LineKind = 'BG' | 'VENDOR' | 'BANK' | 'UNKNOWN';
+const lineKindFilter = ref<'ALL' | LineKind>('ALL');
 const lineSearch = ref('');
 const candidateSearch = ref('');
 const reconPage = ref(1);
@@ -189,11 +198,37 @@ const previewTotals = computed(() => {
   };
 });
 
+function lineKind(l: any): LineKind {
+  if (l.matchedEntityType === 'BlockGrant' || isAwaitingBlockGrant(l)) return 'BG';
+  if (l.matchedEntityType === 'CostRequest') return 'VENDOR';
+  if (l.matchStatus === 'EXCEPTION') return 'BANK';
+  return 'UNKNOWN';
+}
+function lineKindLabel(l: any): string {
+  const k = lineKind(l);
+  if (k === 'BG') return 'Dana Block Grant';
+  if (k === 'VENDOR') return 'Pembayaran Vendor';
+  if (k === 'BANK') return l.direction === 'CREDIT' ? 'Bunga / Jasa Giro' : 'Biaya Bank';
+  return l.direction === 'CREDIT' ? 'Uang Masuk' : 'Uang Keluar';
+}
+const KIND_FILTERS: { key: LineKind; label: string }[] = [
+  { key: 'BG', label: 'Dana Block Grant' },
+  { key: 'VENDOR', label: 'Pembayaran Vendor' },
+  { key: 'BANK', label: 'Biaya dan Bunga Bank' },
+  { key: 'UNKNOWN', label: 'Belum Dikenali' },
+];
+const kindCounts = computed(() => {
+  const counts: Record<LineKind, number> = { BG: 0, VENDOR: 0, BANK: 0, UNKNOWN: 0 };
+  for (const l of selectedImport.value?.lines || []) counts[lineKind(l)]++;
+  return counts;
+});
+
 const filteredStatementLines = computed(() => {
   const lines = selectedImport.value?.lines || [];
   const q = lineSearch.value.trim().toLowerCase();
   return lines.filter((l: any) => {
     if (lineStatusFilter.value === 'AWAITING_BG' && !isAwaitingBlockGrant(l)) return false;
+    if (isPengeluaranView.value && lineKindFilter.value !== 'ALL' && lineKind(l) !== lineKindFilter.value) return false;
     if (lineStatusFilter.value !== 'ALL' && lineStatusFilter.value !== 'AWAITING_BG') {
       if (l.matchStatus !== lineStatusFilter.value || isAwaitingBlockGrant(l)) return false;
     }
@@ -209,7 +244,7 @@ const paginatedStatementLines = computed(() => {
   return filteredStatementLines.value.slice(start, start + reconPageSize.value);
 });
 
-watch([lineStatusFilter, lineSearch, () => selectedImport.value?.id], () => {
+watch([lineStatusFilter, lineKindFilter, lineSearch, () => selectedImport.value?.id], () => {
   reconPage.value = 1;
 });
 
@@ -240,7 +275,7 @@ const entityTypeOptions = computed(() => {
 const differenceExplanation = computed(() => {
   if (!accountSummary.value) return '';
   const diff = Number(accountSummary.value.difference || 0);
-  if (diff === 0) return 'Catatan buku dan mutasi bank sudah cocok tanpa selisih.';
+  if (diff === 0) return isPengeluaranView.value ? 'Catatan aplikasi dan saldo bank sudah sama.' : 'Catatan buku dan mutasi bank sudah cocok tanpa selisih.';
   const excCount = Number(accountSummary.value.exceptionLineCount || 0);
   const excNet = Number(accountSummary.value.exceptionNetAmount || 0);
   const unmatchedCount = Number(accountSummary.value.unmatchedLineCount || 0);
@@ -249,6 +284,11 @@ const differenceExplanation = computed(() => {
   }
   if (unmatchedCount > 0) {
     return `Masih ada ${unmatchedCount} baris mutasi bank belum dicocokkan dengan catatan buku.`;
+  }
+  if (isPengeluaranView.value) {
+    return diff > 0
+      ? 'Catatan aplikasi lebih besar dari saldo bank. Cek block grant atau pembayaran yang nominalnya salah dicatat.'
+      : 'Saldo bank lebih besar dari catatan aplikasi. Cek uang masuk yang belum dicatat sebagai block grant.';
   }
   if (diff > 0) {
     return 'Catatan Buku Harian lebih besar dari mutasi bank yang sudah diimpor.';
@@ -302,6 +342,8 @@ function formatEntityTypeLabel(type?: string | null): string {
       return 'Uang Persediaan (data lama)';
     case 'Refund':
       return 'Pengembalian Dana';
+    case 'CostRequest':
+      return 'Pembayaran Vendor';
     case 'BlockGrant':
       return 'Dana Block Grant';
     default:
@@ -339,6 +381,31 @@ async function fetchAccountSummary(accId: string) {
     accountSummary.value = null;
   }
 }
+
+async function fetchPengeluaranCandidates(accId?: string) {
+  if (!accId) return;
+  try {
+    const res = await apiFetch(`/reconciliation/pengeluaran-candidates?bankAccountId=${encodeURIComponent(accId)}`);
+    pengeluaranCandidates.value = res.data || [];
+  } catch {
+    pengeluaranCandidates.value = [];
+  }
+}
+
+/** Pembayaran yang nominalnya sama dengan mutasi ditaruh paling atas, lalu yang tanggalnya paling dekat. */
+const sortedPengeluaranCandidates = computed(() => {
+  const line = selectedLine.value;
+  if (!line) return [];
+  const amt = Math.round(Number(line.amount) * 100);
+  const t = new Date(line.transactionDate).getTime();
+  return [...pengeluaranCandidates.value]
+    .map((p: any) => ({ ...p, exact: Math.round(Number(p.netAmount) * 100) === amt }))
+    .sort((a: any, b: any) => Number(b.exact) - Number(a.exact) || Math.abs(new Date(a.paidAt).getTime() - t) - Math.abs(new Date(b.paidAt).getTime() - t));
+});
+const selectedPengeluaranCandidate = computed(() => sortedPengeluaranCandidates.value.find((p: any) => p.id === matchForm.value.matchedEntityId) ?? null);
+/** Uang masuk ke rekening Pengeluaran adalah dana block grant: dicocokkan di menu Dana Block Grant. */
+const isPengeluaranIncoming = computed(() => isPengeluaranView.value && selectedLine.value?.direction === 'CREDIT');
+const canReopen = computed(() => auth.hasAnyRole('FINANCE_MANAGER', 'GM_PMO', 'SUPER_ADMIN'));
 
 async function fetchPenerimaanCandidates(accId?: string) {
   if (!auth.canAccessPenerimaan) return;
@@ -762,7 +829,7 @@ function openMatchLine(line: any) {
       ? line.direction === 'DEBIT'
         ? 'Refund'
         : 'Payment'
-      : 'Expense';
+      : 'CostRequest';
   const defaultStatus =
     line.matchStatus === 'UNMATCHED'
       ? selectedAccountDomain.value === 'PENERIMAAN' && line.direction === 'DEBIT'
@@ -777,6 +844,40 @@ function openMatchLine(line: any) {
     exceptionNote: line.exceptionNote || '',
   };
   matchModalOpen.value = true;
+  if (selectedAccountDomain.value === 'PENGELUARAN' && line.direction === 'DEBIT') {
+    fetchPengeluaranCandidates(line.bankAccountId || selectedAccountId.value).then(() => {
+      // Kalau hanya satu pembayaran yang nominalnya sama, langsung dipilihkan.
+      const exact = sortedPengeluaranCandidates.value.filter((p: any) => p.exact);
+      if (!matchForm.value.matchedEntityId && exact.length === 1) matchForm.value.matchedEntityId = exact[0].id;
+    });
+  }
+}
+
+function goToBlockGrant() {
+  matchModalOpen.value = false;
+  router.push('/pengeluaran/block-grant');
+}
+
+async function confirmReopen() {
+  if (!selectedImport.value) return;
+  modalErrorMsg.value = '';
+  if (reopenReason.value.trim().length < 10) {
+    modalErrorMsg.value = 'Tulis alasan membuka kunci, minimal 10 karakter.';
+    return;
+  }
+  reopening.value = true;
+  try {
+    const imp = selectedImport.value;
+    await apiFetch(`/reconciliation/imports/${imp.id}/reopen`, { method: 'POST', body: JSON.stringify({ reason: reopenReason.value.trim() }) });
+    reopenModalOpen.value = false;
+    reopenReason.value = '';
+    feedbackMsg.value = `Kunci ${imp.periodLabel} sudah dibuka. Mutasinya bisa dicocokkan lagi.`;
+    await loadReconciliation();
+  } catch (err: any) {
+    modalErrorMsg.value = err.message || 'Gagal membuka kunci.';
+  } finally {
+    reopening.value = false;
+  }
 }
 
 function handleCandidatePaymentSelect() {
@@ -793,6 +894,19 @@ async function submitMatchLine() {
   modalErrorMsg.value = '';
   errorMsg.value = '';
   feedbackMsg.value = '';
+
+  if (matchForm.value.matchStatus === 'MATCHED' && isPengeluaranView.value) {
+    if (isPengeluaranIncoming.value) {
+      modalErrorMsg.value = 'Uang masuk dana block grant dicocokkan di menu Dana Block Grant.';
+      return;
+    }
+    if (!matchForm.value.matchedEntityId) {
+      modalErrorMsg.value = 'Pilih pembayaran vendor yang sesuai dengan mutasi ini.';
+      return;
+    }
+    matchForm.value.matchedEntityType = 'CostRequest';
+    matchForm.value.matchedDocNumber = '';
+  }
 
   if (matchForm.value.matchStatus === 'EXCEPTION' && matchForm.value.exceptionNote.trim().length < 4) {
     modalErrorMsg.value = 'Isi keterangan selisih / biaya bank minimal 4 karakter (misal: Biaya admin bulanan Mandiri).';
@@ -944,7 +1058,9 @@ onMounted(async () => {
         <div class="kpi-top-row">
           <span class="kpi-label">
             {{
-              accountSummary.bookBalanceBasis === 'APPROVED_PAYMENTS_PER_ACCOUNT'
+              accountSummary.bookBalanceBasis === 'PENGELUARAN_RECORDS'
+                ? 'Saldo Tercatat di Aplikasi'
+                : accountSummary.bookBalanceBasis === 'APPROVED_PAYMENTS_PER_ACCOUNT'
                 ? 'Saldo Buku Harian (Disetujui)'
                 : isPengeluaranView
                   ? 'Saldo Tercatat di Aplikasi'
@@ -958,7 +1074,11 @@ onMounted(async () => {
         <div class="kpi-value money">{{ formatRupiah(accountSummary.bookBalance) }}</div>
         <span class="kpi-foot">
           {{
-            accountSummary.bookBalanceBasis === 'APPROVED_PAYMENTS_PER_ACCOUNT'
+            accountSummary.bookBalanceBasis === 'PENGELUARAN_RECORDS'
+              ? accountSummary.pengeluaranBreakdown
+                ? `Block grant ${formatRupiah(accountSummary.pengeluaranBreakdown.blockGrantIn)} dikurangi pembayaran vendor ${formatRupiah(accountSummary.pengeluaranBreakdown.vendorPaid)}`
+                : 'Block grant yang dicatat, dikurangi pembayaran vendor'
+              : accountSummary.bookBalanceBasis === 'APPROVED_PAYMENTS_PER_ACCOUNT'
               ? 'Total transaksi rekening ini yang sudah disetujui Manajer Keuangan'
               : isPengeluaranView
                 ? 'Dari transaksi yang sudah dibukukan di Buku Besar'
@@ -1083,6 +1203,14 @@ onMounted(async () => {
             >
               Selesai &amp; Kunci
             </button>
+            <button
+              v-if="isPengeluaranView && selectedImport.status === 'FINALIZED' && canReopen"
+              type="button"
+              class="pill-btn-outline"
+              @click="modalErrorMsg = ''; reopenModalOpen = true"
+            >
+              Buka Kunci
+            </button>
           </div>
         </div>
 
@@ -1133,6 +1261,21 @@ onMounted(async () => {
             placeholder="Cari no. referensi, uraian, atau kwitansi..."
           />
         </div>
+        <div v-if="isPengeluaranView && selectedImportStats.total > 0" class="kind-filter-row" role="tablist" aria-label="Filter jenis mutasi">
+          <span class="kind-filter-label">Jenis:</span>
+          <button type="button" class="kind-chip" :class="{ active: lineKindFilter === 'ALL' }" @click="lineKindFilter = 'ALL'">Semua</button>
+          <template v-for="k in KIND_FILTERS" :key="k.key">
+            <button
+              v-if="kindCounts[k.key] > 0 || lineKindFilter === k.key"
+              type="button"
+              class="kind-chip"
+              :class="[`kind-${k.key.toLowerCase()}`, { active: lineKindFilter === k.key }]"
+              @click="lineKindFilter = k.key"
+            >
+              {{ k.label }} ({{ kindCounts[k.key] }})
+            </button>
+          </template>
+        </div>
         <p v-if="selectedImport.status === 'FINALIZED'" class="locked-note">
           Mutasi bulan ini sudah dikunci, jadi tidak bisa diubah lagi.
         </p>
@@ -1169,7 +1312,11 @@ onMounted(async () => {
                 </div>
               </td>
               <td class="nowrap-doc">
-                <span class="tag-pill" :class="line.direction === 'CREDIT' ? 'ok' : 'muted'">
+                <template v-if="isPengeluaranView">
+                  <span class="kind-pill" :class="`kind-${lineKind(line).toLowerCase()}`">{{ lineKindLabel(line) }}</span>
+                  <div v-if="lineKind(line) !== 'UNKNOWN'" class="cell-sub">{{ line.direction === 'CREDIT' ? 'Masuk' : 'Keluar' }}</div>
+                </template>
+                <span v-else class="tag-pill" :class="line.direction === 'CREDIT' ? 'ok' : 'muted'">
                   {{ line.direction === 'CREDIT' ? 'Masuk' : 'Keluar' }}
                 </span>
               </td>
@@ -1629,7 +1776,38 @@ onMounted(async () => {
           </select>
         </div>
 
-        <template v-if="matchForm.matchStatus === 'MATCHED'">
+        <!-- Rekening Pengeluaran: tidak ada isian manual. Uang masuk = block grant, uang keluar = pembayaran vendor. -->
+        <template v-if="matchForm.matchStatus === 'MATCHED' && isPengeluaranView">
+          <div v-if="isPengeluaranIncoming" class="guide-callout">
+            <strong>Uang masuk ini dana block grant.</strong>
+            <span>
+              Dana block grant dicocokkan di menu Dana Block Grant: catat block grant dengan nominal dan triwulan yang sama, lalu klik Cocokkan.
+              Setelah itu mutasi ini otomatis berstatus Cocok di sini.
+            </span>
+            <span>Kalau ini bunga atau jasa giro, pilih Catatan Khusus di atas.</span>
+            <button type="button" class="pill-btn-navy" @click="goToBlockGrant">Buka Dana Block Grant</button>
+          </div>
+          <template v-else>
+            <div class="field">
+              <label for="m-cr">Pembayaran vendor</label>
+              <select id="m-cr" v-model="matchForm.matchedEntityId" class="input">
+                <option value="">Pilih pembayaran yang dicatat Bendahara</option>
+                <option v-for="p in sortedPengeluaranCandidates" :key="p.id" :value="p.id">
+                  {{ p.exact ? 'Nominal sama · ' : '' }}{{ p.docNumber }} · {{ p.vendorName ?? '-' }} · {{ formatDate(p.paidAt) }} · {{ formatRupiah(p.netAmount) }}
+                </option>
+              </select>
+              <span v-if="!sortedPengeluaranCandidates.length" class="field-hint">
+                Belum ada pembayaran dari rekening ini yang bisa dicocokkan. Pastikan Bendahara sudah mencatat pembayarannya di menu Pembayaran.
+              </span>
+            </div>
+            <div v-if="selectedPengeluaranCandidate" class="ok-callout">
+              {{ selectedPengeluaranCandidate.docNumber }}: {{ selectedPengeluaranCandidate.title }}.
+              Nomor dokumen diisi otomatis: <strong>{{ selectedPengeluaranCandidate.docNumber }}{{ selectedPengeluaranCandidate.paymentRef ? ` / ${selectedPengeluaranCandidate.paymentRef}` : '' }}</strong>
+            </div>
+          </template>
+        </template>
+
+        <template v-else-if="matchForm.matchStatus === 'MATCHED'">
           <div class="field">
             <label for="m-type">Jenis Dokumen Internal</label>
             <select id="m-type" v-model="matchForm.matchedEntityType" class="input">
@@ -1690,7 +1868,7 @@ onMounted(async () => {
 
         <div class="modal-foot">
           <button type="button" class="pill-btn-soft" @click="matchModalOpen = false">Batal</button>
-          <button type="submit" class="pill-btn-navy" :disabled="isSavingMatch">
+          <button type="submit" class="pill-btn-navy" :disabled="isSavingMatch || (matchForm.matchStatus === 'MATCHED' && isPengeluaranIncoming)">
             {{ isSavingMatch ? 'Menyimpan...' : 'Simpan Pencocokan' }}
           </button>
         </div>
@@ -1715,7 +1893,9 @@ onMounted(async () => {
           <template v-if="selectedImportStats.review > 0">
             dan <strong>{{ selectedImportStats.review }} baris Perlu Cek</strong>
           </template>
-          pada sesi ini. Sebaiknya cocokkan seluruh baris terlebih dahulu sebelum mengunci.
+          pada sesi ini.
+          <template v-if="isPengeluaranView">Bulan ini belum bisa dikunci. Cocokkan dulu, atau catat sebagai Catatan Khusus kalau memang biaya atau bunga bank.</template>
+          <template v-else>Sebaiknya cocokkan seluruh baris terlebih dahulu sebelum mengunci.</template>
         </div>
         <div v-else class="ok-callout">
           Seluruh {{ selectedImportStats.total }} baris mutasi sudah ditangani ({{ selectedImportStats.matched }} cocok, {{ selectedImportStats.exception }} catatan khusus). Siap dikunci resmi.
@@ -1723,11 +1903,41 @@ onMounted(async () => {
 
         <div class="modal-foot">
           <button type="button" class="pill-btn-soft" @click="finalizeModalOpen = false">Batal</button>
-          <button type="button" class="pill-btn-emerald" :disabled="finalizing" @click="confirmFinalizeReconciliation">
+          <button
+            type="button"
+            class="pill-btn-emerald"
+            :disabled="finalizing || (isPengeluaranView && (selectedImportStats.unmatched > 0 || selectedImportStats.review > 0 || selectedImportStats.awaitingBlockGrant > 0))"
+            @click="confirmFinalizeReconciliation"
+          >
             {{ finalizing ? 'Mengunci...' : 'Ya, Kunci Rekonsiliasi' }}
           </button>
         </div>
       </div>
+    </ModalDialog>
+
+    <!-- Buka kunci bulan (Pengeluaran) -->
+    <ModalDialog :open="reopenModalOpen" title="Buka Kunci Rekonsiliasi" maxWidth="520px" @close="reopenModalOpen = false">
+      <form v-if="selectedImport" class="clean-form" @submit.prevent="confirmReopen">
+        <p class="confirm-text">
+          Kunci <strong>{{ selectedImport.periodLabel }}</strong> dibuka lagi supaya mutasinya bisa dicocokkan ulang. Pembukaan ini tercatat di riwayat audit.
+        </p>
+        <AlertBanner v-if="modalErrorMsg" variant="danger" title="Gagal" :message="modalErrorMsg" @dismiss="modalErrorMsg = ''" />
+        <div class="field">
+          <label for="reopen-reason">Alasan membuka kunci</label>
+          <textarea
+            id="reopen-reason"
+            v-model="reopenReason"
+            rows="3"
+            class="input"
+            maxlength="500"
+            placeholder="Contoh: bulan terkunci padahal mutasi block grant Triwulan 2 belum dicocokkan."
+          ></textarea>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="pill-btn-soft" @click="reopenModalOpen = false">Batal</button>
+          <button type="submit" class="pill-btn-navy" :disabled="reopening">{{ reopening ? 'Membuka...' : 'Buka Kunci' }}</button>
+        </div>
+      </form>
     </ModalDialog>
   </div>
 </template>
@@ -1735,6 +1945,20 @@ onMounted(async () => {
 <style scoped>
 .link-btn { text-decoration: none; display: inline-flex; align-items: center; }
 .locked-note { margin: 10px 0 0; font-size: 12.5px; color: #6b7280; }
+.kind-filter-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.kind-filter-label { font-size: 12px; color: #6b7280; margin-right: 2px; }
+.kind-chip { height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid #e5e7eb; background: #fff; font-size: 12px; font-weight: 500; color: #4b5563; cursor: pointer; }
+.kind-chip:hover { background: #f9fafb; }
+.kind-chip.active { border-color: #034693; background: #034693; color: #fff; }
+.kind-pill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.kind-pill.kind-bg { background: #eff6ff; color: #034693; }
+.kind-pill.kind-vendor { background: #f5f3ff; color: #6d28d9; }
+.kind-pill.kind-bank { background: #f3f4f6; color: #4b5563; }
+.kind-pill.kind-unknown { background: #fffbeb; color: #b45309; }
+.guide-callout { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px 14px; border-radius: 10px; border: 1px solid #c7d7ee; background: #f3f6fb; font-size: 13px; color: #1f2937; line-height: 1.5; }
+.guide-callout strong { color: #034693; }
+.guide-callout .pill-btn-navy { margin-top: 4px; }
+.field-hint { display: block; margin-top: 4px; font-size: 12px; color: #6b7280; }
 
 .poital-recon {
   width: 100%;
