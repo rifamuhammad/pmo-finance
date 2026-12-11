@@ -8,6 +8,7 @@
  */
 import { ref, computed, watch, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
+import { useSorot } from '../../composables/useSorot';
 import { api, ApiClientError } from '../../services/api';
 import { formatRupiah, formatDate } from '../../utils/format';
 import ModalDialog from '../../components/ModalDialog.vue';
@@ -29,7 +30,7 @@ interface Candidate extends MatchedLine {
   suggested: boolean;
 }
 
-interface QueueItem {
+export interface QueueItem {
   id: string;
   code: string;
   fiscalYear: number;
@@ -51,7 +52,7 @@ interface QueueItem {
 }
 
 const props = defineProps<{ bankAccountId: string; accountLabel: string; canUpload?: boolean }>();
-const emit = defineEmits<{ (e: 'changed'): void; (e: 'upload'): void }>();
+const emit = defineEmits<{ (e: 'changed'): void; (e: 'upload'): void; (e: 'loaded', rows: QueueItem[]): void }>();
 
 const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
   DRAFT: { label: 'Draft', tone: 'muted' },
@@ -80,6 +81,7 @@ const canApprove = computed(() => auth.hasPermission('blockgrant:approve'));
 // Pemisahan tugas: yang mencatat atau mencocokkan tidak bisa mengonfirmasi sendiri. Server tetap memeriksa.
 function isOwnBlockGrant(row: QueueItem): boolean {
   const me = auth.user?.id;
+  if (auth.allowSelfApproval) return false;
   return Boolean(me && (row.createdById === me || row.reconciledById === me));
 }
 
@@ -94,6 +96,8 @@ function matchesFilter(r: QueueItem, key: string): boolean {
   return key === 'ALL' || r.status === key;
 }
 const filteredRows = computed(() => rows.value.filter((r) => matchesFilter(r, statusFilter.value)));
+// Antrean Tugas membuka halaman ini dengan ?buka=<id block grant>: barisnya ditandai.
+const { sorotId, tampilkan: tampilkanSorot } = useSorot();
 function countFor(key: string): number {
   return rows.value.filter((r) => matchesFilter(r, key)).length;
 }
@@ -126,6 +130,7 @@ async function loadQueue() {
       `/block-grants/reconciliation/queue?scope=all&bankAccountId=${encodeURIComponent(props.bankAccountId)}`
     );
     rows.value = res.data;
+    emit('loaded', res.data);
   } catch (err) {
     showError(err);
   } finally {
@@ -405,7 +410,13 @@ watch(() => props.bankAccountId, () => {
   statusFilter.value = 'ALL';
   loadQueue();
 });
-onMounted(loadQueue);
+onMounted(async () => {
+  await loadQueue();
+  await tampilkanSorot({
+    terlihat: () => filteredRows.value.some((r) => r.id === sorotId.value),
+    tampilkanSemua: () => { statusFilter.value = 'ALL'; },
+  });
+});
 
 defineExpose({ reload: loadQueue });
 </script>
@@ -414,7 +425,10 @@ defineExpose({ reload: loadQueue });
   <section class="poital-card bg-panel" aria-label="Dana block grant">
     <div class="bg-head">
       <div>
-        <h2 class="card-title">Daftar Block Grant</h2>
+        <h2 class="card-title">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3 8-8" /><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9" /></svg>
+          Antrean kerja
+        </h2>
         <span class="card-sub">Rekening penerima: {{ accountLabel }}</span>
       </div>
       <div class="batch-actions">
@@ -445,18 +459,33 @@ defineExpose({ reload: loadQueue });
 
     <div v-if="loading && rows.length === 0" class="bg-empty">Memuat block grant...</div>
     <div v-else-if="activeRows.length === 0" class="bg-empty">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></svg>
-      <span v-if="rows.length === 0">
-        Belum ada block grant di rekening ini.<template v-if="canCreate"> Klik Tambah Block Grant saat dana dari UT masuk.</template>
+      <span class="bg-empty-icon" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10" /></svg>
       </span>
-      <span v-else>Tidak ada yang perlu diproses. Semua block grant sudah dikonfirmasi GM PMO.</span>
+      <template v-if="rows.length === 0">
+        <strong>Belum ada block grant</strong>
+        <span>Catat block grant saat dana dari UT masuk ke rekening ini.</span>
+        <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openCreate">+ Tambah Block Grant</button>
+      </template>
+      <template v-else>
+        <strong>Semua beres</strong>
+        <span>Tidak ada yang perlu dicocokkan atau dikonfirmasi. Riwayat lengkap ada di tombol Riwayat.</span>
+      </template>
     </div>
 
     <ul v-else class="bg-list">
-      <li v-for="row in activeRows" :key="row.id" class="bg-row">
-        <div class="bg-cell">
+      <li v-for="row in activeRows" :key="row.id" class="bg-row" :class="[`tone-${statusVisual(row.status).tone}`, { 'is-sorot': row.id === sorotId }]">
+        <div class="bg-cell bg-cell-id">
+          <span class="bg-row-icon" aria-hidden="true">
+            <svg v-if="row.status === 'MENUNGGU_APPROVAL_GM'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+            <svg v-else-if="row.status === 'BELUM_SESUAI'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5M12 16h.01" /><circle cx="12" cy="12" r="9" /></svg>
+            <svg v-else-if="row.status === 'SESUAI'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z" /></svg>
+            <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></svg>
+          </span>
+          <div>
           <div class="mono-code">{{ row.code }}</div>
           <div class="cell-sub">{{ row.stage }} &middot; TA {{ row.fiscalYear }}</div>
+          </div>
         </div>
         <div class="bg-cell">
           <div class="bg-amount">{{ formatRupiah(row.amount) }}</div>
@@ -539,7 +568,7 @@ defineExpose({ reload: loadQueue });
               <tr v-if="filteredRows.length === 0">
                 <td colspan="6" class="empty-cell">Tidak ada block grant dengan status ini.</td>
               </tr>
-              <tr v-for="row in filteredRows" :key="row.id">
+              <tr v-for="row in filteredRows" :key="row.id" :class="{ 'is-sorot': row.id === sorotId }">
                 <td>
                   <div class="mono-code">{{ row.code }}</div>
                   <div class="cell-sub">{{ row.stage }} &middot; TA {{ row.fiscalYear }}</div>
@@ -805,7 +834,8 @@ defineExpose({ reload: loadQueue });
   gap: 12px;
   margin-bottom: 14px;
 }
-.card-title { margin: 0; font-size: 15px; font-weight: 600; color: #111827; }
+.card-title { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: #111827; }
+.card-title svg { color: #034693; }
 .card-sub { display: block; margin-top: 3px; font-size: 13px; color: #6b7280; }
 .batch-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
@@ -990,7 +1020,9 @@ defineExpose({ reload: loadQueue });
 .empty-next { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .empty-next strong { color: #111827; font-weight: 600; }
 .empty-next .pill-btn-navy { margin-top: 6px; }
-.bg-flow { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.bg-flow { list-style: none; margin: 0; padding: 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; border-radius: 12px; background: #f6f8fc; align-self: flex-start; }
+.bg-flow-step { padding: 6px 12px 6px 6px; border-radius: 9px; transition: background 0.15s; }
+.bg-flow-step.active { background: #fff; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 2px 8px -4px rgba(16, 24, 40, 0.12); }
 .bg-flow-step { display: flex; align-items: center; gap: 10px; }
 .bg-flow-num {
   min-width: 30px;
@@ -1010,30 +1042,31 @@ defineExpose({ reload: loadQueue });
 .bg-flow-label { display: flex; flex-direction: column; font-size: 13px; font-weight: 500; color: #111827; line-height: 1.25; }
 .bg-flow-label small { font-size: 11.5px; font-weight: 400; color: #6b7280; }
 .bg-flow-arrow { color: #9ca3af; font-size: 20px; line-height: 1; }
-.bg-empty {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 14px 16px;
-  border: 1px dashed #d1d5db;
-  border-radius: 10px;
-  font-size: 13.5px;
-  color: #4b5563;
-}
-.bg-empty svg { flex: none; color: #059669; }
-.bg-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.bg-empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 26px 16px 22px; text-align: center; font-size: 13px; color: #6b7280; }
+.bg-empty strong { font-size: 14px; font-weight: 600; color: #111827; }
+.bg-empty .pill-btn-navy { margin-top: 10px; }
+.bg-empty-icon { display: inline-grid; place-items: center; width: 48px; height: 48px; margin-bottom: 6px; border-radius: 50%; background: radial-gradient(circle at 30% 30%, #d1fae5, #a7f3d0); color: #047857; box-shadow: 0 0 0 6px #ecfdf5; }
+.bg-list { list-style: none; margin: 0 -20px; padding: 0; display: flex; flex-direction: column; }
 .bg-row {
+  --tone: #6b7280; --tone-bg: #f3f4f6;
+  position: relative;
   display: grid;
   /* Lebar kolom tetap supaya semua baris lurus. */
-  grid-template-columns: 190px 170px minmax(0, 1fr) 170px 210px;
+  grid-template-columns: 220px 170px minmax(0, 1fr) 170px 210px;
   align-items: center;
   gap: 16px;
-  padding: 12px 16px;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-  background: #ffffff;
+  padding: 14px 20px;
+  border-top: 1px solid #f1f3f6;
+  transition: background 0.15s;
 }
-.bg-row:hover { border-color: #cbd5e1; }
+.bg-row:hover { background: #fafbfd; }
+.bg-row.is-sorot { background: #fffbeb; box-shadow: inset 3px 0 0 var(--primary-accent, #034693); }
+.bg-row.tone-ok { --tone: #059669; --tone-bg: #ecfdf5; }
+.bg-row.tone-warn { --tone: #d97706; --tone-bg: #fffbeb; }
+.bg-row.tone-danger { --tone: #dc2626; --tone-bg: #fef2f2; }
+.bg-row.tone-info { --tone: #0284c7; --tone-bg: #f0f9ff; }
+.bg-cell-id { display: flex; align-items: center; gap: 12px; }
+.bg-row-icon { display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; background: var(--tone-bg); color: var(--tone); }
 .bg-cell { min-width: 0; }
 .bg-amount { font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; }
 .bg-cell-actions { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { guessSpendType } from '../modules/costrequest/pajak.js';
 import { Prisma } from '@prisma/client';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
@@ -56,6 +57,8 @@ describe('FIN-26 Pengadaan', () => {
       { id: itemIds.a, unitPrice: priceA },
       { id: itemIds.b, unitPrice: priceB },
     ],
+    // Pajak dikoreksi manual supaya angka tes tetap tanpa pajak. Mode otomatis diuji di 5c.
+    taxManual: true, taxManualReason: 'Tes: vendor tanpa PPh sesuai dokumen.', 
     tax: { ppnIncluded: false, pphType: 'NONE', pphRate: '0' },
   });
 
@@ -284,18 +287,73 @@ describe('FIN-26 Pengadaan', () => {
     expect(await prisma.costRequestQuotation.count({ where: { costRequestId: cr.main } })).toBe(0);
   });
 
-  it('5b. FIN-49: pajak belum diisi, pengadaan belum bisa diteruskan', async () => {
-    const { tax: _tax, ...noTax } = body([['V1', '400000'], ['V2', '420000'], ['V3', '450000']], 'V1', '150000', '100000');
-    await prisma.costRequest.update({ where: { id: cr.main }, data: { pphType: null } });
+  it('5b. FIN-49: jenis belanja tidak dipilih, sistem menebak dan pajak tetap langsung terhitung', async () => {
+    const { tax: _tax, taxManual: _m, taxManualReason: _r, ...noTax } = body([['V1', '400000'], ['V2', '420000'], ['V3', '450000']], 'V1', '150000', '100000');
+    await prisma.costRequest.update({ where: { id: cr.main }, data: { pphType: null, spendType: null } });
     const saved = await api.save('purchasing', noTax);
     expect(saved.status).toBe(200);
-    expect(saved.body.data.tax.filled).toBe(false);
-    expect(saved.body.data.problems.join(' ')).toContain('Isi pajak');
-    const res = await api.submit('purchasing');
-    expect(res.status).toBe(400);
-    expect(res.body.error.code).toBe('PROCUREMENT_INCOMPLETE');
+    expect(saved.body.data.tax).toMatchObject({ filled: true, manual: false });
+    expect(['BARANG', 'JASA', 'JASA_PERORANGAN', 'SEWA_KONSTRUKSI']).toContain(saved.body.data.tax.spendType);
+    expect(saved.body.data.problems.join(' ')).not.toContain('Pajak');
+
+    expect(guessSpendType([{ from: 'item', text: 'Laptop kantor' }]).type).toBe('BARANG');
+    expect(guessSpendType([{ from: 'item', text: 'Jasa instalasi jaringan' }])).toMatchObject({ type: 'JASA', from: 'item', word: 'jasa' });
+    expect(guessSpendType([{ from: 'item', text: 'Kursi' }, { from: 'vendor', text: 'Sewa Gedung & Ruang' }])).toMatchObject({ type: 'SEWA_KONSTRUKSI', from: 'vendor' });
     const bad = await api.save('purchasing', { ...noTax, tax: { ppnIncluded: false, pphType: 'PPH23', pphRate: '0' } });
     expect(bad.status).toBe(400);
+  });
+
+  it('5c. Pajak otomatis dari jenis belanja dan status PKP vendor, koreksi manual wajib beralasan', async () => {
+    const { tax: _tax, taxManual: _m, taxManualReason: _r, ...noTax } = body([['V1', '400000'], ['V2', '420000'], ['V3', '450000']], 'V1', '150000', '100000');
+    const auto = await api.save('purchasing', { ...noTax, spendType: 'JASA' });
+    expect(auto.status).toBe(200);
+    expect(auto.body.data.tax).toMatchObject({ filled: true, manual: false, spendType: 'JASA', ppnIncluded: true, pphType: 'PPH23', pphRate: 2 });
+    // Isian pajak dari klien diabaikan selama mode otomatis.
+    const ignored = await api.save('purchasing', { ...noTax, spendType: 'JASA', tax: { ppnIncluded: false, pphType: 'NONE', pphRate: '0' } });
+    expect(ignored.body.data.tax.pphType).toBe('PPH23');
+    const noReason = await api.save('purchasing', { ...noTax, spendType: 'JASA', taxManual: true, tax: { ppnIncluded: false, pphType: 'NONE', pphRate: '0' } });
+    expect(noReason.status).toBe(200);
+    expect(noReason.body.data.tax.manual).toBe(true);
+    expect(noReason.body.data.tax.auto).toMatchObject({ pphType: 'PPH23' });
+    expect(noReason.body.data.problems.join(' ')).toContain('alasan');
+  });
+
+  it('5d. Dasar harga dan PPh ditanggung PMO: beban ke pagu naik, penawaran tetap dibandingkan dengan harga vendor', async () => {
+    const { tax: _tax, taxManual: _m, taxManualReason: _r, ...noTax } = body([['V1', '400000'], ['V2', '420000'], ['V3', '450000']], 'V1', '150000', '100000');
+    const res = await api.save('purchasing', { ...noTax, taxManual: false, spendType: 'JASA', priceBasis: 'EXCL_PPN', pphBorne: true });
+    expect(res.status).toBe(200);
+    const t = res.body.data.tax;
+    // Harga 400.000 belum termasuk PPN: PPN 44.000, tagihan 444.000. PPh 23 2% gross-up = 400.000 x 2 / 98 = 8.163,27.
+    expect(t).toMatchObject({ basis: 'EXCL_PPN', pphBorne: true, price: 400000, ppn: 44000, total: 444000, pph: 8163.27, beban: 452163.27, net: 444000 });
+    const row = await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.main }, include: { items: true } });
+    expect(Number(row.priceAmount)).toBe(400000);
+    expect(Number(row.totalAmount)).toBe(452163.27);
+    // Beban dibagi ke item sebanding harganya, jumlahnya sama dengan beban.
+    expect(row.items.reduce((s, i) => s + Math.round(Number(i.totalAmount) * 100), 0)).toBe(45216327);
+    expect(row.items.reduce((s, i) => s + Math.round(Number(i.priceAmount) * 100), 0)).toBe(40000000);
+    expect(res.body.data.problems.join(' ')).not.toContain('melebihi penawaran');
+
+    // Kembali ke default: harga termasuk PPN, PPh dipotong. Beban kembali sama dengan harga.
+    const back = await api.save('purchasing', { ...noTax, taxManual: false, spendType: 'JASA', priceBasis: null, pphBorne: false });
+    expect(back.body.data.tax).toMatchObject({ basis: 'INCL_PPN', pphBorne: false, beban: 400000 });
+  });
+
+  it('5e. Harga final boleh lebih rendah dari penawaran (hasil negosiasi), tidak boleh lebih tinggi', async () => {
+    const strip = (b: Record<string, unknown>) => {
+      const { tax: _t, taxManual: _m, taxManualReason: _r, ...rest } = b;
+      return { ...rest, taxManual: false, spendType: 'JASA', priceBasis: null, pphBorne: false };
+    };
+    const quotes: [string, string][] = [['V1', '400000'], ['V2', '420000'], ['V3', '450000']];
+    const lower = await api.save('purchasing', strip(body(quotes, 'V1', '140000', '100000')));
+    expect(lower.status).toBe(200);
+    expect(lower.body.data.problems.join(' ')).not.toContain('melebihi penawaran');
+    const higher = await api.save('purchasing', strip(body(quotes, 'V1', '150000', '100001')));
+    expect(higher.status).toBe(200);
+    expect(higher.body.data.problems.join(' ')).toContain('melebihi penawaran');
+    expect((await api.submit('purchasing')).status).toBe(400);
+    // Kembali ke harga yang sama dengan penawaran untuk tes berikutnya.
+    const same = await api.save('purchasing', strip(body(quotes, 'V1', '150000', '100000')));
+    expect(same.body.data.problems.join(' ')).not.toContain('melebihi penawaran');
   });
 
   it('6. Kurang dari 3 vendor belum bisa diteruskan ke Cost Control', async () => {
@@ -308,10 +366,10 @@ describe('FIN-26 Pengadaan', () => {
     expect(await status()).toBe('DISETUJUI_UNIT');
   });
 
-  it('7. Total harga final harus sama dengan penawaran vendor terpilih', async () => {
+  it('7. Total harga final tidak boleh melebihi penawaran vendor terpilih', async () => {
     const saved = await api.save('purchasing', body([['V1', '450000'], ['V2', '420000'], ['V3', '470000']], 'V2', '160000', '130000'));
     expect(saved.status).toBe(200);
-    expect(saved.body.data.problems.join(' ')).toContain('belum sama');
+    expect(saved.body.data.problems.join(' ')).toContain('melebihi penawaran');
     expect((await api.submit('purchasing')).status).toBe(400);
   });
 
@@ -441,6 +499,7 @@ describe('FIN-26 Pengadaan', () => {
         ],
         selectedVendorId: vendor.V1,
         items: [{ id: itemId, unitPrice: '50000' }],
+        taxManual: true, taxManualReason: 'Tes: vendor tanpa PPh sesuai dokumen.', 
         tax: { ppnIncluded: false, pphType: 'NONE', pphRate: '0' },
       },
       id

@@ -6,6 +6,7 @@
  * dan jurnal diposting. Pembayaran bisa dibatalkan dengan alasan. Server tetap memeriksa izin dan aturannya.
  */
 import { useRoute } from 'vue-router';
+import { useSorot } from '../../composables/useSorot';
 import { ref, computed, onMounted } from 'vue';
 import { api, ApiClientError } from '../../services/api';
 import { formatRupiah, formatDateTime, formatDate } from '../../utils/format';
@@ -164,6 +165,7 @@ const formChecks = computed(() => {
 const selectedAccount = computed(() => pay.value?.accounts.find((a) => a.id === form.value.bankAccountId) ?? null);
 
 async function openDetail(id: string) {
+  tandai(id);
   detailError.value = '';
   noteMode.value = '';
   noteText.value = '';
@@ -235,9 +237,17 @@ async function withNote(mode: 'return' | 'void') {
 
 // FIN-55: tautan dari Antrean Tugas membuka detail pengajuan langsung (?buka=<id>).
 const route = useRoute();
+// Antrean Tugas membuka halaman ini dengan ?buka=<id>: baris dokumennya ditandai di daftar.
+const { sorotId, tandai, tampilkan } = useSorot();
+const tampilkanSorot = () =>
+  tampilkan({
+    terlihat: () => filtered.value.some((r) => r.id === sorotId.value),
+    tampilkanSemua: () => { statusFilter.value = 'all'; search.value = ''; },
+  });
 onMounted(async () => {
   await load();
-  if (typeof route.query.buka === 'string' && route.query.buka) openDetail(route.query.buka);
+  await tampilkanSorot();
+  if (sorotId.value) openDetail(sorotId.value);
 });
 </script>
 
@@ -344,7 +354,7 @@ onMounted(async () => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="r in filtered" :key="r.id" class="unit-row" :class="{ active: r.status === 'MENUNGGU_BENDAHARA' }" @click="openDetail(r.id)">
+            <tr v-for="r in filtered" :key="r.id" class="unit-row" :class="{ active: r.status === 'MENUNGGU_BENDAHARA', 'is-sorot': r.id === sorotId }" @click="openDetail(r.id)">
               <td class="doc-no">{{ r.docNumber }}</td>
               <td>
                 <strong>{{ r.title }}</strong>
@@ -393,7 +403,8 @@ onMounted(async () => {
             <span class="kpi-label">Nominal Dibayar</span>
             <div class="kpi-value">{{ formatRupiah(pay.amount) }}</div>
             <span class="kpi-foot">
-              <template v-if="pay.tax.pph > 0">Harga final {{ formatRupiah(pay.tax.total) }} dikurangi {{ pay.tax.pphLabel }} {{ formatRupiah(pay.tax.pph) }}</template>
+              <template v-if="pay.tax.pph > 0 && pay.tax.pphBorne">Tagihan vendor penuh. {{ pay.tax.pphLabel }} {{ formatRupiah(pay.tax.pph) }} ditanggung PMO</template>
+              <template v-else-if="pay.tax.pph > 0">Tagihan {{ formatRupiah(pay.tax.total) }} dikurangi {{ pay.tax.pphLabel }} {{ formatRupiah(pay.tax.pph) }}</template>
               <template v-else>Sama dengan harga final yang disahkan GM</template>
             </span>
           </div>

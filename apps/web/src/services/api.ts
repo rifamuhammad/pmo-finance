@@ -1,5 +1,12 @@
 const API_BASE = '/api/v1';
 
+// Dipanggil saat server menolak sesi (401). Router yang mendaftarkannya:
+// sesi lokal dihapus lalu pengguna diarahkan ke halaman login.
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(handler: () => void): void {
+  unauthorizedHandler = handler;
+}
+
 export class ApiClientError extends Error {
   status: number;
   code: string;
@@ -37,6 +44,9 @@ export async function apiFetch<T = any>(
 
   if (!response.ok || !json || json.success === false) {
     const errObj = json?.error || {};
+    if (response.status === 401 && token && !path.startsWith('/auth/') && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
     throw new ApiClientError(
       response.status,
       errObj.code || `HTTP_${response.status}`,

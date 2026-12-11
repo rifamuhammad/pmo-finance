@@ -1054,13 +1054,42 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(summaryRes.body.data.bookBalance).toBeTypeOf('number');
       expect(summaryRes.body.data.bankBalance).toBeTypeOf('number');
 
-      // 5. Finalize reconciliation session
+      // 5. Rekening Pengeluaran (BTN): bulan tidak bisa dikunci selama masih ada mutasi yang belum cocok.
+      const blocked = await request(app)
+        .post(`/api/v1/reconciliation/imports/${importId}/finalize`)
+        .set('Authorization', `Bearer ${financeToken}`);
+      expect(blocked.status).toBe(409);
+      expect(blocked.body.error.code).toBe('LINES_NOT_RECONCILED');
+
+      // Mutasi yang tersisa dicatat sebagai Catatan Khusus, lalu bulan bisa dikunci.
+      const open = await prisma.bankStatementLine.findMany({ where: { importId, matchStatus: { in: ['UNMATCHED', 'NEEDS_REVIEW'] } } });
+      for (const l of open) {
+        const m = await request(app)
+          .post(`/api/v1/reconciliation/lines/${l.id}/match`)
+          .set('Authorization', `Bearer ${financeToken}`)
+          .send({ matchStatus: 'EXCEPTION', exceptionNote: 'Biaya administrasi bank (tes)' });
+        expect(m.status).toBe(200);
+      }
       const finRes = await request(app)
         .post(`/api/v1/reconciliation/imports/${importId}/finalize`)
         .set('Authorization', `Bearer ${financeToken}`);
 
       expect(finRes.status).toBe(200);
       expect(finRes.body.data.status).toBe('FINALIZED');
+
+      // 6. Manager Keuangan bisa membuka kunci dengan alasan, tercatat di audit.
+      const noReason = await request(app)
+        .post(`/api/v1/reconciliation/imports/${importId}/reopen`)
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({ reason: 'salah' });
+      expect(noReason.status).toBe(400);
+      const reopen = await request(app)
+        .post(`/api/v1/reconciliation/imports/${importId}/reopen`)
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({ reason: 'Ada mutasi yang perlu dicocokkan ulang (tes).' });
+      expect(reopen.status).toBe(200);
+      expect(reopen.body.data.status).toBe('RECONCILING');
+      expect(await prisma.auditLog.count({ where: { action: 'RECONCILIATION_REOPENED', entityId: importId } })).toBe(1);
     });
   });
 

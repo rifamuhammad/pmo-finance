@@ -6,7 +6,7 @@ import { rateLimit } from '../../shared/guards.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { resolveOpenFiscalPeriodForDate } from '../../shared/accounting-engine.js';
 import { getUserUnreadNotificationCount } from '../../shared/notifications.js';
-import { AppError, requireAuth } from '../../middleware/auth.js';
+import { AppError, requireAuth, isSelfApprovalAllowed } from '../../middleware/auth.js';
 import { buildQueue } from '../costrequest/antrean.js';
 
 export const authRouter = Router();
@@ -182,6 +182,8 @@ authRouter.get('/me', requireAuth, async (req, res, next) => {
         activePeriod,
         unreadNotifications: unreadCount,
         pengeluaranTaskCount: pengeluaranTasks.length,
+        // Dev: pembuat boleh memproses dokumennya sendiri, tombol tidak disembunyikan.
+        allowSelfApproval: isSelfApprovalAllowed(),
         pendingApprovalsCount,
         settings: Object.fromEntries(settings.map((s) => [s.key, s.value])),
       },

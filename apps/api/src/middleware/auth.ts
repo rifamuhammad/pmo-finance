@@ -63,13 +63,26 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
   }
 }
 
+/**
+ * Lingkungan dev: Super Admin boleh menjalankan semua peran dan tahap supaya satu akun bisa
+ * mencoba seluruh alur (SUPERADMIN_ALL_STAGES=true di .env). Produksi dan tes tidak mengisinya.
+ */
+export function isSuperAdminAllStages(user?: { roleCode: string } | null): boolean {
+  return user?.roleCode === 'SUPER_ADMIN' && process.env.SUPERADMIN_ALL_STAGES === 'true';
+}
+
+/** Pembuat boleh memproses dokumennya sendiri hanya di dev (ALLOW_SELF_APPROVAL=true). */
+export function isSelfApprovalAllowed(): boolean {
+  return process.env.ALLOW_SELF_APPROVAL === 'true';
+}
+
 export function requireRoles(...allowedRoles: string[]) {
   return (req: Request, _res: Response, next: NextFunction): void => {
     if (!req.user) {
       next(new AppError(401, 'UNAUTHORIZED', 'Autentikasi diperlukan.'));
       return;
     }
-    if (!allowedRoles.includes(req.user.roleCode)) {
+    if (!allowedRoles.includes(req.user.roleCode) && !isSuperAdminAllStages(req.user)) {
       next(
         new AppError(
           403,

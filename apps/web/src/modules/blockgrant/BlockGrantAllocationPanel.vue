@@ -7,6 +7,7 @@
  */
 import { ref, computed, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
+import { useSorot } from '../../composables/useSorot';
 import { api, ApiClientError } from '../../services/api';
 import { formatRupiah, formatDate } from '../../utils/format';
 import Drawer from 'primevue/drawer';
@@ -162,7 +163,10 @@ const pctOf = (part: number, whole: number) => (whole > 0 ? Math.round((part / w
 const detailOpen = ref(false);
 const detailId = ref('');
 const detail = computed(() => sources.value.find((s) => s.id === detailId.value) ?? null);
+// Antrean Tugas membuka halaman ini dengan ?buka=<id block grant>: barisnya ditandai dan detailnya dibuka.
+const { sorotId, tandai, tampilkan: tampilkanSorot } = useSorot();
 function openDetail(s: Source) {
+  tandai(s.id);
   detailId.value = s.id;
   detailOpen.value = true;
 }
@@ -245,7 +249,16 @@ async function saveAllocation() {
 onMounted(async () => {
   await load();
   const target = props.openFor ? sources.value.find((s) => s.id === props.openFor) : undefined;
-  if (target && canAllocate.value && target.drauk.available) openAllocate(target);
+  if (target && canAllocate.value && target.drauk.available) {
+    openAllocate(target);
+    return;
+  }
+  await tampilkanSorot({
+    terlihat: () => visibleSources.value.some((s) => s.id === sorotId.value),
+    tampilkanSemua: () => { statusFilter.value = 'all'; search.value = ''; },
+  });
+  const sorot = sources.value.find((s) => s.id === sorotId.value);
+  if (sorot) openDetail(sorot);
 });
 
 defineExpose({ reload: load });
@@ -331,7 +344,7 @@ defineExpose({ reload: load });
             </tr>
           </thead>
           <tbody>
-            <tr v-for="s in visibleSources" :key="s.id" class="unit-row" :class="{ active: stateOf(s).key === 'todo' }" @click="openDetail(s)">
+            <tr v-for="s in visibleSources" :key="s.id" class="unit-row" :class="{ active: stateOf(s).key === 'todo', 'is-sorot': s.id === sorotId }" @click="openDetail(s)">
               <td>
                 <div class="doc-no">{{ s.code }}</div>
                 <div class="cell-sub">{{ s.stage }} {{ s.fiscalYear }}</div>

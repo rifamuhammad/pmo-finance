@@ -1579,3 +1579,11 @@ select.input {
   line-height: 1.35 !important;
   word-break: break-word !important;
 }
+
+/* Penanda baris (useSorot): dokumen dari Antrean Tugas atau yang terakhir dibuka. */
+tr.is-sorot > td {
+  background-color: #fffbeb !important;
+}
+tr.is-sorot > td:first-child {
+  box-shadow: inset 3px 0 0 var(--primary-accent, #f59e0b);
+}

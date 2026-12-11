@@ -6,7 +6,7 @@ import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, shortActorName, compactParts } from '../../shared/notifications.js';
-import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
+import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
 import { blockGrantsBlockingFinalize, blockGrantsForLine, findOpenBlockGrants } from '../blockgrant/monthlyGuard.js';
 
 export const reconciliationRouter = Router();
@@ -837,8 +837,31 @@ reconciliationRouter.get('/summary/:bankAccountId', requirePermission('reconcili
     });
 
     let bookBalanceCents = 0n;
+    let pengeluaranBreakdown: { blockGrantIn: number; vendorPaid: number; blockGrantCount: number; vendorPaidCount: number } | null = null;
     const isDualMandiriPerAccount = sharedGlCount > 1 && inferBankAccountDomain(bankAccount) === 'PENERIMAAN';
-    if (isDualMandiriPerAccount) {
+    const isPengeluaranAccount = inferBankAccountDomain(bankAccount) === 'PENGELUARAN';
+    if (isPengeluaranAccount) {
+      // Rekening Pengeluaran: saldo dari catatan modul Pengeluaran, tidak menunggu jurnal Buku Besar.
+      // Block grant yang tercatat masuk ke rekening ini, dikurangi pembayaran vendor yang ditransfer (nilai bersih setelah PPh).
+      const [grants, paid] = await Promise.all([
+        prisma.blockGrant.findMany({ where: { bankAccountId: bankAccount.id, status: { not: 'DRAFT' } }, select: { amount: true } }),
+        prisma.costRequest.findMany({
+          where: { paidFromBankAccountId: bankAccount.id, status: 'SELESAI' },
+          select: { totalAmount: true, pphAmount: true },
+        }),
+      ]);
+      let inCents = 0n;
+      let outCents = 0n;
+      for (const g of grants) inCents += toCents(g.amount);
+      for (const p of paid) outCents += toCents(p.totalAmount) - toCents(p.pphAmount);
+      bookBalanceCents = inCents - outCents;
+      pengeluaranBreakdown = {
+        blockGrantIn: Number(fromCents(inCents)),
+        vendorPaid: Number(fromCents(outCents)),
+        blockGrantCount: grants.length,
+        vendorPaidCount: paid.length,
+      };
+    } else if (isDualMandiriPerAccount) {
       // Separate per-account book balance when Dual Bank Mandiri (999-5 Final & 8989 Kelolaan) share Pertor 310 GL 110102010100
       const [accPayments, accDeposits, accRefunds] = await Promise.all([
         prisma.payment.findMany({
@@ -920,7 +943,8 @@ reconciliationRouter.get('/summary/:bankAccountId', requirePermission('reconcili
         bankName: bankAccount.bankName,
         accountNumberMasked: bankAccount.accountNumberMasked,
         glAccountCode: bankAccount.glAccountCode,
-        bookBalanceBasis: isDualMandiriPerAccount ? 'APPROVED_PAYMENTS_PER_ACCOUNT' : 'GL_JOURNAL',
+        pengeluaranBreakdown,
+        bookBalanceBasis: isPengeluaranAccount ? 'PENGELUARAN_RECORDS' : isDualMandiriPerAccount ? 'APPROVED_PAYMENTS_PER_ACCOUNT' : 'GL_JOURNAL',
         bookBalance,
         bankBalance,
         difference: diff,
@@ -1091,6 +1115,50 @@ const updateMatchSchema = z.object({
   matchedEntityId: z.string().nullable().optional(),
   matchedDocNumber: z.string().optional(),
   exceptionNote: z.string().optional(),
+});
+
+/**
+ * Rekening Pengeluaran: pembayaran vendor yang sudah dicatat Bendahara dari rekening ini dan belum dicocokkan
+ * dengan mutasi bank mana pun. Nilai = yang ditransfer ke vendor (harga final dikurangi PPh).
+ */
+reconciliationRouter.get('/pengeluaran-candidates', requirePermission('reconciliation:view'), async (req, res, next) => {
+  try {
+    const bankAccountId = z.string().uuid('Rekening tidak valid.').parse(req.query.bankAccountId);
+    const used = await prisma.bankStatementLine.findMany({
+      where: { matchedEntityType: 'CostRequest', matchedEntityId: { not: null } },
+      select: { matchedEntityId: true },
+    });
+    const usedIds = used.map((u) => u.matchedEntityId!).filter(Boolean);
+    const rows = await prisma.costRequest.findMany({
+      where: { status: 'SELESAI', paidFromBankAccountId: bankAccountId, ...(usedIds.length ? { id: { notIn: usedIds } } : {}) },
+      select: {
+        id: true,
+        docNumber: true,
+        title: true,
+        totalAmount: true,
+        pphAmount: true,
+        paidAt: true,
+        completedRef: true,
+        selectedVendor: { select: { name: true } },
+      },
+      orderBy: { paidAt: 'desc' },
+    });
+    res.json({
+      success: true,
+      data: rows.map((r) => ({
+        id: r.id,
+        docNumber: r.docNumber,
+        title: r.title,
+        vendorName: r.selectedVendor?.name ?? null,
+        paidAt: r.paidAt,
+        paymentRef: r.completedRef,
+        netAmount: Number(fromCents(toCents(r.totalAmount) - toCents(r.pphAmount))),
+      })),
+      meta: { requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 reconciliationRouter.get('/penerimaan-candidates', requirePermission('reconciliation:view'), async (req, res, next) => {
@@ -1319,6 +1387,29 @@ reconciliationRouter.post('/lines/:id/match', requirePermission('reconciliation:
         throw new AppError(409, 'PAYMENT_NOT_APPROVED', 'Transaksi Buku Harian belum disetujui Manajer Keuangan dan belum dapat direkonsiliasi.');
       }
       if (!resolvedDocNumber) resolvedDocNumber = pay.receiptNumber;
+    } else if (resolvedEntityType === 'CostRequest') {
+      // Rekening Pengeluaran: uang keluar dicocokkan dengan pembayaran vendor. Nomor dokumen diisi sistem.
+      if (!resolvedEntityId) throw new AppError(400, 'PAYMENT_REQUIRED', 'Pilih pembayaran vendor yang sesuai.');
+      if (line.direction !== 'DEBIT') throw new AppError(400, 'NOT_OUTGOING', 'Pembayaran vendor hanya bisa dicocokkan dengan uang keluar.');
+      const cr = await prisma.costRequest.findUnique({ where: { id: resolvedEntityId } });
+      if (!cr || cr.status !== 'SELESAI') throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Pembayaran vendor tidak ditemukan atau belum dicatat Bendahara.');
+      if (cr.paidFromBankAccountId !== line.bankAccountId) {
+        throw new AppError(409, 'WRONG_ACCOUNT', `Pembayaran ${cr.docNumber} dibayar dari rekening lain.`);
+      }
+      const usedBy = await prisma.bankStatementLine.findFirst({
+        where: { matchedEntityType: 'CostRequest', matchedEntityId: cr.id, id: { not: line.id } },
+        select: { referenceNo: true },
+      });
+      if (usedBy) throw new AppError(409, 'PAYMENT_ALREADY_MATCHED', `Pembayaran ${cr.docNumber} sudah dicocokkan dengan mutasi ${usedBy.referenceNo}.`);
+      const netCents = toCents(cr.totalAmount) - toCents(cr.pphAmount);
+      if (netCents !== toCents(line.amount)) {
+        throw new AppError(
+          409,
+          'AMOUNT_MISMATCH',
+          `Nominal mutasi beda dengan pembayaran ${cr.docNumber} (Rp ${Number(fromCents(netCents)).toLocaleString('id-ID')}). Pilih pembayaran lain, atau tandai Perlu Pengecekan.`
+        );
+      }
+      resolvedDocNumber = cr.completedRef ? `${cr.docNumber} / ${cr.completedRef}` : cr.docNumber;
     }
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -1372,6 +1463,40 @@ reconciliationRouter.post('/lines/:id/match', requirePermission('reconciliation:
   }
 });
 
+/**
+ * Buka kunci bulan yang sudah dikunci, misalnya karena terkunci padahal masih ada mutasi yang belum cocok.
+ * Hanya Manager Keuangan atau GM PMO, alasan wajib, dan tercatat di audit log.
+ */
+reconciliationRouter.post('/imports/:id/reopen', requirePermission('reconciliation:view'), requireRoles('FINANCE_MANAGER', 'GM_PMO'), async (req, res, next) => {
+  try {
+    const { reason } = z.object({ reason: z.string().trim().min(10, 'Tulis alasan membuka kunci, minimal 10 karakter.').max(500) }).parse(req.body);
+    const imp = await prisma.bankStatementImport.findUnique({ where: { id: req.params.id } });
+    if (!imp) throw new AppError(404, 'IMPORT_NOT_FOUND', 'Sesi impor rekonsiliasi tidak ditemukan.');
+    if (imp.status !== 'FINALIZED') throw new AppError(409, 'NOT_FINALIZED', 'Bulan ini belum dikunci.');
+    const updated = await prisma.bankStatementImport.update({
+      where: { id: imp.id },
+      data: { status: 'RECONCILING', finalizedById: null, finalizedAt: null },
+    });
+    await recordAuditLog({
+      actorId: req.user!.userId,
+      actorName: req.user!.fullName,
+      actorRole: req.user!.roleCode,
+      action: 'RECONCILIATION_REOPENED',
+      module: 'RECONCILIATION',
+      entityType: 'BankStatementImport',
+      entityId: updated.id,
+      entityCode: updated.importNumber,
+      summary: `Membuka kunci rekonsiliasi ${updated.importNumber} (${updated.periodLabel}): ${reason}`,
+      beforeData: { status: imp.status, finalizedAt: imp.finalizedAt },
+      afterData: { status: updated.status },
+      requestId: req.requestId,
+    });
+    res.json({ success: true, data: updated, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
 reconciliationRouter.post('/imports/:id/finalize', requirePermission('reconciliation:manage'), async (req, res, next) => {
   try {
     const imp = await prisma.bankStatementImport.findUnique({ where: { id: req.params.id } });
@@ -1387,6 +1512,18 @@ reconciliationRouter.post('/imports/:id/finalize', requirePermission('reconcilia
         'BLOCK_GRANT_NOT_MATCHED',
         `Bulan ini belum bisa dikunci. Ada uang masuk yang kemungkinan dana ${blocking.join(', ')} dan belum dicocokkan. Cocokkan dulu di menu Dana Block Grant.`
       );
+    }
+    // Rekening Pengeluaran: bulan hanya bisa dikunci kalau semua mutasi sudah cocok atau dicatat sebagai Catatan Khusus.
+    const account = await prisma.bankAccount.findUnique({ where: { id: imp.bankAccountId } });
+    if (account && inferBankAccountDomain(account) === 'PENGELUARAN') {
+      const open = await prisma.bankStatementLine.count({ where: { importId: imp.id, matchStatus: { in: ['UNMATCHED', 'NEEDS_REVIEW'] } } });
+      if (open > 0) {
+        throw new AppError(
+          409,
+          'LINES_NOT_RECONCILED',
+          `Bulan ini belum bisa dikunci. Masih ada ${open} mutasi yang belum cocok atau perlu dicek. Cocokkan dulu, atau catat sebagai Catatan Khusus kalau memang biaya atau bunga bank.`
+        );
+      }
     }
 
     const updated = await prisma.bankStatementImport.update({

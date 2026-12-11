@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import logoPmoEmblem from '../assets/logo-pmo-emblem.png';
 
 const auth = useAuthStore();
 const router = useRouter();
+const route = useRoute();
 
 // Default kredensial (terisi otomatis di balik layar untuk kemudahan dev)
 const email = ref('finance@pmoutama.demo.id');
@@ -13,7 +14,9 @@ const password = ref('DemoErp!2026');
 const showPassword = ref(false);
 const rememberMe = ref(true);
 const loading = ref(false);
-const errorMsg = ref('');
+const errorMsg = ref(
+  route.query.sesi === 'berakhir' ? 'Sesi Anda sudah berakhir. Silakan masuk kembali.' : ''
+);
 
 // State untuk micro-motion interaktif & cinematic zoom portal transition
 const isPasswordFocused = ref(false);

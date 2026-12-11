@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
+import { setUnauthorizedHandler } from '../services/api';
 import AppShell from '../layouts/AppShell.vue';
 import LoginView from '../modules/LoginView.vue';
 import AppsLauncherView from '../modules/AppsLauncherView.vue';
@@ -249,4 +250,14 @@ router.beforeEach(async (to) => {
   }
 
   return true;
+});
+
+// Sesi ditolak server (token kedaluwarsa atau sudah logout): kembali ke login.
+setUnauthorizedHandler(() => {
+  const auth = useAuthStore();
+  if (!auth.token) return;
+  auth.logoutLocal();
+  if (router.currentRoute.value.path !== '/login') {
+    router.replace({ path: '/login', query: { sesi: 'berakhir' } });
+  }
 });

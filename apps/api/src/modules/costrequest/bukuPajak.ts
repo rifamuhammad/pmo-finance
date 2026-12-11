@@ -65,6 +65,8 @@ export async function withheldRows(year: number) {
         dpp: tax.dpp,
         ppn: tax.ppn,
         pph: tax.pph,
+        // PPh ditanggung PMO: tidak dipotong dari vendor, tapi tetap disetor PMO.
+        borne: tax.pphBorne,
       };
     })
     .filter((r) => r.pph > 0);
