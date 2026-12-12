@@ -73,7 +73,7 @@ const appTiles = computed<AppTile[]>(() => [
   },
   {
     id: 'revenue',
-    title: 'Pendapatan',
+    title: 'Penerimaan',
     route: '/revenue',
     permission: 'revenue:view',
     gradient: 'linear-gradient(135deg, #ea580c, #9a3412)',

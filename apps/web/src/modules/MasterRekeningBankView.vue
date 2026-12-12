@@ -27,7 +27,7 @@ interface Account {
   usage?: { transactions: number; statementImports: number };
 }
 
-const DOMAIN_LABEL: Record<Domain, string> = { PENERIMAAN: 'Pendapatan', PENGELUARAN: 'Pengeluaran' };
+const DOMAIN_LABEL: Record<Domain, string> = { PENERIMAAN: 'Penerimaan', PENGELUARAN: 'Pengeluaran' };
 
 const auth = useAuthStore();
 const canManage = computed(() => auth.hasPermission('admin:manage'));
@@ -180,7 +180,7 @@ onMounted(load);
         <span>Peruntukan</span>
         <select v-model="domainFilter" class="input">
           <option value="">Semua</option>
-          <option value="PENERIMAAN">Pendapatan</option>
+          <option value="PENERIMAAN">Penerimaan</option>
           <option value="PENGELUARAN">Pengeluaran</option>
         </select>
       </label>
@@ -250,7 +250,7 @@ onMounted(load);
           <label class="rb-field">
             <span>Peruntukan</span>
             <select v-model="form.domain" class="input" :disabled="domainLocked">
-              <option value="PENERIMAAN">Pendapatan</option>
+              <option value="PENERIMAAN">Penerimaan</option>
               <option value="PENGELUARAN">Pengeluaran</option>
             </select>
             <small v-if="domainLocked" class="rb-muted">Tidak bisa diubah karena rekening sudah dipakai transaksi.</small>

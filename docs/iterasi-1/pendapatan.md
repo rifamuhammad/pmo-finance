@@ -95,6 +95,22 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Tambah:** input oleh Staff Unit dengan unit terisi otomatis.
 - **Titik mulai:** `POST /revenue/direct-receipts` di `penerimaan-routes.ts`, model `Payment`, `RevenueCashierView.vue` tab Buku Harian.
 - **Keputusan (9 Desember 2026):** bukti bayar wajib untuk semua sumber, termasuk Tunai.
+- **Penyesuaian Staf Unit (10 Desember 2026):**
+  - Staf Unit hanya menginput pendapatan. Tidak ada dashboard, setelah login langsung ke Buku Harian. Sidebar hanya berisi Buku Harian, Invoice, dan Kwitansi. Menu Faktur Pajak dibahas terpisah.
+  - Kartu ringkasan Buku Harian tidak tampil untuk Staf Unit.
+  - Form input berisi jenis pendapatan, tanggal, nama pembayar, rincian, uraian kegiatan, sumber pembayaran (dropdown per baris dengan nominal dan bukti bayar), dokumen pendukung, dan catatan. No. referensi dan pilihan invoice dihapus dari form.
+  - Dokumen pendukung bisa lebih dari satu, maksimal 10 per catatan. Nama diisi manual. Hanya bisa ditambah atau dihapus selama Draft.
+  - Draft dibuka lagi lewat aksi Ubah Draft untuk diubah, disimpan, atau dikirim.
+  - Lengkapi Invoice: aksi ini membuka popup invoice yang sama seperti sekarang, lalu invoice ditautkan ke catatan. Setelah itu COA dan skema pajak catatan mengikuti invoice. Selama belum dilengkapi, COA di detail tampil merah "Lengkapi invoice terlebih dahulu".
+  - Invoice dari Lengkapi Invoice boleh tertaut walau belum disetujui Bendahara. Finalisasi tetap menolak invoice yang belum disetujui.
+  - Alur Staf Unit: Draft lalu Simpan dan Kirim. Catatan yang terkirim tanpa invoice berstatus Lengkapi Invoice dan belum masuk antrean siapa pun. Tombol Lengkapi Invoice hanya muncul di status ini, tidak di Draft.
+  - Setelah invoice dilengkapi, catatan langsung masuk antrean Bendahara tanpa verifikasi Manajer Unit. Bendahara bisa memfinalisasi atau mengembalikan. Catatan lama yang sudah Terverifikasi tetap bisa difinalisasi.
+  - Catatan yang belum dilengkapi invoice (Draft atau Lengkapi Invoice) bisa dihapus beserta bukti dan dokumennya. Setelah invoice dilengkapi, tidak bisa dihapus.
+  - Kwitansi pendapatan harian baru bisa dibuat setelah dilunasi: catatan Final dan invoice tertaut Lunas (`RECEIPT_NOT_SETTLED`).
+  - Pelanggan di invoice bisa diketik manual untuk pelanggan yang belum tercatat. Nama yang sama (tanpa beda huruf besar kecil) memakai pelanggan yang sudah ada.
+  - Dropdown layanan Master Tarif hanya menampilkan nama layanan, tanpa harga.
+  - Cek Bukti ada di Buku Harian (tombol clip dan detail No. Bukti) dan di detail Invoice. Dari invoice, bukti bayar dan dokumen pendukung input harian yang tertaut ikut tampil.
+  - Perbaikan: Draft dan status Terverifikasi sebelumnya tidak tampil di tabel Buku Harian karena filter status di `loadMonthlyBukuHarianData`.
 
 ### FIN-31 Pemeriksaan Rekening dan Rekap Pembayaran
 

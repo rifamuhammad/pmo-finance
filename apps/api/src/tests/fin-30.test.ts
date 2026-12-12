@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { linkTestInvoice, cleanupTestInvoices } from './support/daily-invoice.js';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { makeRekonsiliasiCocok, cleanupRekonsiliasiCocok } from './support/rekonsiliasi-cocok.js';
@@ -68,6 +69,8 @@ describe('FIN-30 Input Pendapatan Harian', () => {
   });
 
   afterAll(cleanupRekonsiliasiCocok);
+
+  afterAll(cleanupTestInvoices);
 
   afterAll(async () => {
     const lines = await prisma.paymentSourceLine.findMany({ where: { paymentId: { in: createdIds } }, select: { id: true } });
@@ -207,14 +210,15 @@ describe('FIN-30 Input Pendapatan Harian', () => {
       expect(proof.status).toBe(200);
       expect(proof.headers['content-type']).toContain('image/png');
 
+      await linkTestInvoice(staffTciToken, draft.id);
       const sent = await request(app).post(`${BASE}/${draft.id}/submit`).set('Authorization', `Bearer ${staffTciToken}`).send({});
       expect(sent.status).toBe(200);
       expect(sent.body.data.status).toBe('PENDING_APPROVAL');
 
-      // FIN-34: notifikasi Kirim ke Manager Unit di unit yang sama.
+      // Alur Staf Unit: catatan yang sudah berinvoice langsung ke Bendahara, bukan ke Manager Unit.
       const manager = await prisma.user.findUniqueOrThrow({ where: { email: 'unit.manager@pmoutama.demo.id' } });
-      const notif = await prisma.notification.count({ where: { entityId: draft.id, userId: manager.id } });
-      expect(notif).toBeGreaterThan(0);
+      expect(await prisma.notification.count({ where: { entityId: draft.id, roleCode: 'BENDAHARA' } })).toBeGreaterThan(0);
+      expect(await prisma.notification.count({ where: { entityId: draft.id, userId: manager.id } })).toBe(0);
 
       const auth = { Authorization: `Bearer ${staffTciToken}` };
       expect((await request(app).put(`${BASE}/${draft.id}`).set(auth).send(body())).status).toBe(409);
@@ -276,6 +280,7 @@ describe('FIN-30 Input Pendapatan Harian', () => {
       const draft = await createDraft(staffTciToken, { revenueType: 'INTERNAL_UT' });
       await uploadProof(staffTciToken, draft.id, 'TRANSFER');
       await uploadProof(staffTciToken, draft.id, 'TUNAI');
+      await linkTestInvoice(staffTciToken, draft.id);
       const sent = await request(app).post(`${BASE}/${draft.id}/submit`).set('Authorization', `Bearer ${staffTciToken}`).send({});
       expect(sent.status).toBe(200);
 

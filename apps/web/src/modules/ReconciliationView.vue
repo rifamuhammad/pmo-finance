@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
 import { useAuthStore } from '../stores/auth';
+import { useRoute } from 'vue-router';
 import { apiFetch, downloadApiBlob } from '../services/api';
 import { formatRupiah, formatDate } from '../utils/format';
 import StateBanner from '../components/StateBanner.vue';
@@ -114,7 +115,7 @@ function getFriendlyAccountTitle(acc: any): string {
 
 function getFriendlyAccountHint(acc: any): string {
   if (!acc) return '';
-  const purpose = getAccountDomain(acc) === 'PENERIMAAN' ? 'Rekening Pendapatan' : 'Rekening Pengeluaran';
+  const purpose = getAccountDomain(acc) === 'PENERIMAAN' ? 'Rekening Penerimaan' : 'Rekening Pengeluaran';
   return acc.accountHolder ? `${purpose} · ${acc.accountHolder}` : purpose;
 }
 
@@ -141,6 +142,9 @@ const selectedAccount = computed(
   () => visibleBankAccounts.value.find((b) => b.id === selectedAccountId.value) || visibleBankAccounts.value[0] || null
 );
 
+// Menu Penerimaan > Rekonsiliasi Bank > Mutasi Bank: hanya upload dan daftar mutasi, rekonsiliasi di halaman terpisah.
+const reconRoute = useRoute();
+const mutasiOnly = computed(() => reconRoute.meta.mutasiOnly === true);
 const selectedAccountDomain = computed<'PENERIMAAN' | 'PENGELUARAN'>(() => getAccountDomain(selectedAccount.value));
 
 const accountImports = computed(() => {
@@ -819,7 +823,9 @@ onMounted(loadReconciliation);
       <div>
         <h1 class="recon-title">
           {{
-            auth.activeWorkspace === 'PENERIMAAN'
+            mutasiOnly
+              ? 'Mutasi Bank'
+              : auth.activeWorkspace === 'PENERIMAAN'
               ? 'Rekonsiliasi Bank Mandiri'
               : auth.activeWorkspace === 'PENGELUARAN'
                 ? 'Rekonsiliasi Bank Pengeluaran'
@@ -828,8 +834,10 @@ onMounted(loadReconciliation);
         </h1>
         <p class="recon-subtitle">
           {{
-            auth.activeWorkspace === 'PENERIMAAN'
-              ? 'Cocokkan mutasi rekening koran rekening Pendapatan dengan transaksi Buku Harian yang sudah disetujui.'
+            mutasiOnly
+              ? 'Upload dan lihat mutasi rekening koran rekening Penerimaan. Pencocokan dengan Buku Harian dilakukan di menu Rekonsiliasi Pendapatan.'
+              : auth.activeWorkspace === 'PENERIMAAN'
+              ? 'Cocokkan mutasi rekening koran rekening Penerimaan dengan transaksi Buku Harian yang sudah disetujui.'
               : auth.activeWorkspace === 'PENGELUARAN'
                 ? 'Cocokkan mutasi rekening koran Bank Pengeluaran dengan pelunasan pengadaan, kas kecil (GUP/TUP), dan gaji.'
                 : 'Cocokkan mutasi rekening koran bank resmi PMO terhadap catatan Buku Harian dan Buku Besar.'
@@ -884,7 +892,7 @@ onMounted(loadReconciliation);
           <div class="bank-card-badges">
             <span class="mono-pill">{{ acc.code }}</span>
             <span class="tag-pill" :class="getAccountDomain(acc) === 'PENERIMAAN' ? 'ok' : 'muted'">
-              {{ getAccountDomain(acc) === 'PENERIMAAN' ? 'Pendapatan' : 'Pengeluaran' }}
+              {{ getAccountDomain(acc) === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran' }}
             </span>
           </div>
           <span class="coa-pill">COA {{ acc.glAccountCode }}</span>
@@ -1163,10 +1171,10 @@ onMounted(loadReconciliation);
     </section>
 
     <!-- FIN-32: Rekonsiliasi Tiga Sumber Data (Bendahara) -->
-    <RekonsiliasiTigaSumberPanel v-if="auth.hasPermission('revenue:reconcile')" />
+    <RekonsiliasiTigaSumberPanel v-if="!mutasiOnly && auth.hasPermission('revenue:reconcile')" />
 
     <!-- Unreconciled Buku Harian Queue (Pendapatan Only) -->
-    <section v-if="selectedAccountDomain === 'PENERIMAAN' && penerimaanCandidates" class="poital-card">
+    <section v-if="!mutasiOnly && selectedAccountDomain === 'PENERIMAAN' && penerimaanCandidates" class="poital-card">
       <div class="card-head-row">
         <div>
           <h2 class="card-title">Antrean Buku Harian Menunggu Rekonsiliasi</h2>

@@ -1,3 +1,4 @@
+import { READY_FOR_TREASURER_WHERE, isReadyForTreasurerPayment } from './review-visibility.js';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
@@ -185,8 +186,8 @@ discrepancyRouter.post('/', requirePermission('revenue:reconcile'), async (req, 
       if (!payment || !payment.revenueType || payment.status === 'VOID') {
         throw new AppError(404, 'DAILY_REVENUE_NOT_FOUND', 'Catatan pendapatan harian tidak ditemukan.');
       }
-      if (payment.approvalStatus !== UNIT_VERIFIED) {
-        throw new AppError(409, 'NOT_READY_FOR_RECONCILIATION', 'Selisih hanya dicatat untuk pendapatan yang sudah diverifikasi Manager Unit dan belum Final.');
+      if (!isReadyForTreasurerPayment(payment)) {
+        throw new AppError(409, 'NOT_READY_FOR_RECONCILIATION', 'Selisih hanya dicatat untuk pendapatan yang sudah sampai di Bendahara dan belum Final.');
       }
       const recon = await threeWayForPayment(tx, payment.id);
       if (!recon || recon.result !== 'SELISIH') {
@@ -265,7 +266,7 @@ discrepancyRouter.post('/:id/respond', requirePermission('revenue:verify'), asyn
       if (body.returnForCorrection) {
         // Koreksi data lewat Staf Unit: pendapatan kembali ke Draft dengan alasan selisih.
         const back = await tx.payment.updateMany({
-          where: { id: d.paymentId, approvalStatus: UNIT_VERIFIED },
+          where: { id: d.paymentId, ...READY_FOR_TREASURER_WHERE },
           data: {
             approvalStatus: DRAFT,
             status: DRAFT,
@@ -339,8 +340,8 @@ discrepancyRouter.post('/:id/accept', requirePermission('revenue:reconcile'), as
       if (d.status !== DISCREPANCY_STATUS.CONFIRMED && d.status !== DISCREPANCY_STATUS.CORRECTED) {
         throw new AppError(409, 'INVALID_STATUS', 'Selisih hanya bisa diterima setelah dijawab Manager Unit.');
       }
-      if (d.payment.approvalStatus !== UNIT_VERIFIED) {
-        throw new AppError(409, 'NOT_READY_FOR_RECONCILIATION', 'Pendapatan harus berstatus Terverifikasi Manager Unit dan belum Final.');
+      if (!isReadyForTreasurerPayment(d.payment)) {
+        throw new AppError(409, 'NOT_READY_FOR_RECONCILIATION', 'Pendapatan harus sudah sampai di Bendahara dan belum Final.');
       }
       const changed = await tx.revenueDiscrepancy.updateMany({
         where: { id, status: d.status },

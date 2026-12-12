@@ -65,6 +65,7 @@ function setSingleOpenGroup(groupId: string | null) {
 
 function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/revenue')) return 'rev-transaksi';
+  if (p === '/penerimaan/mutasi-bank' || p === '/penerimaan/rekonsiliasi') return 'rev-rekonsiliasi';
   if (p.startsWith('/penerimaan/pembukuan')) return 'rev-pembukuan';
   if (p.startsWith('/penerimaan/laporan')) return 'rev-laporan';
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
@@ -129,6 +130,20 @@ function backToModulePicker() {
 
 // DropX Admin Exact Sidebar Hierarchy (RBAC-filtered)
 const sidebarSections = computed<SidebarSection[]>(() => {
+  // Staf Unit hanya menginput pendapatan: tanpa dashboard, menu Buku Harian, Invoice, dan Kwitansi saja.
+  if (effectiveWorkspace.value === 'PENERIMAAN' && auth.user?.roleCode === 'STAFF_UNIT') {
+    return filterSectionsByPermission([
+      {
+        id: 'operasional',
+        title: 'TRANSAKSI',
+        items: [
+          { id: 'rev-buku-harian', label: 'Buku Harian', to: '/revenue?tab=buku_harian', icon: 'journal', permission: 'revenue:view' },
+          { id: 'rev-invoices', label: 'Invoice', to: '/revenue?tab=invoices', icon: 'file-text', permission: 'revenue:view' },
+          { id: 'rev-kwitansi', label: 'Kwitansi', to: '/revenue?tab=kwitansi', icon: 'receipt-sub', permission: 'revenue:view' },
+        ],
+      },
+    ]);
+  }
   if (effectiveWorkspace.value === 'PENERIMAAN') {
     const sections: SidebarSection[] = [
       {
@@ -177,11 +192,25 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             ],
           },
           {
-            id: 'reconciliation',
+            id: 'rev-rekonsiliasi',
             label: 'Rekonsiliasi Bank',
-            to: '/reconciliation',
             icon: 'bank',
-            permission: 'reconciliation:view',
+            children: [
+              {
+                id: 'rev-mutasi-bank',
+                label: 'Mutasi Bank',
+                to: '/penerimaan/mutasi-bank',
+                icon: 'transfer',
+                permission: 'reconciliation:view',
+              },
+              {
+                id: 'rev-rekon-pendapatan',
+                label: 'Rekonsiliasi Pendapatan',
+                to: '/penerimaan/rekonsiliasi',
+                icon: 'match',
+                permission: 'revenue:reconcile',
+              },
+            ],
           },
           {
             // FIN-33: Bendahara dan Manajer Unit
@@ -536,7 +565,7 @@ function navigateTo(to: string) {
 
 // Dynamic Breadcrumb rendered inside <main> above H1 (DropX 1:1 pattern!)
 const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
-  const domainLabel = effectiveWorkspace.value === 'PENERIMAAN' ? 'Pendapatan' : 'Pengeluaran';
+  const domainLabel = effectiveWorkspace.value === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran';
   const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: '/dashboard' }];
 
   if (route.path === '/dashboard') {
@@ -552,6 +581,14 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   }
   if (route.path === '/reconciliation') {
     base.push({ label: 'Rekonsiliasi Bank' });
+    return base;
+  }
+  if (route.path === '/penerimaan/mutasi-bank') {
+    base.push({ label: 'Rekonsiliasi Bank' }, { label: 'Mutasi Bank' });
+    return base;
+  }
+  if (route.path === '/penerimaan/rekonsiliasi') {
+    base.push({ label: 'Rekonsiliasi Bank' }, { label: 'Rekonsiliasi Pendapatan' });
     return base;
   }
   if (route.path === '/penerimaan/pembukuan') {
@@ -889,7 +926,7 @@ onUnmounted(() => {
             :aria-selected="effectiveWorkspace === 'PENERIMAAN'"
             @click="switchWorkspace('PENERIMAAN')"
           >
-            Pendapatan
+            Penerimaan
           </button>
           <button
             type="button"
@@ -930,6 +967,7 @@ onUnmounted(() => {
                     <svg v-if="item.icon === 'receipt'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l3-2 3 2 3-2 3 2 3-2 1 1V2H4z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/></svg>
                     <svg v-else-if="item.icon === 'book'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
                     <svg v-else-if="item.icon === 'chart'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+                    <svg v-else-if="item.icon === 'bank'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M12 10v11"/><path d="M18 10v11"/></svg>
                     <svg v-else-if="item.icon === 'database'" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
                     <svg v-else width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
                   </span>
@@ -964,6 +1002,8 @@ onUnmounted(() => {
                         <svg v-if="child.icon === 'journal'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="14" y2="11"/></svg>
                         <svg v-else-if="child.icon === 'file-text'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                         <svg v-else-if="child.icon === 'receipt-sub'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>
+                        <svg v-else-if="child.icon === 'transfer'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>
+                        <svg v-else-if="child.icon === 'match'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>
                         <svg v-else-if="child.icon === 'wallet'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>
                         <svg v-else-if="child.icon === 'layers'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
                         <svg v-else-if="child.icon === 'percent'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
@@ -1084,7 +1124,7 @@ onUnmounted(() => {
             v-if="!isGatewayScreen"
             type="button"
             class="tb-icon-btn"
-            title="Pilih Modul Awal (Pendapatan / Pengeluaran)"
+            title="Pilih Modul Awal (Penerimaan / Pengeluaran)"
             aria-label="Pilih Modul Awal"
             @click="backToModulePicker"
           >
@@ -1229,7 +1269,7 @@ onUnmounted(() => {
                       <div class="notif-badges">
                         <span class="notif-badge" :class="`tone-${n.tone || 'neutral'}`">{{ n.badgeLabel || 'Info' }}</span>
                         <span v-if="hasDualWorkspace && n.workspace && n.workspace !== 'SISTEM'" class="notif-ws-tag">
-                          {{ n.workspace === 'PENERIMAAN' ? 'Pendapatan' : 'Pengeluaran' }}
+                          {{ n.workspace === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran' }}
                         </span>
                       </div>
                       <span class="notif-time-wrap" :title="formatDateTime(n.createdAt)">

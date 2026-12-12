@@ -43,9 +43,9 @@ const selectedMonth = ref(getLocalMonthIso()); // YYYY-MM (local WIB)
 const searchQuery = ref('');
 const stageFilter = ref('');
 const bhDocFilter = ref<'all' | 'KU' | 'TT' | 'DIRECT'>('all');
-// WAIT_UNIT dan WAIT_TREASURER memisahkan antrean menurut siapa yang harus bertindak.
+// WAIT_INVOICE (Staf Unit melengkapi invoice) dan WAIT_TREASURER memisahkan antrean menurut siapa yang harus bertindak.
 const bhApprovalFilter = ref<
-  '' | 'DRAFT' | 'PENDING_APPROVAL' | 'UNIT_VERIFIED' | 'WAIT_UNIT' | 'WAIT_TREASURER' | 'APPROVED' | 'REJECTED' | 'VOID'
+  '' | 'DRAFT' | 'PENDING_APPROVAL' | 'UNIT_VERIFIED' | 'WAIT_INVOICE' | 'WAIT_TREASURER' | 'APPROVED' | 'REJECTED' | 'VOID'
 >('');
 const bhReconFilter = ref<'' | 'RECONCILED' | 'UNRECONCILED'>('');
 const bhProofFilter = ref<'' | 'HAS_PROOF' | 'NO_PROOF'>('');
@@ -124,7 +124,7 @@ function applyRouteQueryFilters() {
     kwPage.value = 1;
   } else if (qTab === 'buku_harian' || qTab === 'buku-harian') {
     activeTab.value = 'buku_harian';
-    bhApprovalFilter.value = ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'WAIT_UNIT', 'WAIT_TREASURER', 'APPROVED', 'REJECTED', 'VOID'].includes(qStatus) ? (qStatus as any) : '';
+    bhApprovalFilter.value = ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'WAIT_INVOICE', 'WAIT_TREASURER', 'APPROVED', 'REJECTED', 'VOID'].includes(qStatus) ? (qStatus as any) : '';
     bhPage.value = 1;
   }
 }
@@ -202,9 +202,225 @@ function openDailyRevenueModal(entryId: string | null = null) {
   dailyEntryId.value = entryId;
   dailyModalOpen.value = true;
 }
+// Staf Unit hanya menginput pendapatan: tanpa kartu ringkasan pendapatan.
+const isStaffUnit = computed(() => auth.user?.roleCode === 'STAFF_UNIT');
+
+/** Lengkapi Invoice: catatan harian (FIN-30) yang belum tertaut invoice dan belum Final. */
+function needsInvoice(raw: any): boolean {
+  return Boolean(raw?.revenueType) && !raw?.customerInvoiceId && raw?.status !== 'VOID' && raw?.approvalStatus === 'PENDING_APPROVAL';
+}
+/** COA belum pasti selama invoice belum dilengkapi (Draft maupun sudah dikirim). */
+function coaMissing(raw: any): boolean {
+  return Boolean(raw?.revenueType) && !raw?.customerInvoiceId && raw?.status !== 'VOID' && raw?.approvalStatus !== 'APPROVED';
+}
+/** Siap difinalisasi Bendahara: sudah berinvoice, atau catatan lama yang sudah Terverifikasi. */
+function readyForTreasurer(raw: any): boolean {
+  return raw?.approvalStatus === 'UNIT_VERIFIED' || (raw?.approvalStatus === 'PENDING_APPROVAL' && Boolean(raw?.customerInvoiceId));
+}
+// Id catatan harian yang sedang dilengkapi invoicenya. Setelah invoice tersimpan, invoice ditautkan ke catatan ini.
+const linkDailyRevenueId = ref<string | null>(null);
+// Lengkapi Invoice punya dua jalan: tautkan ke invoice yang sudah ada (DP, termin, pelunasan piutang)
+// atau buat invoice baru (pembayaran langsung lunas). Satu invoice boleh dibayar beberapa kali.
+const lengkapi = ref<{ raw: any; search: string; busyId: string; error: string } | null>(null);
+function openLengkapiInvoice(raw: any) {
+  lengkapi.value = { raw, search: '', busyId: '', error: '' };
+}
+function lengkapiCreateNew() {
+  const raw = lengkapi.value?.raw;
+  lengkapi.value = null;
+  if (!raw) return;
+  openCreateInvoiceFromBukuHarian(raw);
+  linkDailyRevenueId.value = raw.id;
+}
+const LINKABLE_INVOICE_STATUSES = ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE', 'SENT'];
+const linkableInvoices = computed(() => {
+  const st = lengkapi.value;
+  if (!st) return [];
+  const payer = String(st.raw.payerName || '').trim().toLowerCase();
+  const q = st.search.trim().toLowerCase();
+  return customerInvoices.value
+    .filter(
+      (inv) =>
+        inv.businessUnitId === st.raw.businessUnitId &&
+        inv.approvalStatus === 'APPROVED' &&
+        LINKABLE_INVOICE_STATUSES.includes(inv.status) &&
+        Number(inv.balanceDue) > 0 &&
+        !pendingDailyFor(inv)
+    )
+    .filter((inv) => !q || `${inv.docNumber} ${inv.customer?.name || ''} ${inv.activityTitle || ''}`.toLowerCase().includes(q))
+    .map((inv) => ({
+      inv,
+      samePayer: Boolean(payer) && String(inv.customer?.name || '').trim().toLowerCase() === payer,
+      overBalance: Number(st.raw.grossAmount || 0) > Number(inv.balanceDue || 0),
+      // Sama seperti backend: sama dengan sisa tagihan = pelunasan, kurang = DP (pertama kali) atau termin.
+      stage:
+        Number(st.raw.grossAmount || 0) >= Number(inv.balanceDue || 0)
+          ? 'Pelunasan'
+          : Number(inv.paidAmount || 0) === 0
+            ? 'DP'
+            : 'Termin',
+      remainingAfter: Math.max(0, Number(inv.balanceDue || 0) - Number(st.raw.grossAmount || 0)),
+    }))
+    .sort((a, b) => Number(b.samePayer) - Number(a.samePayer) || String(b.inv.issueDate).localeCompare(String(a.inv.issueDate)));
+});
+async function lengkapiLink(inv: any) {
+  const st = lengkapi.value;
+  if (!st || st.busyId) return;
+  st.busyId = inv.id;
+  st.error = '';
+  try {
+    const linked = await apiFetch<any>(`/revenue/daily-revenues/${encodeURIComponent(st.raw.id)}/link-invoice`, {
+      method: 'POST',
+      body: JSON.stringify({ customerInvoiceId: inv.id }),
+    });
+    lengkapi.value = null;
+    feedbackMsg.value =
+      linked.data.approvalStatus === 'PENDING_APPROVAL'
+        ? `${linked.data.receiptNumber} ditautkan ke invoice ${inv.docNumber} dan terkirim ke Bendahara.`
+        : `${linked.data.receiptNumber} ditautkan ke invoice ${inv.docNumber}.`;
+    await Promise.all([loadAll(), auth.refreshCounters()]);
+  } catch (err: any) {
+    if (lengkapi.value) {
+      lengkapi.value.error = err.message || 'Gagal menautkan invoice.';
+      lengkapi.value.busyId = '';
+    }
+  }
+}
+
+// Cek Bukti catatan harian: bukti bayar per sumber dan dokumen pendukung.
+const dailyDocsOpen = ref(false);
+const dailyDocsLoading = ref(false);
+const dailyDocsError = ref('');
+const dailyDocsEntries = ref<any[]>([]);
+const dailyDocsInvoice = ref<any>(null);
+const DAILY_SOURCE_LABEL: Record<string, string> = { TRANSFER: 'Transfer', QRIS: 'QRIS', DEBIT: 'Kartu Debit', KREDIT: 'Kartu Kredit', TUNAI: 'Tunai' };
+async function openDailyDocs(raw: any) {
+  dailyDocsOpen.value = true;
+  dailyDocsLoading.value = true;
+  dailyDocsError.value = '';
+  dailyDocsEntries.value = [];
+  dailyDocsInvoice.value = null;
+  try {
+    dailyDocsEntries.value = [(await apiFetch<any>(`/revenue/daily-revenues/${encodeURIComponent(raw.id)}`)).data];
+  } catch (err: any) {
+    dailyDocsError.value = err.message || 'Gagal memuat dokumen.';
+  } finally {
+    dailyDocsLoading.value = false;
+  }
+}
+/** Cek Bukti dari invoice: bukti invoice dan semua bukti dari input harian yang tertaut. */
+async function openInvoiceDocs(inv: any) {
+  dailyDocsOpen.value = true;
+  dailyDocsLoading.value = true;
+  dailyDocsError.value = '';
+  dailyDocsEntries.value = [];
+  dailyDocsInvoice.value = inv;
+  try {
+    dailyDocsEntries.value = (
+      await apiFetch<any[]>(`/revenue/daily-revenues?customerInvoiceId=${encodeURIComponent(inv.id)}&pageSize=100`)
+    ).data;
+  } catch (err: any) {
+    dailyDocsError.value = err.message || 'Gagal memuat dokumen.';
+  } finally {
+    dailyDocsLoading.value = false;
+  }
+}
+// Cek Bukti: pratinjau di dalam popup (expand ke bawah) atau buka di tab baru.
+const docPreview = ref<{ key: string; url: string; mime: string } | null>(null);
+const docPreviewLoading = ref('');
+function closeDocPreview() {
+  if (docPreview.value) URL.revokeObjectURL(docPreview.value.url);
+  docPreview.value = null;
+}
+async function toggleDocPreview(key: string, path: string) {
+  if (docPreview.value?.key === key) {
+    closeDocPreview();
+    return;
+  }
+  closeDocPreview();
+  docPreviewLoading.value = key;
+  try {
+    const { blob, contentType } = await fetchApiBlob(path);
+    docPreview.value = { key, url: URL.createObjectURL(blob), mime: contentType || blob.type };
+  } catch (err: any) {
+    dailyDocsError.value = err.message || 'Gagal memuat bukti.';
+  } finally {
+    docPreviewLoading.value = '';
+  }
+}
+watch(dailyDocsOpen, (open) => {
+  if (!open) closeDocPreview();
+});
+
+async function openDailyFile(path: string) {
+  try {
+    const { blob } = await fetchApiBlob(path);
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (err: any) {
+    dailyDocsError.value = err.message || 'Gagal membuka file.';
+  }
+}
+
+/** Kwitansi pendapatan harian baru bisa dibuat setelah dilunasi: catatan Final dan invoice tertaut Lunas. */
+function isSettledForReceipt(raw: any): boolean {
+  if (!raw?.revenueType) return true;
+  if (raw.approvalStatus !== 'APPROVED') return false;
+  return !raw.customerInvoiceId || Number(raw.invoiceBalanceDue || 0) <= 0;
+}
+
+/** Draft yang belum dilengkapi invoice boleh dihapus. */
+function canDeleteDaily(raw: any): boolean {
+  return (
+    Boolean(raw?.revenueType) &&
+    ['DRAFT', 'PENDING_APPROVAL'].includes(raw.approvalStatus) &&
+    !raw.customerInvoiceId &&
+    auth.hasPermission('revenue:create')
+  );
+}
+async function deleteDailyRevenue(raw: any) {
+  if (!window.confirm(`Hapus ${raw.receiptNumber}? Bukti dan dokumen pendukungnya ikut terhapus.`)) return;
+  errorMsg.value = '';
+  feedbackMsg.value = '';
+  approvalBusyId.value = raw.id;
+  try {
+    await apiFetch(`/revenue/daily-revenues/${encodeURIComponent(raw.id)}`, { method: 'DELETE' });
+    feedbackMsg.value = `${raw.receiptNumber} dihapus.`;
+    await loadAll();
+  } catch (err: any) {
+    errorMsg.value = err.message || 'Gagal menghapus catatan.';
+  } finally {
+    approvalBusyId.value = '';
+  }
+}
+
+/** Kirim catatan harian yang sudah dilengkapi invoice. */
+async function submitDailyRevenue(id: string, receiptNumber: string) {
+  try {
+    await apiFetch(`/revenue/daily-revenues/${encodeURIComponent(id)}/submit`, { method: 'POST', body: '{}' });
+    feedbackMsg.value = `Pendapatan harian ${receiptNumber} terkirim ke Bendahara.`;
+    return true;
+  } catch (err: any) {
+    errorMsg.value = `${receiptNumber} belum terkirim: ${err.message || 'coba lagi'}.`;
+    return false;
+  }
+}
+async function sendDailyRevenue(raw: any) {
+  errorMsg.value = '';
+  feedbackMsg.value = '';
+  approvalBusyId.value = raw.id;
+  try {
+    await submitDailyRevenue(raw.id, raw.receiptNumber);
+    await Promise.all([loadAll(), auth.refreshCounters()]);
+  } finally {
+    approvalBusyId.value = '';
+  }
+}
+
 async function onDailyRevenueSaved(payload: { receiptNumber: string; submitted: boolean }) {
   feedbackMsg.value = payload.submitted
-    ? `Pendapatan harian ${payload.receiptNumber} dikirim untuk diverifikasi.`
+    ? `Pendapatan harian ${payload.receiptNumber} terkirim. Klik Lengkapi Invoice supaya masuk ke Bendahara.`
     : `Draft pendapatan harian ${payload.receiptNumber} tersimpan.`;
   await Promise.all([loadAll(), auth.refreshCounters()]);
 }
@@ -214,6 +430,19 @@ const issueReceiptModalOpen = ref(false);
 const issueReceiptSelectedId = ref('');
 const issueReceiptType = ref<'KUITANSI' | 'KUITANSI_UM'>('KUITANSI');
 const issueReceiptBusy = ref(false);
+// Cegah simpan dobel: selama satu form sedang dikirim, klik atau Enter berikutnya diabaikan.
+const formBusy = ref(false);
+function once<A extends any[]>(fn: (...args: A) => Promise<unknown> | unknown) {
+  return async (...args: A) => {
+    if (formBusy.value) return;
+    formBusy.value = true;
+    try {
+      await fn(...args);
+    } finally {
+      formBusy.value = false;
+    }
+  };
+}
 const issueReceiptError = ref('');
 const issueReceiptLockedRow = ref<any>(null);
 const importCsvModalOpen = ref(false);
@@ -669,10 +898,26 @@ function previewTax(
 }
 
 // ==================== FORMS ====================
+interface InvoiceLineForm {
+  productServiceId: string;
+  description: string;
+  quantity: number;
+  duration: number;
+  durationUnit: string;
+  unitPrice: number;
+}
+function emptyInvoiceLine(): InvoiceLineForm {
+  return { productServiceId: '', description: '', quantity: 1, duration: 1, durationUnit: '', unitPrice: 0 };
+}
+
 const invoiceForm = ref({
   salesOrderId: '',
   businessUnitId: '',
   customerId: '',
+  // Pelanggan yang belum tercatat bisa diketik manual.
+  customerMode: 'MASTER' as 'MASTER' | 'MANUAL',
+  newCustomerName: '',
+  newCustomerType: 'INDIVIDUAL',
   invoiceType: 'PELUNASAN',
   activityTitle: '',
   activityDate: '',
@@ -688,7 +933,7 @@ const invoiceForm = ref({
   dueInDays: 14,
   bankAccountId: '',
   notes: '',
-  lines: [{ productServiceId: '', description: '', quantity: 1, duration: 1, durationUnit: '', unitPrice: 0 }],
+  lines: [emptyInvoiceLine()] as InvoiceLineForm[],
 });
 
 const invoiceTaxPreview = computed(() => {
@@ -1068,13 +1313,16 @@ const cashInRows = computed(() =>
 );
 
 /** Catatan pendapatan harian yang menunggu verifikasi Manajer Unit (FIN-34). */
-function isWaitingUnitManager(e: any): boolean {
-  return e.status !== 'VOID' && e.approvalStatus === 'PENDING_APPROVAL' && Boolean(e.raw?.revenueType);
+/** Dikirim Staf Unit tetapi invoice belum dilengkapi: belum masuk antrean Bendahara. */
+function isWaitingInvoice(e: any): boolean {
+  return e.status !== 'VOID' && e.approvalStatus === 'PENDING_APPROVAL' && Boolean(e.raw?.revenueType) && !e.raw?.customerInvoiceId;
 }
 /** Menunggu Bendahara: pendapatan harian yang sudah diverifikasi, atau Kwitansi/TT lama yang diajukan. */
 function isWaitingTreasurer(e: any): boolean {
   if (e.status === 'VOID') return false;
-  return e.approvalStatus === 'UNIT_VERIFIED' || (e.approvalStatus === 'PENDING_APPROVAL' && !e.raw?.revenueType);
+  if (e.approvalStatus === 'UNIT_VERIFIED') return true;
+  // Pendapatan harian yang sudah dilengkapi invoice langsung ke Bendahara (tanpa Manajer Unit).
+  return e.approvalStatus === 'PENDING_APPROVAL' && (!e.raw?.revenueType || Boolean(e.raw?.customerInvoiceId));
 }
 
 const cashInCounts = computed(() => {
@@ -1083,11 +1331,11 @@ const cashInCounts = computed(() => {
   const tandaTerima = cashInRows.value.filter((e: any) => e.receiptType === 'TANDA_TERIMA').length;
   const langsung = cashInRows.value.filter((e: any) => e.receiptType === 'LANGSUNG').length;
   const pendingApproval = cashInRows.value.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === 'PENDING_APPROVAL').length;
-  const waitUnit = cashInRows.value.filter((e: any) => isWaitingUnitManager(e)).length;
+  const waitInvoice = cashInRows.value.filter((e: any) => isWaitingInvoice(e)).length;
   const waitTreasurer = cashInRows.value.filter((e: any) => isWaitingTreasurer(e)).length;
   const rejected = cashInRows.value.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === 'REJECTED').length;
   const approved = cashInRows.value.filter((e: any) => e.status === 'CONFIRMED' && e.approvalStatus === 'APPROVED').length;
-  return { all, kwitansi, tandaTerima, langsung, pendingApproval, waitUnit, waitTreasurer, rejected, approved };
+  return { all, kwitansi, tandaTerima, langsung, pendingApproval, waitInvoice, waitTreasurer, rejected, approved };
 });
 
 const invPendingApprovalCount = computed(
@@ -1149,8 +1397,8 @@ const visibleBukuHarian = computed(() => {
 
   if (bhApprovalFilter.value === 'VOID') {
     list = list.filter((e: any) => e.status === 'VOID');
-  } else if (bhApprovalFilter.value === 'WAIT_UNIT') {
-    list = list.filter(isWaitingUnitManager);
+  } else if (bhApprovalFilter.value === 'WAIT_INVOICE') {
+    list = list.filter(isWaitingInvoice);
   } else if (bhApprovalFilter.value === 'WAIT_TREASURER') {
     list = list.filter(isWaitingTreasurer);
   } else if (bhApprovalFilter.value) {
@@ -1309,7 +1557,7 @@ const officialKwitansiRows = computed(() =>
 
 const unreceiptedBukuHarianOptions = computed(() =>
   cashInRows.value
-    .filter((e: any) => e.status !== 'VOID' && e.receiptType === 'LANGSUNG')
+    .filter((e: any) => e.status !== 'VOID' && e.receiptType === 'LANGSUNG' && isSettledForReceipt(e.raw))
     .map((e: any) => ({
       id: e.raw.id,
       optionLabel: `${e.primaryDocNo} · ${e.payerName} · ${formatRupiah(e.amount)} (${formatDate(e.dateDisplay)})`,
@@ -1401,7 +1649,7 @@ const invoiceCatalogOptions = computed(() =>
     .filter((p) => !invoiceForm.value.businessUnitId || p.businessUnitId === invoiceForm.value.businessUnitId)
     .map((p) => ({
       ...p,
-      optionLabel: `${p.name} · ${formatRupiah(p.unitPrice)} / ${p.unit}`,
+      optionLabel: p.name,
     }))
 );
 
@@ -1410,7 +1658,7 @@ const directCatalogOptions = computed(() =>
     .filter((p) => !directForm.value.businessUnitId || p.businessUnitId === directForm.value.businessUnitId)
     .map((p) => ({
       ...p,
-      optionLabel: `${p.name} · ${formatRupiah(p.unitPrice)} / ${p.unit}`,
+      optionLabel: p.name,
     }))
 );
 
@@ -1519,6 +1767,9 @@ function resetInvoiceForm(fromOrder?: any) {
     salesOrderId: fromOrder?.id || '',
     businessUnitId: defaultUnitId,
     customerId: defaultCustId,
+    customerMode: 'MASTER',
+    newCustomerName: '',
+    newCustomerType: 'INDIVIDUAL',
     invoiceType: fromOrder ? 'TERMIN' : 'PELUNASAN',
     activityTitle: fromOrder?.activityTitle || fromOrder?.notes || '',
     activityDate: fromOrder?.activityDate || '',
@@ -1534,7 +1785,7 @@ function resetInvoiceForm(fromOrder?: any) {
     dueInDays: 14,
     bankAccountId: pickAutoBankAccountId(defaultUnitId, fromOrder?.activityTitle || ''),
     notes: '',
-    lines: [{ productServiceId: '', description: '', quantity: 1, duration: 1, durationUnit: '', unitPrice: 0 }],
+    lines: [emptyInvoiceLine()],
   };
 }
 
@@ -1606,10 +1857,12 @@ function openBukuHarianModal(
 }
 
 function openCreateInvoice(fromOrder?: any) {
+  linkDailyRevenueId.value = null;
   openBukuHarianModal('INVOICE', { fromOrder });
 }
 
 function openCreateInvoiceFromBukuHarian(bhRaw: any) {
+  linkDailyRevenueId.value = null;
   modalErrorMsg.value = '';
   entryMode.value = 'INVOICE';
   resetInvoiceForm();
@@ -1651,7 +1904,7 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
       quantity: 1,
       duration: 1,
       durationUnit: matchedProd?.unit || '',
-      unitPrice: Number(bhRaw.grossAmount || matchedProd?.unitPrice || 0),
+      unitPrice: Number(bhRaw.grossAmount || bhRaw.bankReceivedAmount || matchedProd?.unitPrice || 0),
     },
   ];
   if (matchedProd) {
@@ -1665,6 +1918,10 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
 
 function openIssueReceiptModal(fromBhRaw?: any) {
   if (!fromBhRaw && unreceiptedBukuHarianOptions.value.length === 0) {
+    if (isStaffUnit.value) {
+      errorMsg.value = 'Belum ada pendapatan yang sudah lunas. Kwitansi baru bisa dibuat setelah pendapatan Final dan invoicenya lunas.';
+      return;
+    }
     openBukuHarianModal('KWITANSI');
     return;
   }
@@ -1712,6 +1969,28 @@ async function submitIssueReceiptFromBh() {
   }
 }
 
+const MANUAL_CUSTOMER_TYPES = [
+  { value: 'INDIVIDUAL', label: 'Perorangan', profile: 'FP_040_UMUM' },
+  { value: 'CORPORATE', label: 'Perusahaan', profile: 'FP_040_UMUM' },
+  { value: 'GOVERNMENT', label: 'Instansi Pemerintah', profile: 'FP_020_INSTANSI' },
+  { value: 'SOE_BUMN', label: 'BUMN', profile: 'FP_030_BUMN' },
+  { value: 'INTERNAL_UT', label: 'Internal UT', profile: 'INTERNAL_UT' },
+];
+function handleManualCustomerTypeChange() {
+  const t = MANUAL_CUSTOMER_TYPES.find((x) => x.value === invoiceForm.value.newCustomerType);
+  invoiceForm.value.taxCollectorProfile = t?.profile || 'FP_040_UMUM';
+  invoiceForm.value.subCategory = t?.profile === 'INTERNAL_UT' ? 'Internal UT' : 'Umum';
+}
+function setInvoiceCustomerMode(mode: 'MASTER' | 'MANUAL') {
+  invoiceForm.value.customerMode = mode;
+  if (mode === 'MANUAL') {
+    invoiceForm.value.customerId = '';
+    handleManualCustomerTypeChange();
+  } else {
+    invoiceForm.value.newCustomerName = '';
+  }
+}
+
 function handleInvoiceCustomerChange(selectedId?: string | null) {
   const targetId = selectedId !== undefined ? selectedId : invoiceForm.value.customerId;
   const c = customers.value.find((x) => x.id === targetId);
@@ -1734,8 +2013,8 @@ function handleInvoiceLineProductChange(idx: number, selectedId?: string | null)
   const targetId = selectedId !== undefined ? selectedId : line.productServiceId;
   const p = products.value.find((x) => x.id === targetId);
   if (!p) return;
+  // Ganti layanan tidak mengubah volume, durasi, dan harga satuan yang sudah diisi.
   line.description = p.name;
-  line.unitPrice = Number(p.unitPrice);
   line.durationUnit = p.unit || '';
   if (idx === 0) {
     invoiceForm.value.rincianLabel = p.location || p.category;
@@ -1750,7 +2029,7 @@ function handleInvoiceLineProductChange(idx: number, selectedId?: string | null)
 }
 
 function addInvoiceLine() {
-  invoiceForm.value.lines.push({ productServiceId: '', description: '', quantity: 1, duration: 1, durationUnit: '', unitPrice: 0 });
+  invoiceForm.value.lines.push(emptyInvoiceLine());
 }
 
 function removeInvoiceLine(idx: number) {
@@ -1761,8 +2040,13 @@ async function submitCreateInvoice() {
   modalErrorMsg.value = '';
   errorMsg.value = '';
   feedbackMsg.value = '';
-  if (!invoiceForm.value.customerId) {
-    modalErrorMsg.value = 'Silakan pilih Pelanggan dari Master Data terlebih dahulu.';
+  const manualCustomer = invoiceForm.value.customerMode === 'MANUAL';
+  if (manualCustomer && invoiceForm.value.newCustomerName.trim().length < 3) {
+    modalErrorMsg.value = 'Isi nama pelanggan baru minimal 3 huruf.';
+    return;
+  }
+  if (!manualCustomer && !invoiceForm.value.customerId) {
+    modalErrorMsg.value = 'Pilih pelanggan dari master, atau pilih Ketik manual untuk pelanggan yang belum tercatat.';
     return;
   }
   if (invoiceForm.value.lines.some((l) => !l.productServiceId)) {
@@ -1774,6 +2058,13 @@ async function submitCreateInvoice() {
       method: 'POST',
       body: JSON.stringify({
         ...invoiceForm.value,
+        customerMode: undefined,
+        newCustomerName: undefined,
+        newCustomerType: undefined,
+        customerId: manualCustomer ? null : invoiceForm.value.customerId,
+        newCustomer: manualCustomer
+          ? { name: invoiceForm.value.newCustomerName.trim(), organizationType: invoiceForm.value.newCustomerType }
+          : null,
         autoFitTax: true,
         dpPercent: invoiceForm.value.invoiceType === 'UANG_MUKA' ? Number(invoiceForm.value.dpPercent || 0) : 0,
         salesOrderId: invoiceForm.value.salesOrderId || null,
@@ -1789,6 +2080,25 @@ async function submitCreateInvoice() {
       }),
     });
     entryModalOpen.value = false;
+    const linkId = linkDailyRevenueId.value;
+    linkDailyRevenueId.value = null;
+    if (linkId) {
+      // Lengkapi Invoice: tautkan invoice ke catatan harian, COA catatan ikut invoice.
+      try {
+        const linked = await apiFetch<any>(`/revenue/daily-revenues/${encodeURIComponent(linkId)}/link-invoice`, {
+          method: 'POST',
+          body: JSON.stringify({ customerInvoiceId: res.data.id }),
+        });
+        feedbackMsg.value = `Invoice ${res.data.docNumber} dilengkapi untuk ${linked.data.receiptNumber}. COA pendapatan sekarang ${linked.data.revenueAccountCode}.`;
+        if (linked.data.status === 'PENDING_APPROVAL') {
+          feedbackMsg.value = `Invoice ${res.data.docNumber} dilengkapi. ${linked.data.receiptNumber} terkirim ke Bendahara.`;
+        }
+      } catch (linkErr: any) {
+        errorMsg.value = `Invoice ${res.data.docNumber} tersimpan, tetapi gagal ditautkan ke catatan harian: ${linkErr.message || 'coba lagi'}.`;
+      }
+      await Promise.all([loadAll(), auth.refreshCounters()]);
+      return;
+    }
     activeTab.value = 'invoices';
     invoiceStatusFilter.value = '';
     activeAgingBucket.value = '';
@@ -2129,7 +2439,7 @@ async function submitRejectDocument() {
       rejectTargetType.value === 'INVOICE'
         ? `/revenue/customer-invoices/${rejectTargetRow.value.id}/reject`
         : rejectTargetType.value === 'DAILY'
-          ? `/revenue/daily-revenues/${rejectTargetRow.value.id}/${rejectTargetRow.value.approvalStatus === 'UNIT_VERIFIED' ? 'return-by-treasurer' : 'return-by-unit'}`
+          ? `/revenue/daily-revenues/${rejectTargetRow.value.id}/${auth.hasPermission('revenue:finalize') ? 'return-by-treasurer' : 'return-by-unit'}`
           : `/revenue/payments/${rejectTargetRow.value.id}/reject`;
     await apiFetch(endpoint, {
       method: 'POST',
@@ -2635,6 +2945,15 @@ function formatMethodLabel(method?: string): string {
   return method || 'Transfer';
 }
 
+// Invoice yang pembayarannya sedang berjalan lewat Buku Harian (Lengkapi Invoice) tidak dibayar lagi lewat tombol Bayar.
+function pendingDailyFor(inv: any): any | null {
+  return (
+    (inv?.payments || []).find(
+      (p: any) => p.revenueType && p.status !== 'VOID' && ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED'].includes(p.approvalStatus)
+    ) || null
+  );
+}
+
 function formatStageLabel(stage?: string): string {
   if (stage === 'UANG_MUKA') return 'Uang Muka';
   if (stage === 'TERMIN') return 'Termin';
@@ -2671,6 +2990,19 @@ onMounted(() => {
   applyRouteQueryFilters();
   loadAll();
 });
+const submitCreateInvoiceOnce = once(submitCreateInvoice);
+const submitDirectReceiptOnce = once(submitDirectReceipt);
+const submitIssueReceiptFromBhOnce = once(submitIssueReceiptFromBh);
+const submitImportCsvOnce = once(submitImportCsv);
+const submitPaymentOnce = once(submitPayment);
+const submitVoidInvoiceOnce = once(submitVoidInvoice);
+const submitEditProductOnce = once(submitEditProduct);
+const submitAddProductOnce = once(submitAddProduct);
+const submitAddCustomerOnce = once(submitAddCustomer);
+const submitSlipUpdateOnce = once(submitSlipUpdate);
+const submitRejectDocumentOnce = once(submitRejectDocument);
+const submitResubmitDocumentOnce = once(submitResubmitDocument);
+const submitVoidPaymentOnce = once(submitVoidPayment);
 </script>
 
 <template>
@@ -2728,7 +3060,7 @@ onMounted(() => {
     <AlertBanner v-if="errorMsg" variant="danger" title="Perhatian" :message="errorMsg" @dismiss="errorMsg = ''" />
 
     <!-- Context-Specific 3-Card KPI Strip: BUKU HARIAN ONLY -->
-    <section v-if="activeTab === 'buku_harian'" class="kpi-metric-row cols-3">
+    <section v-if="activeTab === 'buku_harian' && !isStaffUnit" class="kpi-metric-row cols-3">
       <article class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
           <span class="kpi-label">Total Uang Masuk ({{ bukuHarianData?.period?.label || selectedMonth }})</span>
@@ -2960,13 +3292,13 @@ onMounted(() => {
             <span class="dx-dot dot-emerald"></span> Disetujui <span class="dx-count">{{ cashInCounts.approved }}</span>
           </button>
           <button
-            v-if="cashInCounts.waitUnit > 0 || bhApprovalFilter === 'WAIT_UNIT'"
+            v-if="cashInCounts.waitInvoice > 0 || bhApprovalFilter === 'WAIT_INVOICE'"
             type="button"
             class="dx-filter-tab"
-            :class="{ active: bhApprovalFilter === 'WAIT_UNIT' }"
-            @click="bhDocFilter = 'all'; bhApprovalFilter = bhApprovalFilter === 'WAIT_UNIT' ? '' : 'WAIT_UNIT'"
+            :class="{ active: bhApprovalFilter === 'WAIT_INVOICE' }"
+            @click="bhDocFilter = 'all'; bhApprovalFilter = bhApprovalFilter === 'WAIT_INVOICE' ? '' : 'WAIT_INVOICE'"
           >
-            <span class="dx-dot dot-amber"></span> Menunggu Manajer Unit <span class="dx-count">{{ cashInCounts.waitUnit }}</span>
+            <span class="dx-dot dot-red"></span> Lengkapi Invoice <span class="dx-count">{{ cashInCounts.waitInvoice }}</span>
           </button>
           <button
             type="button"
@@ -3041,13 +3373,18 @@ onMounted(() => {
                     {{ item.raw.rejectionReason ? `Dikembalikan: ${item.raw.rejectionReason}` : `Belum dikirim Staf Unit ${unitShort(item)}` }}
                   </div>
                 </template>
+                <template v-else-if="item.approvalStatus === 'PENDING_APPROVAL' && item.raw.revenueType && !item.raw.customerInvoiceId">
+                  <span class="tag-pill danger">Lengkapi Invoice</span>
+                  <div class="cell-sub">Belum terkirim ke Bendahara</div>
+                </template>
                 <template v-else-if="item.approvalStatus === 'PENDING_APPROVAL' && item.raw.revenueType">
-                  <span class="tag-pill warn-soft">Dikirim</span>
-                  <div class="cell-sub">Menunggu verifikasi Manajer Unit {{ unitShort(item) }}</div>
+                  <span class="tag-pill warn-soft">Menunggu Bendahara</span>
+                  <div class="cell-sub">Invoice {{ item.invoiceDocNo }}</div>
                 </template>
                 <template v-else-if="item.approvalStatus === 'UNIT_VERIFIED'">
                   <span class="tag-pill warn-soft">Terverifikasi</span>
                   <div class="cell-sub">Menunggu finalisasi Bendahara</div>
+                  <div v-if="needsInvoice(item.raw)" class="cell-warn-red">Lengkapi invoice</div>
                 </template>
                 <template v-else-if="item.approvalStatus === 'PENDING_APPROVAL'">
                   <span class="tag-pill warn-soft">Menunggu Bendahara</span>
@@ -3068,31 +3405,58 @@ onMounted(() => {
               </td>
               <td class="col-num nowrap-cell">
                 <div class="inline-actions calm-actions">
-                  <!-- Paperclip Icon: Bukti Transfer -->
                   <button
+                    v-if="needsInvoice(item.raw) && auth.hasPermission('revenue:create')"
+                    type="button"
+                    class="mini-action-btn approve-ok"
+                    title="Tautkan ke invoice yang sudah ada atau buat invoice baru supaya layanan dan COA pendapatannya jelas"
+                    @click="openLengkapiInvoice(item.raw)"
+                  >
+                    Lengkapi Invoice
+                  </button>
+                  <button
+                    v-if="item.raw.revenueType"
                     type="button"
                     class="row-ico-btn"
                     :class="{ 'has-proof': Boolean(item.raw.paymentProof) }"
-                    :title="item.raw.paymentProof ? 'Lihat atau ganti bukti transfer (sudah terlampir)' : 'Unggah bukti transfer'"
-                    @click="item.raw.revenueType ? openDailyRevenueModal(item.raw.id) : openProofModal(item.raw, 'PAYMENT')"
+                    title="Cek bukti bayar dan dokumen pendukung"
+                    @click="openDailyDocs(item.raw)"
                   >
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-                    <span v-if="item.raw.paymentProof" class="ico-dot" aria-hidden="true"></span>
                   </button>
-
+                  <button
+                    v-if="item.raw.revenueType && item.approvalStatus === 'DRAFT' && item.raw.customerInvoiceId && auth.hasPermission('revenue:submit')"
+                    type="button"
+                    class="mini-action-btn approve-ok"
+                    :disabled="approvalBusyId === item.raw.id"
+                    title="Kirim ke Manajer Unit untuk diverifikasi"
+                    @click="sendDailyRevenue(item.raw)"
+                  >
+                    Kirim
+                  </button>
+                  <button
+                    v-if="canDeleteDaily(item.raw)"
+                    type="button"
+                    class="mini-action-btn ghost-danger"
+                    :disabled="approvalBusyId === item.raw.id"
+                    title="Hapus catatan yang belum dilengkapi invoice"
+                    @click="deleteDailyRevenue(item.raw)"
+                  >
+                    Hapus
+                  </button>
                   <template v-if="item.status !== 'VOID' && item.approvalStatus === 'DRAFT'">
                     <button
                       type="button"
                       class="mini-action-btn soft"
-                      title="Lengkapi rincian dan bukti per sumber, lalu kirim"
+                      title="Buka isian Draft untuk diubah, disimpan, atau dikirim"
                       @click="openDailyRevenueModal(item.raw.id)"
                     >
-                      {{ auth.hasPermission('revenue:submit') ? 'Lengkapi dan Kirim' : 'Lihat Draft' }}
+                      {{ auth.hasPermission('revenue:create') ? 'Ubah Draft' : 'Lihat Draft' }}
                     </button>
                   </template>
                   <template v-else-if="item.status !== 'VOID' && item.raw.revenueType && ['PENDING_APPROVAL', 'UNIT_VERIFIED'].includes(item.approvalStatus)">
                     <template
-                      v-if="(item.approvalStatus === 'PENDING_APPROVAL' && auth.hasPermission('revenue:verify')) || (item.approvalStatus === 'UNIT_VERIFIED' && auth.hasPermission('revenue:finalize'))"
+                      v-if="readyForTreasurer(item.raw) && auth.hasPermission('revenue:finalize')"
                     >
                       <button type="button" class="mini-action-btn ghost" title="Lihat rincian per sumber dan bukti" @click="openDailyRevenueModal(item.raw.id)">
                         Tinjau
@@ -3101,10 +3465,10 @@ onMounted(() => {
                         type="button"
                         class="mini-action-btn approve-ok"
                         :disabled="approvalBusyId === item.raw.id"
-                        :title="item.approvalStatus === 'PENDING_APPROVAL' ? 'Verifikasi dan teruskan ke Bendahara' : 'Finalisasi: jurnal diposting, data terkunci'"
-                        @click="advanceDailyRevenue(item.raw, item.approvalStatus === 'PENDING_APPROVAL' ? 'verify' : 'finalize')"
+                        title="Finalisasi: jurnal diposting, data terkunci"
+                        @click="advanceDailyRevenue(item.raw, 'finalize')"
                       >
-                        {{ item.approvalStatus === 'PENDING_APPROVAL' ? 'Verifikasi' : 'Finalisasi' }}
+                        Finalisasi
                       </button>
                       <button
                         type="button"
@@ -3188,7 +3552,7 @@ onMounted(() => {
                   <!-- Generate Kwitansi / Invoice directly from plain Buku Harian entry, OR Cetak if already approved Kwitansi -->
                   <template v-if="item.receiptType === 'LANGSUNG' && item.status !== 'VOID' && item.approvalStatus !== 'DRAFT'">
                     <button
-                      v-if="auth.hasPermission('payment:create')"
+                      v-if="auth.hasPermission('payment:create') && isSettledForReceipt(item.raw)"
                       type="button"
                       class="mini-action-btn soft"
                       title="Terbitkan Kwitansi resmi (Pelunasan / DP) dari catatan Buku Harian ini"
@@ -3197,7 +3561,7 @@ onMounted(() => {
                       + Kwitansi
                     </button>
                     <button
-                      v-if="!item.invoiceDocNo && auth.hasPermission('revenue:create')"
+                      v-if="!item.invoiceDocNo && !item.raw.revenueType && auth.hasPermission('revenue:create')"
                       type="button"
                       class="mini-action-btn ghost"
                       title="Buat Invoice resmi dengan data otomatis dari baris Buku Harian ini"
@@ -3346,8 +3710,7 @@ onMounted(() => {
                 </td>
                 <td class="col-num nowrap-cell">
                   <strong class="money" :class="inv.approvalStatus !== 'APPROVED' ? 'muted-money' : ''">{{ formatRupiah(inv.status === 'PAID' ? inv.totalAmount : inv.balanceDue) }}</strong>
-                  <div v-if="inv.approvalStatus !== 'APPROVED' && inv.status !== 'VOID'" class="cell-sub">Belum posting</div>
-                  <div v-else-if="Number(inv.paidAmount || 0) > 0 && inv.status !== 'PAID'" class="cell-sub">Total {{ formatRupiah(inv.totalAmount) }}</div>
+                  <div v-if="Number(inv.paidAmount || 0) > 0 && inv.status !== 'PAID'" class="cell-sub">Total {{ formatRupiah(inv.totalAmount) }}</div>
                   <div v-else class="cell-sub">{{ getTaxSchemeShort(inv.taxScheme) }}</div>
                 </td>
                 <td class="nowrap-cell">
@@ -3440,7 +3803,7 @@ onMounted(() => {
                     </template>
                     <template v-else-if="['ISSUED', 'PARTIALLY_PAID'].includes(inv.status) && inv.approvalStatus === 'APPROVED'">
                       <button
-                        v-if="auth.hasPermission('payment:create')"
+                        v-if="!pendingDailyFor(inv) && auth.hasPermission('payment:create')"
                         type="button"
                         class="mini-action-btn soft"
                         @click="openPayModal(inv)"
@@ -3470,15 +3833,16 @@ onMounted(() => {
                     >
                       Kwitansi
                     </button>
-                    <button
-                      v-else-if="hasPendingPayment(inv)"
-                      type="button"
-                      class="mini-action-btn locked-print"
-                      disabled
-                      title="Pembayaran sudah dicatat, menunggu persetujuan Bendahara di Buku Harian sebelum cetak Kwitansi"
+                    <!-- Tombol nonaktif tidak memunculkan tooltip, jadi keterangannya dipasang di pembungkus. -->
+                    <span
+                      v-else-if="pendingDailyFor(inv) || hasPendingPayment(inv)"
+                      class="locked-print-wrap"
+                      :title="pendingDailyFor(inv)
+                        ? `Kwitansi bisa diakses saat ${pendingDailyFor(inv).receiptNumber} difinalisasi`
+                        : 'Pembayaran sudah dicatat, menunggu persetujuan Bendahara sebelum cetak Kwitansi'"
                     >
-                      Kwitansi
-                    </button>
+                      <button type="button" class="mini-action-btn locked-print" disabled>Kwitansi</button>
+                    </span>
 
                     <button
                       v-if="['ISSUED', 'REJECTED'].includes(inv.status) && Number(inv.paidAmount) === 0 && auth.hasPermission('revenue:create')"
@@ -3809,7 +4173,7 @@ onMounted(() => {
       />
 
       <!-- MODE A: BUAT INVOICE -->
-      <form v-if="entryMode === 'INVOICE'" class="clean-form" @submit.prevent="submitCreateInvoice">
+      <form v-if="entryMode === 'INVOICE'" class="clean-form" @submit.prevent="submitCreateInvoiceOnce" :class="{ 'form-busy': formBusy }">
         <div class="form-req-legend">
           <span><span class="req-star">*</span> Wajib diisi</span>
           <span class="legend-dot">&middot;</span>
@@ -3824,8 +4188,30 @@ onMounted(() => {
             </select>
           </div>
           <div class="field">
-            <label>Pelanggan <span class="req-star">*</span></label>
+            <label>
+              Pelanggan <span class="req-star">*</span>
+              <button
+                type="button"
+                class="link-mini-btn"
+                @click="setInvoiceCustomerMode(invoiceForm.customerMode === 'MANUAL' ? 'MASTER' : 'MANUAL')"
+              >
+                {{ invoiceForm.customerMode === 'MANUAL' ? 'Pilih dari master' : 'Ketik manual' }}
+              </button>
+            </label>
+            <div v-if="invoiceForm.customerMode === 'MANUAL'" class="manual-customer">
+              <input
+                v-model="invoiceForm.newCustomerName"
+                type="text"
+                class="input"
+                maxlength="200"
+                placeholder="Nama pelanggan yang belum tercatat"
+              />
+              <select v-model="invoiceForm.newCustomerType" class="input" aria-label="Jenis pelanggan" @change="handleManualCustomerTypeChange">
+                <option v-for="t in MANUAL_CUSTOMER_TYPES" :key="t.value" :value="t.value">{{ t.label }}</option>
+              </select>
+            </div>
             <Select
+              v-else
               v-model="invoiceForm.customerId"
               :options="invoiceCustomerOptions"
               optionLabel="optionLabel"
@@ -4038,7 +4424,7 @@ onMounted(() => {
       </form>
 
       <!-- MODE B: INPUT BUKU HARIAN (CLEAN REQUIRED/OPTIONAL HIERARCHY + 2-COL SUMMARY/UPLOAD) -->
-      <form v-else class="clean-form" @submit.prevent="submitDirectReceipt">
+      <form v-else class="clean-form" @submit.prevent="submitDirectReceiptOnce" :class="{ 'form-busy': formBusy }">
         <div class="form-req-legend">
           <span><span class="req-star">*</span> Wajib diisi</span>
           <span class="legend-dot">&middot;</span>
@@ -4342,7 +4728,7 @@ onMounted(() => {
         @dismiss="issueReceiptError = ''"
       />
 
-      <form class="clean-form" @submit.prevent="submitIssueReceiptFromBh">
+      <form class="clean-form" @submit.prevent="submitIssueReceiptFromBhOnce" :class="{ 'form-busy': formBusy }">
         <!-- Case A: Triggered directly from a Buku Harian row -->
         <div v-if="issueReceiptLockedRow" class="pay-banner">
           <div>
@@ -4425,7 +4811,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 3: IMPORT CSV BUKU HARIAN ==================== -->
     <ModalDialog :open="importCsvModalOpen" title="Import Rekap Harian (CSV)" maxWidth="780px" @close="importCsvModalOpen = false">
-      <form class="clean-form" @submit.prevent="submitImportCsv">
+      <form class="clean-form" @submit.prevent="submitImportCsvOnce" :class="{ 'form-busy': formBusy }">
         <div class="form-2col">
           <div class="field">
             <label>Unit Bisnis</label>
@@ -4472,7 +4858,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 4: CATAT PEMBAYARAN INVOICE ==================== -->
     <ModalDialog :open="paymentModalOpen" title="Catat Pembayaran Invoice" maxWidth="720px" @close="paymentModalOpen = false">
-      <form v-if="selectedInvoiceForPay" class="clean-form" @submit.prevent="submitPayment">
+      <form v-if="selectedInvoiceForPay" class="clean-form" @submit.prevent="submitPaymentOnce" :class="{ 'form-busy': formBusy }">
         <div class="pay-banner">
           <div>
             <strong>{{ selectedInvoiceForPay.docNumber }}</strong>
@@ -4600,7 +4986,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 5: HANGUS (VOID) INVOICE ==================== -->
     <ModalDialog :open="voidModalOpen" title="Batalkan (HANGUS) Invoice" maxWidth="480px" @close="voidModalOpen = false">
-      <form v-if="selectedInvoiceForVoid" class="clean-form" @submit.prevent="submitVoidInvoice">
+      <form v-if="selectedInvoiceForVoid" class="clean-form" @submit.prevent="submitVoidInvoiceOnce" :class="{ 'form-busy': formBusy }">
         <p class="cell-sub">
           Invoice <strong>{{ selectedInvoiceForVoid.docNumber }}</strong> akan ditandai <strong>HANGUS</strong> dan jurnal piutangnya otomatis dibalik.
         </p>
@@ -4617,7 +5003,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 6: EDIT LAYANAN & COA ==================== -->
     <ModalDialog :open="editProdModalOpen" title="Edit Layanan, Tarif & Mapping COA" maxWidth="780px" @close="editProdModalOpen = false">
-      <form v-if="selectedProdForEdit" class="clean-form" @submit.prevent="submitEditProduct">
+      <form v-if="selectedProdForEdit" class="clean-form" @submit.prevent="submitEditProductOnce" :class="{ 'form-busy': formBusy }">
         <div class="auto-sku-strip">
           <span>Kode Layanan (Sistem):</span>
           <strong class="mono-code">{{ selectedProdForEdit.sku }}</strong>
@@ -4701,7 +5087,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 7: TAMBAH LAYANAN BARU ==================== -->
     <ModalDialog :open="addProdModalOpen" title="Tambah Layanan Baru" maxWidth="780px" @close="addProdModalOpen = false">
-      <form class="clean-form" @submit.prevent="submitAddProduct">
+      <form class="clean-form" @submit.prevent="submitAddProductOnce" :class="{ 'form-busy': formBusy }">
         <div class="auto-sku-strip">
           <span>Kode Layanan:</span>
           <strong class="mono-code">{{ addProdSkuPreview }}</strong>
@@ -4794,7 +5180,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 8: PELANGGAN BARU ==================== -->
     <ModalDialog :open="addCustModalOpen" title="Daftarkan Pelanggan / Instansi" maxWidth="600px" @close="addCustModalOpen = false">
-      <form class="clean-form" @submit.prevent="submitAddCustomer">
+      <form class="clean-form" @submit.prevent="submitAddCustomerOnce" :class="{ 'form-busy': formBusy }">
         <div class="form-2col">
           <div class="field">
             <label>Nama Pelanggan / Instansi</label>
@@ -4846,7 +5232,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 9: BUKTI POTONG & TAMPUNGAN ==================== -->
     <ModalDialog :open="slipModalOpen" title="Update Bukti Potong & Status Tampungan" maxWidth="480px" @close="slipModalOpen = false">
-      <form v-if="selectedRowForSlip" class="clean-form" @submit.prevent="submitSlipUpdate">
+      <form v-if="selectedRowForSlip" class="clean-form" @submit.prevent="submitSlipUpdateOnce" :class="{ 'form-busy': formBusy }">
         <div class="field">
           <label>Nomor Bukti Potong PPh / PPN dari Klien</label>
           <input v-model="slipForm.withholdingSlipNo" type="text" class="input" placeholder="Contoh: BP-23-2026-0091" />
@@ -4946,7 +5332,7 @@ onMounted(() => {
       maxWidth="480px"
       @close="rejectModalOpen = false"
     >
-      <form v-if="rejectTargetRow" class="clean-form" @submit.prevent="submitRejectDocument">
+      <form v-if="rejectTargetRow" class="clean-form" @submit.prevent="submitRejectDocumentOnce" :class="{ 'form-busy': formBusy }">
         <p class="cell-sub">
           Dokumen <strong>{{ rejectTargetType === 'INVOICE' ? rejectTargetRow.docNumber : rejectTargetRow.receiptNumber }}</strong>
           <template v-if="rejectTargetType === 'DAILY'">akan dikembalikan ke Staff Unit dengan status <strong>Draft</strong> untuk diperbaiki lalu dikirim ulang.</template>
@@ -4970,7 +5356,7 @@ onMounted(() => {
       maxWidth="680px"
       @close="resubmitModalOpen = false"
     >
-      <form v-if="resubmitTargetRow" class="clean-form" @submit.prevent="submitResubmitDocument">
+      <form v-if="resubmitTargetRow" class="clean-form" @submit.prevent="submitResubmitDocumentOnce" :class="{ 'form-busy': formBusy }">
         <div v-if="resubmitTargetRow.rejectionReason" class="overpay-note" style="margin-top: 0;">
           <strong>Catatan Bendahara:</strong> {{ resubmitTargetRow.rejectionReason }}
         </div>
@@ -5016,7 +5402,7 @@ onMounted(() => {
 
     <!-- ==================== MODAL 13: BATALKAN (VOID) DOKUMEN BUKU HARIAN ==================== -->
     <ModalDialog :open="voidPayModalOpen" title="Batalkan Dokumen Buku Harian" maxWidth="480px" @close="voidPayModalOpen = false">
-      <form v-if="selectedPaymentForVoid" class="clean-form" @submit.prevent="submitVoidPayment">
+      <form v-if="selectedPaymentForVoid" class="clean-form" @submit.prevent="submitVoidPaymentOnce" :class="{ 'form-busy': formBusy }">
         <p class="cell-sub">
           Dokumen <strong>{{ selectedPaymentForVoid.receiptNumber }}</strong> akan dibatalkan.
           <template v-if="selectedPaymentForVoid.status === 'CONFIRMED'">
@@ -5037,7 +5423,7 @@ onMounted(() => {
     <!-- ==================== MODAL 14: TINJAU DETAIL DOKUMEN SEBELUM APPROVAL ==================== -->
     <ModalDialog
       :open="reviewModalOpen"
-      :title="reviewTargetType === 'INVOICE' ? 'Tinjau Detail Invoice' : 'Tinjau Detail Kwitansi'"
+      :title="reviewTargetType === 'INVOICE' ? 'Tinjau Detail Invoice' : reviewTargetRow?.revenueType ? 'Detail Buku Harian' : 'Tinjau Detail Kwitansi'"
       maxWidth="640px"
       @close="reviewModalOpen = false"
     >
@@ -5051,7 +5437,10 @@ onMounted(() => {
             </div>
           </div>
           <div class="col-num">
-            <span class="tag-pill" :class="reviewTargetRow.approvalStatus === 'APPROVED' ? 'ok' : reviewTargetRow.approvalStatus === 'REJECTED' ? 'danger' : 'warn-soft'">
+            <span v-if="reviewTargetType === 'PAYMENT' && reviewTargetRow.revenueType" class="tag-pill" :class="reviewTargetRow.approvalStatus === 'APPROVED' ? 'ok' : reviewTargetRow.approvalStatus === 'DRAFT' ? '' : 'warn-soft'">
+              {{ needsInvoice(reviewTargetRow) ? 'Lengkapi Invoice' : ({ DRAFT: 'Draft', PENDING_APPROVAL: 'Menunggu Bendahara', UNIT_VERIFIED: 'Terverifikasi', APPROVED: 'Final' } as Record<string, string>)[reviewTargetRow.approvalStatus] || reviewTargetRow.approvalStatus }}
+            </span>
+            <span v-else class="tag-pill" :class="reviewTargetRow.approvalStatus === 'APPROVED' ? 'ok' : reviewTargetRow.approvalStatus === 'REJECTED' ? 'danger' : 'warn-soft'">
               {{ reviewTargetRow.approvalStatus === 'APPROVED' ? 'Disetujui' : reviewTargetRow.approvalStatus === 'REJECTED' ? 'Perlu Revisi' : 'Menunggu Approval' }}
             </span>
             <strong class="money" style="display: block; margin-top: 4px;">
@@ -5065,13 +5454,34 @@ onMounted(() => {
             <span>Pengaju / Operator</span>
             <strong>{{ reviewTargetType === 'INVOICE' ? (reviewTargetRow.createdByName || '-') : (reviewTargetRow.receivedByName || '-') }}</strong>
           </div>
+          <div v-if="reviewTargetType === 'INVOICE'">
+            <span>Jenis Tagihan</span>
+            <strong>{{ formatStageLabel(reviewTargetRow.invoiceType) }}</strong>
+          </div>
           <div>
             <span>Tanggal Dokumen</span>
             <strong>{{ formatDate(reviewTargetType === 'INVOICE' ? reviewTargetRow.issueDate : reviewTargetRow.paymentDate) }}</strong>
           </div>
           <div>
             <span>Kode COA Pendapatan</span>
-            <strong class="mono-code">{{ reviewTargetRow.revenueAccountCode || '-' }}</strong>
+            <template v-if="reviewTargetType === 'PAYMENT' && coaMissing(reviewTargetRow)">
+              <strong class="coa-missing">Lengkapi invoice terlebih dahulu</strong>
+              <button
+                v-if="needsInvoice(reviewTargetRow) && auth.hasPermission('revenue:create')"
+                type="button"
+                class="mini-action-btn approve-ok"
+                style="margin-top: 6px;"
+                @click="reviewModalOpen = false; openLengkapiInvoice(reviewTargetRow)"
+              >
+                Lengkapi Invoice
+              </button>
+            </template>
+            <template v-else>
+              <strong class="mono-code">{{ reviewTargetRow.revenueAccountCode || '-' }}</strong>
+              <div v-if="reviewTargetType === 'PAYMENT' && reviewTargetRow.revenueType && reviewTargetRow.invoiceDocNumber" class="cell-sub">
+                Dari invoice {{ reviewTargetRow.invoiceDocNumber }}
+              </div>
+            </template>
           </div>
           <div>
             <span>Skema Pajak</span>
@@ -5139,23 +5549,22 @@ onMounted(() => {
           <button
             type="button"
             class="pill-btn-soft"
-            @click="reviewModalOpen = false; openProofModal(reviewTargetRow, reviewTargetType)"
+            @click="reviewTargetType === 'INVOICE' ? openInvoiceDocs(reviewTargetRow) : reviewTargetRow.revenueType ? openDailyDocs(reviewTargetRow) : (reviewModalOpen = false, openProofModal(reviewTargetRow, reviewTargetType))"
           >
-            {{ (reviewTargetType === 'INVOICE' ? reviewTargetRow.invoiceProof : reviewTargetRow.paymentProof) ? 'Lihat Bukti Lampiran' : 'Unggah / Cek Bukti' }}
+            <template v-if="reviewTargetType === 'INVOICE' || reviewTargetRow.revenueType">Cek Bukti</template>
+            <template v-else>{{ reviewTargetRow.paymentProof ? 'Lihat Bukti Lampiran' : 'Unggah / Cek Bukti' }}</template>
           </button>
           <template v-if="auth.hasPermission('payment:approve') && reviewTargetRow.status !== 'VOID' && reviewTargetRow.approvalStatus === 'PENDING_APPROVAL'">
             <button
               type="button"
-              class="mini-action-btn revise-warn"
-              style="padding: 8px 16px; font-size: 0.8rem;"
+              class="mini-action-btn revise-warn modal-action-btn"
               @click="reviewModalOpen = false; openRejectModal(reviewTargetType, reviewTargetRow)"
             >
               Minta Revisi
             </button>
             <button
               type="button"
-              class="mini-action-btn approve-ok"
-              style="padding: 8px 18px; font-size: 0.8rem;"
+              class="mini-action-btn approve-ok modal-action-btn"
               :disabled="approvalBusyId === reviewTargetRow.id"
               @click="reviewModalOpen = false; approveDocument(reviewTargetType, reviewTargetRow)"
             >
@@ -5163,6 +5572,184 @@ onMounted(() => {
             </button>
           </template>
           <button type="button" class="pill-btn-soft" @click="reviewModalOpen = false">Tutup</button>
+        </div>
+      </div>
+    </ModalDialog>
+
+    <!-- Lengkapi Invoice: tautkan ke invoice yang ada atau buat invoice baru -->
+    <ModalDialog
+      :open="Boolean(lengkapi)"
+      :title="lengkapi ? `Lengkapi Invoice ${lengkapi.raw.receiptNumber}` : 'Lengkapi Invoice'"
+      maxWidth="680px"
+      @close="lengkapi = null"
+    >
+      <div v-if="lengkapi" class="clean-form">
+        <div class="lk-summary">
+          <div><span>Pembayar</span><strong>{{ lengkapi.raw.payerName || '-' }}</strong></div>
+          <div><span>Tanggal</span><strong>{{ formatDate(lengkapi.raw.paymentDate) }}</strong></div>
+          <div><span>Nominal masuk</span><strong>{{ formatRupiah(lengkapi.raw.grossAmount) }}</strong></div>
+        </div>
+        <AlertBanner v-if="lengkapi.error" variant="danger" title="Perhatian" :message="lengkapi.error" @dismiss="lengkapi && (lengkapi.error = '')" />
+
+        <div class="lk-option">
+          <div class="lk-option-head">
+            <div>
+              <strong>Tautkan ke invoice yang sudah ada</strong>
+              <div class="cell-sub">Untuk DP, termin, atau pelunasan. Satu invoice bisa dibayar beberapa kali sampai sisa tagihannya habis.</div>
+            </div>
+          </div>
+          <input v-model="lengkapi.search" type="search" class="lk-search" placeholder="Cari nomor invoice, pelanggan, atau kegiatan" />
+          <div class="lk-list">
+            <div v-if="linkableInvoices.length === 0" class="cell-sub lk-empty">
+              Tidak ada invoice unit ini yang masih punya sisa tagihan.
+            </div>
+            <div v-for="row in linkableInvoices" :key="row.inv.id" class="lk-item" :class="{ disabled: row.overBalance }">
+              <div class="lk-item-main">
+                <div>
+                  <span class="mono-code">{{ row.inv.docNumber }}</span>
+                  <span class="tag-pill lk-type">{{ formatStageLabel(row.inv.invoiceType) }}</span>
+                  <span v-if="row.samePayer" class="tag-pill lk-same">Pembayar sama</span>
+                </div>
+                <div class="cell-sub">{{ row.inv.customer?.name || '-' }}<template v-if="row.inv.activityTitle"> · {{ row.inv.activityTitle }}</template></div>
+                <div class="cell-sub">
+                  Total {{ formatRupiah(row.inv.totalAmount) }} · Dibayar {{ formatRupiah(row.inv.paidAmount) }} ·
+                  <strong>Sisa {{ formatRupiah(row.inv.balanceDue) }}</strong>
+                </div>
+                <div v-if="row.overBalance" class="lk-warn">Nominal masuk melebihi sisa tagihan invoice ini.</div>
+                <div v-else class="lk-stage">
+                  Dicatat sebagai <strong>{{ row.stage }}</strong><template v-if="row.remainingAfter > 0">, sisa setelah ini {{ formatRupiah(row.remainingAfter) }}</template><template v-else>, invoice jadi lunas</template>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="mini-action-btn approve-ok modal-action-btn"
+                :disabled="row.overBalance || Boolean(lengkapi.busyId)"
+                @click="lengkapiLink(row.inv)"
+              >
+                {{ lengkapi.busyId === row.inv.id ? 'Menautkan...' : 'Tautkan' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="lk-option lk-option-new">
+          <div class="lk-option-head">
+            <div>
+              <strong>Buat invoice baru</strong>
+              <div class="cell-sub">Untuk pembayaran langsung, atau invoice per tahap (misalnya invoice DP sendiri). Isian invoice diambil dari catatan ini.</div>
+            </div>
+            <button type="button" class="pill-btn-soft" :disabled="Boolean(lengkapi.busyId)" @click="lengkapiCreateNew">Buat Invoice Baru</button>
+          </div>
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" class="pill-btn-soft" @click="lengkapi = null">Batal</button>
+        </div>
+      </div>
+    </ModalDialog>
+
+    <!-- Cek Bukti: bukti bayar per sumber dan dokumen pendukung dari input harian, juga dari invoice -->
+    <ModalDialog
+      :open="dailyDocsOpen"
+      :title="dailyDocsInvoice ? `Bukti Invoice ${dailyDocsInvoice.docNumber}` : dailyDocsEntries[0] ? `Bukti ${dailyDocsEntries[0].receiptNumber}` : 'Cek Bukti'"
+      maxWidth="600px"
+      @close="dailyDocsOpen = false"
+    >
+      <div class="clean-form">
+        <div v-if="dailyDocsLoading" class="cell-sub">Memuat dokumen...</div>
+        <AlertBanner v-if="dailyDocsError" variant="danger" title="Perhatian" :message="dailyDocsError" @dismiss="dailyDocsError = ''" />
+        <div v-if="dailyDocsInvoice" class="lines-box">
+          <div class="lines-head"><strong>Bukti Invoice</strong></div>
+          <div class="cell-sub" style="padding: 8px 12px; display: flex; justify-content: space-between; align-items: center;">
+            <span>{{ dailyDocsInvoice.invoiceProof ? dailyDocsInvoice.invoiceProof.displayName || 'Lampiran invoice' : 'Tidak ada lampiran di invoice.' }}</span>
+            <template v-if="dailyDocsInvoice.invoiceProof">
+              <span class="doc-btns">
+                <button type="button" class="row-ico-btn" :class="{ active: docPreview?.key === 'inv' }" :disabled="docPreviewLoading === 'inv'" title="Lihat di sini" aria-label="Lihat di sini" @click="toggleDocPreview('inv', `/revenue/customer-invoices/${dailyDocsInvoice.id}/proof`)">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+                <button type="button" class="row-ico-btn" title="Buka di tab baru" aria-label="Buka di tab baru" @click="openDailyFile(`/revenue/customer-invoices/${dailyDocsInvoice.id}/proof`)">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg>
+                </button>
+              </span>
+            </template>
+          </div>
+          <div v-if="docPreview?.key === 'inv'" style="padding: 0 12px 12px;">
+            <img v-if="docPreview.mime.startsWith('image/')" :src="docPreview.url" alt="Pratinjau bukti" class="doc-preview-img" />
+            <iframe v-else :src="docPreview.url" title="Pratinjau bukti" class="doc-preview-frame"></iframe>
+          </div>
+        </div>
+        <div v-if="dailyDocsInvoice && !dailyDocsLoading && dailyDocsEntries.length === 0" class="cell-sub">
+          Belum ada input harian yang tertaut ke invoice ini.
+        </div>
+        <template v-for="entry in dailyDocsEntries" :key="entry.id">
+          <div class="lines-box">
+            <div class="lines-head">
+              <strong>Bukti Bayar<template v-if="dailyDocsInvoice"> · {{ entry.receiptNumber }}</template></strong>
+            </div>
+            <table class="clean-table compact">
+              <tbody>
+                <template v-for="l in entry.lines" :key="l.id">
+                  <tr>
+                    <td>{{ DAILY_SOURCE_LABEL[l.source] || l.source }}</td>
+                    <td class="col-num money">{{ formatRupiah(l.amount) }}</td>
+                    <td class="col-num">
+                      <template v-if="l.proof">
+                        <span class="doc-btns">
+                          <button type="button" class="row-ico-btn" :class="{ active: docPreview?.key === `line-${l.id}` }" :disabled="docPreviewLoading === `line-${l.id}`" title="Lihat di sini" aria-label="Lihat di sini" @click="toggleDocPreview(`line-${l.id}`, `/revenue/daily-revenues/${entry.id}/lines/${l.source}/proof`)">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                          </button>
+                          <button type="button" class="row-ico-btn" title="Buka di tab baru" aria-label="Buka di tab baru" @click="openDailyFile(`/revenue/daily-revenues/${entry.id}/lines/${l.source}/proof`)">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg>
+                          </button>
+                        </span>
+                      </template>
+                      <span v-else class="cell-warn-red">Belum ada bukti</span>
+                    </td>
+                  </tr>
+                  <tr v-if="docPreview?.key === `line-${l.id}`" class="doc-preview-row">
+                    <td :colspan="3">
+                      <img v-if="docPreview.mime.startsWith('image/')" :src="docPreview.url" alt="Pratinjau bukti" class="doc-preview-img" />
+                      <iframe v-else :src="docPreview.url" title="Pratinjau bukti" class="doc-preview-frame"></iframe>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <div class="lines-box">
+            <div class="lines-head">
+              <strong>Dokumen Pendukung<template v-if="dailyDocsInvoice"> · {{ entry.receiptNumber }}</template> ({{ entry.documents?.length || 0 }})</strong>
+            </div>
+            <table v-if="entry.documents?.length" class="clean-table compact">
+              <tbody>
+                <template v-for="d in entry.documents" :key="d.id">
+                  <tr>
+                    <td>{{ d.name }}</td>
+                    <td class="col-num">
+                      <span class="doc-btns">
+                        <button type="button" class="row-ico-btn" :class="{ active: docPreview?.key === `doc-${d.id}` }" :disabled="docPreviewLoading === `doc-${d.id}`" title="Lihat di sini" aria-label="Lihat di sini" @click="toggleDocPreview(`doc-${d.id}`, `/revenue/daily-revenues/${entry.id}/documents/${d.id}`)">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                        </button>
+                        <button type="button" class="row-ico-btn" title="Buka di tab baru" aria-label="Buka di tab baru" @click="openDailyFile(`/revenue/daily-revenues/${entry.id}/documents/${d.id}`)">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></svg>
+                        </button>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr v-if="docPreview?.key === `doc-${d.id}`" class="doc-preview-row">
+                    <td :colspan="2">
+                      <img v-if="docPreview.mime.startsWith('image/')" :src="docPreview.url" alt="Pratinjau bukti" class="doc-preview-img" />
+                      <iframe v-else :src="docPreview.url" title="Pratinjau bukti" class="doc-preview-frame"></iframe>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <div v-else class="cell-sub" style="padding: 8px 12px;">Tidak ada dokumen pendukung.</div>
+          </div>
+        </template>
+        <div class="modal-foot">
+          <button type="button" class="pill-btn-soft" @click="dailyDocsOpen = false">Tutup</button>
         </div>
       </div>
     </ModalDialog>
@@ -5747,6 +6334,18 @@ onMounted(() => {
   cursor: not-allowed;
 }
 
+.mini-action-btn.modal-action-btn {
+  /* Tombol aksi di footer modal disamakan ukurannya dengan pill-btn-soft (Cek Bukti, Tutup). */
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .pill-btn-soft {
   height: 36px;
   border: 1px solid #e5e7eb;
@@ -6205,6 +6804,18 @@ onMounted(() => {
 }
 .cell-sub { font-size: 12px; color: #6b7280; margin-top: 2px; }
 .cell-warn { font-size: 12px; color: #d97706; font-weight: 500; margin-top: 2px; }
+.cell-warn-red { font-size: 12px; color: #dc2626; font-weight: 600; margin-top: 2px; }
+.coa-missing { color: #dc2626; font-weight: 600; }
+.form-busy button[type='submit'] { pointer-events: none; opacity: 0.6; }
+.locked-print-wrap { display: inline-flex; cursor: not-allowed; }
+.locked-print-wrap > button { pointer-events: none; }
+.doc-btns { display: inline-flex; gap: 6px; justify-content: flex-end; }
+.row-ico-btn.active { background: #e0ecff; color: #1d4ed8; }
+.doc-preview-row td { background: #f8fafc; padding: 10px 12px; }
+.doc-preview-img { display: block; max-width: 100%; max-height: 420px; margin: 0 auto; border-radius: 8px; object-fit: contain; }
+.doc-preview-frame { display: block; width: 100%; height: 420px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; }
+.link-mini-btn { margin-left: 8px; border: 0; background: none; padding: 0; color: #1d4ed8; font-size: 0.78rem; font-weight: 600; cursor: pointer; text-decoration: underline; }
+.manual-customer { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 8px; }
 .unit-mini-tag {
   display: inline-block; padding: 1px 7px; border-radius: 9999px;
   background: #f3f4f6; color: #4b5563; font-size: 11px; font-weight: 500;
@@ -6705,6 +7316,10 @@ onMounted(() => {
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   padding: 12px 14px; border-radius: 14px; background: #eff6ff;
 }
+/* Kolom kanan banner (tanggal atau label di atas, nominal di bawah) supaya tidak menempel. */
+.pay-banner > .col-num {
+  display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0;
+}
 
 .modal-foot {
   position: sticky;
@@ -6738,6 +7353,7 @@ onMounted(() => {
   .pill-btn-navy,
   .pill-btn-soft,
   .pill-btn-danger,
+  .modal-action-btn,
   .dropx-search-input {
     min-height: 44px;
     height: auto;
@@ -6767,5 +7383,25 @@ onMounted(() => {
   .bh-toolbar-selects { width: 100%; }
   .bh-toolbar-selects .pill-select { flex: 1 1 calc(50% - 4px); min-width: 140px; }
   .poital-card { padding: 14px; }
+}
+.lk-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 10px 12px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; }
+.lk-summary span { display: block; font-size: 12px; color: #64748b; }
+.lk-summary strong { font-size: 14px; color: #0f172a; }
+.lk-option { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.lk-option-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.lk-option-head strong { font-size: 14px; color: #0f172a; }
+.lk-search { width: 100%; height: 36px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 0 12px; font-size: 13.5px; }
+.lk-list { max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.lk-empty { padding: 10px 2px; }
+.lk-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 8px; }
+.lk-item.disabled { background: #f8fafc; }
+.lk-item-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.lk-type, .lk-same { margin-left: 6px; font-size: 11px; }
+.lk-same { background: #ecfdf5; color: #047857; }
+.lk-warn { font-size: 12px; color: #b91c1c; font-weight: 600; }
+.lk-stage { font-size: 12px; color: #1e3a8a; }
+@media (max-width: 640px) {
+  .lk-summary { grid-template-columns: 1fr; }
+  .lk-option-head, .lk-item { flex-direction: column; align-items: stretch; }
 }
 </style>

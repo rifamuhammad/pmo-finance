@@ -112,7 +112,7 @@ const staticShortcuts: NavShortcut[] = [
   },
   {
     id: 'm-revenue',
-    category: 'Pendapatan',
+    category: 'Penerimaan',
     type: 'MODULE',
     icon: 'pi pi-receipt',
     title: 'Pendapatan & Order Bisnis MICE',

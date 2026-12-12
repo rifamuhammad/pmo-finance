@@ -1,3 +1,4 @@
+import { READY_FOR_TREASURER_WHERE, isReadyForTreasurerPayment } from '../revenue/review-visibility.js';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
@@ -61,6 +62,12 @@ const paymentInclude = {
       status: true,
       approvalStatus: true,
       totalAmount: true,
+      balanceDue: true,
+      // Pembayaran bertahap: catatan harian Final lain di invoice yang sama, untuk menghitung sisa tagihan saat itu.
+      payments: {
+        where: { revenueType: { not: null }, status: { not: 'VOID' }, approvalStatus: 'APPROVED' },
+        select: { id: true, grossAmount: true, approvedAt: true, journalEntryId: true },
+      },
       dppPpn: true,
       ppnAmount: true,
       businessUnitId: true,
@@ -85,14 +92,34 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
     invoice = { status: 'BELUM_ADA' as ComponentStatus };
   } else {
     const totalCents = toCents(inv.totalAmount);
-    const diff = grossCents - totalCents;
+    // Satu invoice bisa dibayar bertahap. Pembanding catatan ini adalah sisa tagihan sebelum catatan ini dibayar:
+    // catatan yang belum Final memakai sisa tagihan sekarang, catatan Final menambahkan kembali dirinya
+    // dan catatan Final sesudahnya.
+    // Sisa tagihan invoice baru berkurang saat jurnal pelunasan catatan ini diposting (journalEntryId terisi).
+    const isFinal = p.approvalStatus === 'APPROVED' && Boolean(p.journalEntryId);
+    const myApprovedAt = p.approvedAt?.getTime() ?? 0;
+    const paidFromHere = isFinal
+      ? (inv.payments ?? [])
+          .filter((o) => o.journalEntryId && (o.id === p.id || (o.approvedAt?.getTime() ?? 0) > myApprovedAt))
+          .reduce((sum, o) => sum + toCents(o.grossAmount), 0n)
+      : 0n;
+    const balanceBeforeCents = toCents(inv.balanceDue) + paidFromHere;
+    const partial = p.paymentStage === 'UANG_MUKA' || p.paymentStage === 'TERMIN';
+    const expectedCents = partial ? (grossCents <= balanceBeforeCents ? grossCents : balanceBeforeCents) : balanceBeforeCents;
+    const diff = grossCents - expectedCents;
     let status: ComponentStatus = 'COCOK';
     if (inv.status === 'VOID') {
       status = 'SELISIH';
       reasons.push(`Invoice ${inv.docNumber} sudah dibatalkan.`);
     } else if (diff !== 0n) {
       status = 'SELISIH';
-      reasons.push(`Nominal pendapatan ${rupiah(grossCents)} berbeda dengan invoice ${inv.docNumber} ${rupiah(totalCents)}.`);
+      reasons.push(
+        partial
+          ? `Nominal pendapatan ${rupiah(grossCents)} melebihi sisa tagihan invoice ${inv.docNumber} ${rupiah(balanceBeforeCents)}.`
+          : balanceBeforeCents === totalCents
+            ? `Nominal pendapatan ${rupiah(grossCents)} berbeda dengan invoice ${inv.docNumber} ${rupiah(totalCents)}.`
+            : `Nominal pelunasan ${rupiah(grossCents)} berbeda dengan sisa tagihan invoice ${inv.docNumber} ${rupiah(balanceBeforeCents)}.`
+      );
     }
     invoice = {
       status,
@@ -100,6 +127,10 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
       docNumber: inv.docNumber,
       customerName: inv.customer?.name ?? null,
       totalAmount: fromCents(totalCents),
+      balanceBefore: fromCents(balanceBeforeCents),
+      // Nominal yang ditagih untuk catatan ini: seluruh sisa tagihan, atau nominal DP/termin.
+      expectedAmount: fromCents(expectedCents),
+      paymentStage: p.paymentStage,
       difference: fromCents(diff),
     };
   }
@@ -313,7 +344,7 @@ export async function autoMatchDailyRevenueLines(
       source: { not: 'TUNAI' },
       payment: {
         revenueType: { not: null },
-        approvalStatus: UNIT_VERIFIED,
+        ...READY_FOR_TREASURER_WHERE,
         status: { not: 'VOID' },
         paymentDate: { gte: new Date((minDay - MAX_BANK_LAG_DAYS) * DAY_MS), lt: new Date((maxDay + 1) * DAY_MS) },
       },
@@ -459,7 +490,7 @@ function audit(req: Request, data: { action: string; entityType: string; entityI
 async function loadEditableSourceLine(db: Prisma.TransactionClient | typeof prisma, id: string) {
   const line = await db.paymentSourceLine.findUnique({
     where: { id },
-    include: { payment: { select: { id: true, receiptNumber: true, approvalStatus: true, revenueType: true, status: true, paymentDate: true } } },
+    include: { payment: { select: { id: true, receiptNumber: true, approvalStatus: true, customerInvoiceId: true, revenueType: true, status: true, paymentDate: true } } },
   });
   if (!line || !line.payment.revenueType || line.payment.status === 'VOID') {
     throw new AppError(404, 'SOURCE_LINE_NOT_FOUND', 'Sumber bayar pendapatan tidak ditemukan.');
@@ -467,8 +498,8 @@ async function loadEditableSourceLine(db: Prisma.TransactionClient | typeof pris
   if (line.payment.approvalStatus === FINAL) {
     throw new AppError(409, 'LOCKED_FINAL', `Pendapatan ${line.payment.receiptNumber} sudah Final dan terkunci.`);
   }
-  if (line.payment.approvalStatus !== UNIT_VERIFIED) {
-    throw new AppError(409, 'NOT_READY_FOR_RECONCILIATION', `Pendapatan ${line.payment.receiptNumber} belum diverifikasi Manager Unit.`);
+  if (!isReadyForTreasurerPayment(line.payment)) {
+    throw new AppError(409, 'NOT_READY_FOR_RECONCILIATION', `Pendapatan ${line.payment.receiptNumber} belum sampai di Bendahara (invoice belum dilengkapi).`);
   }
   return line;
 }
@@ -482,7 +513,7 @@ threeWayRouter.get('/', requirePermission('revenue:reconcile'), async (req, res,
     const range = resolveRange(q.from, q.to);
     const rows = await computeThreeWay(prisma, {
       revenueType: { not: null },
-      approvalStatus: { in: RECONCILABLE_STATUSES },
+      OR: [...READY_FOR_TREASURER_WHERE.OR, { approvalStatus: FINAL }],
       status: { not: 'VOID' },
       paymentDate: { gte: range.start, lt: range.endExclusive },
       ...(q.businessUnitId ? { businessUnitId: q.businessUnitId } : {}),
@@ -533,16 +564,19 @@ threeWayRouter.get('/source-lines/:id/bank-candidates', requirePermission('reven
     const line = await loadEditableSourceLine(prisma, idSchema.parse(req.params.id));
     if (line.source === 'TUNAI') throw new AppError(400, 'CASH_NOT_BANK_MATCHED', 'Tunai tidak dicocokkan ke mutasi bank.');
     const payDay = dayIndex(line.payment.paymentDate);
+    // ?all=1: semua mutasi masuk yang belum dicocokkan (untuk dropdown pencarian), bukan hanya sekitar tanggal transaksi.
+    const all = req.query.all === '1';
     const rows = await prisma.bankStatementLine.findMany({
       where: {
         direction: 'CREDIT',
         matchStatus: { not: 'MATCHED' },
         bankAccount: { domain: 'PENERIMAAN' },
         statementImport: { status: { not: 'FINALIZED' } },
-        transactionDate: { gte: new Date((payDay - 3) * DAY_MS), lt: new Date((payDay + 4) * DAY_MS) },
+        ...(all ? {} : { transactionDate: { gte: new Date((payDay - 3) * DAY_MS), lt: new Date((payDay + 4) * DAY_MS) } }),
       },
       include: { bankAccount: { select: { code: true } } },
-      take: 200,
+      orderBy: { transactionDate: 'desc' },
+      take: all ? 1000 : 200,
     });
     const amount = toCents(line.amount);
     const abs = (v: bigint) => (v < 0n ? -v : v);
@@ -553,7 +587,7 @@ threeWayRouter.get('/source-lines/:id/bank-candidates', requirePermission('reven
     });
     res.json({
       success: true,
-      data: rows.slice(0, 20).map((b) => ({
+      data: (all ? rows : rows.slice(0, 20)).map((b) => ({
         id: b.id,
         transactionDate: isoDate(b.transactionDate),
         referenceNo: b.referenceNo,
@@ -682,7 +716,7 @@ threeWayRouter.post('/source-lines/:id/cash-check', requirePermission('revenue:r
       const line = await loadEditableSourceLine(tx, id);
       if (line.source !== 'TUNAI') throw new AppError(400, 'NOT_CASH_SOURCE', 'Pemeriksaan manual hanya untuk sumber Tunai.');
       const changed = await tx.paymentSourceLine.updateMany({
-        where: { id: line.id, payment: { approvalStatus: UNIT_VERIFIED } },
+        where: { id: line.id, payment: READY_FOR_TREASURER_WHERE },
         data: {
           cashCheckStatus: body.result,
           cashCheckNote: body.result === 'SELISIH' ? body.note! : body.note || null,
@@ -804,7 +838,7 @@ threeWayRouter.post('/source-lines/:id/mdr', requirePermission('revenue:reconcil
         );
       }
       const changed = await tx.paymentSourceLine.updateMany({
-        where: { id: line.id, payment: { approvalStatus: UNIT_VERIFIED } },
+        where: { id: line.id, payment: READY_FOR_TREASURER_WHERE },
         data: { mdrFeeAmount: fromCents(fee), mdrRecordedById: req.user!.userId, mdrRecordedByName: req.user!.fullName, mdrRecordedAt: new Date() },
       });
       if (changed.count !== 1) throw new AppError(409, 'STATUS_CHANGED', 'Status pendapatan sudah berubah. Muat ulang halaman.');

@@ -150,7 +150,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   function setWorkspace(ws: FinanceWorkspace): boolean {
     if (ws === 'PENERIMAAN' && !canAccessPenerimaan.value) {
-      triggerAccessDenied('Ruang Kerja Pendapatan');
+      triggerAccessDenied('Ruang Kerja Penerimaan');
       return false;
     }
     if (ws === 'PENGELUARAN' && !canAccessPengeluaran.value) {

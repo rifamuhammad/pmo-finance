@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { linkTestInvoice, cleanupTestInvoices } from './support/daily-invoice.js';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { makeRekonsiliasiCocok, cleanupRekonsiliasiCocok } from './support/rekonsiliasi-cocok.js';
@@ -48,6 +49,7 @@ describe('FIN-34 Verifikasi Pendapatan', () => {
     createdIds.push(id);
     const proof = await request(app).post(`${BASE}/${id}/lines/QRIS/proof`).set(auth(token)).send({ dataUrl: PNG, fileName: 'qris.png' });
     expect(proof.status).toBe(201);
+    await linkTestInvoice(token, id);
     const sent = await request(app).post(`${BASE}/${id}/submit`).set(auth(token)).send({});
     expect(sent.status).toBe(200);
     return id as string;
@@ -74,6 +76,8 @@ describe('FIN-34 Verifikasi Pendapatan', () => {
   });
 
   afterAll(cleanupRekonsiliasiCocok);
+
+  afterAll(cleanupTestInvoices);
 
   afterAll(async () => {
     const lines = await prisma.paymentSourceLine.findMany({ where: { paymentId: { in: createdIds } }, select: { id: true } });
@@ -133,11 +137,7 @@ describe('FIN-34 Verifikasi Pendapatan', () => {
     it('Dikirim > Terverifikasi > Final, jurnal diposting dan data terkunci', async () => {
       const id = await submitted();
 
-      // Bendahara tidak bisa melompati Manager Unit.
-      const early = await finalize(id, bendaharaToken);
-      expect(early.status).toBe(409);
-      expect(early.body.error.code).toBe('INVALID_STATUS');
-
+      // Catatan lama tetap bisa lewat verifikasi Manager Unit sebelum Bendahara.
       const v = await verify(id, unitManagerToken);
       expect(v.status).toBe(200);
       expect(v.body.data.status).toBe('UNIT_VERIFIED');
