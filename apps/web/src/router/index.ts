@@ -108,6 +108,20 @@ export const router = createRouter({
           meta: { title: 'Rekap per Sumber Bayar', permission: 'revenuerecap:view' },
         },
         {
+          // Pendapatan: upload dan daftar mutasi rekening koran (tanpa panel rekonsiliasi)
+          path: 'penerimaan/mutasi-bank',
+          name: 'penerimaan-mutasi-bank',
+          component: ReconciliationView,
+          meta: { title: 'Mutasi Bank', permission: 'reconciliation:view', mutasiOnly: true },
+        },
+        {
+          // Pendapatan: rekonsiliasi tiga sumber Buku Harian (Bendahara)
+          path: 'penerimaan/rekonsiliasi',
+          name: 'penerimaan-rekonsiliasi',
+          component: () => import('../modules/RekonsiliasiPenerimaanView.vue'),
+          meta: { title: 'Rekonsiliasi Bank', permission: 'revenue:reconcile' },
+        },
+        {
           // FIN-33 Pencatatan Selisih (Bendahara dan Manajer Unit)
           path: 'penerimaan/selisih',
           name: 'penerimaan-selisih',

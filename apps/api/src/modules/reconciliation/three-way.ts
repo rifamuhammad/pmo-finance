@@ -534,16 +534,19 @@ threeWayRouter.get('/source-lines/:id/bank-candidates', requirePermission('reven
     const line = await loadEditableSourceLine(prisma, idSchema.parse(req.params.id));
     if (line.source === 'TUNAI') throw new AppError(400, 'CASH_NOT_BANK_MATCHED', 'Tunai tidak dicocokkan ke mutasi bank.');
     const payDay = dayIndex(line.payment.paymentDate);
+    // ?all=1: semua mutasi masuk yang belum dicocokkan (untuk dropdown pencarian), bukan hanya sekitar tanggal transaksi.
+    const all = req.query.all === '1';
     const rows = await prisma.bankStatementLine.findMany({
       where: {
         direction: 'CREDIT',
         matchStatus: { not: 'MATCHED' },
         bankAccount: { domain: 'PENERIMAAN' },
         statementImport: { status: { not: 'FINALIZED' } },
-        transactionDate: { gte: new Date((payDay - 3) * DAY_MS), lt: new Date((payDay + 4) * DAY_MS) },
+        ...(all ? {} : { transactionDate: { gte: new Date((payDay - 3) * DAY_MS), lt: new Date((payDay + 4) * DAY_MS) } }),
       },
       include: { bankAccount: { select: { code: true } } },
-      take: 200,
+      orderBy: { transactionDate: 'desc' },
+      take: all ? 1000 : 200,
     });
     const amount = toCents(line.amount);
     const abs = (v: bigint) => (v < 0n ? -v : v);
@@ -554,7 +557,7 @@ threeWayRouter.get('/source-lines/:id/bank-candidates', requirePermission('reven
     });
     res.json({
       success: true,
-      data: rows.slice(0, 20).map((b) => ({
+      data: (all ? rows : rows.slice(0, 20)).map((b) => ({
         id: b.id,
         transactionDate: isoDate(b.transactionDate),
         referenceNo: b.referenceNo,

@@ -188,14 +188,21 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 icon: 'receipt-sub',
                 permission: 'revenue:view',
               },
+              {
+                id: 'rev-mutasi-bank',
+                label: 'Mutasi Bank',
+                to: '/penerimaan/mutasi-bank',
+                icon: 'statement',
+                permission: 'reconciliation:view',
+              },
             ],
           },
           {
-            id: 'reconciliation',
+            id: 'rev-rekonsiliasi',
             label: 'Rekonsiliasi Bank',
-            to: '/reconciliation',
+            to: '/penerimaan/rekonsiliasi',
             icon: 'bank',
-            permission: 'reconciliation:view',
+            permission: 'revenue:reconcile',
           },
           {
             // FIN-33: Bendahara dan Manajer Unit
@@ -550,7 +557,7 @@ function navigateTo(to: string) {
 
 // Dynamic Breadcrumb rendered inside <main> above H1 (DropX 1:1 pattern!)
 const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
-  const domainLabel = effectiveWorkspace.value === 'PENERIMAAN' ? 'Pendapatan' : 'Pengeluaran';
+  const domainLabel = effectiveWorkspace.value === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran';
   const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: '/dashboard' }];
 
   if (route.path === '/dashboard') {
@@ -565,6 +572,14 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     return base;
   }
   if (route.path === '/reconciliation') {
+    base.push({ label: 'Rekonsiliasi Bank' });
+    return base;
+  }
+  if (route.path === '/penerimaan/mutasi-bank') {
+    base.push({ label: 'Transaksi' }, { label: 'Mutasi Bank' });
+    return base;
+  }
+  if (route.path === '/penerimaan/rekonsiliasi') {
     base.push({ label: 'Rekonsiliasi Bank' });
     return base;
   }
@@ -903,7 +918,7 @@ onUnmounted(() => {
             :aria-selected="effectiveWorkspace === 'PENERIMAAN'"
             @click="switchWorkspace('PENERIMAAN')"
           >
-            Pendapatan
+            Penerimaan
           </button>
           <button
             type="button"
@@ -978,6 +993,7 @@ onUnmounted(() => {
                         <svg v-if="child.icon === 'journal'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="14" y2="11"/></svg>
                         <svg v-else-if="child.icon === 'file-text'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                         <svg v-else-if="child.icon === 'receipt-sub'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>
+                        <svg v-else-if="child.icon === 'statement'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 13l-2 2 2 2"/><path d="M7 15h6"/><path d="M15 12l2 2-2 2" transform="translate(0 2)"/><path d="M11 16h6"/></svg>
                         <svg v-else-if="child.icon === 'wallet'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>
                         <svg v-else-if="child.icon === 'layers'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
                         <svg v-else-if="child.icon === 'percent'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
@@ -1098,7 +1114,7 @@ onUnmounted(() => {
             v-if="!isGatewayScreen"
             type="button"
             class="tb-icon-btn"
-            title="Pilih Modul Awal (Pendapatan / Pengeluaran)"
+            title="Pilih Modul Awal (Penerimaan / Pengeluaran)"
             aria-label="Pilih Modul Awal"
             @click="backToModulePicker"
           >
@@ -1243,7 +1259,7 @@ onUnmounted(() => {
                       <div class="notif-badges">
                         <span class="notif-badge" :class="`tone-${n.tone || 'neutral'}`">{{ n.badgeLabel || 'Info' }}</span>
                         <span v-if="hasDualWorkspace && n.workspace && n.workspace !== 'SISTEM'" class="notif-ws-tag">
-                          {{ n.workspace === 'PENERIMAAN' ? 'Pendapatan' : 'Pengeluaran' }}
+                          {{ n.workspace === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran' }}
                         </span>
                       </div>
                       <span class="notif-time-wrap" :title="formatDateTime(n.createdAt)">

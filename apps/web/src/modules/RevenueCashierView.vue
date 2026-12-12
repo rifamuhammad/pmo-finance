@@ -2882,6 +2882,15 @@ function formatMethodLabel(method?: string): string {
   return method || 'Transfer';
 }
 
+// Invoice yang pembayarannya sedang berjalan lewat Buku Harian (Lengkapi Invoice) tidak dibayar lagi lewat tombol Bayar.
+function pendingDailyFor(inv: any): any | null {
+  return (
+    (inv?.payments || []).find(
+      (p: any) => p.revenueType && p.status !== 'VOID' && ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED'].includes(p.approvalStatus)
+    ) || null
+  );
+}
+
 function formatStageLabel(stage?: string): string {
   if (stage === 'UANG_MUKA') return 'Uang Muka';
   if (stage === 'TERMIN') return 'Termin';
@@ -3638,8 +3647,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                 </td>
                 <td class="col-num nowrap-cell">
                   <strong class="money" :class="inv.approvalStatus !== 'APPROVED' ? 'muted-money' : ''">{{ formatRupiah(inv.status === 'PAID' ? inv.totalAmount : inv.balanceDue) }}</strong>
-                  <div v-if="inv.approvalStatus !== 'APPROVED' && inv.status !== 'VOID'" class="cell-sub">Belum posting</div>
-                  <div v-else-if="Number(inv.paidAmount || 0) > 0 && inv.status !== 'PAID'" class="cell-sub">Total {{ formatRupiah(inv.totalAmount) }}</div>
+                  <div v-if="Number(inv.paidAmount || 0) > 0 && inv.status !== 'PAID'" class="cell-sub">Total {{ formatRupiah(inv.totalAmount) }}</div>
                   <div v-else class="cell-sub">{{ getTaxSchemeShort(inv.taxScheme) }}</div>
                 </td>
                 <td class="nowrap-cell">
@@ -3732,7 +3740,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                     </template>
                     <template v-else-if="['ISSUED', 'PARTIALLY_PAID'].includes(inv.status) && inv.approvalStatus === 'APPROVED'">
                       <button
-                        v-if="auth.hasPermission('payment:create')"
+                        v-if="!pendingDailyFor(inv) && auth.hasPermission('payment:create')"
                         type="button"
                         class="mini-action-btn soft"
                         @click="openPayModal(inv)"
@@ -3762,15 +3770,16 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                     >
                       Kwitansi
                     </button>
-                    <button
-                      v-else-if="hasPendingPayment(inv)"
-                      type="button"
-                      class="mini-action-btn locked-print"
-                      disabled
-                      title="Pembayaran sudah dicatat, menunggu persetujuan Bendahara di Buku Harian sebelum cetak Kwitansi"
+                    <!-- Tombol nonaktif tidak memunculkan tooltip, jadi keterangannya dipasang di pembungkus. -->
+                    <span
+                      v-else-if="pendingDailyFor(inv) || hasPendingPayment(inv)"
+                      class="locked-print-wrap"
+                      :title="pendingDailyFor(inv)
+                        ? `Kwitansi bisa diakses saat ${pendingDailyFor(inv).receiptNumber} difinalisasi`
+                        : 'Pembayaran sudah dicatat, menunggu persetujuan Bendahara sebelum cetak Kwitansi'"
                     >
-                      Kwitansi
-                    </button>
+                      <button type="button" class="mini-action-btn locked-print" disabled>Kwitansi</button>
+                    </span>
 
                     <button
                       v-if="['ISSUED', 'REJECTED'].includes(inv.status) && Number(inv.paidAmount) === 0 && auth.hasPermission('revenue:create')"
@@ -5382,6 +5391,10 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             <span>Pengaju / Operator</span>
             <strong>{{ reviewTargetType === 'INVOICE' ? (reviewTargetRow.createdByName || '-') : (reviewTargetRow.receivedByName || '-') }}</strong>
           </div>
+          <div v-if="reviewTargetType === 'INVOICE'">
+            <span>Jenis Tagihan</span>
+            <strong>{{ formatStageLabel(reviewTargetRow.invoiceType) }}</strong>
+          </div>
           <div>
             <span>Tanggal Dokumen</span>
             <strong>{{ formatDate(reviewTargetType === 'INVOICE' ? reviewTargetRow.issueDate : reviewTargetRow.paymentDate) }}</strong>
@@ -6659,6 +6672,8 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
 .cell-warn-red { font-size: 12px; color: #dc2626; font-weight: 600; margin-top: 2px; }
 .coa-missing { color: #dc2626; font-weight: 600; }
 .form-busy button[type='submit'] { pointer-events: none; opacity: 0.6; }
+.locked-print-wrap { display: inline-flex; cursor: not-allowed; }
+.locked-print-wrap > button { pointer-events: none; }
 .doc-btns { display: inline-flex; gap: 6px; justify-content: flex-end; }
 .row-ico-btn.active { background: #e0ecff; color: #1d4ed8; }
 .doc-preview-row td { background: #f8fafc; padding: 10px 12px; }
