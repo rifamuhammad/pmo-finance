@@ -62,6 +62,12 @@ const paymentInclude = {
       status: true,
       approvalStatus: true,
       totalAmount: true,
+      balanceDue: true,
+      // Pembayaran bertahap: catatan harian Final lain di invoice yang sama, untuk menghitung sisa tagihan saat itu.
+      payments: {
+        where: { revenueType: { not: null }, status: { not: 'VOID' }, approvalStatus: 'APPROVED' },
+        select: { id: true, grossAmount: true, approvedAt: true, journalEntryId: true },
+      },
       dppPpn: true,
       ppnAmount: true,
       businessUnitId: true,
@@ -86,14 +92,34 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
     invoice = { status: 'BELUM_ADA' as ComponentStatus };
   } else {
     const totalCents = toCents(inv.totalAmount);
-    const diff = grossCents - totalCents;
+    // Satu invoice bisa dibayar bertahap. Pembanding catatan ini adalah sisa tagihan sebelum catatan ini dibayar:
+    // catatan yang belum Final memakai sisa tagihan sekarang, catatan Final menambahkan kembali dirinya
+    // dan catatan Final sesudahnya.
+    // Sisa tagihan invoice baru berkurang saat jurnal pelunasan catatan ini diposting (journalEntryId terisi).
+    const isFinal = p.approvalStatus === 'APPROVED' && Boolean(p.journalEntryId);
+    const myApprovedAt = p.approvedAt?.getTime() ?? 0;
+    const paidFromHere = isFinal
+      ? (inv.payments ?? [])
+          .filter((o) => o.journalEntryId && (o.id === p.id || (o.approvedAt?.getTime() ?? 0) > myApprovedAt))
+          .reduce((sum, o) => sum + toCents(o.grossAmount), 0n)
+      : 0n;
+    const balanceBeforeCents = toCents(inv.balanceDue) + paidFromHere;
+    const partial = p.paymentStage === 'UANG_MUKA' || p.paymentStage === 'TERMIN';
+    const expectedCents = partial ? (grossCents <= balanceBeforeCents ? grossCents : balanceBeforeCents) : balanceBeforeCents;
+    const diff = grossCents - expectedCents;
     let status: ComponentStatus = 'COCOK';
     if (inv.status === 'VOID') {
       status = 'SELISIH';
       reasons.push(`Invoice ${inv.docNumber} sudah dibatalkan.`);
     } else if (diff !== 0n) {
       status = 'SELISIH';
-      reasons.push(`Nominal pendapatan ${rupiah(grossCents)} berbeda dengan invoice ${inv.docNumber} ${rupiah(totalCents)}.`);
+      reasons.push(
+        partial
+          ? `Nominal pendapatan ${rupiah(grossCents)} melebihi sisa tagihan invoice ${inv.docNumber} ${rupiah(balanceBeforeCents)}.`
+          : balanceBeforeCents === totalCents
+            ? `Nominal pendapatan ${rupiah(grossCents)} berbeda dengan invoice ${inv.docNumber} ${rupiah(totalCents)}.`
+            : `Nominal pelunasan ${rupiah(grossCents)} berbeda dengan sisa tagihan invoice ${inv.docNumber} ${rupiah(balanceBeforeCents)}.`
+      );
     }
     invoice = {
       status,
@@ -101,6 +127,10 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
       docNumber: inv.docNumber,
       customerName: inv.customer?.name ?? null,
       totalAmount: fromCents(totalCents),
+      balanceBefore: fromCents(balanceBeforeCents),
+      // Nominal yang ditagih untuk catatan ini: seluruh sisa tagihan, atau nominal DP/termin.
+      expectedAmount: fromCents(expectedCents),
+      paymentStage: p.paymentStage,
       difference: fromCents(diff),
     };
   }

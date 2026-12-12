@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * Rekonsiliasi Bank (workspace Pendapatan): hanya rekonsiliasi tiga sumber untuk Buku Harian
+ * Rekonsiliasi Pendapatan (workspace Penerimaan): hanya rekonsiliasi tiga sumber untuk Buku Harian
  * yang sudah sampai di Bendahara. Upload dan daftar mutasi rekening koran ada di Transaksi > Mutasi Bank.
  */
 import RekonsiliasiTigaSumberPanel from '../components/RekonsiliasiTigaSumberPanel.vue';
@@ -10,9 +10,9 @@ import RekonsiliasiTigaSumberPanel from '../components/RekonsiliasiTigaSumberPan
   <div class="rekon-page">
     <header class="rekon-head">
       <div>
-        <h1>Rekonsiliasi Bank</h1>
+        <h1>Rekonsiliasi Pendapatan</h1>
         <p>
-          Upload mutasi rekening koran dulu di menu <RouterLink to="/penerimaan/mutasi-bank">Transaksi &gt; Mutasi Bank</RouterLink>, lalu cocokkan di tabel ini.
+          Upload mutasi rekening koran dulu di menu <RouterLink to="/penerimaan/mutasi-bank">Rekonsiliasi Bank &gt; Mutasi Bank</RouterLink>, lalu cocokkan di tabel ini.
         </p>
       </div>
     </header>

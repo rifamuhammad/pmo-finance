@@ -364,6 +364,66 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(await prisma.auditLog.count({ where: { entityId: inv.id, action: 'OFFICIAL_INVOICE_APPROVED' } })).toBe(1);
     });
 
+    it('Satu invoice dibayar bertahap: DP lalu pelunasan lewat dua Buku Harian', async () => {
+      const staff = { Authorization: `Bearer ${staffTciToken}` };
+      const bend = { Authorization: `Bearer ${bendaharaToken}` };
+      const inv = await makeInvoice(unitTciId, { approvalStatus: 'APPROVED', status: 'ISSUED' });
+      await prisma.customerInvoice.update({
+        where: { id: inv.id },
+        data: { subtotal: '1100000.00', totalAmount: '1100000.00', balanceDue: '1100000.00' },
+      });
+
+      // DP 550.000
+      const dp = await createDraft(staffTciToken);
+      expect((await request(app).post(`${BASE}/${dp.id}/link-invoice`).set(staff).send({ customerInvoiceId: inv.id })).status).toBe(200);
+
+      // Catatan kedua belum boleh ditautkan selama DP belum difinalisasi.
+      const lunas = await createDraft(staffTciToken);
+      const blocked = await request(app).post(`${BASE}/${lunas.id}/link-invoice`).set(staff).send({ customerInvoiceId: inv.id });
+      expect(blocked.status).toBe(409);
+      expect(blocked.body.error.code).toBe('PAYMENT_ALREADY_PENDING');
+
+      await request(app).post(`${BASE}/${dp.id}/lines/TUNAI/proof`).set(staff).send({ dataUrl: PNG });
+      expect((await request(app).post(`${BASE}/${dp.id}/submit`).set(staff).send({})).status).toBe(200);
+      const dpLine = (await prisma.paymentSourceLine.findFirstOrThrow({ where: { paymentId: dp.id } })).id;
+      expect((await request(app).post(`/api/v1/reconciliation/three-way/source-lines/${dpLine}/cash-check`).set(bend).send({ result: 'COCOK' })).status).toBe(200);
+      const faktur = await request(app)
+        .put(`/api/v1/reconciliation/three-way/invoices/${inv.id}/faktur`)
+        .set(bend)
+        .send({ nomorFaktur: `0200${Date.now()}`.slice(0, 16), tanggalFaktur: today, dpp: '0.00', ppn: '0.00' });
+      expect(faktur.status).toBe(200);
+      const fin = await request(app).post(`${BASE}/${dp.id}/finalize`).set(bend).send({});
+      expect(fin.status, JSON.stringify(fin.body)).toBe(200);
+      let after = await prisma.customerInvoice.findUniqueOrThrow({ where: { id: inv.id } });
+      expect(after.status).toBe('PARTIALLY_PAID');
+      expect(after.balanceDue.toFixed(2)).toBe('550000.00');
+
+      // Pelunasan 550.000 ke invoice yang sama.
+      const linked = await request(app).post(`${BASE}/${lunas.id}/link-invoice`).set(staff).send({ customerInvoiceId: inv.id });
+      expect(linked.status, JSON.stringify(linked.body)).toBe(200);
+      await request(app).post(`${BASE}/${lunas.id}/lines/TUNAI/proof`).set(staff).send({ dataUrl: PNG });
+      expect((await request(app).post(`${BASE}/${lunas.id}/submit`).set(staff).send({})).status).toBe(200);
+      const lunasLine = (await prisma.paymentSourceLine.findFirstOrThrow({ where: { paymentId: lunas.id } })).id;
+      expect((await request(app).post(`/api/v1/reconciliation/three-way/source-lines/${lunasLine}/cash-check`).set(bend).send({ result: 'COCOK' })).status).toBe(200);
+      const fin2 = await request(app).post(`${BASE}/${lunas.id}/finalize`).set(bend).send({});
+      expect(fin2.status, JSON.stringify(fin2.body)).toBe(200);
+      after = await prisma.customerInvoice.findUniqueOrThrow({ where: { id: inv.id } });
+      expect(after.status).toBe('PAID');
+      expect(after.balanceDue.toFixed(2)).toBe('0.00');
+    });
+
+    it('Nominal Buku Harian melebihi sisa tagihan invoice ditolak', async () => {
+      const inv = await makeInvoice(unitTciId, { approvalStatus: 'APPROVED', status: 'PARTIALLY_PAID' });
+      await prisma.customerInvoice.update({ where: { id: inv.id }, data: { paidAmount: '450000.00', balanceDue: '100000.00' } });
+      const draft = await createDraft(staffTciToken);
+      const res = await request(app)
+        .post(`${BASE}/${draft.id}/link-invoice`)
+        .set('Authorization', `Bearer ${staffTciToken}`)
+        .send({ customerInvoiceId: inv.id });
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('AMOUNT_EXCEEDS_BALANCE');
+    });
+
     it('Bendahara belum melihat Draft dan catatan yang belum dilengkapi invoice', async () => {
       const draft = await createDraft(staffTciToken);
       const staff = { Authorization: `Bearer ${staffTciToken}` };

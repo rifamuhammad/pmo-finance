@@ -119,7 +119,7 @@ export const router = createRouter({
           path: 'penerimaan/rekonsiliasi',
           name: 'penerimaan-rekonsiliasi',
           component: () => import('../modules/RekonsiliasiPenerimaanView.vue'),
-          meta: { title: 'Rekonsiliasi Bank', permission: 'revenue:reconcile' },
+          meta: { title: 'Rekonsiliasi Pendapatan', permission: 'revenue:reconcile' },
         },
         {
           // FIN-33 Pencatatan Selisih (Bendahara dan Manajer Unit)

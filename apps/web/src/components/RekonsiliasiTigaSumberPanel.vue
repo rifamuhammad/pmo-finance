@@ -36,7 +36,7 @@ interface Row {
   grossAmount: string;
   result: 'COCOK' | 'SELISIH';
   reasons: string[];
-  invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; difference?: string };
+  invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; balanceBefore?: string; expectedAmount?: string; paymentStage?: string; difference?: string };
   faktur: { status: Status; invoiceId?: string; nomorFaktur?: string; tanggalFaktur?: string; dpp?: string; ppn?: string };
   sources: SourceRow[];
   discrepancy: { id: string; docNumber: string; status: string } | null;
@@ -83,6 +83,11 @@ const DISC_LABEL: Record<string, string> = {
 };
 const discForm = ref({ amount: '', cause: '' });
 const MDR_SOURCES = ['QRIS', 'DEBIT', 'KREDIT'];
+const STAGE_LABEL: Record<string, string> = { UANG_MUKA: 'DP', TERMIN: 'Termin', PELUNASAN: 'Pelunasan' };
+/** Pembayaran bertahap: nominal pembanding adalah tagihan tahap ini, bukan total invoice. */
+const isStaged = (inv: Row['invoice']) =>
+  Boolean(inv.paymentStage && inv.paymentStage !== 'PELUNASAN') || (inv.balanceBefore !== undefined && inv.balanceBefore !== inv.totalAmount);
+const invoiceAmount = (inv: Row['invoice']) => Number(inv.expectedAmount ?? inv.totalAmount ?? 0);
 const idr = (v: string | number | undefined) =>
   new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 2 }).format(Number(v || 0));
 
@@ -398,6 +403,7 @@ onMounted(load);
             </td>
             <td>
               <div class="cell-main">{{ r.invoice.docNumber || '-' }}</div>
+              <div v-if="isStaged(r.invoice)" class="cell-sub">{{ STAGE_LABEL[r.invoice.paymentStage || 'PELUNASAN'] }} dari {{ idr(r.invoice.totalAmount) }}</div>
               <span class="tag-pill" :data-s="r.invoice.status">{{ STATUS_LABEL[r.invoice.status] }}</span>
             </td>
             <td><span class="tag-pill" :data-s="r.faktur.status">{{ STATUS_LABEL[r.faktur.status] }}</span></td>
@@ -484,13 +490,16 @@ onMounted(load);
                   <div><span>Tanggal</span><strong>{{ selectedCandidate(s)!.transactionDate }}</strong></div>
                   <div class="wide"><span>Uraian</span><strong>{{ selectedCandidate(s)!.description }}</strong></div>
                   <div><span>Nominal mutasi</span><strong>{{ idr(selectedCandidate(s)!.amount) }}</strong></div>
-                  <div><span>Nominal invoice</span><strong>{{ detail.invoice.totalAmount ? idr(detail.invoice.totalAmount) : '-' }}</strong></div>
                   <div>
-                    <span>Selisih (invoice − mutasi)</span>
+                    <span>{{ isStaged(detail.invoice) ? `Tagihan tahap ini (${STAGE_LABEL[detail.invoice.paymentStage || 'PELUNASAN']})` : 'Nominal invoice' }}</span>
+                    <strong>{{ detail.invoice.id ? idr(invoiceAmount(detail.invoice)) : '-' }}</strong>
+                  </div>
+                  <div>
+                    <span>Selisih (tagihan − mutasi)</span>
                     <strong
-                      :class="Number(detail.invoice.totalAmount || 0) - Number(selectedCandidate(s)!.amount) === 0 ? 'ok' : 'bad'"
+                      :class="invoiceAmount(detail.invoice) - Number(selectedCandidate(s)!.amount) === 0 ? 'ok' : 'bad'"
                     >
-                      {{ idr(Number(detail.invoice.totalAmount || 0) - Number(selectedCandidate(s)!.amount)) }}
+                      {{ idr(invoiceAmount(detail.invoice) - Number(selectedCandidate(s)!.amount)) }}
                     </strong>
                   </div>
                 </div>
@@ -520,7 +529,13 @@ onMounted(load);
         <div class="tw-block">
           <template v-if="detail.invoice.id">
             <div class="tw-block-head">
-              <strong>{{ detail.invoice.docNumber }} · {{ detail.invoice.customerName || '-' }} · {{ idr(detail.invoice.totalAmount) }}</strong>
+              <div>
+                <strong>{{ detail.invoice.docNumber }} · {{ detail.invoice.customerName || '-' }} · {{ idr(detail.invoice.totalAmount) }}</strong>
+                <div v-if="isStaged(detail.invoice)" class="cell-sub">
+                  Dibayar bertahap. Catatan ini {{ STAGE_LABEL[detail.invoice.paymentStage || 'PELUNASAN'] }} {{ idr(invoiceAmount(detail.invoice)) }},
+                  sisa tagihan sebelum catatan ini {{ idr(detail.invoice.balanceBefore) }}.
+                </div>
+              </div>
               <span class="tw-inline">
                 <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="openInvoiceDetail">Lihat detail</button>
                 <span class="tw-chip" :data-s="detail.invoice.status">{{ STATUS_LABEL[detail.invoice.status] }}</span>

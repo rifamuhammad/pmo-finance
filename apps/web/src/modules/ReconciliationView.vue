@@ -142,7 +142,7 @@ const selectedAccount = computed(
   () => visibleBankAccounts.value.find((b) => b.id === selectedAccountId.value) || visibleBankAccounts.value[0] || null
 );
 
-// Menu Pendapatan > Transaksi > Mutasi Bank: hanya upload dan daftar mutasi, rekonsiliasi di halaman terpisah.
+// Menu Penerimaan > Rekonsiliasi Bank > Mutasi Bank: hanya upload dan daftar mutasi, rekonsiliasi di halaman terpisah.
 const reconRoute = useRoute();
 const mutasiOnly = computed(() => reconRoute.meta.mutasiOnly === true);
 const selectedAccountDomain = computed<'PENERIMAAN' | 'PENGELUARAN'>(() => getAccountDomain(selectedAccount.value));
@@ -835,7 +835,7 @@ onMounted(loadReconciliation);
         <p class="recon-subtitle">
           {{
             mutasiOnly
-              ? 'Upload dan lihat mutasi rekening koran rekening Penerimaan. Pencocokan dengan Buku Harian dilakukan di menu Rekonsiliasi Bank.'
+              ? 'Upload dan lihat mutasi rekening koran rekening Penerimaan. Pencocokan dengan Buku Harian dilakukan di menu Rekonsiliasi Pendapatan.'
               : auth.activeWorkspace === 'PENERIMAAN'
               ? 'Cocokkan mutasi rekening koran rekening Penerimaan dengan transaksi Buku Harian yang sudah disetujui.'
               : auth.activeWorkspace === 'PENGELUARAN'

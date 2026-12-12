@@ -212,6 +212,16 @@ function requireOwnUnitId(req: Request): string {
 
 const NOT_FOUND = () => new AppError(404, 'DAILY_REVENUE_NOT_FOUND', 'Catatan pendapatan harian tidak ditemukan.');
 
+/**
+ * Tahap pembayaran catatan terhadap invoice yang ditautkan: sama dengan sisa tagihan berarti pelunasan,
+ * kurang dari itu DP (pembayaran pertama) atau termin. Satu invoice boleh dibayar beberapa kali.
+ */
+type Money = Parameters<typeof toCents>[0];
+function paymentStageFor(grossAmount: Money, invoice: { balanceDue: Money; paidAmount: Money } | null) {
+  if (!invoice || toCents(grossAmount) >= toCents(invoice.balanceDue)) return 'PELUNASAN';
+  return toCents(invoice.paidAmount) === 0n ? 'UANG_MUKA' : 'TERMIN';
+}
+
 /** Status invoice yang masih bisa dibayar lewat pendapatan harian. */
 const LINKABLE_INVOICE_STATUSES = ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE', 'SENT'];
 
@@ -637,9 +647,18 @@ dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, 
       const derived = await buildDerivedFields(tx, unit, effective, {
         allowPendingInvoice: Boolean(effective.customerInvoiceId && effective.customerInvoiceId === before.customerInvoiceId),
       });
+      // Nominal berubah setelah invoice ditautkan: tahap pembayaran dihitung ulang, tidak boleh melebihi sisa tagihan.
+      let paymentStage: string | undefined;
+      if (effective.customerInvoiceId) {
+        const linkedInv = await tx.customerInvoice.findUnique({ where: { id: effective.customerInvoiceId } });
+        if (linkedInv && toCents(derived.grossAmount) > toCents(linkedInv.balanceDue)) {
+          throw new AppError(400, 'AMOUNT_EXCEEDS_BALANCE', `Nominal melebihi sisa tagihan invoice ${linkedInv.docNumber} (${fromCents(toCents(linkedInv.balanceDue))}).`);
+        }
+        paymentStage = paymentStageFor(derived.grossAmount, linkedInv);
+      }
       const changed = await tx.payment.updateMany({
         where: { id, approvalStatus: DRAFT },
-        data: { ...derived, referenceNo: input.referenceNo || before.receiptNumber },
+        data: { ...derived, ...(paymentStage ? { paymentStage } : {}), referenceNo: input.referenceNo || before.receiptNumber },
       });
       if (changed.count !== 1) {
         throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
@@ -829,6 +848,32 @@ dailyRevenueRouter.post('/:id/link-invoice', requirePermission('revenue:create')
     }
 
     const updated = await prisma.$transaction(async (tx) => {
+      // Satu invoice bisa dibayar bertahap (DP lalu pelunasan): nominal catatan tidak boleh melebihi sisa tagihan,
+      // dan hanya satu catatan yang boleh berjalan per invoice supaya sisa tagihan tidak terpakai dobel.
+      await tx.$executeRaw`SELECT id FROM "CustomerInvoice" WHERE id = ${body.customerInvoiceId} FOR UPDATE`;
+      const target = await tx.customerInvoice.findUnique({ where: { id: body.customerInvoiceId } });
+      if (target) {
+        const running = await tx.payment.findFirst({
+          where: {
+            customerInvoiceId: target.id,
+            id: { not: id },
+            status: { not: 'VOID' },
+            approvalStatus: { in: [DRAFT, SUBMITTED, UNIT_VERIFIED] },
+          },
+          select: { receiptNumber: true },
+        });
+        if (running) {
+          throw new AppError(409, 'PAYMENT_ALREADY_PENDING', `Invoice ${target.docNumber} sedang dibayar lewat ${running.receiptNumber}. Tunggu catatan itu difinalisasi dulu.`);
+        }
+        if (toCents(before.grossAmount) > toCents(target.balanceDue)) {
+          throw new AppError(
+            400,
+            'AMOUNT_EXCEEDS_BALANCE',
+            `Nominal ${before.receiptNumber} melebihi sisa tagihan invoice ${target.docNumber} (${fromCents(toCents(target.balanceDue))}).`
+          );
+        }
+      }
+      const paymentStage = paymentStageFor(before.grossAmount, target);
       const input: DailyRevenueInput = {
         revenueType: before.revenueType as DailyRevenueInput['revenueType'],
         paymentDate: before.paymentDate.toISOString().slice(0, 10),
@@ -843,7 +888,7 @@ dailyRevenueRouter.post('/:id/link-invoice', requirePermission('revenue:create')
         lines: before.sourceLines.map((l) => ({ source: l.source as RevenueSource, amount: fromCents(toCents(l.amount)) })),
       };
       const derived = await buildDerivedFields(tx, before.businessUnit!, input, { allowPendingInvoice: true });
-      const changed = await tx.payment.updateMany({ where: { id, approvalStatus: before.approvalStatus }, data: derived });
+      const changed = await tx.payment.updateMany({ where: { id, approvalStatus: before.approvalStatus }, data: { ...derived, paymentStage } });
       if (changed.count !== 1) {
         throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
       }

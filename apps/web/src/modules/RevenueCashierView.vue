@@ -219,9 +219,72 @@ function readyForTreasurer(raw: any): boolean {
 }
 // Id catatan harian yang sedang dilengkapi invoicenya. Setelah invoice tersimpan, invoice ditautkan ke catatan ini.
 const linkDailyRevenueId = ref<string | null>(null);
+// Lengkapi Invoice punya dua jalan: tautkan ke invoice yang sudah ada (DP, termin, pelunasan piutang)
+// atau buat invoice baru (pembayaran langsung lunas). Satu invoice boleh dibayar beberapa kali.
+const lengkapi = ref<{ raw: any; search: string; busyId: string; error: string } | null>(null);
 function openLengkapiInvoice(raw: any) {
+  lengkapi.value = { raw, search: '', busyId: '', error: '' };
+}
+function lengkapiCreateNew() {
+  const raw = lengkapi.value?.raw;
+  lengkapi.value = null;
+  if (!raw) return;
   openCreateInvoiceFromBukuHarian(raw);
   linkDailyRevenueId.value = raw.id;
+}
+const LINKABLE_INVOICE_STATUSES = ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE', 'SENT'];
+const linkableInvoices = computed(() => {
+  const st = lengkapi.value;
+  if (!st) return [];
+  const payer = String(st.raw.payerName || '').trim().toLowerCase();
+  const q = st.search.trim().toLowerCase();
+  return customerInvoices.value
+    .filter(
+      (inv) =>
+        inv.businessUnitId === st.raw.businessUnitId &&
+        inv.approvalStatus === 'APPROVED' &&
+        LINKABLE_INVOICE_STATUSES.includes(inv.status) &&
+        Number(inv.balanceDue) > 0 &&
+        !pendingDailyFor(inv)
+    )
+    .filter((inv) => !q || `${inv.docNumber} ${inv.customer?.name || ''} ${inv.activityTitle || ''}`.toLowerCase().includes(q))
+    .map((inv) => ({
+      inv,
+      samePayer: Boolean(payer) && String(inv.customer?.name || '').trim().toLowerCase() === payer,
+      overBalance: Number(st.raw.grossAmount || 0) > Number(inv.balanceDue || 0),
+      // Sama seperti backend: sama dengan sisa tagihan = pelunasan, kurang = DP (pertama kali) atau termin.
+      stage:
+        Number(st.raw.grossAmount || 0) >= Number(inv.balanceDue || 0)
+          ? 'Pelunasan'
+          : Number(inv.paidAmount || 0) === 0
+            ? 'DP'
+            : 'Termin',
+      remainingAfter: Math.max(0, Number(inv.balanceDue || 0) - Number(st.raw.grossAmount || 0)),
+    }))
+    .sort((a, b) => Number(b.samePayer) - Number(a.samePayer) || String(b.inv.issueDate).localeCompare(String(a.inv.issueDate)));
+});
+async function lengkapiLink(inv: any) {
+  const st = lengkapi.value;
+  if (!st || st.busyId) return;
+  st.busyId = inv.id;
+  st.error = '';
+  try {
+    const linked = await apiFetch<any>(`/revenue/daily-revenues/${encodeURIComponent(st.raw.id)}/link-invoice`, {
+      method: 'POST',
+      body: JSON.stringify({ customerInvoiceId: inv.id }),
+    });
+    lengkapi.value = null;
+    feedbackMsg.value =
+      linked.data.approvalStatus === 'PENDING_APPROVAL'
+        ? `${linked.data.receiptNumber} ditautkan ke invoice ${inv.docNumber} dan terkirim ke Bendahara.`
+        : `${linked.data.receiptNumber} ditautkan ke invoice ${inv.docNumber}.`;
+    await Promise.all([loadAll(), auth.refreshCounters()]);
+  } catch (err: any) {
+    if (lengkapi.value) {
+      lengkapi.value.error = err.message || 'Gagal menautkan invoice.';
+      lengkapi.value.busyId = '';
+    }
+  }
 }
 
 // Cek Bukti catatan harian: bukti bayar per sumber dan dokumen pendukung.
@@ -3346,7 +3409,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                     v-if="needsInvoice(item.raw) && auth.hasPermission('revenue:create')"
                     type="button"
                     class="mini-action-btn approve-ok"
-                    title="Buat invoice untuk catatan ini supaya layanan dan COA pendapatannya jelas"
+                    title="Tautkan ke invoice yang sudah ada atau buat invoice baru supaya layanan dan COA pendapatannya jelas"
                     @click="openLengkapiInvoice(item.raw)"
                   >
                     Lengkapi Invoice
@@ -5513,6 +5576,78 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
       </div>
     </ModalDialog>
 
+    <!-- Lengkapi Invoice: tautkan ke invoice yang ada atau buat invoice baru -->
+    <ModalDialog
+      :open="Boolean(lengkapi)"
+      :title="lengkapi ? `Lengkapi Invoice ${lengkapi.raw.receiptNumber}` : 'Lengkapi Invoice'"
+      maxWidth="680px"
+      @close="lengkapi = null"
+    >
+      <div v-if="lengkapi" class="clean-form">
+        <div class="lk-summary">
+          <div><span>Pembayar</span><strong>{{ lengkapi.raw.payerName || '-' }}</strong></div>
+          <div><span>Tanggal</span><strong>{{ formatDate(lengkapi.raw.paymentDate) }}</strong></div>
+          <div><span>Nominal masuk</span><strong>{{ formatRupiah(lengkapi.raw.grossAmount) }}</strong></div>
+        </div>
+        <AlertBanner v-if="lengkapi.error" variant="danger" title="Perhatian" :message="lengkapi.error" @dismiss="lengkapi && (lengkapi.error = '')" />
+
+        <div class="lk-option">
+          <div class="lk-option-head">
+            <div>
+              <strong>Tautkan ke invoice yang sudah ada</strong>
+              <div class="cell-sub">Untuk DP, termin, atau pelunasan. Satu invoice bisa dibayar beberapa kali sampai sisa tagihannya habis.</div>
+            </div>
+          </div>
+          <input v-model="lengkapi.search" type="search" class="lk-search" placeholder="Cari nomor invoice, pelanggan, atau kegiatan" />
+          <div class="lk-list">
+            <div v-if="linkableInvoices.length === 0" class="cell-sub lk-empty">
+              Tidak ada invoice unit ini yang masih punya sisa tagihan.
+            </div>
+            <div v-for="row in linkableInvoices" :key="row.inv.id" class="lk-item" :class="{ disabled: row.overBalance }">
+              <div class="lk-item-main">
+                <div>
+                  <span class="mono-code">{{ row.inv.docNumber }}</span>
+                  <span class="tag-pill lk-type">{{ formatStageLabel(row.inv.invoiceType) }}</span>
+                  <span v-if="row.samePayer" class="tag-pill lk-same">Pembayar sama</span>
+                </div>
+                <div class="cell-sub">{{ row.inv.customer?.name || '-' }}<template v-if="row.inv.activityTitle"> · {{ row.inv.activityTitle }}</template></div>
+                <div class="cell-sub">
+                  Total {{ formatRupiah(row.inv.totalAmount) }} · Dibayar {{ formatRupiah(row.inv.paidAmount) }} ·
+                  <strong>Sisa {{ formatRupiah(row.inv.balanceDue) }}</strong>
+                </div>
+                <div v-if="row.overBalance" class="lk-warn">Nominal masuk melebihi sisa tagihan invoice ini.</div>
+                <div v-else class="lk-stage">
+                  Dicatat sebagai <strong>{{ row.stage }}</strong><template v-if="row.remainingAfter > 0">, sisa setelah ini {{ formatRupiah(row.remainingAfter) }}</template><template v-else>, invoice jadi lunas</template>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="mini-action-btn approve-ok modal-action-btn"
+                :disabled="row.overBalance || Boolean(lengkapi.busyId)"
+                @click="lengkapiLink(row.inv)"
+              >
+                {{ lengkapi.busyId === row.inv.id ? 'Menautkan...' : 'Tautkan' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="lk-option lk-option-new">
+          <div class="lk-option-head">
+            <div>
+              <strong>Buat invoice baru</strong>
+              <div class="cell-sub">Untuk pembayaran langsung, atau invoice per tahap (misalnya invoice DP sendiri). Isian invoice diambil dari catatan ini.</div>
+            </div>
+            <button type="button" class="pill-btn-soft" :disabled="Boolean(lengkapi.busyId)" @click="lengkapiCreateNew">Buat Invoice Baru</button>
+          </div>
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" class="pill-btn-soft" @click="lengkapi = null">Batal</button>
+        </div>
+      </div>
+    </ModalDialog>
+
     <!-- Cek Bukti: bukti bayar per sumber dan dokumen pendukung dari input harian, juga dari invoice -->
     <ModalDialog
       :open="dailyDocsOpen"
@@ -7248,5 +7383,25 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
   .bh-toolbar-selects { width: 100%; }
   .bh-toolbar-selects .pill-select { flex: 1 1 calc(50% - 4px); min-width: 140px; }
   .poital-card { padding: 14px; }
+}
+.lk-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 10px 12px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; }
+.lk-summary span { display: block; font-size: 12px; color: #64748b; }
+.lk-summary strong { font-size: 14px; color: #0f172a; }
+.lk-option { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.lk-option-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.lk-option-head strong { font-size: 14px; color: #0f172a; }
+.lk-search { width: 100%; height: 36px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 0 12px; font-size: 13.5px; }
+.lk-list { max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.lk-empty { padding: 10px 2px; }
+.lk-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 8px; }
+.lk-item.disabled { background: #f8fafc; }
+.lk-item-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.lk-type, .lk-same { margin-left: 6px; font-size: 11px; }
+.lk-same { background: #ecfdf5; color: #047857; }
+.lk-warn { font-size: 12px; color: #b91c1c; font-weight: 600; }
+.lk-stage { font-size: 12px; color: #1e3a8a; }
+@media (max-width: 640px) {
+  .lk-summary { grid-template-columns: 1fr; }
+  .lk-option-head, .lk-item { flex-direction: column; align-items: stretch; }
 }
 </style>

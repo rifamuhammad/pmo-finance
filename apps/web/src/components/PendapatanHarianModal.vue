@@ -4,7 +4,8 @@
  * Isian: jenis pendapatan, tanggal, nama pembayar, rincian, uraian kegiatan, sumber pembayaran (dropdown per baris
  * dengan nominal dan bukti bayar), dokumen pendukung (bisa lebih dari satu, nama diisi manual), dan catatan.
  * Bukti bayar wajib untuk setiap sumber, termasuk Tunai. Status Draft lalu Kirim.
- * Invoice tidak dipilih di sini: dilengkapi lewat tombol Lengkapi Invoice di tabel Buku Harian.
+ * Invoice tidak dipilih di sini: dilengkapi lewat tombol Lengkapi Invoice di tabel Buku Harian
+ * (tautkan ke invoice yang sudah ada untuk DP/termin/pelunasan, atau buat invoice baru).
  * Unit tidak dipilih di sini: server mengisinya dari akun Staff Unit.
  */
 import { computed, ref, watch } from 'vue';
