@@ -1,103 +1,153 @@
 <script setup lang="ts">
 /**
- * FIN-29 Target Pendapatan (GM PMO).
- * Target per unit, per bulan, per jenis (Eksternal / Internal UT). Bulan berjalan dan bulan lalu terkunci.
- * Data dari GET /revenue/targets?year=, disimpan lewat PUT /revenue/targets per unit.
+ * Target Pendapatan (FIN-29, lanjutan upload RAB).
+ * GM PMO mengisi target lewat upload Excel: satu baris per rincian, terikat ke layanan dan akun COA.
+ * Target Eksternal unit per bulan = jumlah rincian. Bulan berjalan dan bulan lalu terkunci.
+ * Data: GET /revenue/targets?year= (ringkasan per unit), GET /revenue/targets/details?year= (rincian per Akun COA),
+ * POST /revenue/targets/upload/preview lalu /upload, GET /revenue/targets/template.
  */
 import { ref, computed, onMounted, watch } from 'vue';
-import { apiFetch } from '../services/api';
+import { apiFetch, downloadApiBlob } from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import { formatRupiah } from '../utils/format';
-import CurrencyInput from '../components/CurrencyInput.vue';
+import TargetCoaTree, { type TreeUnit } from '../components/TargetCoaTree.vue';
 
 interface MonthTarget { month: number; eksternal: number; internalUt: number; total: number; locked: boolean }
 interface UnitTarget {
-  id: string;
-  code: string;
-  name: string;
-  months: MonthTarget[];
-  totalEksternal: number;
-  totalInternalUt: number;
-  total: number;
-  updatedAt: string | null;
+  id: string; code: string; name: string; months: MonthTarget[];
+  totalEksternal: number; totalInternalUt: number; total: number; updatedAt: string | null;
 }
-interface TargetYear {
-  year: number;
-  currentPeriod: string;
-  units: UnitTarget[];
-  totals: { eksternal: number; internalUt: number; total: number };
+interface TargetYear { year: number; currentPeriod: string; units: UnitTarget[]; totals: { eksternal: number; internalUt: number; total: number } }
+interface Details { year: number; units: TreeUnit[]; totals: { annualTarget: number; months: number[] } }
+interface Issue { row: number | null; message: string }
+interface Preview {
+  year: number; lockedMonths: number[]; rowCount: number; validCount: number; errors: Issue[]; warnings: Issue[]; canSave: boolean;
+  totals: { annualTarget: number; months: number[] }; units: TreeUnit[]; fileName: string | null;
 }
 
-const MONTHS = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
 const auth = useAuthStore();
-const canEdit = computed(() => auth.hasPermission('revenuetarget:create'));
+const canUpload = computed(() => auth.hasPermission('revenuetarget:create'));
 
 const thisYear = new Date().getFullYear();
 const year = ref(thisYear + (new Date().getMonth() === 11 ? 1 : 0));
 const yearOptions = computed(() => Array.from({ length: 5 }, (_, i) => thisYear - 1 + i));
 
 const data = ref<TargetYear | null>(null);
-const selectedUnitId = ref('');
-const draft = ref<Array<{ month: number; eksternal: number; internalUt: number; locked: boolean }>>([]);
+const details = ref<Details | null>(null);
 const loading = ref(false);
-const saving = ref(false);
 const errorMsg = ref('');
 const okMsg = ref('');
 
-const selectedUnit = computed(() => data.value?.units.find((u) => u.id === selectedUnitId.value) ?? null);
-const draftTotals = computed(() => {
-  const eksternal = draft.value.reduce((s, m) => s + (Number(m.eksternal) || 0), 0);
-  const internalUt = draft.value.reduce((s, m) => s + (Number(m.internalUt) || 0), 0);
-  return { eksternal, internalUt, total: eksternal + internalUt };
-});
-const openMonths = computed(() => draft.value.filter((m) => !m.locked));
-const isDirty = computed(() => {
-  const u = selectedUnit.value;
-  if (!u) return false;
-  return draft.value.some((m, i) => m.eksternal !== u.months[i].eksternal || m.internalUt !== u.months[i].internalUt);
-});
+const fileInput = ref<HTMLInputElement | null>(null);
+const fileName = ref('');
+const fileBase64 = ref('');
+const preview = ref<Preview | null>(null);
+const checking = ref(false);
+const saving = ref(false);
+const downloading = ref(false);
 
-function resetDraft() {
-  const u = selectedUnit.value;
-  draft.value = u ? u.months.map((m) => ({ month: m.month, eksternal: m.eksternal, internalUt: m.internalUt, locked: m.locked })) : [];
-}
-
-function applyData(next: TargetYear) {
-  data.value = next;
-  if (!next.units.some((u) => u.id === selectedUnitId.value)) selectedUnitId.value = next.units[0]?.id ?? '';
-  resetDraft();
-}
+const showInternal = computed(() => (data.value?.totals.internalUt ?? 0) > 0);
+const detailByUnit = computed(() => new Map((details.value?.units ?? []).map((u) => [u.id, u])));
+const lockedCount = computed(() => data.value?.units[0]?.months.filter((m) => m.locked).length ?? 0);
 
 async function load() {
   loading.value = true;
   errorMsg.value = '';
   try {
-    applyData((await apiFetch<TargetYear>(`/revenue/targets?year=${year.value}`)).data);
+    const [t, d] = await Promise.all([
+      apiFetch<TargetYear>(`/revenue/targets?year=${year.value}`),
+      apiFetch<Details>(`/revenue/targets/details?year=${year.value}`),
+    ]);
+    data.value = t.data;
+    details.value = d.data;
   } catch (err: any) {
     data.value = null;
+    details.value = null;
     errorMsg.value = err.message || 'Gagal memuat target pendapatan.';
   } finally {
     loading.value = false;
   }
 }
 
-async function save() {
-  if (!selectedUnit.value || !openMonths.value.length) return;
-  saving.value = true;
+async function downloadTemplate() {
+  downloading.value = true;
+  errorMsg.value = '';
+  try {
+    await downloadApiBlob(`/revenue/targets/template?year=${year.value}`, `Template Target Pendapatan ${year.value}.xlsx`);
+  } catch (err: any) {
+    errorMsg.value = err.message || 'Gagal mengunduh template.';
+  } finally {
+    downloading.value = false;
+  }
+}
+
+function pickFile() {
+  fileInput.value?.click();
+}
+
+function readAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('File tidak bisa dibaca.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function onFile(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
   errorMsg.value = '';
   okMsg.value = '';
+  preview.value = null;
+  if (!/\.xlsx$/i.test(file.name)) {
+    errorMsg.value = 'Gunakan file Excel .xlsx dari template Target Pendapatan.';
+    return;
+  }
+  if (file.size > 3 * 1024 * 1024) {
+    errorMsg.value = 'File terlalu besar, maksimal 3 MB.';
+    return;
+  }
+  checking.value = true;
   try {
-    const res = await apiFetch<TargetYear>('/revenue/targets', {
-      method: 'PUT',
-      body: JSON.stringify({
-        businessUnitId: selectedUnit.value.id,
-        year: year.value,
-        months: openMonths.value.map((m) => ({ month: m.month, eksternal: Number(m.eksternal) || 0, internalUt: Number(m.internalUt) || 0 })),
-      }),
+    fileName.value = file.name;
+    fileBase64.value = await readAsBase64(file);
+    const res = await apiFetch<Preview>('/revenue/targets/upload/preview', {
+      method: 'POST',
+      body: JSON.stringify({ fileBase64: fileBase64.value, fileName: file.name, year: year.value }),
     });
-    applyData(res.data);
-    okMsg.value = `Target ${selectedUnit.value?.code ?? ''} tahun ${year.value} tersimpan.`;
+    preview.value = res.data;
+  } catch (err: any) {
+    errorMsg.value = err.message || 'Gagal membaca file.';
+  } finally {
+    checking.value = false;
+  }
+}
+
+function cancelPreview() {
+  preview.value = null;
+  fileBase64.value = '';
+  fileName.value = '';
+}
+
+async function saveUpload() {
+  if (!preview.value?.canSave) return;
+  saving.value = true;
+  errorMsg.value = '';
+  try {
+    const res = await apiFetch<{ year: number; units: Array<{ code: string; itemCount: number; annualTarget: number }> }>('/revenue/targets/upload', {
+      method: 'POST',
+      body: JSON.stringify({ fileBase64: fileBase64.value, fileName: fileName.value, year: year.value }),
+    });
+    const savedYear = res.data.year;
+    okMsg.value = `Target ${savedYear} tersimpan dari ${fileName.value}: ${res.data.units.map((u) => `${u.code.replace(/^BU-/, 'PMO-')} ${u.itemCount} rincian`).join(', ')}.`;
+    cancelPreview();
+    if (year.value !== savedYear) year.value = savedYear;
+    else await load();
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal menyimpan target.';
   } finally {
@@ -105,15 +155,11 @@ async function save() {
   }
 }
 
-function money(n: number): string {
-  return n ? formatRupiah(n) : '-';
-}
+const money = (n: number) => (n ? formatRupiah(n) : '-');
+const short = (n: number) => (n ? n.toLocaleString('id-ID') : '-');
+const fmtDate = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : '');
 
 watch(year, load);
-watch(selectedUnitId, () => {
-  okMsg.value = '';
-  resetDraft();
-});
 onMounted(load);
 </script>
 
@@ -123,140 +169,158 @@ onMounted(load);
       <div>
         <h1 class="tg-title">Target Pendapatan</h1>
         <p class="tg-sub">
-          Target per unit, per bulan, dipisah Eksternal dan Internal UT. Ditetapkan GM PMO dan dipakai sebagai pembanding di laporan target vs realisasi.
+          Target diisi GM PMO lewat upload Excel RAB, satu baris per rincian layanan. Akun COA mengikuti master Tarif Layanan.
           Target bulan yang sudah berjalan tidak bisa diubah.
         </p>
       </div>
-      <label class="tg-field">
-        <span>Tahun</span>
-        <select v-model.number="year" class="input">
-          <option v-for="y in yearOptions" :key="y" :value="y">{{ y }}</option>
-        </select>
-      </label>
+      <div class="tg-tools">
+        <label class="tg-field">
+          <span>Tahun</span>
+          <select v-model.number="year" class="input">
+            <option v-for="y in yearOptions" :key="y" :value="y">{{ y }}</option>
+          </select>
+        </label>
+        <template v-if="canUpload">
+          <button type="button" class="btn" :disabled="downloading" @click="downloadTemplate">
+            {{ downloading ? 'Mengunduh...' : 'Unduh Template' }}
+          </button>
+          <button type="button" class="btn btn-primary" :disabled="checking || saving" @click="pickFile">
+            {{ checking ? 'Membaca file...' : 'Upload Excel' }}
+          </button>
+          <input ref="fileInput" type="file" accept=".xlsx" hidden @change="onFile" />
+        </template>
+      </div>
     </header>
 
     <div v-if="errorMsg" class="tg-alert" role="alert">{{ errorMsg }}</div>
     <div v-if="okMsg" class="tg-ok" role="status">{{ okMsg }}</div>
 
+    <!-- Pratinjau upload -->
+    <section v-if="preview" class="tg-preview">
+      <div class="tg-preview-head">
+        <div>
+          <h2 class="tg-h2">Pratinjau upload · {{ preview.fileName }}</h2>
+          <p class="tg-muted">
+            Tahun {{ preview.year }} · {{ preview.rowCount }} baris dibaca · {{ preview.validCount }} rincian valid ·
+            total <strong>{{ money(preview.totals.annualTarget) }}</strong>
+            <template v-if="preview.lockedMonths.length && preview.lockedMonths.length < 12">
+              · bulan {{ preview.lockedMonths.map((m) => MONTHS[m - 1]).join(', ') }} terkunci
+            </template>
+          </p>
+        </div>
+        <div class="tg-actions">
+          <button type="button" class="btn" :disabled="saving" @click="cancelPreview">Batal</button>
+          <button type="button" class="btn btn-primary" :disabled="saving || !preview.canSave" @click="saveUpload">
+            {{ saving ? 'Menyimpan...' : 'Simpan Target' }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="preview.errors.length" class="tg-issues tg-issues-err">
+        <strong>{{ preview.errors.length }} kesalahan, perbaiki di Excel lalu upload lagi:</strong>
+        <ul>
+          <li v-for="(e, i) in preview.errors" :key="i"><span v-if="e.row" class="tg-rowtag">Baris {{ e.row }}</span> {{ e.message }}</li>
+        </ul>
+      </div>
+      <div v-if="preview.warnings.length" class="tg-issues tg-issues-warn">
+        <strong>Perhatian:</strong>
+        <ul>
+          <li v-for="(w, i) in preview.warnings" :key="i"><span v-if="w.row" class="tg-rowtag">Baris {{ w.row }}</span> {{ w.message }}</li>
+        </ul>
+      </div>
+
+      <TargetCoaTree v-if="preview.units.length" :units="preview.units" :totals="preview.totals" show-row-number />
+    </section>
+
     <div v-if="loading" class="tg-muted">Memuat target...</div>
     <template v-else-if="data">
       <h2 class="tg-h2">Ringkasan tahun {{ data.year }}</h2>
+      <p v-if="lockedCount === 12" class="tg-muted">Semua bulan di tahun {{ data.year }} sudah berjalan. Target tidak bisa diubah lagi.</p>
       <div class="tg-table-wrap">
         <table class="tg-table">
           <thead>
             <tr>
               <th>Unit</th>
-              <th class="tg-num">Eksternal</th>
-              <th class="tg-num">Internal UT</th>
-              <th class="tg-num">Total setahun</th>
-              <th>Terakhir diubah</th>
+              <th class="tg-num">Target Eksternal</th>
+              <th v-if="showInternal" class="tg-num">Internal UT</th>
+              <th class="tg-num">Rincian</th>
+              <th>Upload terakhir</th>
+              <th v-for="m in MONTHS" :key="m" class="tg-num tg-m">{{ m }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr
-              v-for="u in data.units"
-              :key="u.id"
-              class="tg-row-click"
-              :class="{ 'tg-row-active': u.id === selectedUnitId }"
-              @click="selectedUnitId = u.id"
-            >
-              <td>{{ u.code }} · {{ u.name }}</td>
-              <td class="tg-num">{{ money(u.totalEksternal) }}</td>
-              <td class="tg-num">{{ money(u.totalInternalUt) }}</td>
-              <td class="tg-num"><strong>{{ money(u.total) }}</strong></td>
-              <td class="tg-muted">{{ u.updatedAt ? new Date(u.updatedAt).toLocaleString('id-ID') : 'Belum diisi' }}</td>
+            <tr v-for="u in data.units" :key="u.id">
+              <td>{{ u.code.replace(/^BU-/, 'PMO-') }} · {{ u.name }}</td>
+              <td class="tg-num"><strong>{{ money(u.totalEksternal) }}</strong></td>
+              <td v-if="showInternal" class="tg-num">{{ money(u.totalInternalUt) }}</td>
+              <td class="tg-num">{{ detailByUnit.get(u.id)?.itemCount ?? 0 }}</td>
+              <td class="tg-muted">
+                <template v-if="detailByUnit.get(u.id)?.lastUpload">
+                  {{ fmtDate(detailByUnit.get(u.id)!.lastUpload!.at) }}
+                  <div class="tg-file">{{ detailByUnit.get(u.id)!.lastUpload!.fileName }}</div>
+                </template>
+                <template v-else>{{ u.total ? 'Diisi manual' : 'Belum ada' }}</template>
+              </td>
+              <td v-for="m in u.months" :key="m.month" class="tg-num tg-m" :class="{ 'tg-locked': m.locked }" :title="m.locked ? 'Terkunci' : ''">
+                {{ short(m.eksternal) }}
+              </td>
             </tr>
           </tbody>
           <tfoot>
             <tr>
               <th>Total</th>
               <th class="tg-num">{{ money(data.totals.eksternal) }}</th>
-              <th class="tg-num">{{ money(data.totals.internalUt) }}</th>
-              <th class="tg-num">{{ money(data.totals.total) }}</th>
+              <th v-if="showInternal" class="tg-num">{{ money(data.totals.internalUt) }}</th>
               <th></th>
+              <th></th>
+              <th v-for="(_, i) in MONTHS" :key="i" class="tg-num tg-m">{{ short(data.units.reduce((s, u) => s + u.months[i].eksternal, 0)) }}</th>
             </tr>
           </tfoot>
         </table>
       </div>
+      <p class="tg-legend"><span class="tg-swatch"></span> Bulan terkunci (sudah berjalan atau lewat)</p>
 
-      <template v-if="selectedUnit">
-        <div class="tg-unit-head">
-          <h2 class="tg-h2">Target bulanan {{ selectedUnit.code }} · {{ selectedUnit.name }}</h2>
-          <div v-if="canEdit" class="tg-actions">
-            <button type="button" class="btn" :disabled="saving || !isDirty" @click="resetDraft">Batalkan perubahan</button>
-            <button type="button" class="btn btn-primary" :disabled="saving || !isDirty || !openMonths.length" @click="save">
-              {{ saving ? 'Menyimpan...' : 'Simpan target' }}
-            </button>
-          </div>
-        </div>
-        <p v-if="canEdit && !openMonths.length" class="tg-muted">Semua bulan di tahun {{ year }} sudah berjalan, target tidak bisa diubah lagi.</p>
-        <div class="tg-table-wrap">
-          <table class="tg-table">
-            <thead>
-              <tr>
-                <th>Bulan</th>
-                <th class="tg-num tg-input-col">Eksternal (Rp)</th>
-                <th class="tg-num tg-input-col">Internal UT (Rp)</th>
-                <th class="tg-num">Total</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="m in draft" :key="m.month">
-                <td>{{ MONTHS[m.month - 1] }}</td>
-                <td class="tg-num">
-                  <CurrencyInput v-if="canEdit && !m.locked" v-model="m.eksternal" :min="0" :id="`tg-eks-${m.month}`" />
-                  <span v-else>{{ money(m.eksternal) }}</span>
-                </td>
-                <td class="tg-num">
-                  <CurrencyInput v-if="canEdit && !m.locked" v-model="m.internalUt" :min="0" :id="`tg-int-${m.month}`" />
-                  <span v-else>{{ money(m.internalUt) }}</span>
-                </td>
-                <td class="tg-num"><strong>{{ money((Number(m.eksternal) || 0) + (Number(m.internalUt) || 0)) }}</strong></td>
-                <td>
-                  <span class="tg-pill" :class="m.locked ? 'tg-pill-lock' : 'tg-pill-open'">{{ m.locked ? 'Terkunci' : 'Bisa diubah' }}</span>
-                </td>
-              </tr>
-            </tbody>
-            <tfoot>
-              <tr>
-                <th>Total setahun</th>
-                <th class="tg-num">{{ money(draftTotals.eksternal) }}</th>
-                <th class="tg-num">{{ money(draftTotals.internalUt) }}</th>
-                <th class="tg-num">{{ money(draftTotals.total) }}</th>
-                <th></th>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      </template>
+      <h2 class="tg-h2">Rincian per Akun COA</h2>
+      <TargetCoaTree v-if="details && details.units.length" :units="details.units" :totals="details.totals" />
+      <div v-else class="tg-empty">
+        Belum ada rincian target tahun {{ year }}.
+        <template v-if="canUpload"> Unduh template, isi rincian per layanan, lalu upload.</template>
+      </div>
     </template>
   </div>
 </template>
 
 <style scoped>
-.tg-page { display: flex; flex-direction: column; gap: 16px; padding: 4px 0 24px; }
-.tg-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.tg-page { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 24px; }
+.tg-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
 .tg-title { margin: 0; font-size: 1.35rem; }
 .tg-sub { margin: 4px 0 0; color: #64748b; font-size: 0.9rem; max-width: 760px; }
-.tg-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: #475569; min-width: 120px; }
+.tg-tools { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.tg-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: #475569; min-width: 110px; }
 .tg-alert { padding: 10px 12px; border-radius: 8px; background: #fdecec; color: #9b1c1c; font-size: 0.88rem; }
 .tg-ok { padding: 10px 12px; border-radius: 8px; background: #e8f6ee; color: #14532d; font-size: 0.88rem; }
 .tg-h2 { margin: 8px 0 0; font-size: 1rem; }
-.tg-unit-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
 .tg-actions { display: flex; gap: 8px; }
+.tg-preview { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid #c7d7f5; border-radius: 12px; background: #f8fbff; }
+.tg-preview-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.tg-preview-head .tg-h2 { margin: 0; }
+.tg-issues { padding: 10px 12px; border-radius: 8px; font-size: 0.85rem; }
+.tg-issues ul { margin: 6px 0 0; padding-left: 18px; max-height: 220px; overflow-y: auto; }
+.tg-issues li { margin: 2px 0; }
+.tg-issues-err { background: #fdecec; color: #9b1c1c; }
+.tg-issues-warn { background: #fff7e6; color: #8a5a00; }
+.tg-rowtag { display: inline-block; font-size: 0.75rem; font-weight: 600; padding: 0 6px; border-radius: 4px; background: rgba(0, 0, 0, 0.06); }
 .tg-table-wrap { overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; }
-.tg-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-.tg-table th, .tg-table td { padding: 8px 12px; border-bottom: 1px solid #f1f5f9; text-align: left; white-space: nowrap; }
+.tg-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+.tg-table th, .tg-table td { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; text-align: left; white-space: nowrap; }
 .tg-table thead th { background: #f8fafc; color: #475569; font-weight: 600; }
 .tg-table tfoot th { background: #f8fafc; }
 .tg-num { text-align: right !important; font-variant-numeric: tabular-nums; }
-.tg-input-col { width: 220px; }
-.tg-row-click { cursor: pointer; }
-.tg-row-click:hover { background: #f8fafc; }
-.tg-row-active { background: #eef2ff !important; }
-.tg-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; }
-.tg-pill-lock { background: #f1f5f9; color: #475569; }
-.tg-pill-open { background: #e8f6ee; color: #14532d; }
-.tg-muted { color: #64748b; font-size: 0.88rem; }
+.tg-m { min-width: 90px; }
+.tg-locked { background: #f1f5f9; color: #64748b; }
+.tg-file { font-size: 0.74rem; color: #94a3b8; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.tg-legend { margin: -6px 0 0; font-size: 0.76rem; color: #64748b; display: flex; align-items: center; gap: 6px; }
+.tg-swatch { width: 12px; height: 12px; border-radius: 3px; background: #f1f5f9; border: 1px solid #e2e8f0; }
+.tg-muted { color: #64748b; font-size: 0.86rem; margin: 2px 0 0; }
+.tg-empty { padding: 18px; border: 1px dashed #cbd5e1; border-radius: 10px; color: #64748b; font-size: 0.88rem; text-align: center; background: #fff; }
 </style>

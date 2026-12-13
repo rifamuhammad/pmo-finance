@@ -18,7 +18,7 @@ describe('Dashboard Penerimaan', () => {
   const get = (who: string, qs = '') => request(app).get(`${DASH}${qs ? `?${qs}` : ''}`).set({ Authorization: `Bearer ${tokens[who]}` });
 
   beforeAll(async () => {
-    await syncCoreRoles();
+    await syncCoreRoles(prisma);
     const users: Record<string, string> = {
       gm: 'gm@pmoutama.demo.id',
       finance: 'finance@pmoutama.demo.id',
