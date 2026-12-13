@@ -6,10 +6,27 @@
  */
 import { computed, ref, onMounted } from 'vue';
 import { apiFetch, fetchApiBlob } from '../services/api';
+import { useAuthStore } from '../stores/auth';
+import Select from 'primevue/select';
 import ModalDialog from './ModalDialog.vue';
 import LampiranPanel from './LampiranPanel.vue';
 
 type Status = 'COCOK' | 'SELISIH' | 'BELUM_ADA';
+// Belum Lengkap: masih ada bagian yang belum diisi. Selisih: ada beda angka.
+type Result = 'COCOK' | 'SELISIH' | 'BELUM_LENGKAP';
+const RESULT_LABEL: Record<Result, string> = { COCOK: 'Cocok', SELISIH: 'Selisih', BELUM_LENGKAP: 'Belum Lengkap' };
+interface InvoiceCandidate {
+  id: string;
+  docNumber: string;
+  customerName: string | null;
+  activityTitle: string | null;
+  invoiceType: string;
+  issueDate: string;
+  totalAmount: string;
+  paidAmount: string;
+  balanceDue: string;
+  current: boolean;
+}
 interface SourceRow {
   id: string;
   source: string;
@@ -34,9 +51,13 @@ interface Row {
   activityTitle: string | null;
   businessUnitCode: string | null;
   grossAmount: string;
-  result: 'COCOK' | 'SELISIH';
+  result: Result;
   reasons: string[];
-  invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; balanceBefore?: string; expectedAmount?: string; paymentStage?: string; difference?: string };
+  rincianLabel?: string | null;
+  receivedByName?: string | null;
+  paymentStage?: string;
+  businessUnitName?: string | null;
+  invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; dppPpn?: string; ppnAmount?: string; balanceBefore?: string; expectedAmount?: string; paymentStage?: string; difference?: string };
   faktur: { status: Status; invoiceId?: string; nomorFaktur?: string; tanggalFaktur?: string; dpp?: string; ppn?: string };
   sources: SourceRow[];
   discrepancy: { id: string; docNumber: string; status: string } | null;
@@ -60,20 +81,20 @@ function today(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-const filters = ref({ from: monthStart(), to: today(), result: 'ALL' as 'ALL' | 'COCOK' | 'SELISIH' });
+const filters = ref({ from: monthStart(), to: today(), result: 'ALL' as 'ALL' | Result });
 const rows = ref<Row[]>([]);
-const summary = ref({ total: 0, cocok: 0, selisih: 0 });
+const summary = ref({ total: 0, cocok: 0, selisih: 0, belumLengkap: 0 });
 const loading = ref(false);
 const busy = ref(false);
 const errorMsg = ref('');
 const infoMsg = ref('');
 
+const auth = useAuthStore();
 const detail = ref<Row | null>(null);
 const candidates = ref<Record<string, Candidate[]>>({});
 const cashNote = ref('');
 const fakturForm = ref({ nomorFaktur: '', tanggalFaktur: today(), dpp: '', ppn: '' });
 
-const STATUS_LABEL: Record<Status, string> = { COCOK: 'Cocok', SELISIH: 'Selisih', BELUM_ADA: 'Belum ada' };
 // FIN-33
 const DISC_LABEL: Record<string, string> = {
   SELISIH: 'Menunggu Manajer Unit',
@@ -108,6 +129,15 @@ async function load() {
   }
 }
 
+// Notifikasi singkat setiap kali satu bagian Periksa tersimpan.
+const toast = ref('');
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+function showToast(msg = 'Tersimpan') {
+  toast.value = msg;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (toast.value = ''), 2200);
+}
+
 async function run<T>(fn: () => Promise<T>, okMsg?: string): Promise<T | null> {
   busy.value = true;
   errorMsg.value = '';
@@ -115,6 +145,7 @@ async function run<T>(fn: () => Promise<T>, okMsg?: string): Promise<T | null> {
   try {
     const out = await fn();
     if (okMsg) infoMsg.value = okMsg;
+    if (detail.value) showToast(okMsg || 'Tersimpan');
     return out;
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal memproses.';
@@ -140,13 +171,18 @@ async function autoMatch() {
 function openDetail(row: Row) {
   detail.value = row;
   candidates.value = {};
+  bankSel.value = {};
+  invoiceCands.value = [];
+  invoiceSel.value = row.invoice.id || '';
+  toast.value = '';
   cashNote.value = '';
+  void loadDetailOptions(row);
   discForm.value = { amount: '', cause: '' };
   fakturForm.value = {
     nomorFaktur: row.faktur.nomorFaktur || '',
     tanggalFaktur: row.faktur.tanggalFaktur || row.paymentDate,
-    dpp: row.faktur.dpp || '',
-    ppn: row.faktur.ppn || '',
+    dpp: row.faktur.dpp || row.invoice.dppPpn || '',
+    ppn: row.faktur.ppn || row.invoice.ppnAmount || '',
   };
 }
 
@@ -156,59 +192,96 @@ function applyRow(updated: Row | null) {
   rows.value = rows.value.map((r) => (r.paymentId === updated.paymentId ? updated : r));
 }
 
-async function loadCandidates(s: SourceRow) {
-  const res = await run(() => apiFetch<Candidate[]>(`/reconciliation/three-way/source-lines/${s.id}/bank-candidates`));
-  if (res) candidates.value = { ...candidates.value, [s.id]: res.data };
-}
-
-// Dropdown mutasi: semua mutasi masuk yang belum dicocokkan, bisa dicari kode, uraian, atau nominal.
-const picker = ref<Record<string, { search: string; open: boolean; selectedId: string }>>({});
-function pickerOf(s: SourceRow) {
-  if (!picker.value[s.id]) picker.value = { ...picker.value, [s.id]: { search: '', open: false, selectedId: '' } };
-  return picker.value[s.id];
-}
-async function openPicker(s: SourceRow) {
-  const st = pickerOf(s);
-  st.open = true;
-  if (!candidates.value[s.id]) {
-    const res = await run(() => apiFetch<Candidate[]>(`/reconciliation/three-way/source-lines/${s.id}/bank-candidates?all=1`));
-    if (res) candidates.value = { ...candidates.value, [s.id]: res.data };
+// Dropdown mutasi (bisa dicari): semua mutasi masuk yang belum dipakai, per sumber bayar non-Tunai.
+const bankSel = ref<Record<string, string>>({});
+async function loadBankCandidates(s: SourceRow) {
+  try {
+    const res = await apiFetch<Candidate[]>(`/reconciliation/three-way/source-lines/${s.id}/bank-candidates?all=1`);
+    candidates.value = { ...candidates.value, [s.id]: res.data };
+  } catch (err: any) {
+    errorMsg.value = err.message || 'Gagal memuat mutasi bank.';
   }
 }
-function filteredCandidates(s: SourceRow): Candidate[] {
-  const q = pickerOf(s).search.trim().toLowerCase();
-  const list = candidates.value[s.id] || [];
-  if (!q) return list;
-  const digits = q.replace(/[^0-9]/g, '');
-  return list.filter(
-    (c) =>
-      c.referenceNo.toLowerCase().includes(q) ||
-      c.description.toLowerCase().includes(q) ||
-      c.transactionDate.includes(q) ||
-      (digits.length >= 3 && String(Math.round(Number(c.amount))).includes(digits))
-  );
+function bankOptions(s: SourceRow) {
+  return (candidates.value[s.id] || []).map((c) => ({
+    ...c,
+    optionLabel: `${c.referenceNo} · ${idr(c.amount)}`,
+    searchText: `${c.referenceNo} ${c.description} ${c.transactionDate} ${Math.round(Number(c.amount))}`,
+  }));
 }
 function selectedCandidate(s: SourceRow): Candidate | null {
-  const id = pickerOf(s).selectedId;
-  return (candidates.value[s.id] || []).find((c) => c.id === id) || null;
-}
-function chooseCandidate(s: SourceRow, c: Candidate) {
-  const st = pickerOf(s);
-  st.selectedId = c.id;
-  st.open = false;
-  st.search = '';
-}
-function closePickerLater(s: SourceRow) {
-  setTimeout(() => {
-    pickerOf(s).open = false;
-  }, 150);
+  return (candidates.value[s.id] || []).find((c) => c.id === bankSel.value[s.id]) || null;
 }
 async function saveBankMatch(s: SourceRow) {
   const c = selectedCandidate(s);
   if (!c) return;
   await matchBank(s, c);
-  picker.value = { ...picker.value, [s.id]: { search: '', open: false, selectedId: '' } };
+  bankSel.value = { ...bankSel.value, [s.id]: '' };
 }
+
+// Dropdown invoice (bisa dicari): invoice unit yang sama yang masih punya sisa tagihan.
+const invoiceCands = ref<InvoiceCandidate[]>([]);
+const invoiceSel = ref('');
+const invoiceOptions = computed(() =>
+  invoiceCands.value.map((c) => ({
+    ...c,
+    optionLabel: `${c.docNumber} · ${c.customerName || '-'}`,
+    searchText: `${c.docNumber} ${c.customerName || ''} ${c.activityTitle || ''}`,
+  }))
+);
+const selectedInvoiceCand = computed(() => invoiceCands.value.find((c) => c.id === invoiceSel.value) || null);
+async function loadDetailOptions(row: Row) {
+  const tasks: Promise<unknown>[] = row.sources.filter((s) => s.kind === 'BANK' && !s.bank).map((s) => loadBankCandidates(s));
+  tasks.push(
+    apiFetch<InvoiceCandidate[]>(`/reconciliation/three-way/payments/${row.paymentId}/invoice-candidates`)
+      .then((res) => (invoiceCands.value = res.data))
+      .catch(() => (invoiceCands.value = []))
+  );
+  await Promise.all(tasks);
+}
+async function saveInvoice() {
+  if (!detail.value || !invoiceSel.value || invoiceSel.value === detail.value.invoice.id) return;
+  const res = await run(() =>
+    apiFetch<Row>(`/reconciliation/three-way/payments/${detail.value!.paymentId}/invoice`, {
+      method: 'PUT',
+      body: JSON.stringify({ customerInvoiceId: invoiceSel.value }),
+    })
+  );
+  if (res) {
+    applyRow(res.data);
+    await load();
+  }
+}
+
+// Finalisasi langsung dari Periksa kalau hasilnya sudah Cocok. Status invoice ikut (Lunas atau Belum Lunas).
+async function finalizeDetail() {
+  if (!detail.value) return;
+  const no = detail.value.receiptNumber;
+  const res = await run(() => apiFetch(`/revenue/daily-revenues/${detail.value!.paymentId}/finalize`, { method: 'POST', body: JSON.stringify({}) }), `${no} difinalisasi.`);
+  if (res) await load();
+}
+
+// Ikon status di judul tiap bagian: ✓ cocok, ! ada beda angka, ○ belum diisi.
+function stateOf(key: string): string {
+  return checklist.value.find((c) => c.key === key)?.state || 'todo';
+}
+function stateIcon(key: string): string {
+  const st = stateOf(key);
+  return st === 'ok' ? '✓' : st === 'bad' ? '!' : '○';
+}
+
+// Status per bagian: bagian mana yang sudah lengkap.
+const checklist = computed(() => {
+  const d = detail.value;
+  if (!d) return [];
+  const sourcesDone = d.sources.length > 0 && d.sources.every((s) => s.status !== 'BELUM_ADA');
+  const sourcesOk = d.sources.length > 0 && d.sources.every((s) => s.status === 'COCOK');
+  return [
+    { key: 'mutasi', label: 'Mutasi/Tunai', state: sourcesOk ? 'ok' : sourcesDone ? 'bad' : 'todo' },
+    { key: 'invoice', label: 'Invoice', state: d.invoice.status === 'COCOK' ? 'ok' : d.invoice.status === 'SELISIH' ? 'bad' : 'todo' },
+    { key: 'faktur', label: 'Faktur', state: d.faktur.status === 'COCOK' ? 'ok' : d.faktur.status === 'SELISIH' ? 'bad' : 'todo' },
+  ];
+});
 
 // Detail invoice untuk pengecekan sebelum mencocokkan.
 const invDetail = ref<any | null>(null);
@@ -328,6 +401,7 @@ const canRecordDiscrepancy = computed(
   () => canEditDetail.value && detail.value?.result === 'SELISIH' && detail.value?.discrepancy?.status !== 'SELISIH'
 );
 
+const canFinalize = computed(() => Boolean(canEditDetail.value && detail.value?.result === 'COCOK' && auth.hasPermission('revenue:finalize')));
 const canEditDetail = computed(() => Boolean(detail.value && !detail.value.locked && ['UNIT_VERIFIED', 'PENDING_APPROVAL'].includes(detail.value.status)));
 
 onMounted(load);
@@ -355,12 +429,14 @@ onMounted(load);
           <option value="ALL">Semua</option>
           <option value="COCOK">Cocok</option>
           <option value="SELISIH">Selisih</option>
+          <option value="BELUM_LENGKAP">Belum Lengkap</option>
         </select>
       </label>
       <button type="submit" class="pill-btn-soft" :disabled="loading">Tampilkan</button>
       <span class="tw-summary">
         {{ summary.total }} pendapatan · <strong class="ok">{{ summary.cocok }} Cocok</strong> ·
-        <strong class="bad">{{ summary.selisih }} Selisih</strong>
+        <strong class="bad">{{ summary.selisih }} Selisih</strong> ·
+        <strong class="muted">{{ summary.belumLengkap }} Belum Lengkap</strong>
       </span>
     </form>
 
@@ -397,18 +473,24 @@ onMounted(load);
             <td class="col-num">{{ idr(r.grossAmount) }}</td>
             <td>
               <div v-for="s in r.sources" :key="s.id" class="src-line">
-                <span>{{ s.label }}</span>
-                <span class="tag-pill" :data-s="s.status">{{ STATUS_LABEL[s.status] }}</span>
+                <template v-if="s.kind === 'BANK' && s.bank">
+                  <span class="mono-code">{{ s.bank.referenceNo }}</span>
+                </template>
+                <template v-else-if="s.kind === 'MANUAL' && s.status !== 'BELUM_ADA'">
+                  <span>Tunai</span>
+                  <span class="cell-sub">diperiksa</span>
+                </template>
               </div>
             </td>
             <td>
-              <div class="cell-main">{{ r.invoice.docNumber || '-' }}</div>
-              <div v-if="isStaged(r.invoice)" class="cell-sub">{{ STAGE_LABEL[r.invoice.paymentStage || 'PELUNASAN'] }} dari {{ idr(r.invoice.totalAmount) }}</div>
-              <span class="tag-pill" :data-s="r.invoice.status">{{ STATUS_LABEL[r.invoice.status] }}</span>
+              <template v-if="r.invoice.docNumber">
+                <div class="cell-main">{{ r.invoice.docNumber }}</div>
+                <div v-if="isStaged(r.invoice)" class="cell-sub">{{ STAGE_LABEL[r.invoice.paymentStage || 'PELUNASAN'] }} dari {{ idr(r.invoice.totalAmount) }}</div>
+              </template>
             </td>
-            <td><span class="tag-pill" :data-s="r.faktur.status">{{ STATUS_LABEL[r.faktur.status] }}</span></td>
+            <td><span v-if="r.faktur.nomorFaktur" class="mono-code">{{ r.faktur.nomorFaktur }}</span></td>
             <td>
-              <span class="tag-pill strong" :data-s="r.result">{{ r.result === 'COCOK' ? 'Cocok' : 'Selisih' }}</span>
+              <span class="tag-pill strong" :data-s="r.result">{{ RESULT_LABEL[r.result] }}</span>
               <div v-if="r.discrepancy" class="cell-sub">{{ DISC_LABEL[r.discrepancy.status] || r.discrepancy.status }}</div>
             </td>
             <td class="col-num"><button type="button" class="mini-btn" @click="openDetail(r)">Periksa</button></td>
@@ -419,169 +501,255 @@ onMounted(load);
 
     <ModalDialog
       :open="Boolean(detail)"
-      :title="detail ? `Rekonsiliasi ${detail.receiptNumber}` : 'Rekonsiliasi'"
-      maxWidth="860px"
+      :title="detail ? `Periksa ${detail.receiptNumber}` : 'Periksa'"
+      maxWidth="880px"
       @close="detail = null"
     >
       <div v-if="detail" class="tw-detail">
         <div v-if="errorMsg" class="tw-alert" role="alert">{{ errorMsg }}</div>
-        <div class="tw-head">
-          <span>{{ detail.payerName }} · {{ detail.activityTitle }} · <strong>{{ idr(detail.grossAmount) }}</strong></span>
-          <span class="tw-result" :data-r="detail.result">{{ detail.result === 'COCOK' ? 'Cocok' : 'Selisih' }}</span>
-        </div>
-        <ul v-if="detail.reasons.length" class="tw-reasons">
-          <li v-for="(x, i) in detail.reasons" :key="i">{{ x }}</li>
-        </ul>
+
         <p v-if="detail.locked" class="tw-muted">Pendapatan sudah Final. Rekonsiliasi terkunci.</p>
 
-        <h4>1. Mutasi rekening koran dan Tunai</h4>
-        <div v-for="s in detail.sources" :key="s.id" class="tw-block">
-          <div class="tw-block-head">
-            <strong>{{ s.label }} {{ idr(s.amount) }}</strong>
-            <span class="tw-chip" :data-s="s.status">{{ STATUS_LABEL[s.status] }}</span>
+        <!-- 1. Detail Buku Harian: acuan yang dicocokkan ke mutasi, invoice, dan faktur di bawahnya -->
+        <section class="tw-section tw-bh">
+          <div class="tw-bh-head">
+            <h4>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="14" y2="11"/></svg>
+              Detail Buku Harian
+            </h4>
+            <span class="tag-pill strong tw-result-pill" :data-s="detail.result">{{ RESULT_LABEL[detail.result] }}</span>
           </div>
-          <template v-if="s.kind === 'BANK'">
-            <div v-if="s.bank" class="tw-line">
-              {{ s.bank.transactionDate }} · {{ s.bank.referenceNo }} · {{ idr(s.bank.amount) }}
-              <span v-if="Number(s.bank.difference) !== 0" class="bad">(selisih {{ idr(s.bank.difference) }})</span>
-              <button v-if="canEditDetail" type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="unmatchBank(s)">Lepas</button>
+          <div class="tw-picked tw-bh-grid">
+            <div><span>No. Bukti</span><strong class="mono">{{ detail.receiptNumber }}</strong></div>
+            <div><span>Tanggal</span><strong>{{ detail.paymentDate }}</strong></div>
+            <div><span>Unit</span><strong>{{ detail.businessUnitName || detail.businessUnitCode || '-' }}</strong></div>
+            <div><span>Pembayar</span><strong>{{ detail.payerName || '-' }}</strong></div>
+            <div><span>Operator</span><strong>{{ detail.receivedByName || '-' }}</strong></div>
+            <div><span>Nominal</span><strong>{{ idr(detail.grossAmount) }}</strong></div>
+            <div class="wide"><span>Kegiatan &amp; Rincian</span><strong>{{ detail.activityTitle || '-' }}<template v-if="detail.rincianLabel"> · {{ detail.rincianLabel }}</template></strong></div>
+            <div class="wide">
+              <span>Sumber bayar</span>
+              <strong>
+                <template v-for="(s, i) in detail.sources" :key="s.id">{{ i ? ' · ' : '' }}{{ s.label }} {{ idr(s.amount) }}</template>
+              </strong>
             </div>
-            <div v-if="s.bank && s.mdrFee" class="tw-line">
-              Potongan MDR {{ idr(s.mdrFee) }} dicatat {{ s.mdrRecordedByName }}
-              <button v-if="canEditDetail" type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="removeMdr(s)">Hapus MDR</button>
-            </div>
-            <div v-else-if="s.bank && canEditDetail && MDR_SOURCES.includes(s.source) && Number(s.bank.difference) < 0" class="tw-line">
-              <button type="button" class="btn btn-sm" :disabled="busy" @click="recordMdr(s)">
-                Catat {{ idr(-Number(s.bank.difference)) }} sebagai potongan MDR
-              </button>
-            </div>
-            <template v-else-if="canEditDetail && !s.bank">
-              <div class="tw-picker">
-                <label class="tw-picker-label">Mutasi rekening koran</label>
-                <input
-                  v-model="pickerOf(s).search"
-                  type="text"
-                  class="input"
-                  placeholder="Cari kode, uraian, tanggal, atau nominal mutasi..."
-                  @focus="openPicker(s)"
-                  @input="pickerOf(s).open = true"
-                  @blur="closePickerLater(s)"
-                />
-                <ul v-if="pickerOf(s).open" class="tw-picker-list" role="listbox">
-                  <li v-if="!candidates[s.id]" class="tw-muted">Memuat mutasi...</li>
-                  <li v-else-if="!filteredCandidates(s).length" class="tw-muted">
-                    Tidak ada mutasi yang belum dicocokkan. Upload dulu di Transaksi &gt; Mutasi Bank.
-                  </li>
-                  <li
-                    v-for="c in filteredCandidates(s)"
-                    :key="c.id"
-                    role="option"
-                    :aria-selected="pickerOf(s).selectedId === c.id"
-                    @mousedown.prevent="chooseCandidate(s, c)"
-                  >
-                    <span class="mono">{{ c.referenceNo }}</span>
-                    <span class="tw-picker-desc">{{ c.transactionDate }} · {{ c.description }}</span>
-                    <strong>{{ idr(c.amount) }}</strong>
-                  </li>
-                </ul>
+          </div>
+        </section>
 
+        <!-- 2. Mutasi bank dan Tunai -->
+        <section class="tw-section">
+          <h4 class="tw-sec-title"><span class="tw-state" :data-state="stateOf('mutasi')" aria-hidden="true">{{ stateIcon('mutasi') }}</span>Mutasi Bank</h4>
+          <div v-for="s in detail.sources" :key="s.id" class="tw-block">
+            <div class="tw-block-head">
+              <strong>{{ s.label }} {{ idr(s.amount) }}</strong>
+            </div>
+
+            <template v-if="s.kind === 'BANK'">
+              <template v-if="s.bank">
+                <div class="tw-picked">
+                  <div><span>Kode</span><strong class="mono">{{ s.bank.referenceNo }}</strong></div>
+                  <div><span>Tanggal</span><strong>{{ s.bank.transactionDate }}</strong></div>
+                  <div><span>Nominal mutasi</span><strong>{{ idr(s.bank.amount) }}</strong></div>
+                  <div class="wide"><span>Uraian</span><strong>{{ s.bank.description }}</strong></div>
+                  <div v-if="Number(s.bank.difference) !== 0">
+                    <span>Selisih (mutasi − Buku Harian)</span><strong class="bad">{{ idr(s.bank.difference) }}</strong>
+                  </div>
+                  <div v-if="s.mdrFee"><span>Potongan MDR</span><strong>{{ idr(s.mdrFee) }} · {{ s.mdrRecordedByName }}</strong></div>
+                </div>
+                <div v-if="canEditDetail" class="tw-picker-actions">
+                  <button v-if="s.mdrFee" type="button" class="pill-btn-soft" :disabled="busy" @click="removeMdr(s)">Hapus MDR</button>
+                  <button
+                    v-else-if="MDR_SOURCES.includes(s.source) && Number(s.bank.difference) < 0"
+                    type="button"
+                    class="pill-btn-soft"
+                    :disabled="busy"
+                    @click="recordMdr(s)"
+                  >
+                    Catat {{ idr(-Number(s.bank.difference)) }} sebagai potongan MDR
+                  </button>
+                  <button type="button" class="pill-btn-soft" :disabled="busy" @click="unmatchBank(s)">Lepas Mutasi</button>
+                </div>
+              </template>
+
+              <template v-else-if="canEditDetail">
+                <div class="tw-pick-row">
+                  <Select
+                    v-model="bankSel[s.id]"
+                    :options="bankOptions(s)"
+                    optionLabel="optionLabel"
+                    optionValue="id"
+                    :filterFields="['searchText']"
+                    filter
+                    filterPlaceholder="Cari kode, uraian, tanggal, atau nominal..."
+                    emptyFilterMessage="Mutasi tidak ditemukan"
+                    emptyMessage="Belum ada mutasi yang belum dipakai. Upload dulu di Mutasi Bank."
+                    placeholder="Pilih mutasi bank..."
+                    class="poital-pv-select"
+                    :loading="!candidates[s.id]"
+                  >
+                    <template #option="{ option }">
+                      <div class="tw-opt">
+                        <div class="tw-opt-top">
+                          <span class="mono">{{ option.referenceNo }}</span>
+                          <strong>{{ idr(option.amount) }}</strong>
+                        </div>
+                        <div class="tw-opt-sub">{{ option.transactionDate }} · {{ option.description }}</div>
+                      </div>
+                    </template>
+                  </Select>
+                  <button type="button" class="pill-btn-navy" :disabled="busy || !selectedCandidate(s)" @click="saveBankMatch(s)">Simpan</button>
+                </div>
                 <div v-if="selectedCandidate(s)" class="tw-picked">
                   <div><span>Kode</span><strong class="mono">{{ selectedCandidate(s)!.referenceNo }}</strong></div>
                   <div><span>Tanggal</span><strong>{{ selectedCandidate(s)!.transactionDate }}</strong></div>
-                  <div class="wide"><span>Uraian</span><strong>{{ selectedCandidate(s)!.description }}</strong></div>
                   <div><span>Nominal mutasi</span><strong>{{ idr(selectedCandidate(s)!.amount) }}</strong></div>
+                  <div class="wide"><span>Uraian</span><strong>{{ selectedCandidate(s)!.description }}</strong></div>
                   <div>
-                    <span>{{ isStaged(detail.invoice) ? `Tagihan tahap ini (${STAGE_LABEL[detail.invoice.paymentStage || 'PELUNASAN']})` : 'Nominal invoice' }}</span>
-                    <strong>{{ detail.invoice.id ? idr(invoiceAmount(detail.invoice)) : '-' }}</strong>
-                  </div>
-                  <div>
-                    <span>Selisih (tagihan − mutasi)</span>
-                    <strong
-                      :class="invoiceAmount(detail.invoice) - Number(selectedCandidate(s)!.amount) === 0 ? 'ok' : 'bad'"
-                    >
-                      {{ idr(invoiceAmount(detail.invoice) - Number(selectedCandidate(s)!.amount)) }}
+                    <span>Selisih ({{ s.label }} − mutasi)</span>
+                    <strong :class="Number(s.amount) - Number(selectedCandidate(s)!.amount) === 0 ? 'ok' : 'bad'">
+                      {{ idr(Number(s.amount) - Number(selectedCandidate(s)!.amount)) }}
                     </strong>
                   </div>
                 </div>
-                <div class="tw-picker-actions">
-                  <button type="button" class="btn btn-sm btn-primary" :disabled="busy || !selectedCandidate(s)" @click="saveBankMatch(s)">
-                    Simpan
-                  </button>
-                </div>
+              </template>
+              <p v-else class="tw-muted">Belum ada mutasi.</p>
+            </template>
+
+            <template v-else>
+              <div class="tw-line">
+                <button v-if="s.hasProof" type="button" class="pill-btn-soft" @click="viewCashProof(detail, s)">Lihat bukti Tunai</button>
+                <span v-else class="bad">Bukti Tunai belum diunggah</span>
+                <span v-if="s.cashCheckedByName" class="tw-muted">
+                  Diperiksa {{ s.cashCheckedByName }}: {{ s.status === 'COCOK' ? 'Cocok' : 'Selisih' }}{{ s.cashCheckNote ? `, ${s.cashCheckNote}` : '' }}
+                </span>
+              </div>
+              <div v-if="canEditDetail" class="tw-line">
+                <button type="button" class="pill-btn-soft ok-btn" :disabled="busy" @click="cashCheck(s, 'COCOK')">Tunai Cocok</button>
+                <input v-model="cashNote" type="text" class="input tw-grow" maxlength="500" placeholder="Alasan kalau Tunai tidak sesuai" />
+                <button type="button" class="pill-btn-soft bad-btn" :disabled="busy || cashNote.trim().length < 5" @click="cashCheck(s, 'SELISIH')">Tunai Selisih</button>
               </div>
             </template>
-          </template>
-          <template v-else>
-            <div class="tw-line">
-              <button v-if="s.hasProof" type="button" class="btn btn-sm btn-ghost" @click="viewCashProof(detail, s)">Lihat bukti Tunai</button>
-              <span v-else class="bad">Bukti Tunai belum diunggah</span>
-              <span v-if="s.cashCheckedByName" class="tw-muted">Diperiksa {{ s.cashCheckedByName }}{{ s.cashCheckNote ? `: ${s.cashCheckNote}` : '' }}</span>
-            </div>
-            <div v-if="canEditDetail" class="tw-line">
-              <button type="button" class="btn btn-sm btn-success" :disabled="busy" @click="cashCheck(s, 'COCOK')">Cocok</button>
-              <input v-model="cashNote" type="text" class="input" maxlength="500" placeholder="Alasan selisih (wajib untuk Selisih)" />
-              <button type="button" class="btn btn-sm btn-danger" :disabled="busy || cashNote.trim().length < 5" @click="cashCheck(s, 'SELISIH')">Selisih</button>
-            </div>
-          </template>
-        </div>
+          </div>
+        </section>
 
-        <h4>2. Invoice</h4>
-        <div class="tw-block">
-          <template v-if="detail.invoice.id">
-            <div class="tw-block-head">
-              <div>
-                <strong>{{ detail.invoice.docNumber }} · {{ detail.invoice.customerName || '-' }} · {{ idr(detail.invoice.totalAmount) }}</strong>
-                <div v-if="isStaged(detail.invoice)" class="cell-sub">
-                  Dibayar bertahap. Catatan ini {{ STAGE_LABEL[detail.invoice.paymentStage || 'PELUNASAN'] }} {{ idr(invoiceAmount(detail.invoice)) }},
-                  sisa tagihan sebelum catatan ini {{ idr(detail.invoice.balanceBefore) }}.
+        <!-- 3. Invoice -->
+        <section class="tw-section">
+          <h4 class="tw-sec-title"><span class="tw-state" :data-state="stateOf('invoice')" aria-hidden="true">{{ stateIcon('invoice') }}</span>Invoice</h4>
+          <div class="tw-block">
+            <div v-if="canEditDetail" class="tw-pick-row">
+              <Select
+                v-model="invoiceSel"
+                :options="invoiceOptions"
+                optionLabel="optionLabel"
+                optionValue="id"
+                :filterFields="['searchText']"
+                filter
+                filterPlaceholder="Cari nomor invoice, pelanggan, atau kegiatan..."
+                emptyFilterMessage="Invoice tidak ditemukan"
+                emptyMessage="Tidak ada invoice unit ini yang masih punya sisa tagihan"
+                placeholder="Pilih invoice..."
+                class="poital-pv-select"
+              >
+                <template #option="{ option }">
+                  <div class="tw-opt">
+                    <div class="tw-opt-top">
+                      <span class="mono">{{ option.docNumber }}</span>
+                      <strong>Sisa {{ idr(option.balanceDue) }}</strong>
+                    </div>
+                    <div class="tw-opt-sub">
+                      {{ option.customerName || '-' }}<template v-if="option.activityTitle"> · {{ option.activityTitle }}</template>
+                      <template v-if="option.current"> · tertaut sekarang</template>
+                    </div>
+                  </div>
+                </template>
+              </Select>
+              <button
+                type="button"
+                class="pill-btn-navy"
+                :disabled="busy || !invoiceSel || invoiceSel === detail.invoice.id"
+                @click="saveInvoice"
+              >
+                Simpan
+              </button>
+            </div>
+            <template v-if="detail.invoice.id">
+              <div class="tw-picked">
+                <div><span>No. Invoice</span><strong class="mono">{{ detail.invoice.docNumber }}</strong></div>
+                <div><span>Pelanggan</span><strong>{{ detail.invoice.customerName || '-' }}</strong></div>
+                <div><span>Total invoice</span><strong>{{ idr(detail.invoice.totalAmount) }}</strong></div>
+                <div>
+                  <span>{{ isStaged(detail.invoice) ? `Tagihan tahap ini (${STAGE_LABEL[detail.invoice.paymentStage || 'PELUNASAN']})` : 'Tagihan' }}</span>
+                  <strong>{{ idr(invoiceAmount(detail.invoice)) }}</strong>
+                </div>
+                <div><span>Sisa sebelum catatan ini</span><strong>{{ idr(detail.invoice.balanceBefore ?? detail.invoice.totalAmount) }}</strong></div>
+                <div>
+                  <span>Selisih (Buku Harian − tagihan)</span>
+                  <strong :class="Number(detail.invoice.difference || 0) === 0 ? 'ok' : 'bad'">{{ idr(detail.invoice.difference) }}</strong>
                 </div>
               </div>
-              <span class="tw-inline">
-                <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="openInvoiceDetail">Lihat detail</button>
-                <span class="tw-chip" :data-s="detail.invoice.status">{{ STATUS_LABEL[detail.invoice.status] }}</span>
-              </span>
-            </div>
-          </template>
-          <p v-else class="bad">Invoice belum ditautkan. Kembalikan ke Staf Unit untuk memilih invoice.</p>
-        </div>
-
-        <h4>3. Faktur pajak</h4>
-        <div class="tw-block">
-          <p v-if="!detail.invoice.id" class="tw-muted">Faktur pajak diisi per invoice.</p>
-          <template v-else>
-            <div class="tw-block-head">
-              <span>{{ detail.faktur.nomorFaktur || 'Belum diisi' }}</span>
-              <span class="tw-chip" :data-s="detail.faktur.status">{{ STATUS_LABEL[detail.faktur.status] }}</span>
-            </div>
-            <form v-if="canEditDetail" class="tw-faktur" @submit.prevent="saveFaktur">
-              <label>Nomor faktur <input v-model="fakturForm.nomorFaktur" type="text" class="input" maxlength="30" required /></label>
-              <label>Tanggal <input v-model="fakturForm.tanggalFaktur" type="date" class="input" required /></label>
-              <label>DPP <input v-model="fakturForm.dpp" type="text" inputmode="decimal" class="input" placeholder="0.00" required /></label>
-              <label>PPN <input v-model="fakturForm.ppn" type="text" inputmode="decimal" class="input" placeholder="0.00" required /></label>
-              <button type="submit" class="btn btn-sm btn-primary" :disabled="busy">Simpan faktur</button>
-            </form>
-            <LampiranPanel
-              module="FAKTUR_PAJAK"
-              :entity-id="detail.invoice.id"
-              :document-types="[{ value: 'FAKTUR_PAJAK', label: 'File faktur pajak' }]"
-              :can-upload="canEditDetail"
-            />
-          </template>
-        </div>
-
-        <h4>4. Selisih</h4>
-        <div class="tw-block">
-          <div v-if="detail.discrepancy" class="tw-line">
-            <span class="doc-code">{{ detail.discrepancy.docNumber }}</span>
-            <span>{{ DISC_LABEL[detail.discrepancy.status] || detail.discrepancy.status }}</span>
-            <RouterLink :to="`/penerimaan/selisih?id=${detail.discrepancy.id}`" class="btn btn-sm btn-ghost">Buka</RouterLink>
+              <div class="tw-picker-actions">
+                <button type="button" class="pill-btn-soft" :disabled="busy" @click="openInvoiceDetail">Lihat detail invoice</button>
+              </div>
+            </template>
+            <p v-else-if="!canEditDetail" class="tw-muted">Belum ada invoice.</p>
           </div>
-          <form v-if="canRecordDiscrepancy" class="tw-faktur" @submit.prevent="createDiscrepancy">
-            <label>Nominal selisih <input v-model="discForm.amount" type="text" inputmode="decimal" class="input" placeholder="0.00" required /></label>
-            <label class="tw-grow">Penyebab <input v-model="discForm.cause" type="text" class="input" maxlength="1000" required /></label>
-            <button type="submit" class="btn btn-sm btn-danger" :disabled="busy || discForm.cause.trim().length < 5">Catat dan kirim ke Manajer Unit</button>
-          </form>
-          <p v-else-if="!detail.discrepancy" class="tw-muted">Tidak ada selisih tercatat.</p>
+        </section>
+
+        <!-- 4. Faktur pajak -->
+        <section class="tw-section">
+          <h4 class="tw-sec-title"><span class="tw-state" :data-state="stateOf('faktur')" aria-hidden="true">{{ stateIcon('faktur') }}</span>Faktur Pajak</h4>
+          <div class="tw-block">
+            <p v-if="!detail.invoice.id" class="tw-muted">Pilih invoice dulu. Faktur pajak diisi per invoice.</p>
+            <template v-else>
+              <p v-if="canEditDetail" class="tw-muted">
+                Salin dari faktur pajak keluaran yang terbit di Coretax untuk invoice ini. Nomor faktur 17 digit, contoh 04002600000012345.
+                DPP dan PPN sudah terisi dari invoice ({{ idr(detail.invoice.dppPpn) }} dan {{ idr(detail.invoice.ppnAmount) }}), ubah kalau di faktur berbeda.
+              </p>
+              <form v-if="canEditDetail" class="tw-faktur" @submit.prevent="saveFaktur">
+                <label>Nomor faktur <input v-model="fakturForm.nomorFaktur" type="text" class="input" maxlength="30" placeholder="04002600000012345" required /></label>
+                <label>Tanggal faktur <input v-model="fakturForm.tanggalFaktur" type="date" class="input" required /></label>
+                <label>DPP <input v-model="fakturForm.dpp" type="text" inputmode="decimal" class="input" placeholder="2477477.48" required /></label>
+                <label>PPN <input v-model="fakturForm.ppn" type="text" inputmode="decimal" class="input" placeholder="272522.52" required /></label>
+                <button type="submit" class="pill-btn-navy" :disabled="busy">Simpan</button>
+              </form>
+              <p v-else-if="detail.faktur.nomorFaktur" class="tw-line">
+                <span class="mono">{{ detail.faktur.nomorFaktur }}</span> · {{ detail.faktur.tanggalFaktur }} · DPP {{ idr(detail.faktur.dpp) }} · PPN {{ idr(detail.faktur.ppn) }}
+              </p>
+              <LampiranPanel
+                module="FAKTUR_PAJAK"
+                :entity-id="detail.invoice.id"
+                :document-types="[{ value: 'FAKTUR_PAJAK', label: 'File faktur pajak' }]"
+                :can-upload="canEditDetail"
+              />
+            </template>
+          </div>
+        </section>
+
+        <!-- 5. Catat Selisih Resmi: hanya kalau memang ada beda angka -->
+        <section v-if="detail.result === 'SELISIH' || detail.discrepancy" class="tw-section">
+          <h4>Catat Selisih Resmi</h4>
+          <div class="tw-block">
+            <p class="tw-muted">
+              DP dan termin tidak dihitung selisih selama nominalnya tidak melebihi sisa tagihan. Selisih di sini berarti angka memang tidak sama,
+              misalnya mutasi lebih kecil dari Buku Harian atau pelunasan tidak sama dengan sisa tagihan.
+            </p>
+            <div v-if="detail.discrepancy" class="tw-line">
+              <span class="mono">{{ detail.discrepancy.docNumber }}</span>
+              <span>{{ DISC_LABEL[detail.discrepancy.status] || detail.discrepancy.status }}</span>
+              <RouterLink :to="`/penerimaan/selisih?id=${detail.discrepancy.id}`" class="pill-btn-soft tw-link-btn">Buka</RouterLink>
+            </div>
+            <form v-if="canRecordDiscrepancy" class="tw-faktur" @submit.prevent="createDiscrepancy">
+              <label>Nominal selisih <input v-model="discForm.amount" type="text" inputmode="decimal" class="input" placeholder="0.00" required /></label>
+              <label class="tw-grow">Penyebab <input v-model="discForm.cause" type="text" class="input" maxlength="1000" required /></label>
+              <button type="submit" class="pill-btn-navy" :disabled="busy || discForm.cause.trim().length < 5">Kirim ke Manajer Unit</button>
+            </form>
+          </div>
+        </section>
+
+        <div class="tw-foot">
+          <span v-if="toast" class="tw-toast" role="status">✓ {{ toast }}</span>
+          <button type="button" class="pill-btn-soft" @click="detail = null">Tutup</button>
+          <button v-if="canFinalize" type="button" class="pill-btn-navy" :disabled="busy" @click="finalizeDetail">Finalisasi</button>
         </div>
       </div>
     </ModalDialog>
@@ -715,4 +883,36 @@ onMounted(load);
 .tw-picked strong.ok { color: #047857; }
 .tw-picked strong.bad { color: #b91c1c; }
 .tw-picker-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.tw-section { display: flex; flex-direction: column; gap: 8px; }
+.tw-section h4 { margin: 4px 0 0; font-size: 13.5px; font-weight: 600; color: #0f172a; }
+.tw-status-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.tw-result-pill { height: 26px; font-size: 13px; }
+.tag-pill[data-s='BELUM_LENGKAP'] { background: #f1f5f9; color: #475569; }
+.tw-checklist { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.tw-checklist li { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px; font-size: 12.5px; background: #f8fafc; border: 1px solid #e2e8f0; color: #64748b; }
+.tw-checklist li[data-state='ok'] { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.tw-checklist li[data-state='bad'] { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+.tw-pick-row { display: flex; gap: 8px; align-items: center; }
+.tw-pick-row .poital-pv-select { flex: 1; }
+.tw-opt { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; }
+.tw-opt-top { display: flex; justify-content: space-between; gap: 12px; }
+.tw-opt-sub { font-size: 12px; color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tw-foot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid #f1f5f9; }
+.tw-toast { margin-right: auto; padding: 6px 12px; border-radius: 8px; background: #ecfdf5; color: #047857; font-size: 13px; font-weight: 500; }
+.tw-link-btn { display: inline-flex; align-items: center; text-decoration: none; }
+.ok-btn { color: #047857; border-color: #a7f3d0; }
+.bad-btn { color: #b91c1c; border-color: #fecaca; }
+.muted { color: #64748b; }
+.poital-pv-select { width: 100%; min-width: 0; height: 40px; display: flex; align-items: center; border-radius: 10px !important; border: 1px solid #cbd5e1 !important; background: #fff !important; font-size: 0.88rem; }
+:deep(.poital-pv-select .p-select-label) { padding: 0 4px 0 12px; font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:deep(.poital-pv-select .p-select-label.p-placeholder) { color: #6b7280; }
+:deep(.poital-pv-select .p-select-dropdown) { width: 36px; color: #6b7280; }
+.tw-bh { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 12px 14px; }
+.tw-bh-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.tw-bh-head h4 { display: inline-flex; align-items: center; gap: 8px; margin: 0; color: #034693; }
+.tw-bh-grid { background: transparent; padding: 4px 0 0; }
+.tw-sec-title { display: inline-flex; align-items: center; gap: 8px; }
+.tw-state { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #f1f5f9; color: #94a3b8; }
+.tw-state[data-state='ok'] { background: #d1fae5; color: #047857; }
+.tw-state[data-state='bad'] { background: #fee2e2; color: #b91c1c; }
 </style>

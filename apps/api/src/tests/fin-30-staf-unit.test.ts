@@ -412,6 +412,34 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(after.balanceDue.toFixed(2)).toBe('0.00');
     });
 
+    it('Bendahara memilih invoice lain saat Periksa dari daftar invoice unit yang sama', async () => {
+      const staff = { Authorization: `Bearer ${staffTciToken}` };
+      const bend = { Authorization: `Bearer ${bendaharaToken}` };
+      const first = await makeInvoice(unitTciId, { approvalStatus: 'APPROVED', status: 'ISSUED' });
+      const second = await makeInvoice(unitTciId, { approvalStatus: 'APPROVED', status: 'ISSUED' });
+      const other = await makeInvoice(unitItsId, { approvalStatus: 'APPROVED', status: 'ISSUED' });
+      const draft = await createDraft(staffTciToken);
+      expect((await request(app).post(`${BASE}/${draft.id}/link-invoice`).set(staff).send({ customerInvoiceId: first.id })).status).toBe(200);
+      await request(app).post(`${BASE}/${draft.id}/lines/TUNAI/proof`).set(staff).send({ dataUrl: PNG });
+      expect((await request(app).post(`${BASE}/${draft.id}/submit`).set(staff).send({})).status).toBe(200);
+
+      const cands = await request(app).get(`/api/v1/reconciliation/three-way/payments/${draft.id}/invoice-candidates`).set(bend);
+      expect(cands.status).toBe(200);
+      const ids = cands.body.data.map((c: any) => c.id);
+      expect(ids).toContain(first.id);
+      expect(ids).toContain(second.id);
+      expect(ids).not.toContain(other.id);
+      expect(cands.body.data.find((c: any) => c.id === first.id).current).toBe(true);
+
+      const changed = await request(app).put(`/api/v1/reconciliation/three-way/payments/${draft.id}/invoice`).set(bend).send({ customerInvoiceId: second.id });
+      expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+      expect(changed.body.data.invoice.id).toBe(second.id);
+      expect((await prisma.payment.findUniqueOrThrow({ where: { id: draft.id } })).customerInvoiceId).toBe(second.id);
+
+      // Staf Unit tidak bisa memakai endpoint Bendahara.
+      expect((await request(app).put(`/api/v1/reconciliation/three-way/payments/${draft.id}/invoice`).set(staff).send({ customerInvoiceId: first.id })).status).toBe(403);
+    });
+
     it('Nominal Buku Harian melebihi sisa tagihan invoice ditolak', async () => {
       const inv = await makeInvoice(unitTciId, { approvalStatus: 'APPROVED', status: 'PARTIALLY_PAID' });
       await prisma.customerInvoice.update({ where: { id: inv.id }, data: { paidAmount: '450000.00', balanceDue: '100000.00' } });

@@ -836,6 +836,19 @@ dailyRevenueRouter.post('/:id/link-invoice', requirePermission('revenue:create')
   try {
     const id = idSchema.parse(req.params.id);
     const body = linkInvoiceBodySchema.parse(req.body);
+    res.json({ success: true, data: await linkInvoiceToDailyRevenue(req, id, body.customerInvoiceId), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Tautkan invoice ke catatan harian. Dipakai Staf Unit (Lengkapi Invoice) dan Bendahara saat Periksa
+ * rekonsiliasi (`byTreasurer`: boleh mengganti invoice yang sudah tertaut, tanpa notifikasi ke Bendahara).
+ */
+export async function linkInvoiceToDailyRevenue(req: Request, id: string, customerInvoiceId: string, opts: { byTreasurer?: boolean } = {}) {
+  const body = { customerInvoiceId };
+  {
     const before = await loadDailyRevenue(req, id);
     if (before.approvalStatus === FINAL) {
       throw new AppError(409, 'LOCKED_FINAL', `Pendapatan ${before.receiptNumber} sudah Final dan tidak bisa diubah.`);
@@ -843,7 +856,7 @@ dailyRevenueRouter.post('/:id/link-invoice', requirePermission('revenue:create')
     if (![DRAFT, SUBMITTED, UNIT_VERIFIED].includes(before.approvalStatus)) {
       throw new AppError(409, 'NOT_EDITABLE', 'Status catatan ini tidak bisa dilengkapi invoice.');
     }
-    if (before.customerInvoiceId && before.customerInvoiceId !== body.customerInvoiceId) {
+    if (!opts.byTreasurer && before.customerInvoiceId && before.customerInvoiceId !== body.customerInvoiceId) {
       throw new AppError(409, 'INVOICE_ALREADY_LINKED', `Catatan ${before.receiptNumber} sudah tertaut ke invoice ${before.customerInvoice?.docNumber ?? ''}.`.trim());
     }
 
@@ -894,7 +907,7 @@ dailyRevenueRouter.post('/:id/link-invoice', requirePermission('revenue:create')
       }
       const after = await reloadDailyRevenue(tx, id);
       // Sudah dikirim Staf Unit: setelah invoice lengkap langsung masuk antrean Bendahara.
-      if (after.approvalStatus === SUBMITTED) await notifyTreasurer(tx, after, req.user!.fullName);
+      if (after.approvalStatus === SUBMITTED && !opts.byTreasurer) await notifyTreasurer(tx, after, req.user!.fullName);
       await recordAuditLog(
         {
           ...auditBase(req),
@@ -912,11 +925,9 @@ dailyRevenueRouter.post('/:id/link-invoice', requirePermission('revenue:create')
 
     const proofs = await proofMapForLines(updated.sourceLines.map((l: { id: string }) => l.id));
     const docs = await supportingDocsFor([updated.id]);
-    res.json({ success: true, data: serialize(updated, proofs, docs), meta: { requestId: req.requestId } });
-  } catch (err) {
-    next(err);
+    return serialize(updated, proofs, docs);
   }
-});
+}
 
 // ---------------------------------------------------------------------------
 // Dokumen pendukung (lebih dari satu, nama diisi manual). Hanya bisa ditambah atau dihapus selama Draft.

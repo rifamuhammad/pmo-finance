@@ -200,7 +200,15 @@ const previewImportSchema = z.object({
   rows: z.array(statementRowSchema).min(1, 'File mutasi bank wajib memiliki minimal 1 baris transaksi.'),
 });
 
-async function analyzeStatementRows(bankAccountId: string, rows: Array<z.infer<typeof statementRowSchema>>) {
+async function analyzeStatementRows(bankAccountId: string, inputRows: Array<z.infer<typeof statementRowSchema>>) {
+  // Rekening Penerimaan: hanya mutasi masuk yang disimpan, dan pencocokan ke Buku Harian
+  // dilakukan di Rekonsiliasi Pendapatan (tiga sumber), bukan otomatis saat upload.
+  const account = await prisma.bankAccount.findUnique({ where: { id: bankAccountId }, select: { domain: true } });
+  const revenueAccount = account ? bankAccountDomain(account) === 'PENERIMAAN' : false;
+  const rows = revenueAccount ? inputRows.filter((r) => r.direction === 'CREDIT') : inputRows;
+  if (rows.length === 0) {
+    throw new AppError(400, 'NO_CREDIT_ROWS', 'File ini tidak berisi mutasi masuk. Rekening Penerimaan hanya menyimpan mutasi masuk.');
+  }
   const [payments, deposits, expenses, pettyCash, refunds, existingLines, alreadyMatchedPaymentLines] = await Promise.all([
     prisma.payment.findMany({
       where: {
@@ -243,7 +251,7 @@ async function analyzeStatementRows(bankAccountId: string, rows: Array<z.infer<t
     let suggestedDocNumber: string | null = null;
     let matchStatus = 'UNMATCHED';
 
-    if (!isDuplicate) {
+    if (!isDuplicate && !revenueAccount) {
       if (row.direction === 'CREDIT') {
         const refUp = row.referenceNo.trim().toUpperCase();
         const availablePayments = payments.filter((p) => !usedPaymentIds.has(p.id));
@@ -1311,7 +1319,7 @@ reconciliationRouter.post('/lines/:id/match', requirePermission('reconciliation:
     const parsed = updateMatchSchema.parse(req.body);
     const line = await prisma.bankStatementLine.findUnique({
       where: { id: req.params.id },
-      include: { statementImport: true },
+      include: { statementImport: true, bankAccount: { select: { domain: true } } },
     });
     if (!line) throw new AppError(404, 'LINE_NOT_FOUND', 'Baris mutasi bank tidak ditemukan.');
     if (line.statementImport.status === 'FINALIZED') {
@@ -1325,6 +1333,11 @@ reconciliationRouter.post('/lines/:id/match', requirePermission('reconciliation:
     if (line.matchedEntityType === 'PaymentSourceLine' || parsed.matchedEntityType === 'PaymentSourceLine') {
       // FIN-32: pasangan mutasi dan sumber bayar pendapatan harian diatur lewat rekonsiliasi tiga sumber.
       throw new AppError(409, 'USE_THREE_WAY_RECONCILIATION', 'Mutasi ini dicocokkan ke pendapatan harian. Ubah lewat Rekonsiliasi Tiga Sumber.');
+    }
+
+    if (bankAccountDomain(line.bankAccount) === 'PENERIMAAN' && parsed.matchStatus === 'MATCHED') {
+      // Rekening Penerimaan: menu Mutasi Bank hanya untuk Exception dan Perlu Dicek.
+      throw new AppError(409, 'USE_THREE_WAY_RECONCILIATION', 'Pasangkan mutasi ke Buku Harian lewat menu Rekonsiliasi Pendapatan.');
     }
 
     if (parsed.matchStatus === 'EXCEPTION' && (!parsed.exceptionNote || parsed.exceptionNote.trim().length < 4)) {

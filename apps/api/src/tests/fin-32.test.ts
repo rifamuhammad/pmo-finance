@@ -200,9 +200,9 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
       matchedId = rev.id;
       expect(rev.customerInvoiceId).toBe(inv.id);
 
-      // Awalnya Selisih: mutasi, faktur, dan pemeriksaan Tunai belum ada.
+      // Awalnya Belum Lengkap: mutasi, faktur, dan pemeriksaan Tunai belum ada.
       let row = await rowOf(rev.id);
-      expect(row.result).toBe('SELISIH');
+      expect(row.result).toBe('BELUM_LENGKAP');
       expect(row.invoice.status).toBe('COCOK');
       expect(row.faktur.status).toBe('BELUM_ADA');
       const early = await request(app).post(`${DAILY}/${rev.id}/finalize`).set(auth('bendahara')).send({});
@@ -310,13 +310,13 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
       expect((await prisma.bankStatementLine.findUniqueOrThrow({ where: { id: net.id } })).matchStatus).toBe('UNMATCHED');
     });
 
-    it('pendapatan tanpa invoice dan faktur berstatus Selisih (belum lengkap)', async () => {
+    it('pendapatan tanpa invoice dan faktur berstatus Belum Lengkap', async () => {
       const rev = await verifiedRevenue([{ source: 'TRANSFER', amount: '250000' }]);
       // Sejak Lengkapi Invoice, catatan tidak bisa dikirim tanpa invoice. Tautan dilepas langsung di DB
       // untuk mensimulasikan data lama yang belum punya invoice.
       await prisma.payment.update({ where: { id: rev.id }, data: { customerInvoiceId: null } });
       const row = await rowOf(rev.id);
-      expect(row.result).toBe('SELISIH');
+      expect(row.result).toBe('BELUM_LENGKAP');
       expect(row.invoice.status).toBe('BELUM_ADA');
       expect(row.reasons.join(' ')).toContain('Invoice belum ditautkan');
     });
