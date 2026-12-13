@@ -54,6 +54,139 @@ function agingOf(daysOverdue: number): Aging {
   return 'D90_PLUS';
 }
 
+const normLabel = (v: string | null | undefined) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * Target vs realisasi per layanan untuk periode dashboard: Unit > Akun COA > Layanan.
+ * Target dari rincian upload RAB (RevenueTargetDetail, Eksternal), dijumlah untuk bulan-bulan dalam periode.
+ * Realisasi = pendapatan Final Eksternal (Langsung) di periode, dikelompokkan per Akun COA pendapatannya.
+ * Pendapatan harian belum menyimpan Kode Layanan, jadi pemetaan ke layanan memakai rincian yang sama dengan
+ * nama atau kode layanan di master. Yang tidak cocok tampil sebagai "Belum terpetakan ke layanan" di akunnya.
+ */
+async function buildServiceTargets(range: { from: string; to: string }, unitId: string | undefined, units: Array<{ id: string; code: string; name: string }>) {
+  const year = Number(range.from.slice(0, 4));
+  const fromMonth = Number(range.from.slice(5, 7));
+  const toMonth = Number(range.to.slice(0, 4)) === year ? Number(range.to.slice(5, 7)) : 12;
+  const unitWhere = unitId ? { businessUnitId: unitId } : {};
+  const [details, payments, services] = await Promise.all([
+    prisma.revenueTargetDetail.findMany({ where: { year, ...unitWhere } }),
+    prisma.payment.findMany({
+      where: {
+        receiptType: 'LANGSUNG',
+        status: { not: 'VOID' },
+        approvalStatus: 'APPROVED',
+        revenueType: { not: 'INTERNAL_UT' },
+        paymentDate: { gte: jakartaDayStart(range.from), lt: new Date(jakartaDayStart(range.to).getTime() + DAY_MS) },
+        ...unitWhere,
+      },
+      select: { grossAmount: true, businessUnitId: true, rincianLabel: true, revenueAccountCode: true, customerInvoice: { select: { revenueAccountCode: true } } },
+    }),
+    prisma.productService.findMany({ where: unitWhere, select: { sku: true, name: true, businessUnitId: true, revenueAccountCode: true } }),
+  ]);
+  const accountCodes = new Set<string>([...details.map((d) => d.accountCode), ...payments.map((p) => p.revenueAccountCode || p.customerInvoice?.revenueAccountCode || '')].filter(Boolean));
+  const coa = await prisma.chartOfAccount.findMany({ where: { code: { in: [...accountCodes] } }, select: { code: true, name: true } });
+  const coaName = new Map(coa.map((c) => [c.code, c.name]));
+
+  type Svc = { sku: string; name: string; target: bigint; realization: bigint; count: number };
+  type Acc = { code: string; name: string; target: bigint; realization: bigint; services: Map<string, Svc>; unmapped: bigint; unmappedCount: number };
+  type Unit = { unitId: string; unitCode: string; unitName: string; target: bigint; realization: bigint; accounts: Map<string, Acc> };
+  const tree = new Map<string, Unit>();
+  const unitOf = (id: string) => {
+    let u = tree.get(id);
+    if (!u) {
+      const m = units.find((x) => x.id === id);
+      u = { unitId: id, unitCode: m?.code ?? '-', unitName: m?.name ?? '-', target: 0n, realization: 0n, accounts: new Map() };
+      tree.set(id, u);
+    }
+    return u;
+  };
+  const accOf = (u: Unit, code: string, name?: string) => {
+    let a = u.accounts.get(code);
+    if (!a) {
+      a = { code, name: name || coaName.get(code) || (code ? '' : 'Tanpa Akun COA'), target: 0n, realization: 0n, services: new Map(), unmapped: 0n, unmappedCount: 0 };
+      u.accounts.set(code, a);
+    }
+    return a;
+  };
+  const svcOf = (a: Acc, sku: string, name: string) => {
+    let s = a.services.get(sku);
+    if (!s) a.services.set(sku, (s = { sku, name, target: 0n, realization: 0n, count: 0 }));
+    return s;
+  };
+
+  for (const d of details) {
+    const months = Array.isArray(d.monthlyAmounts) ? (d.monthlyAmounts as unknown[]) : [];
+    let cents = 0n;
+    for (let m = fromMonth; m <= toMonth; m++) cents += toCents(Number(months[m - 1]) || 0);
+    const u = unitOf(d.businessUnitId);
+    const a = accOf(u, d.accountCode, d.accountName);
+    const s = svcOf(a, d.serviceSku, d.serviceName);
+    s.target += cents;
+    a.target += cents;
+    u.target += cents;
+  }
+
+  const svcByLabel = new Map<string, { sku: string; name: string; coa: string }>();
+  for (const s of services) {
+    svcByLabel.set(`${s.businessUnitId}|${normLabel(s.name)}`, { sku: s.sku, name: s.name, coa: s.revenueAccountCode });
+    svcByLabel.set(`${s.businessUnitId}|${normLabel(s.sku)}`, { sku: s.sku, name: s.name, coa: s.revenueAccountCode });
+  }
+  for (const p of payments) {
+    if (!p.businessUnitId) continue;
+    const cents = toCents(p.grossAmount);
+    const code = p.revenueAccountCode || p.customerInvoice?.revenueAccountCode || '';
+    const u = unitOf(p.businessUnitId);
+    const a = accOf(u, code);
+    u.realization += cents;
+    a.realization += cents;
+    const hit = svcByLabel.get(`${p.businessUnitId}|${normLabel(p.rincianLabel)}`);
+    if (hit && hit.coa === code) {
+      const s = svcOf(a, hit.sku, hit.name);
+      s.realization += cents;
+      s.count += 1;
+    } else {
+      a.unmapped += cents;
+      a.unmappedCount += 1;
+    }
+  }
+
+  const pct = (r: bigint, t: bigint) => (t > 0n ? Math.round(Number((r * 10000n) / t)) / 100 : null);
+  const order = (code: string) => { const i = units.findIndex((u) => u.code === code); return i === -1 ? 99 : i; };
+  const unitsOut = [...tree.values()]
+    .sort((a, b) => order(a.unitCode) - order(b.unitCode))
+    .map((u) => ({
+      unitId: u.unitId,
+      unitCode: u.unitCode,
+      unitName: u.unitName,
+      target: money(u.target),
+      realization: money(u.realization),
+      achievement: pct(u.realization, u.target),
+      accounts: [...u.accounts.values()]
+        .sort((a, b) => a.code.localeCompare(b.code))
+        .map((a) => ({
+          code: a.code,
+          name: a.name,
+          target: money(a.target),
+          realization: money(a.realization),
+          achievement: pct(a.realization, a.target),
+          unmapped: money(a.unmapped),
+          unmappedCount: a.unmappedCount,
+          services: [...a.services.values()]
+            .sort((x, y) => (y.target > x.target ? 1 : y.target < x.target ? -1 : x.sku.localeCompare(y.sku)))
+            .map((s) => ({ sku: s.sku, name: s.name, target: money(s.target), realization: money(s.realization), count: s.count, achievement: pct(s.realization, s.target) })),
+        })),
+    }));
+  const tTarget = [...tree.values()].reduce((s, u) => s + u.target, 0n);
+  const tReal = [...tree.values()].reduce((s, u) => s + u.realization, 0n);
+  return {
+    year,
+    months: [fromMonth, toMonth],
+    hasDetails: details.length > 0,
+    totals: { target: money(tTarget), realization: money(tReal), achievement: pct(tReal, tTarget) },
+    units: unitsOut,
+  };
+}
+
 export async function buildRevenueDashboard(req: Request, q: z.infer<typeof querySchema>) {
   const anchor = q.date ?? todayJakarta();
   const unitScoped = isUnitScopedRole(req.user!.roleCode);
@@ -231,6 +364,9 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
     missingNextMonthTargets = units.filter((u) => !filledIds.has(u.id)).map((u) => u.code);
   }
 
+  // Target vs realisasi per layanan, hanya untuk pemegang target dan bukan filter Internal UT.
+  const serviceTargets = canTarget && q.revenueType !== 'INTERNAL_UT' ? await buildServiceTargets(range, unitId, units) : null;
+
   const perUnit = report.perUnit
     .filter((u) => !unitId || u.unitId === unitId)
     .map((u) => ({
@@ -266,6 +402,7 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
       list: canReceivableList ? list.slice(0, 50) : null,
     },
     reconciliation: recon,
+    serviceTargets,
     rincian: [...byRincian.values()]
       .sort((a, b) => (b.amount > a.amount ? 1 : b.amount < a.amount ? -1 : 0))
       .map((r) => ({ label: r.label, revenueType: r.revenueType, count: r.count, amount: money(r.amount) })),

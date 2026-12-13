@@ -134,6 +134,39 @@ const perUnit = computed<any[]>(() => d.value?.perUnit ?? []);
 const rincian = computed<any[]>(() => d.value?.rincian ?? []);
 const rincianTotal = computed(() => rincian.value.reduce((s, r) => s + num(r.amount), 0));
 
+/* Target vs realisasi per layanan: Unit > Akun COA > Layanan, bisa dibuka tutup. */
+const svc = computed<any | null>(() => d.value?.serviceTargets ?? null);
+const svcOpen = ref(new Set<string>());
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const svcMonths = computed(() => {
+  const m = svc.value?.months;
+  if (!m) return '';
+  return m[0] === m[1] ? `${MONTH_SHORT[m[0] - 1]} ${svc.value.year}` : `${MONTH_SHORT[m[0] - 1]} s.d. ${MONTH_SHORT[m[1] - 1]} ${svc.value.year}`;
+});
+const svcKeys = computed(() => {
+  const keys: string[] = [];
+  for (const u of svc.value?.units ?? []) {
+    keys.push(`u:${u.unitId}`);
+    for (const a of u.accounts) keys.push(`a:${u.unitId}:${a.code}`);
+  }
+  return keys;
+});
+const svcAllOpen = computed(() => svcKeys.value.length > 0 && svcKeys.value.every((k) => svcOpen.value.has(k)));
+function svcToggle(key: string) {
+  const next = new Set(svcOpen.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  svcOpen.value = next;
+}
+function svcToggleAll() {
+  svcOpen.value = svcAllOpen.value ? new Set() : new Set(svcKeys.value);
+}
+// Awal tertutup supaya tidak panjang. Satu unit (Manager Unit atau filter unit): akunnya langsung terlihat.
+watch(svc, (v) => {
+  const units = v?.units ?? [];
+  svcOpen.value = units.length === 1 ? new Set([`u:${units[0].unitId}`]) : new Set();
+});
+
 /* 4. Komposisi */
 const typeSplit = computed(() => {
   const ek = num(totals.value?.eksternal);
@@ -545,6 +578,65 @@ const showActions = computed(() => isTreasurer.value || isGm.value || isFinanceM
           </div>
         </div>
       </section>
+
+      <!-- Target vs realisasi per layanan -->
+      <section v-if="svc && (!isFinanceManager || unitScoped)" class="card flush">
+        <div class="card-head pad">
+          <div>
+            <h2>Target vs Realisasi per Layanan · {{ svcMonths }}</h2>
+            <span>Target dari rincian upload RAB (Eksternal). Realisasi dari pendapatan Final Eksternal, dikelompokkan per Akun COA.</span>
+          </div>
+          <button v-if="svc.units.length" type="button" class="pill" @click="svcToggleAll">{{ svcAllOpen ? 'Tutup semua' : 'Buka semua' }}</button>
+        </div>
+        <div v-if="!svc.units.length" class="empty pad-empty">
+          Belum ada target rincian maupun realisasi Eksternal di periode ini.
+          <template v-if="!svc.hasDetails"> Target per layanan tahun {{ svc.year }} belum diupload.</template>
+        </div>
+        <div v-else class="tbl-wrap">
+          <table class="t svc-t">
+            <thead><tr>
+              <th>Unit / Akun COA / Layanan</th><th class="r">Target</th><th class="r">Realisasi</th><th style="width: 24%">Capaian</th>
+            </tr></thead>
+            <tbody>
+              <template v-for="u in svc.units" :key="u.unitId">
+                <tr class="svc-unit" @click="svcToggle(`u:${u.unitId}`)">
+                  <td><span class="caret">{{ svcOpen.has(`u:${u.unitId}`) ? '▾' : '▸' }}</span><strong>{{ u.unitCode }}</strong> <small class="muted">{{ u.unitName }}</small></td>
+                  <td class="r strong">{{ short(u.target) }}</td>
+                  <td class="r strong">{{ short(u.realization) }}</td>
+                  <td><div class="ach"><div class="bar-track"><div class="bar-fill" :class="pctTone(u.achievement)" :style="{ width: Math.min(100, u.achievement ?? 0) + '%' }"></div></div><span :class="'txt-' + pctTone(u.achievement)">{{ pctText(u.achievement) }}</span></div></td>
+                </tr>
+                <template v-if="svcOpen.has(`u:${u.unitId}`)">
+                  <template v-for="a in u.accounts" :key="a.code">
+                    <tr class="svc-acc" @click="svcToggle(`a:${u.unitId}:${a.code}`)">
+                      <td class="lv1"><span class="caret">{{ svcOpen.has(`a:${u.unitId}:${a.code}`) ? '▾' : '▸' }}</span><span class="code">{{ a.code || '-' }}</span> {{ a.name }}</td>
+                      <td class="r">{{ short(a.target) }}</td>
+                      <td class="r">{{ short(a.realization) }}</td>
+                      <td><div class="ach"><div class="bar-track"><div class="bar-fill" :class="pctTone(a.achievement)" :style="{ width: Math.min(100, a.achievement ?? 0) + '%' }"></div></div><span :class="'txt-' + pctTone(a.achievement)">{{ pctText(a.achievement) }}</span></div></td>
+                    </tr>
+                    <template v-if="svcOpen.has(`a:${u.unitId}:${a.code}`)">
+                      <tr v-for="s in a.services" :key="s.sku" class="svc-row">
+                        <td class="lv2"><span class="code">{{ s.sku }}</span> {{ s.name }}</td>
+                        <td class="r">{{ short(s.target) }}</td>
+                        <td class="r">{{ short(s.realization) }}<small v-if="s.count" class="muted"> · {{ s.count }} trx</small></td>
+                        <td><div class="ach"><div class="bar-track"><div class="bar-fill" :class="pctTone(s.achievement)" :style="{ width: Math.min(100, s.achievement ?? 0) + '%' }"></div></div><span :class="'txt-' + pctTone(s.achievement)">{{ pctText(s.achievement) }}</span></div></td>
+                      </tr>
+                      <tr v-if="num(a.unmapped) > 0" class="svc-row svc-unmapped">
+                        <td class="lv2" title="Rincian di Buku Harian tidak sama dengan nama atau kode layanan di master Tarif Layanan">Belum terpetakan ke layanan <small class="muted">· {{ a.unmappedCount }} trx</small></td>
+                        <td class="r">-</td>
+                        <td class="r">{{ short(a.unmapped) }}</td>
+                        <td></td>
+                      </tr>
+                    </template>
+                  </template>
+                </template>
+              </template>
+            </tbody>
+            <tfoot><tr>
+              <td>Total</td><td class="r">{{ short(svc.totals.target) }}</td><td class="r">{{ short(svc.totals.realization) }}</td><td>{{ pctText(svc.totals.achievement) }}</td>
+            </tr></tfoot>
+          </table>
+        </div>
+      </section>
     </template>
   </div>
 </template>
@@ -646,6 +738,16 @@ a.act:hover { filter: brightness(0.97); }
 .bar-fill.bad { background: #ef4444; }
 .bar-fill.muted { background: #d1d5db; }
 .ach { display: flex; align-items: center; gap: 8px; }
+.svc-t tbody tr { cursor: default; }
+.svc-unit { background: #f3f6fc; cursor: pointer !important; }
+.svc-acc { background: #fafbfe; cursor: pointer !important; }
+.svc-unit:hover, .svc-acc:hover { background: #eaf0fb; }
+.svc-t .lv1 { padding-left: 34px; font-weight: 500; }
+.svc-t .lv2 { padding-left: 60px; color: #374151; }
+.svc-unmapped td { color: #9a6700; font-style: italic; }
+.svc-t .caret { display: inline-block; width: 16px; color: #6b7280; }
+.svc-t .code { font-family: ui-monospace, monospace; font-size: 11.5px; color: #1e3a8a; margin-right: 4px; }
+.pad-empty { padding: 0 20px 18px; }
 .ach span { font-size: 12.5px; font-weight: 600; min-width: 36px; text-align: right; }
 
 .stack-bar { display: flex; height: 12px; border-radius: 9999px; overflow: hidden; background: #f3f4f6; }

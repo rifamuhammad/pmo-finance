@@ -85,6 +85,34 @@ describe('Dashboard Penerimaan', () => {
     expect(dash.body.data.totals.target?.total).toBe(report.body.data.totals.target?.total);
   });
 
+  it('target vs realisasi per layanan dari rincian upload, dijumlah sesuai bulan periode', async () => {
+    const YEAR = 2035;
+    const its = await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'BU-ITS' } });
+    const svc = await prisma.productService.findFirstOrThrow({ where: { businessUnitId: its.id } });
+    await prisma.revenueTargetDetail.deleteMany({ where: { year: YEAR } });
+    await prisma.revenueTargetDetail.create({
+      data: {
+        businessUnitId: its.id, year: YEAR, productServiceId: svc.id, serviceSku: svc.sku, serviceName: svc.name,
+        accountCode: svc.revenueAccountCode, accountName: 'Akun uji', description: 'Rincian uji', annualTarget: 1200,
+        monthlyAmounts: Array(12).fill(100), createdById: 'uji',
+      },
+    });
+    try {
+      const q = await get('gm', `period=QUARTERLY&date=${YEAR}-04-01`);
+      expect(q.status).toBe(200);
+      const st = q.body.data.serviceTargets;
+      expect(st.months).toEqual([4, 6]);
+      const unit = st.units.find((u: any) => u.unitCode === 'BU-ITS');
+      expect(unit.target).toBe('300.00');
+      expect(unit.accounts[0].services[0]).toMatchObject({ sku: svc.sku, target: '300.00', realization: '0.00' });
+      // Manager Unit TCI tidak melihat layanan ITS.
+      const um = await get('unitManager', `period=YEARLY&date=${YEAR}-01-01`);
+      expect(um.body.data.serviceTargets.units.every((u: any) => u.unitCode === 'BU-TCI')).toBe(true);
+    } finally {
+      await prisma.revenueTargetDetail.deleteMany({ where: { year: YEAR } });
+    }
+  });
+
   it('menolak periode harian', async () => {
     expect((await get('gm', 'period=DAILY')).status).toBe(400);
   });
