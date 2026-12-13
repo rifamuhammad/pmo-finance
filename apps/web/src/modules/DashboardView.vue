@@ -4,11 +4,16 @@ import { useAuthStore } from '../stores/auth';
 import { apiFetch } from '../services/api';
 import { formatRupiah } from '../utils/format';
 import StateBanner from '../components/StateBanner.vue';
+import PenerimaanDashboard from '../components/PenerimaanDashboard.vue';
 
 type TimeRangeKey = 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 type ChartView = 'pnl' | 'flow';
 
 const auth = useAuthStore();
+/** Dashboard Penerimaan per role (GM PMO, Bendahara, Manajer Keuangan, Manajer Unit). */
+const usePenerimaanDashboard = computed(
+  () => auth.activeWorkspace === 'PENERIMAAN' && auth.hasPermission('revenuereport:view')
+);
 
 const loading = ref(true);
 const errorMsg = ref('');
@@ -276,6 +281,7 @@ const showNeraca = computed(() =>
 );
 
 async function loadDashboard() {
+  if (usePenerimaanDashboard.value) return;
   loading.value = true;
   errorMsg.value = '';
   try {
@@ -292,12 +298,13 @@ async function loadDashboard() {
   }
 }
 
-watch([() => auth.selectedBusinessUnitId, selectedYear], loadDashboard);
+watch([() => auth.selectedBusinessUnitId, selectedYear, usePenerimaanDashboard], loadDashboard);
 onMounted(loadDashboard);
 </script>
 
 <template>
-  <div class="poital-dashboard">
+  <PenerimaanDashboard v-if="usePenerimaanDashboard" />
+  <div v-else class="poital-dashboard">
     <!-- DropX Page Header -->
     <section class="overview-header">
       <div>

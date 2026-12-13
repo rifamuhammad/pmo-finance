@@ -23,6 +23,7 @@ import { receivablesRouter } from './receivables.js';
 import { revenueRecapRouter } from './revenue-recap.js';
 import { revenueTargetRouter } from './revenue-target.js';
 import { revenueReportRouter } from './revenue-report.js';
+import { revenueDashboardRouter } from './revenue-dashboard.js';
 import { computePtnbhRevenueTax } from './tax-engine.js';
 import { savePaymentProofFromDataUrl, getInvoiceProofMap } from './payment-proof.js';
 
@@ -194,6 +195,7 @@ revenueRouter.use('/discrepancies', discrepancyRouter); // FIN-33
 revenueRouter.use('/receivables', receivablesRouter); // FIN-35
 revenueRouter.use('/targets', revenueTargetRouter); // FIN-29
 revenueRouter.use('/reports', revenueReportRouter); // FIN-36
+revenueRouter.use('/dashboard', revenueDashboardRouter); // Dashboard Penerimaan
 revenueRouter.use('/', penerimaanRouter);
 
 // 1. CUSTOMERS & PRODUCTS/SERVICES
