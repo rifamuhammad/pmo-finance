@@ -611,6 +611,7 @@ model ProductService {
   priceHistories  ProductPriceHistory[]
   salesOrderLines SalesOrderLine[]
   targetDetails   RevenueTargetDetail[]
+  payments        Payment[]
 }
 
 model ProductPriceHistory {
@@ -792,6 +793,9 @@ model Payment {
   activityTitle       String?
   activityDate        String?
   rincianLabel        String?
+  /// Layanan dari master Tarif Layanan yang dipilih di Buku Harian. Rincian dan Akun COA mengikuti layanan ini.
+  productServiceId    String?
+  productService      ProductService?  @relation(fields: [productServiceId], references: [id], onDelete: SetNull)
   revenueAccountCode  String?
   externalInvoiceNo   String?
   taxScheme           String           @default("PPN12_PMK131")
@@ -848,6 +852,8 @@ model Payment {
   refunds     Refund[]
   discrepancies RevenueDiscrepancy[]
   sourceLines PaymentSourceLine[]
+
+  @@index([productServiceId])
 }
 
 /// FIN-30: rincian nominal pendapatan harian per sumber bayar. Bukti bayar disimpan di FileAttachment

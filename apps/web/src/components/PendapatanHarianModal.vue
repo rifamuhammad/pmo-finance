@@ -39,6 +39,9 @@ interface DailyRevenue {
   payerName: string;
   activityTitle: string;
   rincianLabel: string;
+  businessUnitId: string | null;
+  productServiceId: string | null;
+  serviceSku: string | null;
   customerInvoiceId: string | null;
   invoiceDocNumber: string | null;
   revenueAccountCode: string | null;
@@ -109,8 +112,46 @@ function emptyForm() {
     payerName: '',
     activityTitle: '',
     rincianLabel: '',
+    productServiceId: '',
     notes: '',
   };
+}
+
+/** Rincian dipilih dari master Tarif Layanan unit. Akun COA mengikuti layanan. */
+interface ServiceOption {
+  id: string;
+  sku: string;
+  name: string;
+  category: string;
+  unit: string;
+  unitPrice: string;
+  revenueAccountCode: string;
+  revenueAccountName: string | null;
+}
+const serviceOptions = ref<ServiceOption[]>([]);
+const serviceLoadError = ref('');
+const serviceGroups = computed(() => {
+  const groups = new Map<string, ServiceOption[]>();
+  for (const o of serviceOptions.value) {
+    const k = o.category || 'Lainnya';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(o);
+  }
+  return [...groups.entries()].map(([category, items]) => ({ category, items }));
+});
+const selectedService = computed(() => serviceOptions.value.find((o) => o.id === form.value.productServiceId) ?? null);
+/** Catatan lama yang rinciannya masih teks bebas dan belum terpetakan ke layanan. */
+const legacyRincian = computed(() => (entry.value && !entry.value.productServiceId && !form.value.productServiceId ? entry.value.rincianLabel : ''));
+
+async function loadServiceOptions(unitId: string | null | undefined) {
+  serviceLoadError.value = '';
+  try {
+    const qs = unitId ? `?businessUnitId=${encodeURIComponent(unitId)}` : '';
+    serviceOptions.value = (await apiFetch<ServiceOption[]>(`/revenue/daily-revenues/service-options${qs}`)).data;
+  } catch (err: any) {
+    serviceOptions.value = [];
+    serviceLoadError.value = err.message || 'Gagal memuat daftar layanan.';
+  }
 }
 
 const form = ref(emptyForm());
@@ -209,6 +250,7 @@ function fillFrom(data: DailyRevenue) {
     payerName: data.payerName || '',
     activityTitle: data.activityTitle || '',
     rincianLabel: data.rincianLabel || '',
+    productServiceId: data.productServiceId || '',
     notes: data.notes || '',
   };
   rows.value = data.lines.length
@@ -227,11 +269,23 @@ watch(
     entry.value = null;
     form.value = emptyForm();
     rows.value = [{ key: nextKey(), source: '', amount: 0 }];
-    if (!id) return;
+    if (!id) {
+      if (auth.hasPermission('revenue:create')) await loadServiceOptions(auth.user?.businessUnitId);
+      return;
+    }
     loading.value = true;
     try {
       const res = await apiFetch<DailyRevenue>(`/revenue/daily-revenues/${encodeURIComponent(id)}`);
       fillFrom(res.data);
+      if (res.data.status === 'DRAFT' && auth.hasPermission('revenue:create')) {
+        await loadServiceOptions(res.data.businessUnitId);
+        // Rincian lama yang namanya sama persis dengan layanan langsung terpilih.
+        if (!form.value.productServiceId && res.data.rincianLabel) {
+          const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
+          const hit = serviceOptions.value.find((o) => norm(o.name) === norm(res.data.rincianLabel) || norm(o.sku) === norm(res.data.rincianLabel));
+          if (hit) form.value.productServiceId = hit.id;
+        }
+      }
     } catch (err: any) {
       errorMsg.value = err.message || 'Gagal memuat catatan pendapatan harian.';
     } finally {
@@ -311,6 +365,7 @@ function validate(): string {
   if (rows.value.some((r) => (r.source && !(Number(r.amount) > 0)) || (!r.source && Number(r.amount) > 0))) {
     return 'Setiap baris sumber pembayaran wajib memilih sumber dan mengisi nominal.';
   }
+  if (!form.value.productServiceId) return 'Pilih rincian layanan dari Tarif Layanan.';
   if (filledRows.value.length === 0) return 'Pilih sumber pembayaran dan isi nominalnya.';
   const bad = newDocs.value.find((d) => (d.name.trim() || d.file) && (d.name.trim().length < 2 || !d.file));
   if (bad) return 'Setiap dokumen pendukung wajib punya nama (minimal 2 huruf) dan file.';
@@ -323,7 +378,8 @@ function buildPayload() {
     paymentDate: form.value.paymentDate,
     payerName: form.value.payerName.trim(),
     activityTitle: form.value.activityTitle.trim(),
-    rincianLabel: form.value.rincianLabel.trim(),
+    productServiceId: form.value.productServiceId,
+    rincianLabel: selectedService.value?.name ?? form.value.rincianLabel.trim(),
     ...(form.value.notes.trim() ? { notes: form.value.notes.trim() } : {}),
     lines: filledRows.value.map((r) => ({ source: r.source, amount: toMoneyString(r.amount) })),
   };
@@ -471,9 +527,21 @@ async function onSubmit() {
               <span>Uraian kegiatan <span class="ph-req">*</span></span>
               <input v-model="form.activityTitle" type="text" class="input" maxlength="300" placeholder="Contoh: Pelatihan Pengadaan Barang dan Jasa" required />
             </label>
-            <label class="ph-field">
-              <span>Rincian <span class="ph-req">*</span></span>
-              <input v-model="form.rincianLabel" type="text" class="input" maxlength="120" placeholder="Contoh: Kamar Wisma" required />
+            <label class="ph-field ph-span-full">
+              <span>Rincian layanan <span class="ph-req">*</span></span>
+              <select v-if="canEdit" v-model="form.productServiceId" class="input" required>
+                <option value="" disabled>{{ serviceOptions.length ? 'Pilih dari Tarif Layanan' : 'Tarif Layanan unit belum ada' }}</option>
+                <optgroup v-for="g in serviceGroups" :key="g.category" :label="g.category">
+                  <option v-for="o in g.items" :key="o.id" :value="o.id">{{ o.sku }} · {{ o.name }}</option>
+                </optgroup>
+              </select>
+              <input v-else type="text" class="input" :value="entry?.serviceSku ? `${entry.serviceSku} · ${form.rincianLabel}` : form.rincianLabel" disabled />
+              <small v-if="selectedService" class="ph-svc-hint">
+                Akun COA {{ selectedService.revenueAccountCode }}<template v-if="selectedService.revenueAccountName"> · {{ selectedService.revenueAccountName }}</template>
+                · tarif {{ Number(selectedService.unitPrice).toLocaleString('id-ID') }} / {{ selectedService.unit }}
+              </small>
+              <small v-else-if="canEdit && legacyRincian" class="ph-svc-warn">Rincian lama "{{ legacyRincian }}" belum terhubung ke layanan. Pilih layanan yang sesuai.</small>
+              <small v-if="serviceLoadError" class="ph-svc-warn">{{ serviceLoadError }}</small>
             </label>
           </div>
         </fieldset>
@@ -607,6 +675,7 @@ async function onSubmit() {
 
 .ph-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .ph-span-2 { grid-column: span 2; }
+.ph-span-full { grid-column: 1 / -1; }
 .ph-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; font-weight: 500; color: #374151; }
 .ph-req { color: #dc2626; }
 
@@ -658,4 +727,6 @@ async function onSubmit() {
   .ph-src { grid-template-columns: 38px 1fr; }
   .ph-src > .ph-amount, .ph-src > .ph-proof { grid-column: 1 / -1; }
 }
+.ph-svc-hint { font-size: 0.74rem; color: #64748b; margin-top: 2px; }
+.ph-svc-warn { font-size: 0.74rem; color: #b45309; margin-top: 2px; }
 </style>

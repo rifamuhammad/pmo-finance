@@ -247,7 +247,7 @@ async function loadLinkableInvoice(tx: any, unitId: string, invoiceId: string, o
 async function loadDailyRevenue(req: Request, id: string) {
   const payment = await prisma.payment.findUnique({
     where: { id },
-    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } } },
+    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } }, productService: { select: { sku: true, name: true } } },
   });
   if (!payment || !payment.revenueType) throw NOT_FOUND();
   if (isUnitScopedRole(req.user?.roleCode) && payment.businessUnitId !== req.user?.businessUnitId) throw NOT_FOUND();
@@ -271,6 +271,10 @@ async function buildDerivedFields(
     input.customerId ? tx.customer.findUnique({ where: { id: input.customerId } }) : null,
   ]);
   if (input.productServiceId && !prod) throw new AppError(400, 'PRODUCT_NOT_FOUND', 'Produk atau layanan tidak ditemukan.');
+  // Rincian dipilih dari master Tarif Layanan unit itu sendiri.
+  if (prod && prod.businessUnitId !== unit.id) {
+    throw new AppError(400, 'PRODUCT_UNIT_MISMATCH', `Layanan ${prod.sku} bukan milik unit ${unit.code}. Pilih layanan dari Tarif Layanan unit ini.`);
+  }
   if (input.customerId && !customer) throw new AppError(400, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
   const invoice = input.customerInvoiceId
     ? await loadLinkableInvoice(tx, unit.id, input.customerInvoiceId, { allowPending: overrides?.allowPendingInvoice })
@@ -318,7 +322,9 @@ async function buildDerivedFields(
     depositDate: new Date(`${input.paymentDate}T00:00:00.000Z`),
     payerName: input.payerName,
     activityTitle: input.activityTitle,
-    rincianLabel: input.rincianLabel,
+    // Kalau layanan dipilih, rincian = nama layanan di master supaya laporan per layanan konsisten.
+    rincianLabel: prod ? prod.name : input.rincianLabel,
+    productServiceId: prod?.id ?? null,
     customerId: input.customerId || invoice?.customerId || null,
     customerInvoiceId: invoice?.id ?? null,
     externalInvoiceNo: input.externalInvoiceNo || null,
@@ -406,6 +412,9 @@ function serialize(payment: any, proofs: Map<string, any>, docs?: Map<string, Su
     payerName: payment.payerName,
     activityTitle: payment.activityTitle,
     rincianLabel: payment.rincianLabel,
+    productServiceId: payment.productServiceId ?? null,
+    serviceSku: payment.productService?.sku ?? null,
+    serviceName: payment.productService?.name ?? null,
     customerId: payment.customerId,
     customerInvoiceId: payment.customerInvoiceId ?? null,
     invoiceDocNumber: payment.customerInvoice?.docNumber ?? null,
@@ -508,7 +517,7 @@ export async function createDailyRevenueDraft(
       isDemoData: false,
       sourceLines: { create: input.lines.map((l) => ({ source: l.source, amount: fromCents(toCents(l.amount)) })) },
     },
-    include: { sourceLines: true, businessUnit: true },
+    include: { sourceLines: true, businessUnit: true, productService: { select: { sku: true, name: true } } },
   });
 
   await recordAuditLog(
@@ -551,7 +560,7 @@ dailyRevenueRouter.get('/', requirePermission('revenue:view'), async (req, res, 
       prisma.payment.count({ where }),
       prisma.payment.findMany({
         where,
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } } },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } }, productService: { select: { sku: true, name: true } } },
         orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
         skip: (q.page - 1) * q.pageSize,
         take: q.pageSize,
@@ -602,6 +611,46 @@ dailyRevenueRouter.get('/invoice-options', requirePermission('revenue:create'), 
         totalAmount: fromCents(toCents(i.totalAmount)),
         balanceDue: fromCents(toCents(i.balanceDue)),
         status: i.status,
+      })),
+      meta: { total: rows.length, requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Pilihan Rincian Buku Harian: layanan aktif dari master Tarif Layanan milik unit. Staf Unit hanya unitnya sendiri.
+ * Akun COA ikut layanan.
+ */
+const serviceOptionsQuerySchema = z.object({ businessUnitId: idSchema.optional() }).strict();
+
+dailyRevenueRouter.get('/service-options', requirePermission('revenue:create'), async (req, res, next) => {
+  try {
+    const q = serviceOptionsQuerySchema.parse(req.query);
+    const unitId = isUnitScopedRole(req.user!.roleCode) ? req.user!.businessUnitId : q.businessUnitId;
+    if (!unitId) throw new AppError(400, 'UNIT_REQUIRED', 'Pilih unit bisnis terlebih dahulu.');
+    const rows = await prisma.productService.findMany({
+      where: { businessUnitId: unitId, isActive: true },
+      select: { id: true, sku: true, name: true, category: true, unit: true, unitPrice: true, revenueAccountCode: true },
+      orderBy: [{ category: 'asc' }, { name: 'asc' }],
+    });
+    const coa = await prisma.chartOfAccount.findMany({
+      where: { code: { in: [...new Set(rows.map((r) => r.revenueAccountCode))] } },
+      select: { code: true, name: true },
+    });
+    const coaName = new Map(coa.map((c) => [c.code, c.name]));
+    res.json({
+      success: true,
+      data: rows.map((r) => ({
+        id: r.id,
+        sku: r.sku,
+        name: r.name,
+        category: r.category,
+        unit: r.unit,
+        unitPrice: fromCents(toCents(r.unitPrice)),
+        revenueAccountCode: r.revenueAccountCode,
+        revenueAccountName: coaName.get(r.revenueAccountCode) ?? null,
       })),
       meta: { total: rows.length, requestId: req.requestId },
     });
@@ -697,7 +746,7 @@ dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, 
 
       const after = await tx.payment.findUniqueOrThrow({
         where: { id },
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } } },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } }, productService: { select: { sku: true, name: true } } },
       });
       await recordAuditLog(
         {
@@ -896,6 +945,7 @@ export async function linkInvoiceToDailyRevenue(req: Request, id: string, custom
         payerName: before.payerName ?? '',
         activityTitle: before.activityTitle ?? '',
         rincianLabel: before.rincianLabel ?? '',
+        productServiceId: before.productServiceId ?? null,
         // Pelanggan mengikuti invoice.
         customerId: null,
         customerInvoiceId: body.customerInvoiceId,
@@ -1088,7 +1138,7 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
 
       return tx.payment.findUniqueOrThrow({
         where: { id },
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } } },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } }, productService: { select: { sku: true, name: true } } },
       });
     });
 
@@ -1104,7 +1154,7 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
 async function reloadDailyRevenue(tx: any, id: string) {
   return tx.payment.findUniqueOrThrow({
     where: { id },
-    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } } },
+    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } }, productService: { select: { sku: true, name: true } } },
   });
 }
 

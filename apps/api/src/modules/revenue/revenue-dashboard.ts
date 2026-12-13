@@ -60,7 +60,7 @@ const normLabel = (v: string | null | undefined) => String(v ?? '').toLowerCase(
  * Target vs realisasi per layanan untuk periode dashboard: Unit > Akun COA > Layanan.
  * Target dari rincian upload RAB (RevenueTargetDetail, Eksternal), dijumlah untuk bulan-bulan dalam periode.
  * Realisasi = pendapatan Final Eksternal (Langsung) di periode, dikelompokkan per Akun COA pendapatannya.
- * Pendapatan harian belum menyimpan Kode Layanan, jadi pemetaan ke layanan memakai rincian yang sama dengan
+ * Realisasi per layanan memakai layanan yang dipilih di Buku Harian. Catatan lama (rincian teks bebas) dicocokkan dari
  * nama atau kode layanan di master. Yang tidak cocok tampil sebagai "Belum terpetakan ke layanan" di akunnya.
  */
 async function buildServiceTargets(range: { from: string; to: string }, unitId: string | undefined, units: Array<{ id: string; code: string; name: string }>) {
@@ -79,7 +79,14 @@ async function buildServiceTargets(range: { from: string; to: string }, unitId: 
         paymentDate: { gte: jakartaDayStart(range.from), lt: new Date(jakartaDayStart(range.to).getTime() + DAY_MS) },
         ...unitWhere,
       },
-      select: { grossAmount: true, businessUnitId: true, rincianLabel: true, revenueAccountCode: true, customerInvoice: { select: { revenueAccountCode: true } } },
+      select: {
+        grossAmount: true,
+        businessUnitId: true,
+        rincianLabel: true,
+        revenueAccountCode: true,
+        productService: { select: { sku: true, name: true } },
+        customerInvoice: { select: { revenueAccountCode: true } },
+      },
     }),
     prisma.productService.findMany({ where: unitWhere, select: { sku: true, name: true, businessUnitId: true, revenueAccountCode: true } }),
   ]);
@@ -139,6 +146,13 @@ async function buildServiceTargets(range: { from: string; to: string }, unitId: 
     const a = accOf(u, code);
     u.realization += cents;
     a.realization += cents;
+    // Layanan yang dipilih di Buku Harian dipakai langsung. Catatan lama dicocokkan dari teks rinciannya.
+    if (p.productService) {
+      const s = svcOf(a, p.productService.sku, p.productService.name);
+      s.realization += cents;
+      s.count += 1;
+      continue;
+    }
     const hit = svcByLabel.get(`${p.businessUnitId}|${normLabel(p.rincianLabel)}`);
     if (hit && hit.coa === code) {
       const s = svcOf(a, hit.sku, hit.name);
