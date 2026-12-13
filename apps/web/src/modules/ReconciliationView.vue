@@ -1336,7 +1336,7 @@ onMounted(loadReconciliation);
                   </div>
                 </template>
                 <span v-else-if="mutasiOnly && line.exceptionNote" class="cell-sub">{{ line.exceptionNote }}</span>
-                <span v-else class="cell-sub">Belum cocok</span>
+                <span v-else-if="!mutasiOnly" class="cell-sub">Belum cocok</span>
               </td>
               <td class="nowrap-doc">
                 <span

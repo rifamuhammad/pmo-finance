@@ -341,7 +341,8 @@ export async function autoMatchDailyRevenueLines(
     where: {
       ...bankLineWhere,
       direction: 'CREDIT',
-      matchStatus: { not: 'MATCHED' },
+      // Mutasi yang ditandai Exception di Mutasi Bank sengaja dikecualikan, jangan ikut dipasangkan.
+      matchStatus: { notIn: ['MATCHED', 'EXCEPTION'] },
       bankAccount: { domain: 'PENERIMAAN' },
       statementImport: { status: { not: 'FINALIZED' } },
     },

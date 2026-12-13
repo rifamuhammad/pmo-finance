@@ -491,7 +491,7 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(await prisma.payment.count({ where: { customerInvoiceId: inv.id } })).toBe(1);
     });
 
-    it('Kwitansi pendapatan harian ditolak sebelum Final dan lunas', async () => {
+    it('Kwitansi pendapatan harian ditolak sebelum Final, lalu terbit dengan nomor sendiri sesuai tahap bayar', async () => {
       const draft = await createDraft(staffTciToken);
       const auth = { Authorization: `Bearer ${staffTciToken}` };
       const inv = await makeInvoice(unitTciId, { status: 'ISSUED', approvalStatus: 'APPROVED' });
@@ -503,15 +503,20 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe('RECEIPT_NOT_SETTLED');
 
-      // Final tetapi invoice belum lunas juga ditolak.
-      await prisma.payment.update({ where: { id: draft.id }, data: { approvalStatus: 'APPROVED', status: 'CONFIRMED' } });
-      const res2 = await request(app).post(`/api/v1/revenue/payments/${draft.id}/issue-receipt`).set(auth).send({ receiptType: 'KUITANSI' });
-      expect(res2.status).toBe(409);
-      expect(res2.body.error.message).toContain(inv.docNumber);
-
-      await prisma.customerInvoice.update({ where: { id: inv.id }, data: { status: 'PAID', balanceDue: '0.00', paidAmount: '550000.00' } });
+      // Final sebagai DP (invoice belum lunas): Kwitansi Uang Muka terbit, tahap bayar tidak berubah.
+      await prisma.payment.update({ where: { id: draft.id }, data: { approvalStatus: 'APPROVED', status: 'CONFIRMED', paymentStage: 'UANG_MUKA' } });
       const ok = await request(app).post(`/api/v1/revenue/payments/${draft.id}/issue-receipt`).set(auth).send({ receiptType: 'KUITANSI' });
       expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+      const after = await prisma.payment.findUniqueOrThrow({ where: { id: draft.id } });
+      // Nomor BH tetap, Kwitansi punya nomor sendiri.
+      expect(after.receiptNumber).toBe(draft.receiptNumber);
+      expect(after.receiptType).toBe('LANGSUNG');
+      expect(after.kwitansiType).toBe('KUITANSI_UM');
+      expect(after.kwitansiNumber).toContain('/KU-UM/');
+      expect(after.paymentStage).toBe('UANG_MUKA');
+
+      const again = await request(app).post(`/api/v1/revenue/payments/${draft.id}/issue-receipt`).set(auth).send({});
+      expect(again.status).toBe(409);
     });
 
     it('invoice bisa dibuat dengan pelanggan baru yang diketik manual, nama sama tidak dobel', async () => {

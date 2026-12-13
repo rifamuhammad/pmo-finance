@@ -167,11 +167,11 @@ async function advanceDailyRevenue(row: any, action: 'verify' | 'finalize') {
   errorMsg.value = '';
   feedbackMsg.value = '';
   try {
-    await apiFetch(`/revenue/daily-revenues/${row.id}/${action}`, { method: 'POST', body: JSON.stringify({}) });
+    const res = await apiFetch<{ kwitansiNumber?: string | null }>(`/revenue/daily-revenues/${row.id}/${action}`, { method: 'POST', body: JSON.stringify({}) });
     feedbackMsg.value =
       action === 'verify'
         ? `${row.receiptNumber} terverifikasi. Menunggu finalisasi Bendahara.`
-        : `${row.receiptNumber} Final. Jurnal diposting dan data terkunci.`;
+        : `${row.receiptNumber} Final. Kwitansi ${res.data.kwitansiNumber || ''} terbit di menu Kwitansi.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     // FIN-32: tampilkan alasan rekonsiliasi belum Cocok.
@@ -367,11 +367,15 @@ async function openDailyFile(path: string) {
   }
 }
 
-/** Kwitansi pendapatan harian baru bisa dibuat setelah dilunasi: catatan Final dan invoice tertaut Lunas. */
+/** Kwitansi pendapatan harian bisa dibuat begitu catatan Final, termasuk DP dan termin. */
 function isSettledForReceipt(raw: any): boolean {
   if (!raw?.revenueType) return true;
-  if (raw.approvalStatus !== 'APPROVED') return false;
-  return !raw.customerInvoiceId || Number(raw.invoiceBalanceDue || 0) <= 0;
+  return raw.approvalStatus === 'APPROVED';
+}
+/** Pendapatan harian: jenis Kwitansi mengikuti tahap bayar (DP dan Termin = Uang Muka). Selain itu bebas dipilih. */
+function lockedReceiptTypeFor(raw: any): 'KUITANSI' | 'KUITANSI_UM' | null {
+  if (!raw?.revenueType) return null;
+  return ['UANG_MUKA', 'TERMIN'].includes(raw.paymentStage) ? 'KUITANSI_UM' : 'KUITANSI';
 }
 
 /** Draft yang belum dilengkapi invoice boleh dihapus. */
@@ -1343,7 +1347,7 @@ function isWaitingTreasurer(e: any): boolean {
 
 const cashInCounts = computed(() => {
   const all = cashInRows.value.length;
-  const kwitansi = cashInRows.value.filter((e: any) => e.receiptType === 'KUITANSI' || e.receiptType === 'KUITANSI_UM').length;
+  const kwitansi = cashInRows.value.filter((e: any) => e.receiptType === 'KUITANSI' || e.receiptType === 'KUITANSI_UM' || e.raw?.kwitansiNumber).length;
   const tandaTerima = cashInRows.value.filter((e: any) => e.receiptType === 'TANDA_TERIMA').length;
   const langsung = cashInRows.value.filter((e: any) => e.receiptType === 'LANGSUNG').length;
   const pendingApproval = cashInRows.value.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === 'PENDING_APPROVAL').length;
@@ -1567,13 +1571,27 @@ const paginatedBukuHarian = computed(() => {
 });
 
 // Official Kwitansi Tab Dataset (ONLY KU-001 & KU-UM; excludes plain Buku Harian BH records)
+// Pendapatan harian Final punya Kwitansi dengan nomor sendiri (kwitansiNumber); nomor BH tetap di Buku Harian.
 const officialKwitansiRows = computed(() =>
-  cashInRows.value.filter((e: any) => e.receiptType === 'KUITANSI' || e.receiptType === 'KUITANSI_UM')
+  cashInRows.value
+    .filter((e: any) => e.receiptType === 'KUITANSI' || e.receiptType === 'KUITANSI_UM' || e.raw?.kwitansiNumber)
+    .map((e: any) =>
+      e.raw?.kwitansiNumber
+        ? {
+            ...e,
+            uid: `KW-${e.raw.id}`,
+            primaryDocNo: e.raw.kwitansiNumber,
+            receiptType: e.raw.kwitansiType,
+            bhNumber: e.primaryDocNo,
+            raw: { ...e.raw, receiptNumber: e.raw.kwitansiNumber, receiptType: e.raw.kwitansiType, bukuHarianNumber: e.raw.receiptNumber },
+          }
+        : e
+    )
 );
 
 const unreceiptedBukuHarianOptions = computed(() =>
   cashInRows.value
-    .filter((e: any) => e.status !== 'VOID' && e.receiptType === 'LANGSUNG' && isSettledForReceipt(e.raw))
+    .filter((e: any) => e.status !== 'VOID' && e.receiptType === 'LANGSUNG' && !e.raw?.kwitansiNumber && isSettledForReceipt(e.raw))
     .map((e: any) => ({
       id: e.raw.id,
       optionLabel: `${e.primaryDocNo} · ${e.payerName} · ${formatRupiah(e.amount)} (${formatDate(e.dateDisplay)})`,
@@ -1939,14 +1957,14 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
 function openIssueReceiptModal(fromBhRaw?: any) {
   if (!fromBhRaw && unreceiptedBukuHarianOptions.value.length === 0) {
     if (isStaffUnit.value) {
-      errorMsg.value = 'Belum ada pendapatan yang sudah lunas. Kwitansi baru bisa dibuat setelah pendapatan Final dan invoicenya lunas.';
+      errorMsg.value = 'Belum ada pendapatan yang Final. Kwitansi baru bisa dibuat setelah pendapatan difinalisasi Bendahara.';
       return;
     }
     openBukuHarianModal('KWITANSI');
     return;
   }
   issueReceiptError.value = '';
-  issueReceiptType.value = 'KUITANSI';
+  issueReceiptType.value = lockedReceiptTypeFor(fromBhRaw) || 'KUITANSI';
   if (fromBhRaw) {
     issueReceiptLockedRow.value = fromBhRaw;
     issueReceiptSelectedId.value = fromBhRaw.id;
@@ -1956,6 +1974,15 @@ function openIssueReceiptModal(fromBhRaw?: any) {
   }
   issueReceiptModalOpen.value = true;
 }
+
+// Jenis Kwitansi pendapatan harian dikunci sesuai tahap bayar catatan yang dipilih.
+const issueReceiptForcedType = computed(() => {
+  const raw = issueReceiptLockedRow.value || cashInRows.value.find((e: any) => e.raw?.id === issueReceiptSelectedId.value)?.raw;
+  return lockedReceiptTypeFor(raw);
+});
+watch(issueReceiptForcedType, (t) => {
+  if (t) issueReceiptType.value = t;
+});
 
 function switchIssueToNewKwitansi() {
   issueReceiptModalOpen.value = false;
@@ -2891,30 +2918,6 @@ function openPrintInvoice(inv: any) {
   printOpen.value = true;
 }
 
-function getLatestApprovedPayment(inv: any) {
-  const list = Array.isArray(inv?.payments) ? inv.payments : [];
-  const approved = list.filter((p: any) => p.status !== 'VOID' && (!p.approvalStatus || p.approvalStatus === 'APPROVED'));
-  return approved.length ? approved[approved.length - 1] : null;
-}
-
-function hasPendingPayment(inv: any) {
-  const list = Array.isArray(inv?.payments) ? inv.payments : [];
-  return list.some((p: any) => p.status !== 'VOID' && p.approvalStatus === 'PENDING_APPROVAL');
-}
-
-function openPrintInvoiceReceipt(inv: any) {
-  const pay = getLatestApprovedPayment(inv);
-  if (!pay) return;
-  openPrintReceipt({
-    ...pay,
-    payerName: pay.payerName || inv.customer?.name || 'Pelanggan',
-    activityTitle: pay.activityTitle || inv.activityTitle,
-    rincianLabel: pay.rincianLabel || inv.rincianLabel,
-    invoiceDocNumber: inv.docNumber,
-    customerInvoice: inv,
-  });
-}
-
 function openPrintReceipt(row: any) {
   if (row?.approvalStatus && row.approvalStatus !== 'APPROVED') {
     errorMsg.value = `Dokumen ${row.receiptNumber} belum disetujui Bendahara dan belum dapat dicetak.`;
@@ -3592,7 +3595,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                   <!-- Generate Kwitansi / Invoice directly from plain Buku Harian entry, OR Cetak if already approved Kwitansi -->
                   <template v-if="item.receiptType === 'LANGSUNG' && item.status !== 'VOID' && item.approvalStatus !== 'DRAFT'">
                     <button
-                      v-if="auth.hasPermission('payment:create') && isSettledForReceipt(item.raw)"
+                      v-if="auth.hasPermission('payment:create') && !item.raw.kwitansiNumber && isSettledForReceipt(item.raw)"
                       type="button"
                       class="mini-action-btn soft"
                       title="Terbitkan Kwitansi resmi (Pelunasan / DP) dari catatan Buku Harian ini"
@@ -3863,26 +3866,6 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                       Cetak
                     </button>
 
-                    <!-- Cetak Kwitansi langsung dari baris Invoice setelah dibayar -->
-                    <button
-                      v-if="getLatestApprovedPayment(inv)"
-                      type="button"
-                      class="mini-action-btn approve-ok"
-                      title="Cetak Kwitansi pelunasan / DP untuk Invoice ini"
-                      @click="openPrintInvoiceReceipt(inv)"
-                    >
-                      Kwitansi
-                    </button>
-                    <!-- Tombol nonaktif tidak memunculkan tooltip, jadi keterangannya dipasang di pembungkus. -->
-                    <span
-                      v-else-if="pendingDailyFor(inv) || hasPendingPayment(inv)"
-                      class="locked-print-wrap"
-                      :title="pendingDailyFor(inv)
-                        ? `Kwitansi bisa diakses saat ${pendingDailyFor(inv).receiptNumber} difinalisasi`
-                        : 'Pembayaran sudah dicatat, menunggu persetujuan Bendahara sebelum cetak Kwitansi'"
-                    >
-                      <button type="button" class="mini-action-btn locked-print" disabled>Kwitansi</button>
-                    </span>
 
                     <button
                       v-if="['ISSUED', 'REJECTED'].includes(inv.status) && Number(inv.paidAmount) === 0 && auth.hasPermission('revenue:create')"
@@ -4071,8 +4054,9 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                   {{ item.primaryDocNo }}
                 </button>
                 <div class="cell-sub">
-                  {{ formatDate(item.dateDisplay) }} · {{ item.receiptType === 'KUITANSI_UM' || item.stageLabel === 'UANG_MUKA' ? 'Uang Muka (DP)' : 'Pelunasan' }} · {{ formatMethodLabel(item.method) }}
+                  {{ formatDate(item.dateDisplay) }} · {{ item.bhNumber ? formatStageLabel(item.stageLabel) : item.receiptType === 'KUITANSI_UM' || item.stageLabel === 'UANG_MUKA' ? 'Uang Muka (DP)' : 'Pelunasan' }} · {{ formatMethodLabel(item.method) }}
                 </div>
+                <div v-if="item.bhNumber" class="cell-sub">Dari {{ item.bhNumber }}<template v-if="item.invoiceDocNo"> · {{ item.invoiceDocNo }}</template></div>
               </td>
               <td>
                 <div class="payer-line">
@@ -4839,6 +4823,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               type="button"
               class="kw-cat-card"
               :class="{ active: issueReceiptType === 'KUITANSI' }"
+              :disabled="issueReceiptForcedType === 'KUITANSI_UM'"
               @click="issueReceiptType = 'KUITANSI'"
             >
               <strong>Pelunasan</strong>
@@ -4848,9 +4833,10 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               type="button"
               class="kw-cat-card"
               :class="{ active: issueReceiptType === 'KUITANSI_UM' }"
+              :disabled="issueReceiptForcedType === 'KUITANSI'"
               @click="issueReceiptType = 'KUITANSI_UM'"
             >
-              <strong>Uang Muka (DP)</strong>
+              <strong>Uang Muka (DP / Termin)</strong>
               <span>Nomor resmi KU-UM (No.xxx/KU-UM/PMO)</span>
             </button>
           </div>
@@ -6890,8 +6876,6 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
 .cell-warn-red { font-size: 12px; color: #dc2626; font-weight: 600; margin-top: 2px; }
 .coa-missing { color: #dc2626; font-weight: 600; }
 .form-busy button[type='submit'] { pointer-events: none; opacity: 0.6; }
-.locked-print-wrap { display: inline-flex; cursor: not-allowed; }
-.locked-print-wrap > button { pointer-events: none; }
 .doc-btns { display: inline-flex; gap: 6px; justify-content: flex-end; }
 .row-ico-btn.active { background: #e0ecff; color: #1d4ed8; }
 .doc-preview-row td { background: #f8fafc; padding: 10px 12px; }
@@ -7366,6 +7350,11 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
 .kw-cat-card span {
   font-size: 12px;
   color: #6b7280;
+}
+
+.kw-cat-card:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .kw-cat-card.active {

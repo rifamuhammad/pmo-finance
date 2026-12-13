@@ -94,11 +94,17 @@ export async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM
     return docNumber;
   }
 
-  const rows = await tx.payment.findMany({ select: { receiptNumber: true } });
+  // Antre per transaksi supaya dua finalisasi bersamaan tidak mendapat nomor yang sama.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('payment-official-doc-no'))`;
+  // Nomor Kwitansi pendapatan harian disimpan di kwitansiNumber (nomor BH tetap), jadi ikut dihitung.
+  const rows = await tx.payment.findMany({ select: { receiptNumber: true, kwitansiNumber: true } });
+  const numbers: string[] = rows.flatMap((r: { receiptNumber: string; kwitansiNumber: string | null }) =>
+    r.kwitansiNumber ? [r.receiptNumber, r.kwitansiNumber] : [r.receiptNumber]
+  );
   const isBhKind = kind === 'BH';
   let maxSeq = 0;
-  for (const r of rows) {
-    const s = String(r.receiptNumber || '');
+  for (const num of numbers) {
+    const s = String(num || '');
     const rowIsBh = /^No\.\d+\/BH\//i.test(s);
     if (isBhKind !== rowIsBh) continue;
     const m = s.match(/^No\.(\d+)\//i) || s.match(/^[A-Z]+-\d{4}-(\d+)$/i);
@@ -110,11 +116,26 @@ export async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM
   const prefix = kind === 'BH' ? 'BH' : kind === 'KU-UM' ? 'KU-UM' : kind === 'TT' ? 'TT' : 'KU';
   let seq = maxSeq + 1;
   let receiptNumber = `No.${String(seq).padStart(3, '0')}/${prefix}/PMO/${mm}-${yyyy}`;
-  while (await tx.payment.findUnique({ where: { receiptNumber }, select: { id: true } })) {
+  while (await tx.payment.findFirst({ where: { OR: [{ receiptNumber }, { kwitansiNumber: receiptNumber }] }, select: { id: true } })) {
     seq++;
     receiptNumber = `No.${String(seq).padStart(3, '0')}/${prefix}/PMO/${mm}-${yyyy}`;
   }
   return receiptNumber;
+}
+
+/**
+ * FIN-30: Kwitansi pendapatan harian. Terbit otomatis saat Final dengan nomor sendiri (nomor BH tetap).
+ * Jenisnya mengikuti tahap bayar: DP dan Termin = Kwitansi Uang Muka (KU-UM), Pelunasan = Kwitansi (KU).
+ * Tidak menerbitkan ulang kalau sudah ada.
+ */
+export async function issueDailyKwitansi(
+  tx: any,
+  payment: { id: string; paymentStage: string | null; paymentDate: Date | null; kwitansiNumber?: string | null }
+) {
+  if (payment.kwitansiNumber) return tx.payment.findUniqueOrThrow({ where: { id: payment.id } });
+  const kwitansiType = payment.paymentStage === 'UANG_MUKA' || payment.paymentStage === 'TERMIN' ? 'KUITANSI_UM' : 'KUITANSI';
+  const kwitansiNumber = await generateOfficialDocNo(tx, kwitansiType === 'KUITANSI_UM' ? 'KU-UM' : 'KU', payment.paymentDate || new Date());
+  return tx.payment.update({ where: { id: payment.id }, data: { kwitansiNumber, kwitansiType } });
 }
 
 export function getDefaultRevenueCoaForUnit(unitCode?: string | null): string {
@@ -1946,39 +1967,54 @@ penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:
     if (existing.approvalStatus === 'DRAFT') {
       throw new AppError(409, 'PAYMENT_DRAFT', 'Catatan masih Draft. Kirim catatan dulu sebelum menerbitkan Kwitansi.');
     }
-    // Pendapatan harian: Kwitansi baru bisa dibuat setelah dilunasi, yaitu catatan sudah Final
-    // dan invoice yang tertaut sudah Lunas.
-    if (existing.revenueType) {
-      if (existing.approvalStatus !== 'APPROVED') {
-        throw new AppError(409, 'RECEIPT_NOT_SETTLED', 'Kwitansi baru bisa dibuat setelah pendapatan Final dan dilunasi.');
-      }
-      if (existing.customerInvoiceId) {
-        const inv = await prisma.customerInvoice.findUnique({ where: { id: existing.customerInvoiceId }, select: { status: true, docNumber: true } });
-        if (inv && inv.status !== 'PAID') {
-          throw new AppError(409, 'RECEIPT_NOT_SETTLED', `Kwitansi baru bisa dibuat setelah invoice ${inv.docNumber} lunas.`);
-        }
-      }
+    // Pendapatan harian: Kwitansi terbit begitu catatan Final (otomatis saat finalisasi), termasuk DP dan termin.
+    if (existing.revenueType && existing.approvalStatus !== 'APPROVED') {
+      throw new AppError(409, 'RECEIPT_NOT_SETTLED', 'Kwitansi baru bisa dibuat setelah pendapatan Final.');
     }
-    if (existing.receiptType === 'KUITANSI' || existing.receiptType === 'KUITANSI_UM') {
-      throw new AppError(409, 'RECEIPT_ALREADY_ISSUED', `Kwitansi resmi (${existing.receiptNumber}) sudah pernah diterbitkan untuk transaksi ini.`);
+    const receiptType = parsed.receiptType;
+    if (existing.receiptType === 'KUITANSI' || existing.receiptType === 'KUITANSI_UM' || existing.kwitansiNumber) {
+      throw new AppError(409, 'RECEIPT_ALREADY_ISSUED', `Kwitansi resmi (${existing.kwitansiNumber || existing.receiptNumber}) sudah pernah diterbitkan untuk transaksi ini.`);
+    }
+    // Pendapatan harian Final sebelum Kwitansi otomatis berlaku: terbitkan dengan nomor sendiri, nomor BH tetap.
+    if (existing.revenueType) {
+      const issued = await prisma.$transaction(async (tx) => {
+        const row = await issueDailyKwitansi(tx, existing);
+        await recordAuditLog(
+          {
+            actorId: req.user!.userId,
+            actorName: req.user!.fullName,
+            actorRole: req.user!.roleCode,
+            action: 'RECEIPT_ISSUED_FROM_BUKU_HARIAN',
+            module: 'REVENUE',
+            entityType: 'Payment',
+            entityId: row.id,
+            entityCode: row.kwitansiNumber || row.receiptNumber,
+            summary: `Menerbitkan Kwitansi ${row.kwitansiNumber} untuk Buku Harian ${row.receiptNumber}`,
+            afterData: { kwitansiNumber: row.kwitansiNumber, kwitansiType: row.kwitansiType },
+          },
+          tx as typeof prisma
+        );
+        return row;
+      });
+      return res.json({ success: true, data: issued, meta: { requestId: req.requestId } });
     }
 
     const updated = await prisma.$transaction(async (tx) => {
-      const kind = parsed.receiptType === 'KUITANSI_UM' ? 'KU-UM' : 'KU';
+      const kind = receiptType === 'KUITANSI_UM' ? 'KU-UM' : 'KU';
       const newReceiptNo = await generateOfficialDocNo(tx, kind, existing.paymentDate || new Date());
-      const nextStage = parsed.receiptType === 'KUITANSI_UM' ? 'UANG_MUKA' : 'PELUNASAN';
+      const nextStage = receiptType === 'KUITANSI_UM' ? 'UANG_MUKA' : 'PELUNASAN';
       const row = await tx.payment.update({
         where: { id: existing.id },
         data: {
           receiptNumber: newReceiptNo,
-          receiptType: parsed.receiptType,
+          receiptType,
           paymentStage: nextStage,
         },
         include: { businessUnit: true, bankAccount: true },
       });
 
       if (row.approvalStatus === 'PENDING_APPROVAL') {
-        const docLabel = paymentShortDocLabel(parsed.receiptType);
+        const docLabel = paymentShortDocLabel(receiptType);
         await pushNotification(tx, {
           roleCode: REVENUE_APPROVER_ROLE,
           category: 'APPROVAL_REQUIRED',
@@ -1990,7 +2026,7 @@ penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:
             formatIdrCompact(row.grossAmount),
           ]),
           severity: 'INFO',
-          targetUrl: paymentTabUrl(parsed.receiptType, 'PENDING_APPROVAL'),
+          targetUrl: paymentTabUrl(receiptType, 'PENDING_APPROVAL'),
           entityType: 'Payment',
           entityId: row.id,
           supersedePending: true,
@@ -2007,7 +2043,7 @@ penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:
           entityType: 'Payment',
           entityId: row.id,
           entityCode: row.receiptNumber,
-          summary: `Menerbitkan ${parsed.receiptType === 'KUITANSI_UM' ? 'Kwitansi Uang Muka (DP)' : 'Kwitansi Pelunasan'} ${row.receiptNumber} dari catatan Buku Harian ${existing.receiptNumber}`,
+          summary: `Menerbitkan ${receiptType === 'KUITANSI_UM' ? 'Kwitansi Uang Muka (DP)' : 'Kwitansi Pelunasan'} ${row.receiptNumber} dari catatan Buku Harian ${existing.receiptNumber}`,
           beforeData: { receiptNumber: existing.receiptNumber, receiptType: existing.receiptType, paymentStage: existing.paymentStage },
           afterData: { receiptNumber: row.receiptNumber, receiptType: row.receiptType, paymentStage: row.paymentStage },
           requestId: req.requestId,
@@ -2993,6 +3029,8 @@ async function loadMonthlyBukuHarianData(params: {
       taxInclusive: boolean;
       paymentProof: { id: string; displayName: string; mimeType: string; sizeBytes: number } | null;
       revenueType: string | null;
+      kwitansiNumber: string | null;
+      kwitansiType: string | null;
     } = {
       id: p.id,
       createdAt: p.createdAt.toISOString(),
@@ -3006,6 +3044,8 @@ async function loadMonthlyBukuHarianData(params: {
       paymentDate: p.paymentDate.toISOString().slice(0, 10),
       receiptNumber: p.receiptNumber,
       receiptType: recType,
+      kwitansiNumber: p.kwitansiNumber || null,
+      kwitansiType: p.kwitansiType || null,
       picName: p.picName || inv?.picName || '',
       subCategory: p.subCategory || inv?.subCategory || (taxCollectorProfile === 'INTERNAL_UT' ? 'Internal UT' : 'Umum'),
       businessUnitCode: bu?.code || 'PMO',

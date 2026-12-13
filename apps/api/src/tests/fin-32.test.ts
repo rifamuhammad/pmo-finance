@@ -210,12 +210,17 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
       expect(early.body.error.code).toBe('RECONCILIATION_NOT_MATCHED');
       expect((await prisma.payment.findUniqueOrThrow({ where: { id: rev.id } })).approvalStatus).toBe('UNIT_VERIFIED');
 
+      // Mutasi yang ditandai Exception tidak boleh ikut dipasangkan, walau nominal dan tanggalnya pas.
+      const excluded = await bankLine(DAY, '1000000.00', `EX-${rev.receiptNumber}`);
+      await prisma.bankStatementLine.update({ where: { id: excluded.id }, data: { matchStatus: 'EXCEPTION', exceptionNote: 'Bukan pendapatan' } });
+
       // Mutasi QRIS cair H+1 dengan nominal persis: dicocokkan otomatis.
       const qris = await bankLine(NEXT_DAY, '1000000.00', `QR-${rev.receiptNumber}`);
       const auto = await request(app).post(`${TW}/auto-match`).set(auth('bendahara')).send({ from: DAY, to: DAY });
       expect(auto.status).toBe(200);
       expect(auto.body.data.matched).toBeGreaterThanOrEqual(1);
       expect((await prisma.bankStatementLine.findUniqueOrThrow({ where: { id: qris.id } })).matchedEntityType).toBe('PaymentSourceLine');
+      expect((await prisma.bankStatementLine.findUniqueOrThrow({ where: { id: excluded.id } })).matchStatus).toBe('EXCEPTION');
 
       // Faktur dengan DPP salah: Selisih. Diperbaiki: Cocok.
       const fakturPath = `${TW}/invoices/${inv.id}/faktur`;
@@ -253,6 +258,10 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
       const invAfter = await prisma.customerInvoice.findUniqueOrThrow({ where: { id: inv.id } });
       expect(invAfter.status).toBe('PAID');
       expect(Number(invAfter.balanceDue)).toBe(0);
+      // Kwitansi Pelunasan terbit otomatis dengan nomor sendiri, nomor BH tetap.
+      expect(fin.body.data.receiptNumber).toBe(rev.receiptNumber);
+      expect(fin.body.data.kwitansiType).toBe('KUITANSI');
+      expect(fin.body.data.kwitansiNumber).toMatch(/^No\.\d+\/KU\/PMO\//);
 
       const actions = (await prisma.auditLog.findMany({ where: { entityCode: { in: [rev.receiptNumber, inv.docNumber] } }, select: { action: true } })).map((a) => a.action);
       expect(actions).toEqual(expect.arrayContaining(['FAKTUR_PAJAK_CREATED', 'FAKTUR_PAJAK_UPDATED', 'THREE_WAY_CASH_CHECKED', 'DAILY_REVENUE_FINALIZED']));

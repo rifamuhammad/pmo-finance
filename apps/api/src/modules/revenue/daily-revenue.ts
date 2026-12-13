@@ -26,6 +26,7 @@ import {
   approveCustomerInvoiceInTx,
   postReconAdjustmentJournal,
   generateOfficialDocNo,
+  issueDailyKwitansi,
   getDefaultRevenueCoaForUnit,
   getDefaultTaxSchemeForCoa,
   resolveDefaultPenerimaanBankAccount,
@@ -394,6 +395,8 @@ function serialize(payment: any, proofs: Map<string, any>, docs?: Map<string, Su
   return {
     id: payment.id,
     receiptNumber: payment.receiptNumber,
+    kwitansiNumber: payment.kwitansiNumber ?? null,
+    kwitansiType: payment.kwitansiType ?? null,
     status: payment.approvalStatus,
     revenueType: payment.revenueType,
     businessUnitId: payment.businessUnitId,
@@ -1239,6 +1242,8 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
       await tx.payment.update({ where: { id }, data: { journalEntryId: journal.id } });
       // FIN-33: potongan MDR dan selisih yang diterima dijurnal terpisah.
       const adjustment = await postReconAdjustmentJournal(tx, payment, reconAdjustmentCents(recon, Boolean(accepted)), actor);
+      // Kwitansi terbit otomatis dengan nomor sendiri (DP dan Termin = KU-UM, Pelunasan = KU). Nomor BH tetap.
+      const kwitansi = await issueDailyKwitansi(tx, payment);
 
       await resolveEntityNotifications(tx, 'Payment', id);
       if (payment.receivedById !== req.user!.userId) {
@@ -1246,7 +1251,7 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
           userId: payment.receivedById,
           category: 'APPROVAL_APPROVED',
           title: `Pendapatan Harian ${payment.receiptNumber}`,
-          message: compactParts([`Difinalisasi ${shortActorName(req.user!.fullName)}`, formatIdrCompact(payment.grossAmount), 'Tercatat di BKU.']),
+          message: compactParts([`Difinalisasi ${shortActorName(req.user!.fullName)}`, formatIdrCompact(payment.grossAmount), `Kwitansi ${kwitansi.kwitansiNumber} terbit.`]),
           severity: 'INFO',
           targetUrl: '/revenue?tab=buku_harian',
           entityType: 'Payment',
@@ -1262,7 +1267,7 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
           entityCode: payment.receiptNumber,
           summary: `Pendapatan harian ${payment.receiptNumber} difinalisasi Bendahara, jurnal ${journal.id}`,
           beforeData: { status: UNIT_VERIFIED },
-          afterData: { status: FINAL, journalEntryId: journal.id, adjustmentJournalId: adjustment?.id ?? null, acceptedDiscrepancy: accepted?.docNumber ?? null, approvedByName: req.user!.fullName, approvedAt: now.toISOString() },
+          afterData: { status: FINAL, journalEntryId: journal.id, kwitansiNumber: kwitansi.kwitansiNumber, adjustmentJournalId: adjustment?.id ?? null, acceptedDiscrepancy: accepted?.docNumber ?? null, approvedByName: req.user!.fullName, approvedAt: now.toISOString() },
         },
         tx as typeof prisma
       );

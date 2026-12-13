@@ -132,6 +132,16 @@ const total = computed(() => filledRows.value.reduce((sum, r) => sum + Number(r.
 const savedDocs = computed(() => entry.value?.documents ?? []);
 const docCount = computed(() => savedDocs.value.length + newDocs.value.length);
 
+// Ikon per sumber bayar (garis tipis, senada dengan ikon sidebar).
+const SOURCE_ICON: Record<Source, string> = {
+  TRANSFER: '<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>',
+  QRIS: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M21 14v7h-7"/>',
+  DEBIT: '<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/>',
+  KREDIT: '<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/><line x1="6" y1="15" x2="10" y2="15"/>',
+  TUNAI: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/>',
+};
+const proofState = (r: SourceRow): 'new' | 'saved' | 'missing' => (pendingProofs.value[r.key] ? 'new' : savedProof(r) ? 'saved' : 'missing');
+
 function sourceLabel(source: Source | ''): string {
   return SOURCES.find((s) => s.value === source)?.label ?? '';
 }
@@ -407,136 +417,160 @@ async function onSubmit() {
   >
     <div v-if="loading" class="ph-muted">Memuat catatan...</div>
     <form v-else class="ph-form" @submit.prevent="onSubmit">
-      <div v-if="errorMsg" class="ph-alert" role="alert">{{ errorMsg }}</div>
+      <div v-if="errorMsg" class="ph-alert" role="alert">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        <span>{{ errorMsg }}</span>
+      </div>
 
-      <div class="ph-meta">
-        <span>Unit: <strong>{{ unitName }}</strong></span>
+      <!-- Ringkasan atas: unit, status, invoice -->
+      <div class="ph-top">
+        <span class="ph-unit">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 9h1M14 9h1M9 13h1M14 13h1M10 21v-4h4v4"/></svg>
+          {{ unitName }}
+        </span>
         <span v-if="entry" class="ph-status" :data-status="entry.status">{{ statusLabel(entry.status) }}</span>
       </div>
       <div v-if="entry?.returnReason" class="ph-alert" role="status">
-        Dikembalikan {{ entry.returnedByName || '' }}: {{ entry.returnReason }}
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+        <span>Dikembalikan {{ entry.returnedByName || '' }}: {{ entry.returnReason }}</span>
       </div>
       <ul v-if="entry?.unitVerifiedByName || entry?.approvedByName" class="ph-trail">
         <li v-if="entry.unitVerifiedByName">Diverifikasi {{ entry.unitVerifiedByName }} · {{ formatTrailTime(entry.unitVerifiedAt) }}</li>
-        <li v-if="entry.approvedByName">Difinalisasi {{ entry.approvedByName }} · {{ formatTrailTime(entry.approvedAt) }}. Data terkunci.</li>
+        <li v-if="entry.approvedByName">Difinalisasi {{ entry.approvedByName }} · {{ formatTrailTime(entry.approvedAt) }}</li>
       </ul>
       <div v-if="entry" class="ph-invoice" :class="{ missing: !entry.customerInvoiceId }">
-        <template v-if="entry.customerInvoiceId">
-          Invoice <strong>{{ entry.invoiceDocNumber }}</strong> · COA {{ entry.revenueAccountCode }}
-        </template>
-        <template v-else>Invoice belum dilengkapi. Setelah Simpan dan Kirim, klik Lengkapi Invoice di tabel supaya catatan masuk ke Bendahara.</template>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        <template v-if="entry.customerInvoiceId">Invoice <strong>{{ entry.invoiceDocNumber }}</strong> · COA {{ entry.revenueAccountCode }}</template>
+        <template v-else>Belum ada invoice. Setelah dikirim, klik <strong>Lengkapi Invoice</strong> di tabel.</template>
       </div>
 
-      <fieldset class="ph-fieldset" :disabled="!canEdit">
-        <div class="ph-grid">
-          <label class="ph-field">
-            <span>Jenis pendapatan <span class="ph-req">*</span></span>
-            <select v-model="form.revenueType" class="input" required>
-              <option value="EKSTERNAL">Eksternal</option>
-              <option value="INTERNAL_UT">Internal UT</option>
-            </select>
-          </label>
-          <label class="ph-field">
-            <span>Tanggal <span class="ph-req">*</span></span>
-            <input v-model="form.paymentDate" type="date" class="input" :max="todayIso()" required />
-          </label>
-          <label class="ph-field">
-            <span>Nama pembayar <span class="ph-req">*</span></span>
-            <input v-model="form.payerName" type="text" class="input" maxlength="200" required />
-          </label>
-          <label class="ph-field">
-            <span>Rincian <span class="ph-req">*</span></span>
-            <input v-model="form.rincianLabel" type="text" class="input" maxlength="120" placeholder="Contoh: Kamar Wisma" required />
-          </label>
-          <label class="ph-field ph-span-2">
-            <span>Uraian kegiatan <span class="ph-req">*</span></span>
-            <input v-model="form.activityTitle" type="text" class="input" maxlength="300" required />
-          </label>
-        </div>
-      </fieldset>
+      <!-- 1. Data pembayaran -->
+      <section class="ph-card">
+        <h4 class="ph-card-title"><span class="ph-step">1</span>Data Pembayaran</h4>
+        <fieldset class="ph-fieldset" :disabled="!canEdit">
+          <div class="ph-type" role="radiogroup" aria-label="Jenis pendapatan">
+            <button type="button" class="ph-type-btn" :class="{ active: form.revenueType === 'EKSTERNAL' }" @click="form.revenueType = 'EKSTERNAL'">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              Eksternal
+            </button>
+            <button type="button" class="ph-type-btn" :class="{ active: form.revenueType === 'INTERNAL_UT' }" @click="form.revenueType = 'INTERNAL_UT'">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 10 12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 2 9 2 12 0v-5"/></svg>
+              Internal UT
+            </button>
+          </div>
+          <div class="ph-grid">
+            <label class="ph-field">
+              <span>Tanggal <span class="ph-req">*</span></span>
+              <input v-model="form.paymentDate" type="date" class="input" :max="todayIso()" required />
+            </label>
+            <label class="ph-field ph-span-2">
+              <span>Nama pembayar <span class="ph-req">*</span></span>
+              <input v-model="form.payerName" type="text" class="input" maxlength="200" placeholder="Nama instansi atau perorangan" required />
+            </label>
+            <label class="ph-field ph-span-2">
+              <span>Uraian kegiatan <span class="ph-req">*</span></span>
+              <input v-model="form.activityTitle" type="text" class="input" maxlength="300" placeholder="Contoh: Pelatihan Pengadaan Barang dan Jasa" required />
+            </label>
+            <label class="ph-field">
+              <span>Rincian <span class="ph-req">*</span></span>
+              <input v-model="form.rincianLabel" type="text" class="input" maxlength="120" placeholder="Contoh: Kamar Wisma" required />
+            </label>
+          </div>
+        </fieldset>
+      </section>
 
-      <div class="ph-sources">
-        <div class="ph-sources-head">
-          <span>Sumber pembayaran</span>
-          <span>Nominal</span>
-          <span>Bukti bayar</span>
-        </div>
-        <div v-for="r in rows" :key="r.key" class="ph-source-row">
+      <!-- 2. Sumber pembayaran dan bukti -->
+      <section class="ph-card">
+        <h4 class="ph-card-title">
+          <span class="ph-step">2</span>Sumber Pembayaran
+          <span class="ph-card-hint">Bukti wajib tiap sumber · JPG, PNG, PDF maks 4 MB</span>
+        </h4>
+        <div v-for="r in rows" :key="r.key" class="ph-src" :data-proof="r.source ? proofState(r) : ''">
+          <span class="ph-src-ico" aria-hidden="true">
+            <svg v-if="r.source" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" v-html="SOURCE_ICON[r.source]"></svg>
+            <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+          </span>
           <select v-model="r.source" class="input" :disabled="!canEdit" aria-label="Sumber pembayaran">
             <option value="" disabled>Pilih sumber</option>
             <option v-for="o in optionsFor(r)" :key="o.value" :value="o.value">{{ o.label }}</option>
           </select>
-          <CurrencyInput v-model="r.amount" :disabled="!canEdit || !r.source" placeholder="0" />
+          <div class="ph-amount"><CurrencyInput v-model="r.amount" :disabled="!canEdit || !r.source" placeholder="0" /></div>
           <div class="ph-proof">
             <template v-if="r.source">
-              <span v-if="pendingProofs[r.key]" class="ph-proof-new">{{ pendingProofs[r.key].fileName }} (belum diunggah)</span>
-              <button v-else-if="savedProof(r)" type="button" class="btn btn-ghost btn-sm" @click="viewProof(r)">
-                Lihat {{ savedProof(r)!.displayName }}
+              <button
+                v-if="proofState(r) === 'saved'"
+                type="button"
+                class="ph-chip ok"
+                :title="`Lihat ${savedProof(r)!.displayName}`"
+                @click="viewProof(r)"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                Bukti
               </button>
-              <span v-else class="ph-proof-missing">Belum ada bukti</span>
-              <label v-if="canEdit" class="btn btn-ghost btn-sm ph-upload">
-                {{ savedProof(r) || pendingProofs[r.key] ? 'Ganti' : 'Pilih file' }}
+              <span v-else-if="proofState(r) === 'new'" class="ph-chip new" :title="pendingProofs[r.key].fileName">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                <span class="ph-chip-name">{{ pendingProofs[r.key].fileName }}</span>
+              </span>
+              <span v-else class="ph-chip missing">Belum ada bukti</span>
+              <label v-if="canEdit" class="ph-icon-btn ph-upload" :title="proofState(r) === 'missing' ? 'Unggah bukti bayar' : 'Ganti bukti bayar'">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                 <input type="file" :accept="ACCEPT" @change="onProofChange(r, $event)" />
               </label>
             </template>
-            <span v-else class="ph-muted">Pilih sumber dulu</span>
             <button
               v-if="canEdit && rows.length > 1"
               type="button"
-              class="btn btn-ghost btn-sm ph-remove"
+              class="ph-icon-btn danger"
+              title="Hapus sumber"
               aria-label="Hapus baris sumber"
               @click="removeRow(r.key)"
             >
-              Hapus
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
             </button>
           </div>
         </div>
         <div class="ph-total">
-          <button v-if="canEdit && rows.length < SOURCES.length" type="button" class="btn btn-ghost btn-sm" @click="addRow">
-            + Tambah sumber
-          </button>
+          <button v-if="canEdit && rows.length < SOURCES.length" type="button" class="ph-add" @click="addRow">+ Tambah sumber</button>
           <span v-else></span>
-          <span class="ph-total-value">Total <strong>{{ formatIdr(total) }}</strong></span>
+          <span class="ph-total-value"><span>Total diterima</span><strong>{{ formatIdr(total) }}</strong></span>
         </div>
-      </div>
+      </section>
 
-      <div class="ph-docs">
-        <div class="ph-docs-head">
-          <span>Dokumen pendukung</span>
-          <button v-if="canEdit && docCount < MAX_DOCS" type="button" class="btn btn-ghost btn-sm" @click="addDoc">+ Tambah dokumen</button>
+      <!-- 3. Dokumen pendukung dan catatan (opsional) -->
+      <section class="ph-card">
+        <h4 class="ph-card-title">
+          <span class="ph-step">3</span>Dokumen Pendukung
+          <span class="ph-card-hint">Opsional</span>
+          <button v-if="canEdit && docCount < MAX_DOCS" type="button" class="ph-add ph-add-right" @click="addDoc">+ Tambah dokumen</button>
+        </h4>
+        <div v-for="d in savedDocs" :key="d.id" class="ph-doc">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <button type="button" class="ph-doc-link" @click="viewDoc(d)">{{ d.name }}</button>
+          <button v-if="canEdit" type="button" class="ph-icon-btn danger" title="Hapus dokumen" @click="deleteSavedDoc(d)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+          </button>
         </div>
-        <div v-for="d in savedDocs" :key="d.id" class="ph-doc-row">
-          <span class="ph-doc-name">{{ d.name }}</span>
-          <div class="ph-proof">
-            <button type="button" class="btn btn-ghost btn-sm" @click="viewDoc(d)">Lihat</button>
-            <button v-if="canEdit" type="button" class="btn btn-ghost btn-sm ph-remove" @click="deleteSavedDoc(d)">Hapus</button>
-          </div>
-        </div>
-        <div v-for="d in newDocs" :key="d.key" class="ph-doc-row">
+        <div v-for="d in newDocs" :key="d.key" class="ph-doc">
           <input v-model="d.name" type="text" class="input" maxlength="100" placeholder="Nama dokumen, contoh: Surat Tugas" />
-          <div class="ph-proof">
-            <span v-if="d.file" class="ph-proof-new">{{ d.file.fileName }} (belum diunggah)</span>
-            <label class="btn btn-ghost btn-sm ph-upload">
-              {{ d.file ? 'Ganti' : 'Pilih file' }}
-              <input type="file" :accept="ACCEPT" @change="onDocFileChange(d, $event)" />
-            </label>
-            <button type="button" class="btn btn-ghost btn-sm ph-remove" @click="removeNewDoc(d.key)">Hapus</button>
-          </div>
+          <span v-if="d.file" class="ph-chip new" :title="d.file.fileName"><span class="ph-chip-name">{{ d.file.fileName }}</span></span>
+          <label class="ph-icon-btn ph-upload" :title="d.file ? 'Ganti file' : 'Pilih file'">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <input type="file" :accept="ACCEPT" @change="onDocFileChange(d, $event)" />
+          </label>
+          <button type="button" class="ph-icon-btn danger" title="Hapus" @click="removeNewDoc(d.key)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
         </div>
-        <p v-if="savedDocs.length === 0 && newDocs.length === 0" class="ph-muted ph-docs-empty">Belum ada dokumen pendukung.</p>
-      </div>
+        <textarea v-model="form.notes" class="input ph-notes" rows="2" maxlength="1000" :disabled="!canEdit" placeholder="Catatan (opsional)"></textarea>
+      </section>
 
-      <label class="ph-field">
-        <span>Catatan</span>
-        <textarea v-model="form.notes" class="input" rows="2" maxlength="1000" :disabled="!canEdit"></textarea>
-      </label>
-
-      <p class="ph-muted">Bukti bayar wajib untuk setiap sumber, termasuk Tunai. Format JPG, PNG, WebP, atau PDF, maksimal 4 MB per file.</p>
-
-      <div class="btn-row ph-actions">
-        <button type="button" class="btn btn-ghost" :disabled="busy" @click="emit('close')">Tutup</button>
-        <button v-if="canEdit" type="button" class="btn btn-ghost" :disabled="busy" @click="onSaveDraft">Simpan Draft</button>
-        <button v-if="canSubmit" type="submit" class="btn btn-primary" :disabled="busy">Simpan dan Kirim</button>
+      <div class="ph-actions">
+        <button type="button" class="ph-btn soft" :disabled="busy" @click="emit('close')">Tutup</button>
+        <button v-if="canEdit" type="button" class="ph-btn soft" :disabled="busy" @click="onSaveDraft">Simpan Draft</button>
+        <button v-if="canSubmit" type="submit" class="ph-btn navy" :disabled="busy">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          Simpan dan Kirim
+        </button>
       </div>
     </form>
   </ModalDialog>
@@ -544,51 +578,84 @@ async function onSubmit() {
 
 <style scoped>
 .ph-form { display: flex; flex-direction: column; gap: 14px; }
-.ph-alert { background: #fdecec; color: #9b1c1c; border-radius: 8px; padding: 10px 12px; font-size: 0.86rem; }
-.ph-meta { display: flex; justify-content: space-between; align-items: center; font-size: 0.86rem; color: var(--text-secondary); }
-.ph-status { padding: 2px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: #eef2f7; color: #334155; }
-.ph-status[data-status='DRAFT'] { background: #fff4e0; color: #8a5300; }
-.ph-status[data-status='PENDING_APPROVAL'] { background: #e7f0ff; color: #1d4ed8; }
+.ph-muted { color: #6b7280; font-size: 0.82rem; margin: 0; }
+.ph-alert { display: flex; gap: 8px; align-items: flex-start; background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; border-radius: 10px; padding: 10px 12px; font-size: 0.86rem; }
+.ph-alert svg { flex-shrink: 0; margin-top: 1px; }
+
+.ph-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.ph-unit { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 9999px; background: #eff6ff; color: #034693; font-size: 0.82rem; font-weight: 600; }
+.ph-status { padding: 3px 12px; border-radius: 9999px; font-size: 0.78rem; font-weight: 600; background: #f3f4f6; color: #374151; }
+.ph-status[data-status='DRAFT'] { background: rgba(245, 158, 11, 0.14); color: #b45309; }
+.ph-status[data-status='PENDING_APPROVAL'] { background: rgba(59, 130, 246, 0.12); color: #2563eb; }
 .ph-status[data-status='UNIT_VERIFIED'] { background: #ede9fe; color: #5b21b6; }
+.ph-status[data-status='APPROVED'] { background: rgba(16, 185, 129, 0.12); color: #059669; }
+.ph-status[data-status='REJECTED'] { background: rgba(239, 68, 68, 0.12); color: #dc2626; }
 .ph-trail { margin: 0; padding-left: 1.1rem; font-size: 0.82rem; color: #475569; }
-.ph-status[data-status='APPROVED'] { background: #e6f6ec; color: #1f7a3d; }
-.ph-status[data-status='REJECTED'] { background: #fdecec; color: #9b1c1c; }
-.ph-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.ph-fieldset legend { font-size: 0.84rem; font-weight: 600; margin-bottom: 6px; }
-.ph-radio-row { display: flex; gap: 20px; }
-.ph-radio { display: inline-flex; align-items: center; gap: 6px; font-size: 0.9rem; cursor: pointer; }
+.ph-invoice { display: flex; align-items: center; gap: 8px; border-radius: 10px; padding: 9px 12px; font-size: 0.84rem; background: #eff6ff; color: #1e3a8a; border: 1px solid #bfdbfe; }
+.ph-invoice.missing { background: #fff7ed; color: #9a3412; border-color: #fed7aa; }
+
+.ph-card { border: 1px solid #e5e7eb; border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; background: #fff; }
+.ph-card-title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 0.92rem; font-weight: 600; color: #0b2144; }
+.ph-step { width: 22px; height: 22px; border-radius: 9999px; background: #034693; color: #fff; font-size: 0.74rem; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.ph-card-hint { font-size: 0.76rem; font-weight: 400; color: #6b7280; }
+.ph-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+
+.ph-type { display: inline-flex; gap: 6px; padding: 4px; background: #f3f4f6; border-radius: 10px; align-self: flex-start; }
+.ph-type-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border: none; border-radius: 7px; background: transparent; color: #6b7280; font-size: 0.84rem; font-weight: 500; cursor: pointer; }
+.ph-type-btn.active { background: #034693; color: #fff; box-shadow: 0 1px 3px rgba(3, 70, 147, 0.3); }
+.ph-type-btn:disabled { cursor: not-allowed; }
+
 .ph-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .ph-span-2 { grid-column: span 2; }
-.ph-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.84rem; font-weight: 600; }
-.ph-req { color: #c2410c; }
-.ph-hint { color: #b45309; font-size: 0.78rem; }
-.ph-sources { border: 1px solid var(--border, #e2e8f0); border-radius: 10px; overflow: hidden; }
-.ph-sources-head,
-.ph-source-row { display: grid; grid-template-columns: 170px 220px 1fr; gap: 12px; align-items: center; padding: 8px 12px; }
-.ph-sources-head { background: #f8fafc; font-size: 0.78rem; font-weight: 600; color: var(--text-secondary); }
-.ph-source-row { border-top: 1px solid var(--border, #e2e8f0); }
-.ph-source-label { font-weight: 600; font-size: 0.88rem; }
-.ph-proof { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.82rem; }
-.ph-proof-missing { color: #c2410c; }
-.ph-proof-new { color: #1d4ed8; }
+.ph-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; font-weight: 500; color: #374151; }
+.ph-req { color: #dc2626; }
+
+.ph-src { display: grid; grid-template-columns: 38px 170px minmax(150px, 220px) 1fr; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; background: #f9fafb; border: 1px solid #f3f4f6; }
+.ph-src[data-proof='missing'] { border-color: #fed7aa; background: #fffbf5; }
+.ph-src[data-proof='saved'], .ph-src[data-proof='new'] { border-color: #bbf7d0; background: #f6fef9; }
+.ph-src-ico { width: 36px; height: 36px; border-radius: 9px; background: #fff; border: 1px solid #e5e7eb; color: #034693; display: inline-flex; align-items: center; justify-content: center; }
+.ph-amount { display: flex; align-items: center; }
+.ph-amount :deep(input) { font-variant-numeric: tabular-nums; font-weight: 600; }
+.ph-proof { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+.ph-chip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 9999px; font-size: 0.76rem; font-weight: 500; border: none; max-width: 180px; }
+.ph-chip.ok { background: rgba(16, 185, 129, 0.12); color: #059669; cursor: pointer; }
+.ph-chip.new { background: rgba(59, 130, 246, 0.12); color: #2563eb; }
+.ph-chip.missing { background: rgba(245, 158, 11, 0.14); color: #b45309; }
+.ph-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-icon-btn { width: 32px; height: 32px; border-radius: 8px; border: 1px solid #e5e7eb; background: #fff; color: #374151; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; }
+.ph-icon-btn:hover { background: #f3f4f6; color: #034693; }
+.ph-icon-btn.danger { color: #9ca3af; }
+.ph-icon-btn.danger:hover { color: #dc2626; background: #fef2f2; }
 .ph-upload { position: relative; overflow: hidden; }
 .ph-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-.ph-total { border-top: 1px solid var(--border, #e2e8f0); background: #f8fafc; }
-.ph-total { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; }
-.ph-total-value { font-size: 0.88rem; }
-.ph-remove { color: #b91c1c; }
-.ph-invoice { border-radius: 8px; padding: 8px 12px; font-size: 0.84rem; background: #eef6ff; color: #1e3a8a; }
-.ph-invoice.missing { background: #fdecec; color: #b91c1c; font-weight: 600; }
-.ph-docs { border: 1px solid var(--border, #e2e8f0); border-radius: 10px; overflow: hidden; }
-.ph-docs-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: #f8fafc; font-size: 0.78rem; font-weight: 600; color: var(--text-secondary); }
-.ph-doc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--border, #e2e8f0); }
-.ph-doc-name { font-weight: 600; font-size: 0.88rem; }
-.ph-docs-empty { padding: 8px 12px; border-top: 1px solid var(--border, #e2e8f0); }
-.ph-muted { color: var(--text-secondary); font-size: 0.82rem; margin: 0; }
-.ph-actions { justify-content: flex-end; }
+
+.ph-total { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 10px; background: linear-gradient(135deg, #0b2144 0%, #034693 100%); color: #fff; }
+.ph-total-value { display: inline-flex; align-items: baseline; gap: 10px; }
+.ph-total-value > span { font-size: 0.8rem; color: rgba(255, 255, 255, 0.85); }
+.ph-total-value strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.ph-add { border: none; background: transparent; color: #034693; font-size: 0.82rem; font-weight: 600; cursor: pointer; padding: 4px 0; }
+.ph-total .ph-add { color: #fff; opacity: 0.92; }
+.ph-total .ph-add:hover { opacity: 1; text-decoration: underline; }
+.ph-add-right { margin-left: auto; }
+
+.ph-doc { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: #f9fafb; color: #034693; }
+.ph-doc .input { flex: 1; }
+.ph-doc-link { flex: 1; border: none; background: transparent; text-align: left; color: #111827; font-size: 0.86rem; font-weight: 500; cursor: pointer; padding: 0; }
+.ph-doc-link:hover { color: #034693; text-decoration: underline; }
+.ph-notes { resize: vertical; }
+
+.ph-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+.ph-btn { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 16px; border-radius: 9999px; font-size: 0.86rem; font-weight: 500; cursor: pointer; }
+.ph-btn.soft { border: 1px solid #e5e7eb; background: #fff; color: #111827; }
+.ph-btn.soft:hover:not(:disabled) { background: #f9fafb; }
+.ph-btn.navy { border: none; background: #034693; color: #fff; box-shadow: 0 2px 6px rgba(3, 70, 147, 0.25); }
+.ph-btn.navy:hover:not(:disabled) { background: #023470; }
+.ph-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
 @media (max-width: 720px) {
   .ph-grid { grid-template-columns: 1fr; }
   .ph-span-2 { grid-column: auto; }
-  .ph-sources-head, .ph-source-row, .ph-total { grid-template-columns: 1fr; }
+  .ph-src { grid-template-columns: 38px 1fr; }
+  .ph-src > .ph-amount, .ph-src > .ph-proof { grid-column: 1 / -1; }
 }
 </style>
