@@ -3442,7 +3442,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                 <template v-else>
                   <span class="tag-pill ok">Disetujui</span>
                   <div class="cell-sub">
-                    {{ item.isReconciled ? 'Cocok Bank' : 'Belum Rekon' }}
+                    {{ item.isReconciled ? 'Sudah Rekon' : 'Belum Rekon' }}
                   </div>
                 </template>
               </td>

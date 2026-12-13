@@ -2853,13 +2853,15 @@ async function loadMonthlyBukuHarianData(params: {
             },
           },
         },
+        sourceLines: { select: { id: true, source: true, cashCheckStatus: true } },
       },
       orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }],
     }),
     prisma.chartOfAccount.findMany({ select: { code: true, name: true } }),
     prisma.bankStatementLine.findMany({
       where: {
-        matchedEntityType: 'Payment',
+        // FIN-32: rekonsiliasi tiga sumber memasangkan mutasi ke sumber bayar (PaymentSourceLine), bukan ke Payment.
+        matchedEntityType: { in: ['Payment', 'PaymentSourceLine'] },
         matchStatus: 'MATCHED',
         matchedEntityId: { not: null },
       },
@@ -2873,8 +2875,21 @@ async function loadMonthlyBukuHarianData(params: {
   const bankByCode = new Map(allBanks.map((b) => [b.code, b]));
   const coaNameMap = new Map(coaList.map((c) => [c.code, c.name]));
   const reconByPaymentId = new Map<string, (typeof matchedBankLines)[number]>();
+  const cashOnlyReconciled = new Set<string>();
+  const bankLineBySourceLine = new Map<string, (typeof matchedBankLines)[number]>();
   for (const ml of matchedBankLines) {
-    if (ml.matchedEntityId) reconByPaymentId.set(ml.matchedEntityId, ml);
+    if (!ml.matchedEntityId) continue;
+    if (ml.matchedEntityType === 'PaymentSourceLine') bankLineBySourceLine.set(ml.matchedEntityId, ml);
+    else reconByPaymentId.set(ml.matchedEntityId, ml);
+  }
+  // Sudah rekon kalau setiap sumber bayar sudah dicek: non-Tunai cocok dengan mutasi bank, Tunai sudah dicek manual.
+  for (const p of payments) {
+    if (reconByPaymentId.has(p.id) || !p.sourceLines.length) continue;
+    const bankLines = p.sourceLines.map((l) => bankLineBySourceLine.get(l.id));
+    const allChecked = p.sourceLines.every((l, i) => (l.source === 'TUNAI' ? Boolean(l.cashCheckStatus) : Boolean(bankLines[i])));
+    const firstBank = bankLines.find(Boolean);
+    if (allChecked && firstBank) reconByPaymentId.set(p.id, firstBank);
+    else if (allChecked) cashOnlyReconciled.add(p.id);
   }
   const proofMap = await getPaymentProofMap(payments.map((p) => p.id));
 
@@ -2933,7 +2948,7 @@ async function loadMonthlyBukuHarianData(params: {
 
     const bankReceivedAmount = Number(p.grossAmount);
     const reconLine = reconByPaymentId.get(p.id) || null;
-    const isReconciled = Boolean(reconLine);
+    const isReconciled = Boolean(reconLine) || cashOnlyReconciled.has(p.id);
 
     if (isApprovedConfirmed) {
       allScopeCount++;

@@ -263,6 +263,13 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
       expect(fin.body.data.kwitansiType).toBe('KUITANSI');
       expect(fin.body.data.kwitansiNumber).toMatch(/^No\.\d+\/KU\/PMO\//);
 
+      // Buku Harian: catatan Final yang sumbernya sudah dicek tampil Sudah Rekon (mutasi dipasangkan ke sumber bayar).
+      const bh = await request(app).get(`/api/v1/revenue/buku-harian?month=${DAY.slice(0, 7)}`).set(auth('bendahara'));
+      expect(bh.status).toBe(200);
+      const bhRow = bh.body.data.rows.find((r: any) => r.id === rev.id);
+      expect(bhRow?.isReconciled).toBe(true);
+      expect(bhRow?.reconciledBankRef).toBe(`QR-${rev.receiptNumber}`);
+
       const actions = (await prisma.auditLog.findMany({ where: { entityCode: { in: [rev.receiptNumber, inv.docNumber] } }, select: { action: true } })).map((a) => a.action);
       expect(actions).toEqual(expect.arrayContaining(['FAKTUR_PAJAK_CREATED', 'FAKTUR_PAJAK_UPDATED', 'THREE_WAY_CASH_CHECKED', 'DAILY_REVENUE_FINALIZED']));
     });
