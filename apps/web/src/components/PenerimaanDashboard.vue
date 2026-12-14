@@ -105,8 +105,8 @@ onMounted(load);
 
 /* 1. Kartu */
 const totals = computed(() => d.value?.totals ?? {});
-const achievement = computed<number | null>(() => totals.value?.achievement?.total ?? null);
-const targetTotal = computed(() => num(totals.value?.target?.total));
+const achievement = computed<number | null>(() => totals.value?.achievement ?? null);
+const targetTotal = computed(() => num(totals.value?.target));
 const remaining = computed(() => Math.max(0, targetTotal.value - num(totals.value?.total)));
 const recv = computed(() => d.value?.receivables ?? {});
 const recon = computed(() => d.value?.reconciliation ?? {});
@@ -503,11 +503,11 @@ const showActions = computed(() => isTreasurer.value || isGm.value || isFinanceM
                     <td class="r">{{ short(u.eksternal) }}</td>
                     <td class="r">{{ short(u.internalUt) }}</td>
                     <td class="r strong">{{ short(u.total) }}</td>
-                    <td v-if="d.showTarget" class="r">{{ short(u.target?.total) }}</td>
+                    <td v-if="d.showTarget" class="r">{{ short(u.target) }}</td>
                     <td v-if="d.showTarget">
                       <div class="ach">
-                        <div class="bar-track"><div class="bar-fill" :class="pctTone(u.achievement?.total)" :style="{ width: Math.min(100, u.achievement?.total ?? 0) + '%' }"></div></div>
-                        <span :class="'txt-' + pctTone(u.achievement?.total)">{{ pctText(u.achievement?.total) }}</span>
+                        <div class="bar-track"><div class="bar-fill" :class="pctTone(u.achievement)" :style="{ width: Math.min(100, u.achievement ?? 0) + '%' }"></div></div>
+                        <span :class="'txt-' + pctTone(u.achievement)">{{ pctText(u.achievement) }}</span>
                       </div>
                     </td>
                     <td class="r">{{ short(u.receivable) }}</td>
@@ -589,7 +589,7 @@ const showActions = computed(() => isTreasurer.value || isGm.value || isFinanceM
           <button v-if="svc.units.length" type="button" class="pill" @click="svcToggleAll">{{ svcAllOpen ? 'Tutup semua' : 'Buka semua' }}</button>
         </div>
         <div v-if="!svc.units.length" class="empty pad-empty">
-          Belum ada target rincian maupun realisasi Eksternal di periode ini.
+          Belum ada target rincian maupun realisasi di periode ini.
           <template v-if="!svc.hasDetails"> Target per layanan tahun {{ svc.year }} belum diupload.</template>
         </div>
         <div v-else class="tbl-wrap">

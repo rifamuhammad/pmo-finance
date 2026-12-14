@@ -1376,13 +1376,16 @@ const invVoidCount = computed(
 const invApprovedCount = computed(
   () => customerInvoices.value.filter((inv) => inv.status !== 'VOID' && inv.approvalStatus === 'APPROVED').length
 );
+// Internal UT hanya dicatat, tidak ditagih, jadi tidak dihitung sebagai tagihan jatuh tempo.
+const isCollectibleInvoice = (inv: any) =>
+  inv.status !== 'VOID' && inv.status !== 'PAID' && inv.approvalStatus === 'APPROVED' && inv.taxCollectorProfile !== 'INTERNAL_UT';
 const invOverdueCount = computed(
-  () => customerInvoices.value.filter((inv) => inv.status !== 'VOID' && inv.status !== 'PAID' && inv.approvalStatus === 'APPROVED' && getDaysOverdue(inv) > 0).length
+  () => customerInvoices.value.filter((inv) => isCollectibleInvoice(inv) && getDaysOverdue(inv) > 0).length
 );
 const invOverdueAmount = computed(
   () =>
     customerInvoices.value
-      .filter((inv) => inv.status !== 'VOID' && inv.status !== 'PAID' && inv.approvalStatus === 'APPROVED' && getDaysOverdue(inv) > 0)
+      .filter((inv) => isCollectibleInvoice(inv) && getDaysOverdue(inv) > 0)
       .reduce((sum, inv) => sum + Number(inv.balanceDue || 0), 0)
 );
 const bhAdvFilterCount = computed(() => {

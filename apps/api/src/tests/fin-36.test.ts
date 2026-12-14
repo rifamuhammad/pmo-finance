@@ -80,11 +80,11 @@ describe('FIN-36 Laporan Periodik', () => {
     // Target uji di tahun 2034 (FIN-29 memakai 2035) supaya tidak bentrok dengan target sungguhan. Ditulis langsung karena bulan lalu terkunci di API.
     await prisma.revenueTarget.deleteMany({ where: { year: TARGET_YEAR } });
     const rows = [
-      { businessUnitId: tciId, month: 1, revenueType: 'EKSTERNAL', amount: 1000000 },
-      { businessUnitId: tciId, month: 2, revenueType: 'EKSTERNAL', amount: 2000000 },
-      { businessUnitId: tciId, month: 2, revenueType: 'INTERNAL_UT', amount: 500000 },
-      { businessUnitId: tciId, month: 3, revenueType: 'EKSTERNAL', amount: 3000000 },
-      { businessUnitId: itsId, month: 2, revenueType: 'EKSTERNAL', amount: 7000000 },
+      // Target satu angka per unit per bulan (keputusan 14 Desember 2026).
+      { businessUnitId: tciId, month: 1, revenueType: 'TOTAL', amount: 1000000 },
+      { businessUnitId: tciId, month: 2, revenueType: 'TOTAL', amount: 2500000 },
+      { businessUnitId: tciId, month: 3, revenueType: 'TOTAL', amount: 3000000 },
+      { businessUnitId: itsId, month: 2, revenueType: 'TOTAL', amount: 7000000 },
     ];
     await prisma.revenueTarget.createMany({ data: rows.map((r) => ({ ...r, year: TARGET_YEAR, createdById: gmId, updatedById: gmId })) });
   });
@@ -199,30 +199,32 @@ describe('FIN-36 Laporan Periodik', () => {
   });
 
   describe('Target vs realisasi', () => {
-    it('bulanan memakai target bulan itu per jenis', async () => {
+    it('bulanan memakai target bulan itu, satu angka dibanding realisasi Eksternal + Internal UT', async () => {
       const data = (await report(gmToken, `period=MONTHLY&date=${TARGET_YEAR}-02-10`)).body.data;
       expect(data.showTarget).toBe(true);
-      expect(tci(data).target).toEqual({ eksternal: '2000000.00', internalUt: '500000.00', total: '2500000.00' });
-      expect(tci(data).achievement.total).toBe(0);
-      expect(Number(data.totals.target.total)).toBeGreaterThanOrEqual(9500000);
+      expect(tci(data).target).toBe('2500000.00');
+      expect(tci(data).achievement).toBe(0);
+      expect(Number(data.totals.target)).toBeGreaterThanOrEqual(9500000);
     });
 
     it('triwulan dan tahunan menjumlah target bulan-bulan di periode', async () => {
       const q = (await report(financeToken, `period=QUARTERLY&date=${TARGET_YEAR}-02-10`)).body.data;
-      expect(tci(q).target.total).toBe('6500000.00');
+      expect(tci(q).target).toBe('6500000.00');
       const y = (await report(bendaharaToken, `period=YEARLY&date=${TARGET_YEAR}-06-01`)).body.data;
-      expect(tci(y).target.eksternal).toBe('6000000.00');
+      expect(tci(y).target).toBe('6500000.00');
     });
 
-    it('filter jenis hanya memakai target jenis itu', async () => {
+    it('filter jenis tidak membandingkan target, karena target tidak dipecah per jenis', async () => {
       const data = (await report(gmToken, `period=MONTHLY&date=${TARGET_YEAR}-02-10&revenueType=INTERNAL_UT`)).body.data;
-      expect(tci(data).target).toEqual({ eksternal: '0.00', internalUt: '500000.00', total: '500000.00' });
+      expect(data.showTarget).toBe(false);
+      expect(data.targetNote).toContain('jenis pendapatan');
+      expect(tci(data).target).toBeNull();
     });
 
     it('Manager Unit melihat target unitnya saja', async () => {
       const data = (await report(unitManagerToken, `period=MONTHLY&date=${TARGET_YEAR}-02-10`)).body.data;
       expect(data.perUnit).toHaveLength(1);
-      expect(data.totals.target.total).toBe('2500000.00');
+      expect(data.totals.target).toBe('2500000.00');
     });
 
     it('harian, mingguan, dan filter sumber bayar tidak menampilkan target', async () => {
@@ -258,7 +260,7 @@ describe('FIN-36 Laporan Periodik', () => {
         ]);
         const unitSheet = wb.getWorksheet('Per Unit')!;
         const headerText = unitSheet.getSheetValues().flat().join('|');
-        expect(headerText.includes('Target Total')).toBe(['MONTHLY', 'QUARTERLY', 'YEARLY'].includes(p));
+        expect(headerText.includes('Capaian (%)')).toBe(['MONTHLY', 'QUARTERLY', 'YEARLY'].includes(p));
       }
     });
   });

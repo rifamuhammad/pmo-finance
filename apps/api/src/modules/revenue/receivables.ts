@@ -8,13 +8,25 @@ import { pushNotification, shortActorName, compactParts, formatIdrCompact } from
 import { AppError, requirePermission } from '../../middleware/auth.js';
 
 /**
- * FIN-35 Piutang. Aturan yang dikonfirmasi Nafis (2026-12-09):
- * - Piutang = semua invoice di sistem yang sudah disetujui dan belum lunas (Eksternal maupun Internal UT).
+ * FIN-35 Piutang. Aturan yang dikonfirmasi Nafis (2026-12-09, diubah 2026-12-14):
+ * - Piutang = invoice Eksternal yang sudah disetujui dan belum lunas.
+ * - Pendapatan Internal UT hanya dicatat: tidak menjadi piutang dan tidak ditagih (keputusan 13 Desember 2026).
  * - Pelunasan dicatat lewat pendapatan harian yang ditautkan ke invoice: Staf Unit input, Bendahara
  *   finalisasi, invoice otomatis berkurang sisa tagihannya dan menjadi Lunas (FIN-32).
  * - Manajer Keuangan memantau dan mengirim pengingat penagihan ke Staf Unit dan Manajer Unit pemilik invoice.
  */
 export const receivablesRouter = Router();
+
+/** Profil pemungut pajak yang menandai invoice Internal UT. */
+export const INTERNAL_UT_PROFILE = 'INTERNAL_UT';
+/** Filter Prisma: hanya invoice yang bisa menjadi piutang (bukan Internal UT). */
+export const RECEIVABLE_INVOICE_WHERE = {
+  taxCollectorProfile: { not: INTERNAL_UT_PROFILE },
+} satisfies Prisma.CustomerInvoiceWhereInput;
+
+export function isInternalUtInvoice(inv: { taxCollectorProfile?: string | null }): boolean {
+  return inv.taxCollectorProfile === INTERNAL_UT_PROFILE;
+}
 
 const OPEN_STATUSES = ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE', 'SENT'];
 const PAID = 'PAID';
@@ -44,6 +56,7 @@ receivablesRouter.get('/', requirePermission('receivable:view'), async (req, res
     const q = listQuerySchema.parse(req.query);
     const statuses = q.status === 'OPEN' ? OPEN_STATUSES : q.status === 'PAID' ? [PAID] : [...OPEN_STATUSES, PAID];
     const where: Prisma.CustomerInvoiceWhereInput = {
+      ...RECEIVABLE_INVOICE_WHERE,
       approvalStatus: 'APPROVED',
       status: { in: statuses },
       ...(q.businessUnitId ? { businessUnitId: q.businessUnitId } : {}),
@@ -130,6 +143,9 @@ receivablesRouter.post('/:id/remind', requirePermission('receivable:remind'), as
         include: { customer: { select: { name: true } }, businessUnit: { select: { code: true } } },
       });
       if (!inv || inv.approvalStatus !== 'APPROVED') throw new AppError(404, 'INVOICE_NOT_FOUND', 'Piutang tidak ditemukan.');
+      if (isInternalUtInvoice(inv)) {
+        throw new AppError(409, 'INTERNAL_UT_NOT_RECEIVABLE', `Invoice ${inv.docNumber} adalah pendapatan Internal UT dan tidak ditagih.`);
+      }
       if (!OPEN_STATUSES.includes(inv.status) || toCents(inv.balanceDue) <= 0n) {
         throw new AppError(409, 'INVOICE_NOT_OPEN', `Invoice ${inv.docNumber} sudah lunas atau tidak aktif.`);
       }

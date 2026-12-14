@@ -322,12 +322,11 @@ onMounted(() => {
                 <td class="col-num">{{ u.count }} <span class="cell-sub">({{ u.reconciledCount }} rekon)</span></td>
                 <td class="col-num money">
                   {{ formatRupiah(u.targetRabMonthly || 0) }}
-                  <div class="cell-sub" v-if="u.targetRabMonthly > 0">Eks {{ formatRupiah(u.targetEksternalMonthly || 0) }} · Int UT {{ formatRupiah(u.targetInternalUtMonthly || 0) }}</div>
                 </td>
                 <td class="col-num">
                   <strong class="money">{{ formatRupiah(u.totalReceived) }}</strong>
-                  <div class="cell-sub" v-if="u.targetRabMonthly > 0">
-                    Eks {{ formatRupiah(u.receivedEksternal || 0) }} ({{ (u.realizationPercentEksternal || 0).toFixed(1) }}%) · Int UT {{ formatRupiah(u.receivedInternalUt || 0) }} ({{ (u.realizationPercentInternalUt || 0).toFixed(1) }}%)
+                  <div class="cell-sub">
+                    Eks {{ formatRupiah(u.receivedEksternal || 0) }} · Int UT {{ formatRupiah(u.receivedInternalUt || 0) }}
                   </div>
                 </td>
                 <td class="col-num money">{{ formatRupiah(u.totalTaxUt) }}</td>

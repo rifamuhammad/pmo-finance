@@ -117,7 +117,7 @@ describe('Upload Target Pendapatan', () => {
     expect(await prisma.revenueTargetDetail.count({ where: { year: YEAR } })).toBe(0);
   });
 
-  it('upload menyimpan rincian dan target Eksternal per bulan = jumlah rincian', async () => {
+  it('upload menyimpan rincian dan satu target per bulan = jumlah rincian, target lama per jenis diganti', async () => {
     await prisma.revenueTarget.create({
       data: { businessUnitId: units['BU-ITS'], year: YEAR, month: 1, revenueType: 'INTERNAL_UT', amount: 777, createdById: 'uji', updatedById: 'uji' },
     });
@@ -142,10 +142,9 @@ describe('Upload Target Pendapatan', () => {
     const res = await upload('gm', file);
     expect(res.status).toBe(200);
     expect(await prisma.revenueTargetDetail.count({ where: { year: YEAR, businessUnitId: units['BU-ITS'] } })).toBe(3);
-    const eks = await prisma.revenueTarget.findMany({ where: { year: YEAR, businessUnitId: units['BU-ITS'], revenueType: 'EKSTERNAL' }, orderBy: { month: 'asc' } });
-    expect(eks.map((t) => Number(t.amount))).toEqual([100000, 600000, 100000, 600000, 100000, 100000, 400000, 400000, 100000, 100000, 100000, 100000]);
-    const internal = await prisma.revenueTarget.findFirst({ where: { year: YEAR, businessUnitId: units['BU-ITS'], revenueType: 'INTERNAL_UT', month: 1 } });
-    expect(Number(internal?.amount)).toBe(777);
+    const rows = await prisma.revenueTarget.findMany({ where: { year: YEAR, businessUnitId: units['BU-ITS'] }, orderBy: { month: 'asc' } });
+    expect(rows.every((t) => t.revenueType === 'TOTAL')).toBe(true);
+    expect(rows.map((t) => Number(t.amount))).toEqual([100000, 600000, 100000, 600000, 100000, 100000, 400000, 400000, 100000, 100000, 100000, 100000]);
     expect(await prisma.auditLog.count({ where: { action: 'REVENUE_TARGET_UPLOAD', entityId: { endsWith: `-${YEAR}` } } })).toBe(2);
   });
 
@@ -157,7 +156,7 @@ describe('Upload Target Pendapatan', () => {
     const its = await prisma.revenueTargetDetail.findMany({ where: { year: YEAR, businessUnitId: units['BU-ITS'] } });
     expect(its.map((d) => d.description)).toEqual(['Konsultasi revisi']);
     expect(await prisma.revenueTargetDetail.count({ where: { year: YEAR, businessUnitId: units['BU-TCI'] } })).toBe(1);
-    const feb = await prisma.revenueTarget.findFirst({ where: { year: YEAR, businessUnitId: units['BU-ITS'], revenueType: 'EKSTERNAL', month: 2 } });
+    const feb = await prisma.revenueTarget.findFirst({ where: { year: YEAR, businessUnitId: units['BU-ITS'], revenueType: 'TOTAL', month: 2 } });
     expect(Number(feb?.amount)).toBe(100);
   });
 

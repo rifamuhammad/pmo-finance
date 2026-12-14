@@ -1024,8 +1024,8 @@ onMounted(loadReconciliation);
           <span class="kpi-label">
             {{
               accountSummary.bookBalanceBasis ===
-              "APPROVED_PAYMENTS_PER_ACCOUNT"
-                ? "Saldo Buku Harian (Disetujui)"
+              "FINAL_DAILY_REVENUE"
+                ? "Saldo Buku Harian (Final)"
                 : "Saldo Catatan Buku Kas (GL)"
             }}
           </span>
@@ -1050,8 +1050,8 @@ onMounted(loadReconciliation);
         </div>
         <span class="kpi-foot">
           {{
-            accountSummary.bookBalanceBasis === "APPROVED_PAYMENTS_PER_ACCOUNT"
-              ? "Total transaksi rekening ini yang sudah disetujui Bendahara"
+            accountSummary.bookBalanceBasis === "FINAL_DAILY_REVENUE"
+              ? "Buku Harian Final yang masuk ke rekening ini"
               : `Akumulasi jurnal posted pada COA ${accountSummary.glAccountCode}`
           }}
         </span>

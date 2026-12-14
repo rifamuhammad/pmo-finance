@@ -6,6 +6,7 @@ import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
+import { RECEIVABLE_INVOICE_WHERE } from '../revenue/receivables.js';
 
 export const accountingRouter = Router();
 
@@ -386,7 +387,8 @@ accountingRouter.get('/ar-ap-aging', requirePermission('accounting:view'), async
     const now = Date.now();
     const [arInvoices, apInvoices] = await Promise.all([
       prisma.customerInvoice.findMany({
-        where: { status: { in: ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE'] } },
+        // Internal UT hanya dicatat, tidak menjadi piutang.
+        where: { ...RECEIVABLE_INVOICE_WHERE, status: { in: ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE'] } },
         include: { customer: true, businessUnit: true },
         orderBy: { dueDate: 'asc' },
       }),

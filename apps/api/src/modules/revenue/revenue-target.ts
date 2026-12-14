@@ -4,14 +4,13 @@ import { prisma } from '../../shared/prisma.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { AppError, requirePermission } from '../../middleware/auth.js';
 import { isUnitScopedRole } from '../master/syncRoles.js';
-import { REVENUE_TYPES } from './daily-revenue.js';
 
 /**
  * FIN-29 Target Pendapatan.
  *
- * Keputusan Nafis (10 Desember 2026):
+ * Keputusan Nafis (10 Desember 2026, diubah 14 Desember 2026):
  * - Target ditetapkan GM PMO saja (`revenuetarget:create`), tanpa approval.
- * - Target per unit, per bulan, dipisah per jenis: Eksternal dan Internal UT.
+ * - Target satu angka per unit per bulan, tidak dipisah Eksternal dan Internal UT. Realisasi tetap dipecah per jenis.
  * - Target hanya bisa diubah sebelum bulannya berjalan. Bulan berjalan dan bulan lalu terkunci.
  *
  * Target tidak ikut alur harian. Dipakai sebagai pembanding di laporan target vs realisasi.
@@ -19,7 +18,8 @@ import { REVENUE_TYPES } from './daily-revenue.js';
  */
 export const revenueTargetRouter = Router();
 
-type RevenueType = (typeof REVENUE_TYPES)[number];
+/** Nilai kolom revenueType untuk target. Target tidak dipecah per jenis pendapatan. */
+export const TARGET_TYPE = 'TOTAL';
 
 const MIN_YEAR = 2020;
 const MAX_YEAR = 2035;
@@ -53,12 +53,8 @@ export async function loadRevenueUnits() {
 
 export interface UnitTargetSummary {
   /** Target bulan yang diminta. */
-  monthEksternal: number;
-  monthInternalUt: number;
   monthTotal: number;
   /** Jumlah target 12 bulan di tahun yang sama. */
-  annualEksternal: number;
-  annualInternalUt: number;
   annualTotal: number;
 }
 
@@ -72,24 +68,34 @@ export async function loadRevenueTargetsForPeriod(year: number, month: number): 
   for (const r of rows) {
     const code = r.businessUnit.code;
     if (!map.has(code)) {
-      map.set(code, { monthEksternal: 0, monthInternalUt: 0, monthTotal: 0, annualEksternal: 0, annualInternalUt: 0, annualTotal: 0 });
+      map.set(code, { monthTotal: 0, annualTotal: 0 });
     }
     const t = map.get(code)!;
     const amount = Number(r.amount);
-    const isInternal = r.revenueType === 'INTERNAL_UT';
-    if (isInternal) t.annualInternalUt += amount;
-    else t.annualEksternal += amount;
     t.annualTotal += amount;
-    if (r.month === month) {
-      if (isInternal) t.monthInternalUt += amount;
-      else t.monthEksternal += amount;
-      t.monthTotal += amount;
-    }
+    if (r.month === month) t.monthTotal += amount;
   }
   for (const t of map.values()) {
     for (const k of Object.keys(t) as Array<keyof UnitTargetSummary>) t[k] = round2(t[k]);
   }
   return map;
+}
+
+type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/** Simpan target satu bulan sebagai satu angka. Baris lama yang masih dipecah per jenis dihapus. */
+export async function saveMonthTarget(
+  tx: Tx,
+  p: { businessUnitId: string; year: number; month: number; amount: number; userId: string }
+) {
+  await tx.revenueTarget.deleteMany({
+    where: { businessUnitId: p.businessUnitId, year: p.year, month: p.month, revenueType: { not: TARGET_TYPE } },
+  });
+  await tx.revenueTarget.upsert({
+    where: { businessUnitId_year_month_revenueType: { businessUnitId: p.businessUnitId, year: p.year, month: p.month, revenueType: TARGET_TYPE } },
+    update: { amount: p.amount, updatedById: p.userId },
+    create: { businessUnitId: p.businessUnitId, year: p.year, month: p.month, revenueType: TARGET_TYPE, amount: p.amount, createdById: p.userId, updatedById: p.userId },
+  });
 }
 
 function parseYear(raw: unknown): number {
@@ -110,44 +116,38 @@ async function buildYearView(year: number, onlyUnitId?: string) {
   const byKey = new Map<string, number>();
   const lastUpdate = new Map<string, Date>();
   for (const r of rows) {
-    byKey.set(`${r.businessUnitId}|${r.month}|${r.revenueType}`, Number(r.amount));
+    const key = `${r.businessUnitId}|${r.month}`;
+    byKey.set(key, (byKey.get(key) ?? 0) + Number(r.amount));
     const prev = lastUpdate.get(r.businessUnitId);
     if (!prev || r.updatedAt > prev) lastUpdate.set(r.businessUnitId, r.updatedAt);
   }
 
-  const totals = { eksternal: 0, internalUt: 0, total: 0 };
+  let grandTotal = 0;
   const unitViews = units.map((u) => {
-    let sumEks = 0;
-    let sumInt = 0;
+    let sum = 0;
     const months = Array.from({ length: 12 }, (_, i) => {
       const month = i + 1;
-      const eksternal = byKey.get(`${u.id}|${month}|EKSTERNAL`) ?? 0;
-      const internalUt = byKey.get(`${u.id}|${month}|INTERNAL_UT`) ?? 0;
-      sumEks += eksternal;
-      sumInt += internalUt;
-      return { month, eksternal, internalUt, total: round2(eksternal + internalUt), locked: isTargetMonthLocked(year, month) };
+      const total = round2(byKey.get(`${u.id}|${month}`) ?? 0);
+      sum += total;
+      return { month, total, locked: isTargetMonthLocked(year, month) };
     });
-    totals.eksternal += sumEks;
-    totals.internalUt += sumInt;
+    grandTotal += sum;
     return {
       id: u.id,
       code: u.code,
       name: u.name,
       months,
-      totalEksternal: round2(sumEks),
-      totalInternalUt: round2(sumInt),
-      total: round2(sumEks + sumInt),
+      total: round2(sum),
       updatedAt: lastUpdate.get(u.id)?.toISOString() ?? null,
     };
   });
-  totals.total = totals.eksternal + totals.internalUt;
 
   const cur = currentJakartaPeriod();
   return {
     year,
     currentPeriod: `${cur.year}-${String(cur.month).padStart(2, '0')}`,
     units: unitViews,
-    totals: { eksternal: round2(totals.eksternal), internalUt: round2(totals.internalUt), total: round2(totals.total) },
+    totals: { total: round2(grandTotal) },
   };
 }
 
@@ -177,9 +177,9 @@ const saveTargetSchema = z.object({
     .array(
       z.object({
         month: z.coerce.number().int().min(1).max(12),
-        eksternal: amountSchema,
-        internalUt: amountSchema,
+        amount: amountSchema,
       })
+      .strict()
     )
     .min(1, 'Isi minimal satu bulan.')
     .max(12),
@@ -215,24 +215,15 @@ revenueTargetRouter.put('/', requirePermission('revenuetarget:create'), async (r
       where: { businessUnitId, year, month: { in: parsed.months.map((m) => m.month) } },
     });
     const before: Record<string, number> = {};
-    for (const r of existing) before[`${r.month}-${r.revenueType}`] = Number(r.amount);
+    for (const r of existing) before[`${r.month}`] = (before[`${r.month}`] ?? 0) + Number(r.amount);
 
     const after: Record<string, number> = {};
     const userId = req.user!.userId;
     await prisma.$transaction(async (tx) => {
       for (const m of parsed.months) {
-        const pairs: Array<[RevenueType, number]> = [
-          ['EKSTERNAL', round2(m.eksternal)],
-          ['INTERNAL_UT', round2(m.internalUt)],
-        ];
-        for (const [revenueType, amount] of pairs) {
-          after[`${m.month}-${revenueType}`] = amount;
-          await tx.revenueTarget.upsert({
-            where: { businessUnitId_year_month_revenueType: { businessUnitId, year, month: m.month, revenueType } },
-            update: { amount, updatedById: userId },
-            create: { businessUnitId, year, month: m.month, revenueType, amount, createdById: userId, updatedById: userId },
-          });
-        }
+        const amount = round2(m.amount);
+        after[`${m.month}`] = amount;
+        await saveMonthTarget(tx, { businessUnitId, year, month: m.month, amount, userId });
       }
       await recordAuditLog(
         {

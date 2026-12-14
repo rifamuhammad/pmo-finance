@@ -3916,7 +3916,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(recapRes.body.data.byUnit.length).toBeGreaterThanOrEqual(4);
       const miceUnit = recapRes.body.data.byUnit.find((u: any) => u.unitCode === 'BU-MICE');
       expect(typeof miceUnit?.targetRabAnnual).toBe('number');
-      expect(typeof miceUnit?.targetEksternalMonthly).toBe('number');
+      expect(typeof miceUnit?.targetRabMonthly).toBe('number');
       expect(recapRes.body.data.withdrawal.targetTaxAccountNo).toBe('1173.01.000574.30.4');
 
       // 5. Inspect Excel workbook structure (22-col Buku Harian, 32-col Perincian + Pajak, Surat Penarikan BRI)

@@ -11,14 +11,14 @@ import { formatRupiah } from '../utils/format';
 
 type Period = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
 interface Amounts { eksternal: string; internalUt: string; total: string }
-interface Achievement { eksternal: number | null; internalUt: number | null; total: number | null }
 interface UnitRow extends Amounts {
   unitId: string;
   unitCode: string;
   unitName: string;
   count: number;
-  target: Amounts | null;
-  achievement: Achievement | null;
+  /** Target satu angka per unit, tidak dipecah per jenis. */
+  target: string | null;
+  achievement: number | null;
 }
 interface ReportData {
   period: Period;
@@ -30,7 +30,7 @@ interface ReportData {
   rows: Array<Amounts & { key: string; label: string; count: number }>;
   perUnit: UnitRow[];
   sources: Array<{ code: string; label: string; amount: string }>;
-  totals: Amounts & { count: number; legacyCount: number; target: Amounts | null; achievement: Achievement | null };
+  totals: Amounts & { count: number; legacyCount: number; target: string | null; achievement: number | null };
 }
 
 const PERIODS: Array<{ code: Period; label: string }> = [
@@ -224,17 +224,15 @@ onMounted(async () => {
         <div class="lp-card">
           <span class="lp-card-label">Eksternal</span>
           <strong class="lp-num">{{ money(data.totals.eksternal) }}</strong>
-          <span v-if="data.totals.target" class="lp-card-sub">Target {{ money(data.totals.target.eksternal) }} · {{ percent(data.totals.achievement?.eksternal) }}</span>
         </div>
         <div class="lp-card">
           <span class="lp-card-label">Internal UT</span>
           <strong class="lp-num">{{ money(data.totals.internalUt) }}</strong>
-          <span v-if="data.totals.target" class="lp-card-sub">Target {{ money(data.totals.target.internalUt) }} · {{ percent(data.totals.achievement?.internalUt) }}</span>
         </div>
         <div class="lp-card lp-card-total">
           <span class="lp-card-label">Total · {{ data.totals.count }} catatan Final</span>
           <strong class="lp-num">{{ money(data.totals.total) }}</strong>
-          <span v-if="data.totals.target" class="lp-card-sub">Target {{ money(data.totals.target.total) }} · {{ percent(data.totals.achievement?.total) }}</span>
+          <span v-if="data.totals.target != null" class="lp-card-sub">Target {{ money(data.totals.target) }} · {{ percent(data.totals.achievement) }}</span>
         </div>
       </section>
       <p v-if="data.targetNote" class="lp-note">{{ data.targetNote }}</p>
@@ -257,15 +255,13 @@ onMounted(async () => {
               <th class="lp-num">Catatan</th>
               <template v-if="data.showTarget">
                 <th class="lp-num">Target</th>
-                <th class="lp-num">Capaian Eks</th>
-                <th class="lp-num">Capaian Int UT</th>
-                <th class="lp-num">Capaian Total</th>
+                <th class="lp-num">Capaian</th>
               </template>
             </tr>
           </thead>
           <tbody>
             <tr v-if="!data.perUnit.length">
-              <td :colspan="data.showTarget ? 9 : 5" class="lp-muted">Tidak ada unit pada filter ini.</td>
+              <td :colspan="data.showTarget ? 7 : 5" class="lp-muted">Tidak ada unit pada filter ini.</td>
             </tr>
             <tr v-for="u in data.perUnit" :key="u.unitId">
               <td>{{ u.unitCode }} · {{ u.unitName }}</td>
@@ -274,10 +270,8 @@ onMounted(async () => {
               <td class="lp-num"><strong>{{ money(u.total) }}</strong></td>
               <td class="lp-num">{{ u.count }}</td>
               <template v-if="data.showTarget">
-                <td class="lp-num">{{ money(u.target?.total) }}</td>
-                <td class="lp-num">{{ percent(u.achievement?.eksternal) }}</td>
-                <td class="lp-num">{{ percent(u.achievement?.internalUt) }}</td>
-                <td class="lp-num"><span class="lp-pill" :class="pillClass(u.achievement?.total)">{{ percent(u.achievement?.total) }}</span></td>
+                <td class="lp-num">{{ money(u.target) }}</td>
+                <td class="lp-num"><span class="lp-pill" :class="pillClass(u.achievement)">{{ percent(u.achievement) }}</span></td>
               </template>
             </tr>
           </tbody>
@@ -289,10 +283,8 @@ onMounted(async () => {
               <th class="lp-num">{{ money(data.totals.total) }}</th>
               <th class="lp-num">{{ data.totals.count }}</th>
               <template v-if="data.showTarget">
-                <th class="lp-num">{{ money(data.totals.target?.total) }}</th>
-                <th class="lp-num">{{ percent(data.totals.achievement?.eksternal) }}</th>
-                <th class="lp-num">{{ percent(data.totals.achievement?.internalUt) }}</th>
-                <th class="lp-num">{{ percent(data.totals.achievement?.total) }}</th>
+                <th class="lp-num">{{ money(data.totals.target) }}</th>
+                <th class="lp-num">{{ percent(data.totals.achievement) }}</th>
               </template>
             </tr>
           </tfoot>

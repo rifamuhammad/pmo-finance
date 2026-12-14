@@ -2,7 +2,7 @@
 /**
  * Target Pendapatan (FIN-29, lanjutan upload RAB).
  * GM PMO mengisi target lewat upload Excel: satu baris per rincian, terikat ke layanan dan akun COA.
- * Target Eksternal unit per bulan = jumlah rincian. Bulan berjalan dan bulan lalu terkunci.
+ * Target unit per bulan = jumlah rincian, satu angka (tidak dipisah Eksternal dan Internal UT). Bulan berjalan dan bulan lalu terkunci.
  * Data: GET /revenue/targets?year= (ringkasan per unit), GET /revenue/targets/details?year= (rincian per Akun COA),
  * POST /revenue/targets/upload/preview lalu /upload, GET /revenue/targets/template.
  */
@@ -12,12 +12,12 @@ import { useAuthStore } from '../stores/auth';
 import { formatRupiah } from '../utils/format';
 import TargetCoaTree, { type TreeUnit } from '../components/TargetCoaTree.vue';
 
-interface MonthTarget { month: number; eksternal: number; internalUt: number; total: number; locked: boolean }
+interface MonthTarget { month: number; total: number; locked: boolean }
 interface UnitTarget {
   id: string; code: string; name: string; months: MonthTarget[];
-  totalEksternal: number; totalInternalUt: number; total: number; updatedAt: string | null;
+  total: number; updatedAt: string | null;
 }
-interface TargetYear { year: number; currentPeriod: string; units: UnitTarget[]; totals: { eksternal: number; internalUt: number; total: number } }
+interface TargetYear { year: number; currentPeriod: string; units: UnitTarget[]; totals: { total: number } }
 interface Details { year: number; units: TreeUnit[]; totals: { annualTarget: number; months: number[] } }
 interface Issue { row: number | null; message: string }
 interface Preview {
@@ -48,7 +48,6 @@ const checking = ref(false);
 const saving = ref(false);
 const downloading = ref(false);
 
-const showInternal = computed(() => (data.value?.totals.internalUt ?? 0) > 0);
 const detailByUnit = computed(() => new Map((details.value?.units ?? []).map((u) => [u.id, u])));
 const lockedCount = computed(() => data.value?.units[0]?.months.filter((m) => m.locked).length ?? 0);
 
@@ -241,8 +240,7 @@ onMounted(load);
           <thead>
             <tr>
               <th>Unit</th>
-              <th class="tg-num">Target Eksternal</th>
-              <th v-if="showInternal" class="tg-num">Internal UT</th>
+              <th class="tg-num">Target</th>
               <th class="tg-num">Rincian</th>
               <th>Upload terakhir</th>
               <th v-for="m in MONTHS" :key="m" class="tg-num tg-m">{{ m }}</th>
@@ -251,8 +249,7 @@ onMounted(load);
           <tbody>
             <tr v-for="u in data.units" :key="u.id">
               <td>{{ u.code.replace(/^BU-/, 'PMO-') }} · {{ u.name }}</td>
-              <td class="tg-num"><strong>{{ money(u.totalEksternal) }}</strong></td>
-              <td v-if="showInternal" class="tg-num">{{ money(u.totalInternalUt) }}</td>
+              <td class="tg-num"><strong>{{ money(u.total) }}</strong></td>
               <td class="tg-num">{{ detailByUnit.get(u.id)?.itemCount ?? 0 }}</td>
               <td class="tg-muted">
                 <template v-if="detailByUnit.get(u.id)?.lastUpload">
@@ -262,18 +259,17 @@ onMounted(load);
                 <template v-else>{{ u.total ? 'Diisi manual' : 'Belum ada' }}</template>
               </td>
               <td v-for="m in u.months" :key="m.month" class="tg-num tg-m" :class="{ 'tg-locked': m.locked }" :title="m.locked ? 'Terkunci' : ''">
-                {{ short(m.eksternal) }}
+                {{ short(m.total) }}
               </td>
             </tr>
           </tbody>
           <tfoot>
             <tr>
               <th>Total</th>
-              <th class="tg-num">{{ money(data.totals.eksternal) }}</th>
-              <th v-if="showInternal" class="tg-num">{{ money(data.totals.internalUt) }}</th>
+              <th class="tg-num">{{ money(data.totals.total) }}</th>
               <th></th>
               <th></th>
-              <th v-for="(_, i) in MONTHS" :key="i" class="tg-num tg-m">{{ short(data.units.reduce((s, u) => s + u.months[i].eksternal, 0)) }}</th>
+              <th v-for="(_, i) in MONTHS" :key="i" class="tg-num tg-m">{{ short(data.units.reduce((s, u) => s + u.months[i].total, 0)) }}</th>
             </tr>
           </tfoot>
         </table>

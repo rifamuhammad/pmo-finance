@@ -82,7 +82,8 @@ describe('Dashboard Penerimaan', () => {
     expect(dash.status).toBe(200);
     expect(report.status).toBe(200);
     expect(dash.body.data.totals.total).toBe(report.body.data.totals.total);
-    expect(dash.body.data.totals.target?.total).toBe(report.body.data.totals.target?.total);
+    expect(dash.body.data.totals.target).toBe(report.body.data.totals.target);
+    expect(dash.body.data.totals.achievement).toBe(report.body.data.totals.achievement);
   });
 
   it('target vs realisasi per layanan dari rincian upload, dijumlah sesuai bulan periode', async () => {

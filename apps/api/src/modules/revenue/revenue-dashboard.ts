@@ -9,6 +9,7 @@ import { buildPeriodicReport, resolvePeriodRange } from './revenue-report.js';
 import { loadRevenueUnits } from './revenue-target.js';
 import { READY_FOR_TREASURER_WHERE } from './review-visibility.js';
 import { computeThreeWay } from '../reconciliation/three-way.js';
+import { RECEIVABLE_INVOICE_WHERE } from './receivables.js';
 
 /**
  * Dashboard Penerimaan (Ringkasan Pendapatan) untuk GM PMO, Bendahara, Manajer Keuangan, dan Manajer Unit.
@@ -58,8 +59,8 @@ const normLabel = (v: string | null | undefined) => String(v ?? '').toLowerCase(
 
 /**
  * Target vs realisasi per layanan untuk periode dashboard: Unit > Akun COA > Layanan.
- * Target dari rincian upload RAB (RevenueTargetDetail, Eksternal), dijumlah untuk bulan-bulan dalam periode.
- * Realisasi = pendapatan Final Eksternal (Langsung) di periode, dikelompokkan per Akun COA pendapatannya.
+ * Target dari rincian upload RAB (RevenueTargetDetail), dijumlah untuk bulan-bulan dalam periode.
+ * Realisasi = pendapatan Final (Langsung, Eksternal dan Internal UT) di periode, dikelompokkan per Akun COA pendapatannya.
  * Realisasi per layanan memakai layanan yang dipilih di Buku Harian. Catatan lama (rincian teks bebas) dicocokkan dari
  * nama atau kode layanan di master. Yang tidak cocok tampil sebagai "Belum terpetakan ke layanan" di akunnya.
  */
@@ -75,7 +76,7 @@ async function buildServiceTargets(range: { from: string; to: string }, unitId: 
         receiptType: 'LANGSUNG',
         status: { not: 'VOID' },
         approvalStatus: 'APPROVED',
-        revenueType: { not: 'INTERNAL_UT' },
+        revenueType: { not: null },
         paymentDate: { gte: jakartaDayStart(range.from), lt: new Date(jakartaDayStart(range.to).getTime() + DAY_MS) },
         ...unitWhere,
       },
@@ -219,7 +220,7 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
     buildPeriodicReport(req, { period: 'YEARLY', date: `${year}-01-01`, businessUnitId: unitId, revenueType: q.revenueType }),
     canTarget
       ? prisma.revenueTarget.findMany({
-          where: { year, ...unitWhere, ...(q.revenueType ? { revenueType: q.revenueType } : {}) },
+          where: { year, ...unitWhere },
           select: { month: true, amount: true, businessUnitId: true },
         })
       : Promise.resolve([] as Array<{ month: number; amount: unknown; businessUnitId: string }>),
@@ -230,7 +231,7 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
       select: { grossAmount: true, customerInvoiceId: true, approvalStatus: true },
     }),
     prisma.customerInvoice.findMany({
-      where: { approvalStatus: 'APPROVED', status: { in: OPEN_INVOICE_STATUSES }, ...unitWhere },
+      where: { ...RECEIVABLE_INVOICE_WHERE, approvalStatus: 'APPROVED', status: { in: OPEN_INVOICE_STATUSES }, ...unitWhere },
       select: {
         id: true,
         docNumber: true,
@@ -378,8 +379,8 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
     missingNextMonthTargets = units.filter((u) => !filledIds.has(u.id)).map((u) => u.code);
   }
 
-  // Target vs realisasi per layanan, hanya untuk pemegang target dan bukan filter Internal UT.
-  const serviceTargets = canTarget && q.revenueType !== 'INTERNAL_UT' ? await buildServiceTargets(range, unitId, units) : null;
+  // Target vs realisasi per layanan, hanya untuk pemegang target (tanpa filter jenis).
+  const serviceTargets = canTarget ? await buildServiceTargets(range, unitId, units) : null;
 
   const perUnit = report.perUnit
     .filter((u) => !unitId || u.unitId === unitId)
@@ -425,7 +426,7 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
       waitInvoice,
       missingNextMonthTargets,
       unitsBelowTarget: canTarget
-        ? perUnit.filter((u) => u.achievement?.total != null && u.achievement.total < BELOW_TARGET_PCT).map((u) => u.unitCode)
+        ? perUnit.filter((u) => u.achievement != null && u.achievement < BELOW_TARGET_PCT).map((u) => u.unitCode)
         : [],
     },
     generatedAt: new Date(now).toISOString(),

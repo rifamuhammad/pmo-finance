@@ -5,7 +5,7 @@ import { prisma } from '../../shared/prisma.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { AppError, requirePermission } from '../../middleware/auth.js';
 import { isUnitScopedRole } from '../master/syncRoles.js';
-import { isTargetMonthLocked, loadRevenueUnits } from './revenue-target.js';
+import { isTargetMonthLocked, loadRevenueUnits, saveMonthTarget } from './revenue-target.js';
 
 /**
  * Upload Target Pendapatan dari Excel RAB (lanjutan FIN-29).
@@ -15,7 +15,7 @@ import { isTargetMonthLocked, loadRevenueUnits } from './revenue-target.js';
  * - Satu baris Excel = satu rincian pendapatan, terikat ke Kode Layanan di master Tarif Layanan.
  *   Akun COA diambil dari master layanan, bukan dari isian Excel.
  * - Kolom: Kode Unit, Kode Layanan, Rincian Pendapatan, Harga Satuan, Target Setahun, Jan s.d. Des. Tanpa Jenis, Volume, Satuan.
- * - Semua target dari RAB masuk Eksternal. Target Internal UT tidak diubah oleh upload.
+ * - Target dari RAB adalah target total unit (tidak dipecah Eksternal dan Internal UT).
  * - Kode unit di Excel PMO-ITS, PMO-TCI, PMO-MICE, PMO-KLINIK. Di sistem BU-*, dipetakan saat upload.
  * - Bulan berjalan dan bulan lalu tetap terkunci: nilai bulan itu di file diabaikan.
  *
@@ -319,11 +319,11 @@ async function checkUpload(buf: Buffer, requestedYear?: number) {
     errors.push({ row: null, message: `Semua bulan di tahun ${year} sudah berjalan atau lewat. Target tidak bisa diubah lagi.` });
   } else if (lockedMonths.length && tree.length) {
     const existing = await prisma.revenueTarget.findMany({
-      where: { year, revenueType: 'EKSTERNAL', month: { in: lockedMonths }, businessUnitId: { in: tree.map((u) => u.id) } },
+      where: { year, month: { in: lockedMonths }, businessUnitId: { in: tree.map((u) => u.id) } },
     });
     for (const u of tree) {
       const diff = lockedMonths.filter((m) => {
-        const cur = Number(existing.find((e) => e.businessUnitId === u.id && e.month === m)?.amount ?? 0);
+        const cur = existing.filter((e) => e.businessUnitId === u.id && e.month === m).reduce((sum, e) => sum + Number(e.amount), 0);
         return Math.abs(cur - u.months[m - 1]) >= 1;
       });
       if (diff.length) {
@@ -392,7 +392,7 @@ revenueTargetUploadRouter.post('/upload', requirePermission('revenuetarget:creat
 
     await prisma.$transaction(async (tx) => {
       for (const unit of check.units) {
-        const before = await tx.revenueTarget.findMany({ where: { businessUnitId: unit.id, year, revenueType: 'EKSTERNAL' } });
+        const before = await tx.revenueTarget.findMany({ where: { businessUnitId: unit.id, year } });
         const oldDetailCount = await tx.revenueTargetDetail.count({ where: { businessUnitId: unit.id, year } });
         await tx.revenueTargetDetail.deleteMany({ where: { businessUnitId: unit.id, year } });
         const rows = check.resolved.filter((r) => r.businessUnitId === unit.id);
@@ -417,11 +417,7 @@ revenueTargetUploadRouter.post('/upload', requirePermission('revenuetarget:creat
         });
         for (const month of openMonths) {
           const amount = unit.months[month - 1];
-          await tx.revenueTarget.upsert({
-            where: { businessUnitId_year_month_revenueType: { businessUnitId: unit.id, year, month, revenueType: 'EKSTERNAL' } },
-            update: { amount, updatedById: userId },
-            create: { businessUnitId: unit.id, year, month, revenueType: 'EKSTERNAL', amount, createdById: userId, updatedById: userId },
-          });
+          await saveMonthTarget(tx, { businessUnitId: unit.id, year, month, amount, userId });
         }
         await recordAuditLog(
           {
@@ -434,8 +430,11 @@ revenueTargetUploadRouter.post('/upload', requirePermission('revenuetarget:creat
             entityId: `${unit.code}-${year}`,
             entityCode: `${unit.code}-${year}`,
             summary: `Upload target pendapatan ${unit.code} tahun ${year} dari ${fileName}: ${rows.length} rincian, total Rp ${unit.annualTarget.toLocaleString('id-ID')}`,
-            beforeData: { detailCount: oldDetailCount, eksternal: Object.fromEntries(before.map((b) => [b.month, Number(b.amount)])) },
-            afterData: { detailCount: rows.length, eksternal: Object.fromEntries(openMonths.map((m) => [m, unit.months[m - 1]])), lockedMonths },
+            beforeData: {
+              detailCount: oldDetailCount,
+              target: before.reduce<Record<number, number>>((acc, b) => ({ ...acc, [b.month]: (acc[b.month] ?? 0) + Number(b.amount) }), {}),
+            },
+            afterData: { detailCount: rows.length, target: Object.fromEntries(openMonths.map((m) => [m, unit.months[m - 1]])), lockedMonths },
             requestId: req.requestId,
           },
           tx as typeof prisma
@@ -560,7 +559,7 @@ export async function buildTargetTemplate(year: number): Promise<Buffer> {
     ['7. Target Setahun: nilai rincian di RAB untuk satu tahun.', ''],
     ['8. Jan s.d. Des: pembagian Target Setahun ke tiap bulan, angka saja tanpa "Rp". Bulan tanpa target boleh dikosongkan.', ''],
     ['9. Cek: OK bila jumlah Jan s.d. Des = Target Setahun dan layanan milik unit yang sama. Selain OK perlu diperbaiki.', ''],
-    ['10. Semua target di file ini dianggap pendapatan Eksternal.', ''],
+    ['10. Target di file ini adalah target total unit, tidak dipisah Eksternal dan Internal UT.', ''],
     ['', ''],
     ['Yang dilakukan sistem saat upload', 'h'],
     ['• Hanya sheet "Target Pendapatan" yang dibaca, sampai baris kosong pertama.', ''],

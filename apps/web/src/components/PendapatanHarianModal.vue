@@ -11,6 +11,7 @@
 import { computed, ref, watch } from 'vue';
 import ModalDialog from './ModalDialog.vue';
 import CurrencyInput from './CurrencyInput.vue';
+import Select from 'primevue/select';
 import { apiFetch, fetchApiBlob } from '../services/api';
 import { useAuthStore } from '../stores/auth';
 
@@ -130,15 +131,10 @@ interface ServiceOption {
 }
 const serviceOptions = ref<ServiceOption[]>([]);
 const serviceLoadError = ref('');
-const serviceGroups = computed(() => {
-  const groups = new Map<string, ServiceOption[]>();
-  for (const o of serviceOptions.value) {
-    const k = o.category || 'Lainnya';
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k)!.push(o);
-  }
-  return [...groups.entries()].map(([category, items]) => ({ category, items }));
-});
+/** Pilihan layanan untuk dropdown yang bisa dicari: tanpa pengelompokan kategori. */
+const serviceSelectOptions = computed(() =>
+  serviceOptions.value.map((o) => ({ ...o, optionLabel: o.name }))
+);
 const selectedService = computed(() => serviceOptions.value.find((o) => o.id === form.value.productServiceId) ?? null);
 /** Catatan lama yang rinciannya masih teks bebas dan belum terpetakan ke layanan. */
 const legacyRincian = computed(() => (entry.value && !entry.value.productServiceId && !form.value.productServiceId ? entry.value.rincianLabel : ''));
@@ -523,26 +519,37 @@ async function onSubmit() {
               <span>Nama pembayar <span class="ph-req">*</span></span>
               <input v-model="form.payerName" type="text" class="input" maxlength="200" placeholder="Nama instansi atau perorangan" required />
             </label>
-            <label class="ph-field ph-span-2">
-              <span>Uraian kegiatan <span class="ph-req">*</span></span>
-              <input v-model="form.activityTitle" type="text" class="input" maxlength="300" placeholder="Contoh: Pelatihan Pengadaan Barang dan Jasa" required />
-            </label>
-            <label class="ph-field ph-span-full">
-              <span>Rincian layanan <span class="ph-req">*</span></span>
-              <select v-if="canEdit" v-model="form.productServiceId" class="input" required>
-                <option value="" disabled>{{ serviceOptions.length ? 'Pilih dari Tarif Layanan' : 'Tarif Layanan unit belum ada' }}</option>
-                <optgroup v-for="g in serviceGroups" :key="g.category" :label="g.category">
-                  <option v-for="o in g.items" :key="o.id" :value="o.id">{{ o.sku }} · {{ o.name }}</option>
-                </optgroup>
-              </select>
-              <input v-else type="text" class="input" :value="entry?.serviceSku ? `${entry.serviceSku} · ${form.rincianLabel}` : form.rincianLabel" disabled />
-              <small v-if="selectedService" class="ph-svc-hint">
-                Akun COA {{ selectedService.revenueAccountCode }}<template v-if="selectedService.revenueAccountName"> · {{ selectedService.revenueAccountName }}</template>
-                · tarif {{ Number(selectedService.unitPrice).toLocaleString('id-ID') }} / {{ selectedService.unit }}
-              </small>
-              <small v-else-if="canEdit && legacyRincian" class="ph-svc-warn">Rincian lama "{{ legacyRincian }}" belum terhubung ke layanan. Pilih layanan yang sesuai.</small>
-              <small v-if="serviceLoadError" class="ph-svc-warn">{{ serviceLoadError }}</small>
-            </label>
+            <div class="ph-span-full ph-pair">
+              <label class="ph-field">
+                <span>Uraian kegiatan <span class="ph-req">*</span></span>
+                <input v-model="form.activityTitle" type="text" class="input" maxlength="300" placeholder="Contoh: Pelatihan Pengadaan Barang dan Jasa" required />
+              </label>
+              <div class="ph-field">
+                <span>Rincian layanan <span class="ph-req">*</span></span>
+                <Select
+                  v-if="canEdit"
+                  v-model="form.productServiceId"
+                  :options="serviceSelectOptions"
+                  optionLabel="optionLabel"
+                  optionValue="id"
+                  
+                  filter
+                  filterPlaceholder="Cari nama layanan..."
+                  emptyFilterMessage="Layanan tidak ditemukan"
+                  emptyMessage="Tarif Layanan unit belum ada"
+                  :placeholder="serviceOptions.length ? 'Pilih dari Tarif Layanan' : 'Tarif Layanan unit belum ada'"
+                  class="ph-pv-select"
+                  aria-label="Rincian layanan"
+                />
+                <input v-else type="text" class="input" :value="form.rincianLabel" disabled />
+                <small v-if="selectedService" class="ph-svc-hint">
+                  Akun COA {{ selectedService.revenueAccountCode }}<template v-if="selectedService.revenueAccountName"> · {{ selectedService.revenueAccountName }}</template>
+                  · tarif {{ Number(selectedService.unitPrice).toLocaleString('id-ID') }} / {{ selectedService.unit }}
+                </small>
+                <small v-else-if="canEdit && legacyRincian" class="ph-svc-warn">Rincian lama "{{ legacyRincian }}" belum terhubung ke layanan. Pilih layanan yang sesuai.</small>
+                <small v-if="serviceLoadError" class="ph-svc-warn">{{ serviceLoadError }}</small>
+              </div>
+            </div>
           </div>
         </fieldset>
       </section>
@@ -724,9 +731,16 @@ async function onSubmit() {
 @media (max-width: 720px) {
   .ph-grid { grid-template-columns: 1fr; }
   .ph-span-2 { grid-column: auto; }
+  .ph-pair { grid-template-columns: 1fr; }
   .ph-src { grid-template-columns: 38px 1fr; }
   .ph-src > .ph-amount, .ph-src > .ph-proof { grid-column: 1 / -1; }
 }
 .ph-svc-hint { font-size: 0.74rem; color: #64748b; margin-top: 2px; }
 .ph-svc-warn { font-size: 0.74rem; color: #b45309; margin-top: 2px; }
+.ph-pair { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); gap: 12px; align-items: start; }
+.ph-pv-select { width: 100%; min-width: 0; min-height: 44px; display: flex; align-items: center; border-radius: var(--radius-md) !important; border: 1px solid var(--border-subtle) !important; background: var(--bg-surface) !important; font-size: 0.9rem; box-shadow: none !important; }
+.ph-pv-select.p-focus { border-color: var(--focus-ring) !important; box-shadow: 0 0 0 3px rgba(3, 70, 147, 0.14) !important; }
+:deep(.ph-pv-select .p-select-label) { padding: 0 4px 0 14px; font-size: 0.9rem; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:deep(.ph-pv-select .p-select-label.p-placeholder) { color: #94a3b8; }
+:deep(.ph-pv-select .p-select-dropdown) { width: 36px; color: #6b7280; }
 </style>

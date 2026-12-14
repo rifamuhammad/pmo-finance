@@ -57,7 +57,7 @@ describe('FIN-29 Target Pendapatan', () => {
 
     it('role selain GM PMO tidak bisa menetapkan target', async () => {
       for (const token of [financeToken, bendaharaToken, staffToken, unitManagerToken]) {
-        const res = await save(token, { businessUnitId: miceId, year: TEST_YEAR, months: [{ month: 1, eksternal: 1, internalUt: 0 }] });
+        const res = await save(token, { businessUnitId: miceId, year: TEST_YEAR, months: [{ month: 1, amount: 1 }] });
         expect(res.status).toBe(403);
       }
       expect(await prisma.revenueTarget.count({ where: { year: TEST_YEAR } })).toBe(0);
@@ -77,7 +77,7 @@ describe('FIN-29 Target Pendapatan', () => {
   });
 
   describe('Daftar target', () => {
-    it('GM PMO melihat 4 unit pendapatan dengan 12 bulan per jenis', async () => {
+    it('GM PMO melihat 4 unit pendapatan dengan 12 bulan, satu target per bulan', async () => {
       const res = await request(app).get(`${BASE}?year=${TEST_YEAR}`).set(auth(gmToken));
       expect(res.status).toBe(200);
       const codes = res.body.data.units.map((u: any) => u.code);
@@ -85,7 +85,8 @@ describe('FIN-29 Target Pendapatan', () => {
       expect(codes).not.toContain('PMO-MGMT');
       const mice = res.body.data.units.find((u: any) => u.code === 'BU-MICE');
       expect(mice.months).toHaveLength(12);
-      expect(mice.months[0]).toMatchObject({ month: 1, eksternal: 0, internalUt: 0, total: 0, locked: false });
+      expect(mice.months[0]).toEqual({ month: 1, total: 0, locked: false });
+      expect(res.body.data.totals).toEqual({ total: 0 });
     });
 
     it('tahun di luar rentang ditolak', async () => {
@@ -94,55 +95,72 @@ describe('FIN-29 Target Pendapatan', () => {
   });
 
   describe('Menetapkan target', () => {
-    it('GM PMO menyimpan target per jenis dan total tahunan dihitung', async () => {
+    it('GM PMO menyimpan satu target per bulan dan total tahunan dihitung', async () => {
       const res = await save(gmToken, {
         businessUnitId: miceId,
         year: TEST_YEAR,
         months: [
-          { month: 3, eksternal: 1000000, internalUt: 250000 },
-          { month: 4, eksternal: '2000000', internalUt: '0' },
+          { month: 3, amount: 1250000 },
+          { month: 4, amount: '2000000' },
         ],
       });
-      expect(res.status).toBe(200);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
       const mice = res.body.data.units.find((u: any) => u.code === 'BU-MICE');
-      expect(mice.months[2]).toMatchObject({ month: 3, eksternal: 1000000, internalUt: 250000, total: 1250000 });
-      expect(mice.months[3]).toMatchObject({ month: 4, eksternal: 2000000, internalUt: 0 });
-      expect(mice.totalEksternal).toBe(3000000);
-      expect(mice.totalInternalUt).toBe(250000);
+      expect(mice.months[2]).toMatchObject({ month: 3, total: 1250000 });
+      expect(mice.months[3]).toMatchObject({ month: 4, total: 2000000 });
       expect(mice.total).toBe(3250000);
 
       const rows = await prisma.revenueTarget.findMany({ where: { businessUnitId: miceId, year: TEST_YEAR } });
-      expect(rows).toHaveLength(4);
+      expect(rows).toHaveLength(2);
+      expect(rows.every((r) => r.revenueType === 'TOTAL')).toBe(true);
       const audit = await prisma.auditLog.findFirst({ where: { action: 'REVENUE_TARGET_SET', entityId: `BU-MICE-${TEST_YEAR}` } });
       expect(audit).not.toBeNull();
     });
 
     it('menyimpan ulang mengubah nilai, tidak menambah baris', async () => {
-      const res = await save(gmToken, { businessUnitId: miceId, year: TEST_YEAR, months: [{ month: 3, eksternal: 1500000, internalUt: 250000 }] });
+      const res = await save(gmToken, { businessUnitId: miceId, year: TEST_YEAR, months: [{ month: 3, amount: 1750000 }] });
       expect(res.status).toBe(200);
       const mice = res.body.data.units.find((u: any) => u.code === 'BU-MICE');
-      expect(mice.months[2].eksternal).toBe(1500000);
-      expect(await prisma.revenueTarget.count({ where: { businessUnitId: miceId, year: TEST_YEAR } })).toBe(4);
+      expect(mice.months[2].total).toBe(1750000);
+      expect(await prisma.revenueTarget.count({ where: { businessUnitId: miceId, year: TEST_YEAR } })).toBe(2);
     });
 
-    it('nominal negatif, bulan ganda, bulan tidak valid, dan unit bukan unit pendapatan ditolak', async () => {
-      expect((await save(gmToken, { businessUnitId: miceId, year: TEST_YEAR, months: [{ month: 5, eksternal: -1, internalUt: 0 }] })).status).toBe(400);
-      expect((await save(gmToken, { businessUnitId: miceId, year: TEST_YEAR, months: [{ month: 13, eksternal: 1, internalUt: 0 }] })).status).toBe(400);
+    it('target lama yang masih dipecah per jenis dijumlah saat dibaca dan diganti satu baris saat disimpan', async () => {
+      const gm = await prisma.user.findFirstOrThrow({ where: { email: 'gm@pmoutama.demo.id' } });
+      await prisma.revenueTarget.createMany({
+        data: [
+          { businessUnitId: miceId, year: TEST_YEAR, month: 6, revenueType: 'EKSTERNAL', amount: '400000', createdById: gm.id, updatedById: gm.id },
+          { businessUnitId: miceId, year: TEST_YEAR, month: 6, revenueType: 'INTERNAL_UT', amount: '100000', createdById: gm.id, updatedById: gm.id },
+        ],
+      });
+      const list = await request(app).get(`${BASE}?year=${TEST_YEAR}`).set(auth(gmToken));
+      expect(list.body.data.units.find((u: any) => u.code === 'BU-MICE').months[5].total).toBe(500000);
+
+      expect((await save(gmToken, { businessUnitId: miceId, year: TEST_YEAR, months: [{ month: 6, amount: 600000 }] })).status).toBe(200);
+      const rows = await prisma.revenueTarget.findMany({ where: { businessUnitId: miceId, year: TEST_YEAR, month: 6 } });
+      expect(rows.map((r) => [r.revenueType, Number(r.amount)])).toEqual([['TOTAL', 600000]]);
+      await prisma.revenueTarget.deleteMany({ where: { businessUnitId: miceId, year: TEST_YEAR, month: 6 } });
+    });
+
+    it('nominal negatif, bulan ganda, bulan tidak valid, field per jenis, dan unit bukan unit pendapatan ditolak', async () => {
+      expect((await save(gmToken, { businessUnitId: miceId, year: TEST_YEAR, months: [{ month: 5, amount: -1 }] })).status).toBe(400);
+      expect((await save(gmToken, { businessUnitId: miceId, year: TEST_YEAR, months: [{ month: 13, amount: 1 }] })).status).toBe(400);
+      expect((await save(gmToken, { businessUnitId: miceId, year: TEST_YEAR, months: [{ month: 5, eksternal: 1, internalUt: 0 }] })).status).toBe(400);
       expect(
         (
           await save(gmToken, {
             businessUnitId: miceId,
             year: TEST_YEAR,
             months: [
-              { month: 5, eksternal: 1, internalUt: 0 },
-              { month: 5, eksternal: 2, internalUt: 0 },
+              { month: 5, amount: 1 },
+              { month: 5, amount: 2 },
             ],
           })
         ).status
       ).toBe(400);
       const pmo = await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'PMO-MGMT' } });
-      expect((await save(gmToken, { businessUnitId: pmo.id, year: TEST_YEAR, months: [{ month: 5, eksternal: 1, internalUt: 0 }] })).status).toBe(404);
-      expect((await save(gmToken, { businessUnitId: 'tidak-ada', year: TEST_YEAR, months: [{ month: 5, eksternal: 1, internalUt: 0 }] })).status).toBe(404);
+      expect((await save(gmToken, { businessUnitId: pmo.id, year: TEST_YEAR, months: [{ month: 5, amount: 1 }] })).status).toBe(404);
+      expect((await save(gmToken, { businessUnitId: 'tidak-ada', year: TEST_YEAR, months: [{ month: 5, amount: 1 }] })).status).toBe(404);
     });
   });
 
@@ -159,7 +177,7 @@ describe('FIN-29 Target Pendapatan', () => {
     it('mengubah target bulan berjalan ditolak 409 dan tidak tersimpan', async () => {
       const cur = currentJakartaPeriod();
       const before = await prisma.revenueTarget.findMany({ where: { businessUnitId: miceId, year: cur.year, month: cur.month } });
-      const res = await save(gmToken, { businessUnitId: miceId, year: cur.year, months: [{ month: cur.month, eksternal: 999, internalUt: 0 }] });
+      const res = await save(gmToken, { businessUnitId: miceId, year: cur.year, months: [{ month: cur.month, amount: 999 }] });
       expect(res.status).toBe(409);
       expect(res.body.error?.code ?? res.body.code).toBe('REVENUE_TARGET_LOCKED');
       const after = await prisma.revenueTarget.findMany({ where: { businessUnitId: miceId, year: cur.year, month: cur.month } });
@@ -172,15 +190,14 @@ describe('FIN-29 Target Pendapatan', () => {
   });
 
   describe('Pembanding di laporan', () => {
-    it('target muncul di laporan target vs realisasi per unit dan per jenis', async () => {
+    it('target muncul di laporan target vs realisasi per unit sebagai satu angka', async () => {
       const res = await request(app).get(`/api/v1/revenue/tax-recap?month=${TEST_YEAR}-03`).set(auth(financeToken));
       expect(res.status).toBe(200);
       const mice = res.body.data.byUnit.find((u: any) => u.unitCode === 'BU-MICE');
       expect(mice.targetRabMonthly).toBe(1750000);
-      expect(mice.targetEksternalMonthly).toBe(1500000);
-      expect(mice.targetInternalUtMonthly).toBe(250000);
       expect(mice.targetRabAnnual).toBe(3750000);
-      expect(res.body.data.summary.totalTargetEksternalMonthly).toBeGreaterThanOrEqual(1500000);
+      expect(mice.targetEksternalMonthly).toBeUndefined();
+      expect(mice.targetInternalUtMonthly).toBeUndefined();
     });
   });
 });
