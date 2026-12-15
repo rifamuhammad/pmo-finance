@@ -11,6 +11,8 @@ import { apiFetch, downloadApiBlob } from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import { formatRupiah } from '../utils/format';
 import TargetCoaTree, { type TreeUnit } from '../components/TargetCoaTree.vue';
+import DxIcon from '../components/DxIcon.vue';
+import { unitLook, shortRupiah, QUARTERS } from '../utils/revenueUnits';
 
 interface MonthTarget { month: number; total: number; locked: boolean }
 interface UnitTarget {
@@ -156,6 +158,16 @@ async function saveUpload() {
 
 const money = (n: number) => (n ? formatRupiah(n) : '-');
 const short = (n: number) => (n ? n.toLocaleString('id-ID') : '-');
+/** Filter triwulan ringkasan: tahun berjalan mulai dari triwulan sekarang, tahun lain dari Tw I. */
+const quarter = ref(1);
+watch(year, (y) => { quarter.value = y === thisYear ? Math.floor(new Date().getMonth() / 3) + 1 : 1; }, { immediate: true });
+const qMonths = computed(() => QUARTERS[quarter.value - 1].months);
+const unitsWithTarget = computed(() => (data.value?.units ?? []).filter((u) => u.total > 0).length);
+const totalItems = computed(() => details.value?.units.reduce((s, u) => s + u.itemCount, 0) ?? 0);
+const quarterTotal = (u: UnitTarget) => qMonths.value.reduce((s, m) => s + (u.months[m - 1]?.total ?? 0), 0);
+const grandQuarter = computed(() => (data.value?.units ?? []).reduce((s, u) => s + quarterTotal(u), 0));
+const monthCol = (m: number) => (data.value?.units ?? []).reduce((s, u) => s + (u.months[m - 1]?.total ?? 0), 0);
+
 const fmtDate = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : '');
 
 watch(year, load);
@@ -163,7 +175,7 @@ onMounted(load);
 </script>
 
 <template>
-  <div class="tg-page">
+  <div class="tg-page dx-fade-in">
     <header class="tg-head">
       <div>
         <h1 class="tg-title">Target Pendapatan</h1>
@@ -233,59 +245,108 @@ onMounted(load);
 
     <div v-if="loading" class="tg-muted">Memuat target...</div>
     <template v-else-if="data">
-      <h2 class="tg-h2">Ringkasan tahun {{ data.year }}</h2>
-      <p v-if="lockedCount === 12" class="tg-muted">Semua bulan di tahun {{ data.year }} sudah berjalan. Target tidak bisa diubah lagi.</p>
-      <div class="tg-table-wrap">
-        <table class="tg-table">
-          <thead>
-            <tr>
-              <th>Unit</th>
-              <th class="tg-num">Target</th>
-              <th class="tg-num">Rincian</th>
-              <th>Upload terakhir</th>
-              <th v-for="m in MONTHS" :key="m" class="tg-num tg-m">{{ m }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="u in data.units" :key="u.id">
-              <td>{{ u.code.replace(/^BU-/, 'PMO-') }} · {{ u.name }}</td>
-              <td class="tg-num"><strong>{{ money(u.total) }}</strong></td>
-              <td class="tg-num">{{ detailByUnit.get(u.id)?.itemCount ?? 0 }}</td>
-              <td class="tg-muted">
-                <template v-if="detailByUnit.get(u.id)?.lastUpload">
-                  {{ fmtDate(detailByUnit.get(u.id)!.lastUpload!.at) }}
-                  <div class="tg-file">{{ detailByUnit.get(u.id)!.lastUpload!.fileName }}</div>
-                </template>
-                <template v-else>{{ u.total ? 'Diisi manual' : 'Belum ada' }}</template>
-              </td>
-              <td v-for="m in u.months" :key="m.month" class="tg-num tg-m" :class="{ 'tg-locked': m.locked }" :title="m.locked ? 'Terkunci' : ''">
-                {{ short(m.total) }}
-              </td>
-            </tr>
-          </tbody>
-          <tfoot>
-            <tr>
-              <th>Total</th>
-              <th class="tg-num">{{ money(data.totals.total) }}</th>
-              <th></th>
-              <th></th>
-              <th v-for="(_, i) in MONTHS" :key="i" class="tg-num tg-m">{{ short(data.units.reduce((s, u) => s + u.months[i].total, 0)) }}</th>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
-      <p class="tg-legend"><span class="tg-swatch"></span> Bulan terkunci (sudah berjalan atau lewat)</p>
+      <section class="kpi-metric-row dx-stagger" aria-label="Ringkasan target">
+        <article class="dropx-kpi-card kpi-grad-navy">
+          <div class="kpi-top-row"><span class="kpi-label">Target Setahun {{ data.year }}</span><span class="kpi-icon-box"><DxIcon name="target" /></span></div>
+          <strong class="kpi-value">{{ shortRupiah(data.totals.total) }}</strong>
+          <span class="kpi-foot">{{ money(data.totals.total) }}</span>
+        </article>
+        <article class="dropx-kpi-card kpi-grad-ocean">
+          <div class="kpi-top-row"><span class="kpi-label">Target {{ QUARTERS[quarter - 1].label }}</span><span class="kpi-icon-box"><DxIcon name="calendar" /></span></div>
+          <strong class="kpi-value">{{ shortRupiah(grandQuarter) }}</strong>
+          <span class="kpi-foot">{{ qMonths.map((m) => MONTHS[m - 1]).join(', ') }} {{ data.year }}</span>
+        </article>
+        <article class="dropx-kpi-card kpi-grad-emerald">
+          <div class="kpi-top-row"><span class="kpi-label">Unit Sudah Ada Target</span><span class="kpi-icon-box"><DxIcon name="check" /></span></div>
+          <strong class="kpi-value">{{ unitsWithTarget }} / {{ data.units.length }}</strong>
+          <span class="kpi-foot"><strong>{{ totalItems }}</strong> rincian layanan dari upload RAB</span>
+        </article>
+        <article class="dropx-kpi-card kpi-grad-amber">
+          <div class="kpi-top-row"><span class="kpi-label">Bulan Terkunci</span><span class="kpi-icon-box"><DxIcon name="lock" /></span></div>
+          <strong class="kpi-value">{{ lockedCount }} / 12</strong>
+          <span class="kpi-foot">{{ lockedCount === 12 ? 'Semua bulan sudah berjalan' : 'Bulan berjalan dan yang lewat tidak bisa diubah' }}</span>
+        </article>
+      </section>
 
-      <h2 class="tg-h2">Rincian per Akun COA</h2>
-      <TargetCoaTree v-if="details && details.units.length" :units="details.units" :totals="details.totals" />
-      <div v-else class="tg-empty">
-        Belum ada rincian target tahun {{ year }}.
-        <template v-if="canUpload"> Unduh template, isi rincian per layanan, lalu upload.</template>
-      </div>
+      <section class="dx-card">
+        <div class="dx-card-head">
+          <h2 class="dx-card-title"><DxIcon name="chart" /> Ringkasan per Unit · {{ data.year }}</h2>
+          <div class="tg-seg" role="group" aria-label="Triwulan">
+            <button v-for="q in QUARTERS" :key="q.q" type="button" :class="{ on: quarter === q.q }" @click="quarter = q.q">{{ q.label }}</button>
+          </div>
+        </div>
+        <p class="dx-card-sub">Pilih triwulan untuk melihat target per bulannya. Ikon gembok = bulan sudah terkunci.</p>
+        <div class="dx-card-body">
+          <table class="tg-table">
+            <colgroup><col class="c-unit" /><col /><col v-for="m in qMonths" :key="m" /><col /><col class="c-up" /></colgroup>
+            <thead>
+              <tr>
+                <th>Unit</th>
+                <th class="tg-num">Target Setahun</th>
+                <th v-for="m in qMonths" :key="m" class="tg-num">{{ MONTHS[m - 1] }}</th>
+                <th class="tg-num">Total {{ QUARTERS[quarter - 1].label }}</th>
+                <th>Upload terakhir</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="u in data.units" :key="u.id">
+                <td>
+                  <div class="tg-unit">
+                    <span class="tg-unit-ico" :style="{ background: unitLook(u.code).bg, color: unitLook(u.code).color }"><DxIcon :name="unitLook(u.code).icon" :size="17" /></span>
+                    <div class="tg-unit-txt">
+                      <strong>{{ u.code.replace(/^BU-/, 'PMO-') }}</strong>
+                      <small>{{ u.name }}</small>
+                    </div>
+                  </div>
+                </td>
+                <td class="tg-num">
+                  <strong>{{ shortRupiah(u.total) }}</strong>
+                  <small class="tg-muted-sm">{{ detailByUnit.get(u.id)?.itemCount ?? 0 }} rincian</small>
+                </td>
+                <td v-for="m in qMonths" :key="m" class="tg-num" :class="{ 'tg-locked': u.months[m - 1].locked }" :title="u.months[m - 1].locked ? 'Terkunci' : ''">
+                  <DxIcon v-if="u.months[m - 1].locked" name="lock" :size="11" class="tg-lock-ico" />{{ shortRupiah(u.months[m - 1].total) }}
+                </td>
+                <td class="tg-num"><strong>{{ shortRupiah(quarterTotal(u)) }}</strong></td>
+                <td class="tg-up">
+                  <template v-if="detailByUnit.get(u.id)?.lastUpload">
+                    {{ fmtDate(detailByUnit.get(u.id)!.lastUpload!.at) }}
+                    <div class="tg-file" :title="detailByUnit.get(u.id)!.lastUpload!.fileName || ''">{{ detailByUnit.get(u.id)!.lastUpload!.fileName }}</div>
+                  </template>
+                  <span v-else class="tg-badge" :class="u.total ? 'blue' : 'gray'">{{ u.total ? 'Diisi manual' : 'Belum ada' }}</span>
+                </td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <th>Total</th>
+                <th class="tg-num">{{ shortRupiah(data.totals.total) }}</th>
+                <th v-for="m in qMonths" :key="m" class="tg-num">{{ shortRupiah(monthCol(m)) }}</th>
+                <th class="tg-num">{{ shortRupiah(grandQuarter) }}</th>
+                <th></th>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
+
+      <section class="dx-card">
+        <div class="dx-card-head">
+          <h2 class="dx-card-title"><DxIcon name="layers" /> Rincian per Akun COA</h2>
+        </div>
+        <p class="dx-card-sub">Pilih unit dan triwulan. Klik akun atau layanan untuk membuka rincian, harga satuan, dan target per bulannya.</p>
+        <div class="dx-card-body">
+          <TargetCoaTree v-if="details && details.units.length" :units="details.units" :totals="details.totals" :quarter="quarter" />
+          <div v-else class="tg-empty">
+            Belum ada rincian target tahun {{ year }}.
+            <template v-if="canUpload"> Unduh template, isi rincian per layanan, lalu upload.</template>
+          </div>
+        </div>
+      </section>
     </template>
   </div>
 </template>
 
+<style scoped src="../assets/dropx-kit.css"></style>
 <style scoped>
 .tg-page { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 24px; }
 .tg-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
@@ -306,17 +367,29 @@ onMounted(load);
 .tg-issues-err { background: #fdecec; color: #9b1c1c; }
 .tg-issues-warn { background: #fff7e6; color: #8a5a00; }
 .tg-rowtag { display: inline-block; font-size: 0.75rem; font-weight: 600; padding: 0 6px; border-radius: 4px; background: rgba(0, 0, 0, 0.06); }
-.tg-table-wrap { overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; }
-.tg-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
-.tg-table th, .tg-table td { padding: 8px 10px; border-bottom: 1px solid #f1f5f9; text-align: left; white-space: nowrap; }
-.tg-table thead th { background: #f8fafc; color: #475569; font-weight: 600; }
-.tg-table tfoot th { background: #f8fafc; }
+.tg-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
+.tg-table .c-unit { width: 26%; }
+.tg-table .c-up { width: 17%; }
+.tg-table th, .tg-table td { padding: 10px 10px; border-bottom: 1px solid #f3f4f6; text-align: left; vertical-align: middle; overflow-wrap: anywhere; }
+.tg-table thead th { background: #fafafa; color: #6b7280; font-weight: 500; font-size: 12px; }
+.tg-table tfoot th { background: #f8fafc; color: #111827; font-weight: 600; border-top: 1px solid #e5e7eb; }
 .tg-num { text-align: right !important; font-variant-numeric: tabular-nums; }
-.tg-m { min-width: 90px; }
-.tg-locked { background: #f1f5f9; color: #64748b; }
+.tg-locked { color: #9ca3af; }
+.tg-lock-ico { margin-right: 4px; vertical-align: -1px; }
+.tg-seg { display: inline-flex; gap: 4px; padding: 4px; background: #f3f4f6; border-radius: 9px; }
+.tg-seg button { height: 28px; padding: 0 12px; border: none; border-radius: 7px; background: transparent; color: #4b5563; font: 500 12.5px inherit; cursor: pointer; }
+.tg-seg button.on { background: #fff; color: #0b2144; font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.tg-unit { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tg-unit-ico { width: 34px; height: 34px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.tg-unit-txt { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.tg-unit-txt strong { font-size: 13px; font-weight: 600; }
+.tg-unit-txt small { font-size: 11.5px; color: #6b7280; }
+.tg-muted-sm { font-size: 11px; color: #9ca3af; }
+.tg-up { font-size: 12px; color: #4b5563; }
+.tg-badge { display: inline-flex; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 500; }
+.tg-badge.blue { background: #eff6ff; color: #034693; }
+.tg-badge.gray { background: #f3f4f6; color: #6b7280; }
 .tg-file { font-size: 0.74rem; color: #94a3b8; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
-.tg-legend { margin: -6px 0 0; font-size: 0.76rem; color: #64748b; display: flex; align-items: center; gap: 6px; }
-.tg-swatch { width: 12px; height: 12px; border-radius: 3px; background: #f1f5f9; border: 1px solid #e2e8f0; }
 .tg-muted { color: #64748b; font-size: 0.86rem; margin: 2px 0 0; }
 .tg-empty { padding: 18px; border: 1px dashed #cbd5e1; border-radius: 10px; color: #64748b; font-size: 0.88rem; text-align: center; background: #fff; }
 </style>

@@ -130,14 +130,19 @@ export const router = createRouter({
         },
         {
           // FIN-29 Target Pendapatan per unit, bulan, dan jenis (GM PMO)
-          path: 'penerimaan/target',
+          // Di bawah /penerimaan/master supaya grup menu Master Pendapatan tetap terbuka.
+          path: 'penerimaan/master/target',
           name: 'penerimaan-target',
           component: PenerimaanTargetView,
           meta: { title: 'Target Pendapatan', permission: 'revenuetarget:view' },
         },
         {
+          path: 'penerimaan/target',
+          redirect: '/penerimaan/master/target',
+        },
+        {
           path: 'penerimaan/master/target-rab',
-          redirect: '/penerimaan/target',
+          redirect: '/penerimaan/master/target',
         },
         {
           path: 'penerimaan/master/:section?',

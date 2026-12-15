@@ -87,7 +87,7 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Titik mulai:** `penerimaan-routes.ts` (`OFFICIAL_UNIT_RAB_TARGETS`, `PUT /revenue/master/config`), halaman `/penerimaan/master/target-rab`, `PenerimaanLaporanView.vue`.
 - **Keputusan (10 Desember 2026):** target ditetapkan GM PMO saja, tanpa approval. Target per unit, per bulan, dipisah per jenis Eksternal dan Internal UT. Target hanya bisa diubah sebelum bulannya berjalan; bulan berjalan dan bulan lalu terkunci.
 - **Keputusan (14 Desember 2026):** target tidak lagi dipisah per jenis. Satu angka per unit per bulan (diisi lewat upload RAB). Realisasi tetap dipecah Eksternal dan Internal UT; capaian = realisasi Eksternal + Internal UT dibanding target. Saat laporan difilter per jenis atau per sumber bayar, target tidak dibandingkan. Internal UT tetap bisa dibayar dan mengikuti alur yang sama, tetapi tidak menjadi piutang.
-- **Hasil:** tabel `RevenueTarget`, API `GET/PUT /revenue/targets`, halaman `/penerimaan/target` (menu Target Pendapatan). Pengaturan `rabTargets` dan halaman `/penerimaan/master/target-rab` dihapus.
+- **Hasil:** tabel `RevenueTarget`, API `GET/PUT /revenue/targets`, halaman `/penerimaan/master/target` (menu Master Pendapatan > Target Pendapatan; `/penerimaan/target` dialihkan ke sini). Pengaturan `rabTargets` dan halaman `/penerimaan/master/target-rab` dihapus.
 
 ### FIN-30 Input Pendapatan Harian
 
