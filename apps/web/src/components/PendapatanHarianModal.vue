@@ -520,10 +520,6 @@ async function onSubmit() {
               <input v-model="form.payerName" type="text" class="input" maxlength="200" placeholder="Nama instansi atau perorangan" required />
             </label>
             <div class="ph-span-full ph-pair">
-              <label class="ph-field">
-                <span>Uraian kegiatan <span class="ph-req">*</span></span>
-                <input v-model="form.activityTitle" type="text" class="input" maxlength="300" placeholder="Contoh: Pelatihan Pengadaan Barang dan Jasa" required />
-              </label>
               <div class="ph-field">
                 <span>Rincian layanan <span class="ph-req">*</span></span>
                 <Select
@@ -549,6 +545,10 @@ async function onSubmit() {
                 <small v-else-if="canEdit && legacyRincian" class="ph-svc-warn">Rincian lama "{{ legacyRincian }}" belum terhubung ke layanan. Pilih layanan yang sesuai.</small>
                 <small v-if="serviceLoadError" class="ph-svc-warn">{{ serviceLoadError }}</small>
               </div>
+              <label class="ph-field">
+                <span>Uraian kegiatan <span class="ph-req">*</span></span>
+                <input v-model="form.activityTitle" type="text" class="input" maxlength="300" placeholder="Contoh: Pelatihan Pengadaan Barang dan Jasa" required />
+              </label>
             </div>
           </div>
         </fieldset>
