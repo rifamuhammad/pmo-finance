@@ -301,7 +301,6 @@ onMounted(load);
                 </td>
                 <td class="tg-num">
                   <strong>{{ shortRupiah(u.total) }}</strong>
-                  <small class="tg-muted-sm">{{ detailByUnit.get(u.id)?.itemCount ?? 0 }} rincian</small>
                 </td>
                 <td v-for="m in qMonths" :key="m" class="tg-num" :class="{ 'tg-locked': u.months[m - 1].locked }" :title="u.months[m - 1].locked ? 'Terkunci' : ''">
                   <DxIcon v-if="u.months[m - 1].locked" name="lock" :size="11" class="tg-lock-ico" />{{ shortRupiah(u.months[m - 1].total) }}
@@ -384,7 +383,6 @@ onMounted(load);
 .tg-unit-txt { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .tg-unit-txt strong { font-size: 13px; font-weight: 600; }
 .tg-unit-txt small { font-size: 11.5px; color: #6b7280; }
-.tg-muted-sm { font-size: 11px; color: #9ca3af; }
 .tg-up { font-size: 12px; color: #4b5563; }
 .tg-badge { display: inline-flex; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 500; }
 .tg-badge.blue { background: #eff6ff; color: #034693; }
