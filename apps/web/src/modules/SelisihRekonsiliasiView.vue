@@ -131,7 +131,7 @@ const canAccept = computed(
     isTreasurer.value &&
     !!detail.value &&
     ['DIKONFIRMASI_MU', 'DIKOREKSI'].includes(detail.value.status) &&
-    detail.value.payment.status === 'UNIT_VERIFIED' &&
+    ['UNIT_VERIFIED', 'PENDING_APPROVAL'].includes(detail.value.payment.status) &&
     detail.value.currentResult !== 'COCOK'
 );
 

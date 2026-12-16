@@ -15,6 +15,8 @@ type LaporanTab = 'realisasi' | 'aging';
 const activeTab = ref<LaporanTab>('realisasi');
 // FIN-35: Aging Piutang hanya untuk Manajer Keuangan.
 const auth = useAuthStore();
+// Role unit hanya melihat unitnya sendiri: filter unit disembunyikan.
+const isUnitScopedUser = computed(() => ['STAFF_UNIT', 'UNIT_MANAGER'].includes(auth.user?.roleCode || ''));
 const canViewReceivable = computed(() => auth.hasPermission('receivable:view'));
 
 function applySectionFromQuery() {
@@ -202,7 +204,7 @@ onMounted(() => {
     </div>
 
     <!-- Filter Row -->
-    <div class="unit-filter-bar">
+    <div v-if="!isUnitScopedUser" class="unit-filter-bar">
       <div class="unit-filter-row" role="tablist" aria-label="Filter Unit Bisnis">
         <button type="button" class="unit-pill" :class="{ active: selectedUnitId === '' }" @click="selectedUnitId = ''">
           Semua Unit

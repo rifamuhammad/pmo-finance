@@ -11,6 +11,8 @@ import CurrencyInput from '../components/CurrencyInput.vue';
 import TablePagination from '../components/TablePagination.vue';
 
 const auth = useAuthStore();
+// Role unit hanya melihat unitnya sendiri: filter unit disembunyikan.
+const isUnitScopedUser = computed(() => ['STAFF_UNIT', 'UNIT_MANAGER'].includes(auth.user?.roleCode || ''));
 const route = useRoute();
 
 type MasterSection = 'layanan' | 'pelanggan' | 'coa' | 'bank' | 'penandatangan';
@@ -655,7 +657,7 @@ onMounted(loadAll);
               placeholder="Cari kode layanan, nama, kategori, COA..."
             />
           </div>
-          <select v-model="selectedUnitId" class="pill-select" aria-label="Filter Unit Bisnis">
+          <select v-if="!isUnitScopedUser" v-model="selectedUnitId" class="pill-select" aria-label="Filter Unit Bisnis">
             <option value="">Semua Unit</option>
             <option v-for="u in operationalUnits" :key="u.id" :value="u.id">
               Unit {{ u.code.replace('BU-', '') }}

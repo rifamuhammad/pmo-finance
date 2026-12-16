@@ -57,7 +57,7 @@ function enterModule(domain: 'PENERIMAAN' | 'PENGELUARAN') {
             </span>
           </div>
 
-          <h2 class="picker-name">Pendapatan</h2>
+          <h2 class="picker-name">Penerimaan</h2>
           <p class="picker-meta">Bank Mandiri · 4 Unit Bisnis (MICE, Klinik, ITS, TCI)</p>
 
           <span class="picker-action" :class="{ 'action-primary': auth.canAccessPenerimaan }">

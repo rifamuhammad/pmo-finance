@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { linkTestInvoice, cleanupTestInvoices } from './support/daily-invoice.js';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 
@@ -102,6 +103,7 @@ describe('FIN-33 Pencatatan Selisih', () => {
     for (const s of sources) {
       expect((await request(app).post(`${DAILY}/${id}/lines/${s}/proof`).set(auth('staff')).send({ dataUrl: PNG, fileName: 'b.png' })).status).toBe(201);
     }
+    await linkTestInvoice(tokens.staff, id);
     expect((await request(app).post(`${DAILY}/${id}/submit`).set(auth('staff')).send({})).status).toBe(200);
     const v = await request(app).post(`${DAILY}/${id}/verify`).set(auth('unitManager')).send({});
     expect(v.status, JSON.stringify(v.body)).toBe(200);
@@ -168,6 +170,8 @@ describe('FIN-33 Pencatatan Selisih', () => {
     itsManagerId = its.id;
     tokens.itsManager = await loginAs(its.email);
   });
+
+  afterAll(cleanupTestInvoices);
 
   afterAll(async () => {
     const payments = await prisma.payment.findMany({ where: { id: { in: created.payments } }, select: { id: true, journalEntryId: true } });

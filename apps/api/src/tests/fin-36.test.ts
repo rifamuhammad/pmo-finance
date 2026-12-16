@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { linkTestInvoice, cleanupTestInvoices } from './support/daily-invoice.js';
 import ExcelJS from 'exceljs';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
@@ -53,6 +54,7 @@ describe('FIN-36 Laporan Periodik', () => {
       const proof = await request(app).post(`${DAILY}/${id}/lines/${l.source}/proof`).set(auth(staffTciToken)).send({ dataUrl: PNG, fileName: 'bukti.png' });
       expect(proof.status).toBe(201);
     }
+    await linkTestInvoice(staffTciToken, id);
     expect((await request(app).post(`${DAILY}/${id}/submit`).set(auth(staffTciToken)).send({})).status).toBe(200);
     if (finalize) {
       expect((await request(app).post(`${DAILY}/${id}/verify`).set(auth(unitManagerToken)).send({})).status).toBe(200);
@@ -86,6 +88,8 @@ describe('FIN-36 Laporan Periodik', () => {
     ];
     await prisma.revenueTarget.createMany({ data: rows.map((r) => ({ ...r, year: TARGET_YEAR, createdById: gmId, updatedById: gmId })) });
   });
+
+  afterAll(cleanupTestInvoices);
 
   afterAll(async () => {
     await prisma.revenueTarget.deleteMany({ where: { year: TARGET_YEAR } });

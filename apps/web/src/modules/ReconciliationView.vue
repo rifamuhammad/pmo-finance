@@ -1,51 +1,57 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue';
-import { useAuthStore } from '../stores/auth';
-import { apiFetch, downloadApiBlob } from '../services/api';
-import { formatRupiah, formatDate } from '../utils/format';
-import StateBanner from '../components/StateBanner.vue';
-import ModalDialog from '../components/ModalDialog.vue';
-import AlertBanner from '../components/AlertBanner.vue';
-import CurrencyInput from '../components/CurrencyInput.vue';
-import TablePagination from '../components/TablePagination.vue';
-import RekonsiliasiTigaSumberPanel from '../components/RekonsiliasiTigaSumberPanel.vue';
+import { ref, computed, watch, onMounted } from "vue";
+import { useAuthStore } from "../stores/auth";
+import { useRoute } from "vue-router";
+import { apiFetch, downloadApiBlob } from "../services/api";
+import { formatRupiah, formatDate } from "../utils/format";
+import StateBanner from "../components/StateBanner.vue";
+import ModalDialog from "../components/ModalDialog.vue";
+import AlertBanner from "../components/AlertBanner.vue";
+import CurrencyInput from "../components/CurrencyInput.vue";
+import TablePagination from "../components/TablePagination.vue";
+import RekonsiliasiTigaSumberPanel from "../components/RekonsiliasiTigaSumberPanel.vue";
 
 const auth = useAuthStore();
 
 const loading = ref(true);
-const errorMsg = ref('');
-const feedbackMsg = ref('');
-const modalErrorMsg = ref('');
+const errorMsg = ref("");
+const feedbackMsg = ref("");
+const modalErrorMsg = ref("");
 
 const bankAccounts = ref<any[]>([]);
 const statementImports = ref<any[]>([]);
 const selectedImport = ref<any>(null);
-const selectedAccountId = ref<string>('');
+const selectedAccountId = ref<string>("");
 const accountSummary = ref<any>(null);
 const penerimaanCandidates = ref<any>(null);
 const autoMatching = ref(false);
 const finalizing = ref(false);
 
 // Table filters & pagination
-const lineStatusFilter = ref<'ALL' | 'UNMATCHED' | 'MATCHED' | 'EXCEPTION' | 'NEEDS_REVIEW'>('ALL');
-const lineSearch = ref('');
-const candidateSearch = ref('');
+const lineStatusFilter = ref<
+  "ALL" | "UNMATCHED" | "MATCHED" | "EXCEPTION" | "NEEDS_REVIEW"
+>("ALL");
+const lineSearch = ref("");
+const candidateSearch = ref("");
 const reconPage = ref(1);
 const reconPageSize = ref(15);
 
 // Preview & Import Modal State
 const importModalOpen = ref(false);
-const importEntryTab = ref<'upload' | 'manual'>('upload');
+const importEntryTab = ref<"upload" | "manual">("upload");
 const previewResult = ref<any>(null);
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const isUploading = ref(false);
 const isPreviewing = ref(false);
 const isCommitting = ref(false);
-const uploadedFileName = ref('');
-const uploadedFileBase64 = ref('');
+const uploadedFileName = ref("");
+const uploadedFileBase64 = ref("");
 const uploadedSheetNames = ref<string[]>([]);
-const selectedSheetName = ref('');
-const parsedTotals = ref<{ totalCredit: number; totalDebit: number }>({ totalCredit: 0, totalDebit: 0 });
+const selectedSheetName = ref("");
+const parsedTotals = ref<{ totalCredit: number; totalDebit: number }>({
+  totalCredit: 0,
+  totalDebit: 0,
+});
 
 // Finalize Confirm Modal
 const finalizeModalOpen = ref(false);
@@ -53,22 +59,22 @@ const finalizeModalOpen = ref(false);
 function getCurrentPeriodMeta() {
   const now = new Date();
   const months = [
-    'Januari',
-    'Februari',
-    'Maret',
-    'April',
-    'Mei',
-    'Juni',
-    'Juli',
-    'Agustus',
-    'September',
-    'Oktober',
-    'November',
-    'Desember',
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
   ];
   const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
   return {
     periodLabel: `${months[now.getMonth()]} ${yyyy}`,
     fileSlug: `${yyyy}-${mm}`,
@@ -78,14 +84,14 @@ function getCurrentPeriodMeta() {
 
 const initialPeriodMeta = getCurrentPeriodMeta();
 const importForm = ref({
-  bankAccountId: '',
+  bankAccountId: "",
   periodLabel: initialPeriodMeta.periodLabel,
   fileName: `mutasi-mandiri-${initialPeriodMeta.fileSlug}.xlsx`,
   rows: [] as Array<{
     transactionDate: string;
     description: string;
     referenceNo: string;
-    direction: 'CREDIT' | 'DEBIT';
+    direction: "CREDIT" | "DEBIT";
     amount: number;
   }>,
 });
@@ -95,57 +101,82 @@ const matchModalOpen = ref(false);
 const selectedLine = ref<any>(null);
 const isSavingMatch = ref(false);
 const matchForm = ref({
-  matchStatus: 'MATCHED' as 'MATCHED' | 'NEEDS_REVIEW' | 'EXCEPTION' | 'UNMATCHED',
-  matchedEntityType: 'Payment',
-  matchedEntityId: '' as string,
-  matchedDocNumber: '',
-  exceptionNote: '',
+  matchStatus: "MATCHED" as
+    | "MATCHED"
+    | "NEEDS_REVIEW"
+    | "EXCEPTION"
+    | "UNMATCHED",
+  matchedEntityType: "Payment",
+  matchedEntityId: "" as string,
+  matchedDocNumber: "",
+  exceptionNote: "",
 });
 
 /** FIN-40: peruntukan rekening dari server (kolom BankAccount.domain), tidak ditebak dari kode atau nama bank. */
-function getAccountDomain(acc: any): 'PENERIMAAN' | 'PENGELUARAN' {
-  return acc?.domain === 'PENERIMAAN' ? 'PENERIMAAN' : 'PENGELUARAN';
+function getAccountDomain(acc: any): "PENERIMAAN" | "PENGELUARAN" {
+  return acc?.domain === "PENERIMAAN" ? "PENERIMAAN" : "PENGELUARAN";
 }
 
 function getFriendlyAccountTitle(acc: any): string {
-  if (!acc) return 'Rekening Bank PMO';
-  return acc.accountNumberMasked ? `${acc.bankName} (${acc.accountNumberMasked})` : acc.bankName;
+  if (!acc) return "Rekening Bank PMO";
+  return acc.accountNumberMasked
+    ? `${acc.bankName} (${acc.accountNumberMasked})`
+    : acc.bankName;
 }
 
 function getFriendlyAccountHint(acc: any): string {
-  if (!acc) return '';
-  const purpose = getAccountDomain(acc) === 'PENERIMAAN' ? 'Rekening Pendapatan' : 'Rekening Pengeluaran';
+  if (!acc) return "";
+  const purpose =
+    getAccountDomain(acc) === "PENERIMAAN"
+      ? "Rekening Penerimaan"
+      : "Rekening Pengeluaran";
   return acc.accountHolder ? `${purpose} · ${acc.accountHolder}` : purpose;
 }
 
 const visibleBankAccounts = computed(() => {
   return bankAccounts.value.filter((acc) => {
     const dom = getAccountDomain(acc);
-    if (dom === 'PENERIMAAN' && !auth.canAccessPenerimaan) return false;
-    if (dom === 'PENGELUARAN' && !auth.canAccessPengeluaran) return false;
-    if (auth.activeWorkspace === 'PENERIMAAN') return dom === 'PENERIMAAN';
-    if (auth.activeWorkspace === 'PENGELUARAN') return dom === 'PENGELUARAN';
+    if (dom === "PENERIMAAN" && !auth.canAccessPenerimaan) return false;
+    if (dom === "PENGELUARAN" && !auth.canAccessPengeluaran) return false;
+    if (auth.activeWorkspace === "PENERIMAAN") return dom === "PENERIMAAN";
+    if (auth.activeWorkspace === "PENGELUARAN") return dom === "PENGELUARAN";
     return true;
   });
 });
 
 const mandiriAccount = computed(
-  () => visibleBankAccounts.value.find((b) => getAccountDomain(b) === 'PENERIMAAN') || visibleBankAccounts.value[0]
+  () =>
+    visibleBankAccounts.value.find(
+      (b) => getAccountDomain(b) === "PENERIMAAN",
+    ) || visibleBankAccounts.value[0],
 );
 
 const btnAccount = computed(
-  () => visibleBankAccounts.value.find((b) => getAccountDomain(b) === 'PENGELUARAN') || visibleBankAccounts.value[0]
+  () =>
+    visibleBankAccounts.value.find(
+      (b) => getAccountDomain(b) === "PENGELUARAN",
+    ) || visibleBankAccounts.value[0],
 );
 
 const selectedAccount = computed(
-  () => visibleBankAccounts.value.find((b) => b.id === selectedAccountId.value) || visibleBankAccounts.value[0] || null
+  () =>
+    visibleBankAccounts.value.find((b) => b.id === selectedAccountId.value) ||
+    visibleBankAccounts.value[0] ||
+    null,
 );
 
-const selectedAccountDomain = computed<'PENERIMAAN' | 'PENGELUARAN'>(() => getAccountDomain(selectedAccount.value));
+// Menu Penerimaan > Rekonsiliasi Bank > Mutasi Bank: hanya upload dan daftar mutasi, rekonsiliasi di halaman terpisah.
+const reconRoute = useRoute();
+const mutasiOnly = computed(() => reconRoute.meta.mutasiOnly === true);
+const selectedAccountDomain = computed<"PENERIMAAN" | "PENGELUARAN">(() =>
+  getAccountDomain(selectedAccount.value),
+);
 
 const accountImports = computed(() => {
   if (!selectedAccountId.value) return statementImports.value;
-  return statementImports.value.filter((imp) => imp.bankAccountId === selectedAccountId.value);
+  return statementImports.value.filter(
+    (imp) => imp.bankAccountId === selectedAccountId.value,
+  );
 });
 
 const selectedImportStats = computed(() => {
@@ -155,9 +186,9 @@ const selectedImportStats = computed(() => {
   let exception = 0;
   let review = 0;
   for (const l of lines) {
-    if (l.matchStatus === 'MATCHED') matched++;
-    else if (l.matchStatus === 'EXCEPTION') exception++;
-    else if (l.matchStatus === 'NEEDS_REVIEW') review++;
+    if (l.matchStatus === "MATCHED") matched++;
+    else if (l.matchStatus === "EXCEPTION") exception++;
+    else if (l.matchStatus === "NEEDS_REVIEW") review++;
     else unmatched++;
   }
   return { total: lines.length, matched, unmatched, exception, review };
@@ -170,7 +201,7 @@ const previewTotals = computed(() => {
   for (const r of rows) {
     if (r.isDuplicate) continue;
     const amt = Number(r.amount || 0);
-    if (r.direction === 'DEBIT') totalDebit += amt;
+    if (r.direction === "DEBIT") totalDebit += amt;
     else totalCredit += amt;
   }
   return {
@@ -183,9 +214,13 @@ const filteredStatementLines = computed(() => {
   const lines = selectedImport.value?.lines || [];
   const q = lineSearch.value.trim().toLowerCase();
   return lines.filter((l: any) => {
-    if (lineStatusFilter.value !== 'ALL' && l.matchStatus !== lineStatusFilter.value) return false;
+    if (
+      lineStatusFilter.value !== "ALL" &&
+      l.matchStatus !== lineStatusFilter.value
+    )
+      return false;
     if (!q) return true;
-    return `${l.referenceNo} ${l.description} ${l.matchedDocNumber || ''} ${l.exceptionNote || ''}`
+    return `${l.referenceNo} ${l.description} ${l.matchedDocNumber || ""} ${l.exceptionNote || ""}`
       .toLowerCase()
       .includes(q);
   });
@@ -207,28 +242,35 @@ const filteredCandidates = computed(() => {
   return list.filter((p: any) =>
     `${p.receiptNumber} ${p.payerName} ${p.activityTitle} ${p.referenceNo} ${p.invoiceDocNumber} ${p.businessUnitCode}`
       .toLowerCase()
-      .includes(q)
+      .includes(q),
   );
 });
 
 const entityTypeOptions = computed(() => {
-  if (selectedAccountDomain.value === 'PENERIMAAN') {
+  if (selectedAccountDomain.value === "PENERIMAAN") {
     return [
-      { value: 'Payment', label: 'Buku Harian Pendapatan (Kwitansi / TT / Bayar Invoice)' },
-      { value: 'Refund', label: 'Pengembalian Dana Lebih Bayar (Refund)' },
+      {
+        value: "Payment",
+        label: "Buku Harian Pendapatan (Kwitansi / TT / Bayar Invoice)",
+      },
+      { value: "Refund", label: "Pengembalian Dana Lebih Bayar (Refund)" },
     ];
   }
   return [
-    { value: 'Expense', label: 'Pengeluaran Tagihan Vendor (LS)' },
-    { value: 'PettyCashSubmission', label: 'Pencairan Uang Persediaan / Kas Kecil (GUP)' },
-    { value: 'Refund', label: 'Pengembalian Dana (Refund)' },
+    { value: "Expense", label: "Pengeluaran Tagihan Vendor (LS)" },
+    {
+      value: "PettyCashSubmission",
+      label: "Pencairan Uang Persediaan / Kas Kecil (GUP)",
+    },
+    { value: "Refund", label: "Pengembalian Dana (Refund)" },
   ];
 });
 
 const differenceExplanation = computed(() => {
-  if (!accountSummary.value) return '';
+  if (!accountSummary.value) return "";
   const diff = Number(accountSummary.value.difference || 0);
-  if (diff === 0) return 'Catatan buku dan mutasi bank sudah cocok tanpa selisih.';
+  if (diff === 0)
+    return "Catatan buku dan mutasi bank sudah cocok tanpa selisih.";
   const excCount = Number(accountSummary.value.exceptionLineCount || 0);
   const excNet = Number(accountSummary.value.exceptionNetAmount || 0);
   const unmatchedCount = Number(accountSummary.value.unmatchedLineCount || 0);
@@ -239,23 +281,30 @@ const differenceExplanation = computed(() => {
     return `Masih ada ${unmatchedCount} baris mutasi bank belum dicocokkan dengan catatan buku.`;
   }
   if (diff > 0) {
-    return 'Catatan Buku Harian lebih besar dari mutasi bank yang sudah diimpor.';
+    return "Catatan Buku Harian lebih besar dari mutasi bank yang sudah diimpor.";
   }
-  return 'Mutasi rekening koran bank lebih besar dari catatan Buku Harian yang disetujui.';
+  return "Mutasi rekening koran bank lebih besar dari catatan Buku Harian yang disetujui.";
 });
+
+/** Menu Mutasi Bank (Penerimaan): status pemakaian mutasi, bukan status pencocokan. */
+function formatMutasiStatusLabel(status: string): string {
+  if (status === "MATCHED") return "Cocok";
+  if (status === "UNMATCHED") return "Belum Cocok";
+  return formatMatchStatusLabel(status);
+}
 
 function formatMatchStatusLabel(status: string): string {
   switch (status) {
-    case 'MATCHED':
-      return 'Cocok';
-    case 'UNMATCHED':
-      return 'Belum Cocok';
-    case 'NEEDS_REVIEW':
-      return 'Perlu Cek';
-    case 'EXCEPTION':
-      return 'Catatan Khusus';
-    case 'DUPLICATE':
-      return 'Duplikat';
+    case "MATCHED":
+      return "Cocok";
+    case "UNMATCHED":
+      return "Belum Cocok";
+    case "NEEDS_REVIEW":
+      return "Perlu Cek";
+    case "EXCEPTION":
+      return "Catatan Khusus";
+    case "DUPLICATE":
+      return "Duplikat";
     default:
       return status;
   }
@@ -263,58 +312,64 @@ function formatMatchStatusLabel(status: string): string {
 
 function getMatchStatusClass(status: string): string {
   switch (status) {
-    case 'MATCHED':
-      return 'ok';
-    case 'UNMATCHED':
-      return 'warn';
-    case 'NEEDS_REVIEW':
-      return 'info';
-    case 'EXCEPTION':
-      return 'muted';
-    case 'DUPLICATE':
-      return 'danger';
+    case "MATCHED":
+      return "ok";
+    case "UNMATCHED":
+      return "warn";
+    case "NEEDS_REVIEW":
+      return "info";
+    case "EXCEPTION":
+      return "muted";
+    case "DUPLICATE":
+      return "danger";
     default:
-      return 'muted';
+      return "muted";
   }
 }
 
 function formatEntityTypeLabel(type?: string | null): string {
   switch (type) {
-    case 'Payment':
-      return 'Buku Harian';
-    case 'CashDeposit':
-      return 'Setoran Kas';
-    case 'Expense':
-      return 'Tagihan Vendor';
-    case 'PettyCashSubmission':
-      return 'Kas Kecil GUP';
-    case 'Refund':
-      return 'Pengembalian Dana';
+    case "Payment":
+      return "Buku Harian";
+    case "CashDeposit":
+      return "Setoran Kas";
+    case "Expense":
+      return "Tagihan Vendor";
+    case "PettyCashSubmission":
+      return "Kas Kecil GUP";
+    case "Refund":
+      return "Pengembalian Dana";
     default:
-      return type || 'Dokumen';
+      return type || "Dokumen";
   }
 }
 
 function pickDefaultAccountForWorkspace() {
   if (visibleBankAccounts.value.length === 0) return;
-  if (auth.activeWorkspace === 'PENGELUARAN' && btnAccount.value) {
+  if (auth.activeWorkspace === "PENGELUARAN" && btnAccount.value) {
     selectedAccountId.value = btnAccount.value.id;
-  } else if (auth.activeWorkspace === 'PENERIMAAN' && mandiriAccount.value) {
+  } else if (auth.activeWorkspace === "PENERIMAAN" && mandiriAccount.value) {
     selectedAccountId.value = mandiriAccount.value.id;
-  } else if (!selectedAccountId.value || !visibleBankAccounts.value.some((a) => a.id === selectedAccountId.value)) {
-    selectedAccountId.value = (mandiriAccount.value || visibleBankAccounts.value[0]).id;
+  } else if (
+    !selectedAccountId.value ||
+    !visibleBankAccounts.value.some((a) => a.id === selectedAccountId.value)
+  ) {
+    selectedAccountId.value = (
+      mandiriAccount.value || visibleBankAccounts.value[0]
+    ).id;
   }
 }
 
 function syncSelectedImportToAccount() {
   const list = accountImports.value;
   if (list.length > 0) {
-    selectedImport.value = list.find((x) => x.id === selectedImport.value?.id) || list[0];
+    selectedImport.value =
+      list.find((x) => x.id === selectedImport.value?.id) || list[0];
   } else {
     selectedImport.value = null;
   }
-  lineStatusFilter.value = 'ALL';
-  lineSearch.value = '';
+  lineStatusFilter.value = "ALL";
+  lineSearch.value = "";
 }
 
 async function fetchAccountSummary(accId: string) {
@@ -329,7 +384,7 @@ async function fetchAccountSummary(accId: string) {
 async function fetchPenerimaanCandidates(accId?: string) {
   if (!auth.canAccessPenerimaan) return;
   try {
-    const qs = accId ? `?bankAccountId=${encodeURIComponent(accId)}` : '';
+    const qs = accId ? `?bankAccountId=${encodeURIComponent(accId)}` : "";
     const res = await apiFetch(`/reconciliation/penerimaan-candidates${qs}`);
     penerimaanCandidates.value = res.data || null;
   } catch {
@@ -339,11 +394,11 @@ async function fetchPenerimaanCandidates(accId?: string) {
 
 async function loadReconciliation() {
   loading.value = true;
-  errorMsg.value = '';
+  errorMsg.value = "";
   try {
     const [bRes, iRes] = await Promise.all([
-      apiFetch('/reconciliation/bank-accounts'),
-      apiFetch('/reconciliation/imports'),
+      apiFetch("/reconciliation/bank-accounts"),
+      apiFetch("/reconciliation/imports"),
     ]);
     bankAccounts.value = bRes.data || [];
     statementImports.value = iRes.data || [];
@@ -358,7 +413,8 @@ async function loadReconciliation() {
       ]);
     }
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal memuat data rekening dan rekonsiliasi bank.';
+    errorMsg.value =
+      err.message || "Gagal memuat data rekening dan rekonsiliasi bank.";
   } finally {
     loading.value = false;
   }
@@ -382,83 +438,90 @@ watch(
         fetchPenerimaanCandidates(selectedAccountId.value),
       ]);
     }
-  }
+  },
 );
 
 async function downloadExcelTemplate() {
-  errorMsg.value = '';
+  errorMsg.value = "";
   const pm = getCurrentPeriodMeta();
   const domain = selectedAccountDomain.value;
-  const accountCode = selectedAccount.value?.code || (domain === 'PENGELUARAN' ? 'BNK-BTN-01' : 'BNK-MDR-01');
+  const accountCode =
+    selectedAccount.value?.code ||
+    (domain === "PENGELUARAN" ? "BNK-BTN-01" : "BNK-MDR-01");
   const fallback = `template-mutasi-${String(accountCode).toLowerCase()}-${pm.fileSlug}.xlsx`;
   try {
     await downloadApiBlob(
       `/reconciliation/template.xlsx?domain=${encodeURIComponent(domain)}&accountCode=${encodeURIComponent(accountCode)}`,
-      fallback
+      fallback,
     );
     feedbackMsg.value = `Template Excel (${fallback}) berhasil diunduh.`;
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal mengunduh template Excel mutasi bank.';
+    errorMsg.value =
+      err.message || "Gagal mengunduh template Excel mutasi bank.";
   }
 }
 
-function openImportModal(startTab: 'upload' | 'manual' = 'upload') {
-  modalErrorMsg.value = '';
+function openImportModal(startTab: "upload" | "manual" = "upload") {
+  modalErrorMsg.value = "";
   previewResult.value = null;
-  uploadedFileName.value = '';
-  uploadedFileBase64.value = '';
+  uploadedFileName.value = "";
+  uploadedFileBase64.value = "";
   uploadedSheetNames.value = [];
-  selectedSheetName.value = '';
+  selectedSheetName.value = "";
   parsedTotals.value = { totalCredit: 0, totalDebit: 0 };
   importEntryTab.value = startTab;
   const pm = getCurrentPeriodMeta();
   const targetAcc = selectedAccount.value || visibleBankAccounts.value[0];
-  const codeSlug = String(targetAcc?.code || 'mandiri').toLowerCase();
+  const codeSlug = String(targetAcc?.code || "mandiri").toLowerCase();
   importForm.value = {
-    bankAccountId: targetAcc?.id || '',
+    bankAccountId: targetAcc?.id || "",
     periodLabel: pm.periodLabel,
     fileName: `mutasi-${codeSlug}-${pm.fileSlug}.xlsx`,
     rows: [],
   };
-  if (startTab === 'manual') {
+  if (startTab === "manual") {
     addSampleRow();
   }
   importModalOpen.value = true;
 }
 
-function switchImportTab(tab: 'upload' | 'manual') {
-  modalErrorMsg.value = '';
+function switchImportTab(tab: "upload" | "manual") {
+  modalErrorMsg.value = "";
   previewResult.value = null;
   importEntryTab.value = tab;
-  if (tab === 'manual' && importForm.value.rows.length === 0) {
+  if (tab === "manual" && importForm.value.rows.length === 0) {
     addSampleRow();
   }
 }
 
 function loadSampleRows() {
-  modalErrorMsg.value = '';
+  modalErrorMsg.value = "";
   previewResult.value = null;
   const pm = getCurrentPeriodMeta();
-  const isOut = selectedAccountDomain.value === 'PENGELUARAN';
+  const isOut = selectedAccountDomain.value === "PENGELUARAN";
   const targetAcc =
-    visibleBankAccounts.value.find((b) => b.id === importForm.value.bankAccountId) || selectedAccount.value;
-  const codeSlug = String(targetAcc?.code || (isOut ? 'btn' : 'mandiri')).toLowerCase();
+    visibleBankAccounts.value.find(
+      (b) => b.id === importForm.value.bankAccountId,
+    ) || selectedAccount.value;
+  const codeSlug = String(
+    targetAcc?.code || (isOut ? "btn" : "mandiri"),
+  ).toLowerCase();
   importForm.value.fileName = `mutasi-${codeSlug}-${pm.fileSlug}.xlsx`;
   importForm.value.periodLabel = pm.periodLabel;
   if (isOut) {
     importForm.value.rows = [
       {
         transactionDate: pm.todayIso,
-        description: 'Pelunasan Tagihan Vendor Pengadaan LS',
-        referenceNo: `LS-BTN-${pm.todayIso.replace(/-/g, '')}-01`,
-        direction: 'DEBIT',
+        description: "Pelunasan Tagihan Vendor Pengadaan LS",
+        referenceNo: `LS-BTN-${pm.todayIso.replace(/-/g, "")}-01`,
+        direction: "DEBIT",
         amount: 5000000,
       },
       {
         transactionDate: pm.todayIso,
-        description: 'Biaya Administrasi Rekening Bank',
-        referenceNo: `ADM-BTN-${pm.todayIso.replace(/-/g, '')}-99`,
-        direction: 'DEBIT',
+        description: "Biaya Administrasi Rekening Bank",
+        referenceNo: `ADM-BTN-${pm.todayIso.replace(/-/g, "")}-99`,
+        direction: "DEBIT",
         amount: 25000,
       },
     ];
@@ -471,14 +534,14 @@ function loadSampleRows() {
           transactionDate: firstCand.paymentDate || pm.todayIso,
           description: `Transfer Masuk - ${firstCand.payerName} (${firstCand.rincianLabel})`,
           referenceNo: firstCand.referenceNo || firstCand.receiptNumber,
-          direction: 'CREDIT',
+          direction: "CREDIT",
           amount: Number(firstCand.grossAmount || 0),
         },
         {
           transactionDate: pm.todayIso,
-          description: 'Biaya Administrasi Rekening Bank Mandiri',
-          referenceNo: `ADM-MDR-${pm.todayIso.replace(/-/g, '')}-99`,
-          direction: 'DEBIT',
+          description: "Biaya Administrasi Rekening Bank Mandiri",
+          referenceNo: `ADM-MDR-${pm.todayIso.replace(/-/g, "")}-99`,
+          direction: "DEBIT",
           amount: 25000,
         },
       ];
@@ -486,16 +549,16 @@ function loadSampleRows() {
       importForm.value.rows = [
         {
           transactionDate: pm.todayIso,
-          description: 'Transfer Masuk Pendapatan Layanan PMO UTama',
-          referenceNo: `STR-MDR-${pm.todayIso.replace(/-/g, '')}-01`,
-          direction: 'CREDIT',
+          description: "Transfer Masuk Pendapatan Layanan PMO UTama",
+          referenceNo: `STR-MDR-${pm.todayIso.replace(/-/g, "")}-01`,
+          direction: "CREDIT",
           amount: 1500000,
         },
         {
           transactionDate: pm.todayIso,
-          description: 'Biaya Administrasi Rekening Bank Mandiri',
-          referenceNo: `ADM-MDR-${pm.todayIso.replace(/-/g, '')}-99`,
-          direction: 'DEBIT',
+          description: "Biaya Administrasi Rekening Bank Mandiri",
+          referenceNo: `ADM-MDR-${pm.todayIso.replace(/-/g, "")}-99`,
+          direction: "DEBIT",
           amount: 25000,
         },
       ];
@@ -524,24 +587,39 @@ function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
+      if (typeof reader.result === "string") {
         resolve(reader.result);
       } else {
-        reject(new Error('Gagal membaca file Excel.'));
+        reject(new Error("Gagal membaca file Excel."));
       }
     };
-    reader.onerror = () => reject(new Error('Gagal membaca file dari perangkat.'));
+    reader.onerror = () =>
+      reject(new Error("Gagal membaca file dari perangkat."));
     reader.readAsDataURL(file);
   });
 }
 
-function inferPeriodLabelFromRows(rows: Array<{ transactionDate?: string }>): string | null {
-  const firstDate = rows.find((r) => r.transactionDate && /^\d{4}-\d{2}-\d{2}$/.test(r.transactionDate))?.transactionDate;
+function inferPeriodLabelFromRows(
+  rows: Array<{ transactionDate?: string }>,
+): string | null {
+  const firstDate = rows.find(
+    (r) => r.transactionDate && /^\d{4}-\d{2}-\d{2}$/.test(r.transactionDate),
+  )?.transactionDate;
   if (!firstDate) return null;
-  const [yr, mo] = firstDate.split('-').map(Number);
+  const [yr, mo] = firstDate.split("-").map(Number);
   const months = [
-    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
   ];
   if (!yr || !mo || mo < 1 || mo > 12) return null;
   return `${months[mo - 1]} ${yr}`;
@@ -550,11 +628,11 @@ function inferPeriodLabelFromRows(rows: Array<{ transactionDate?: string }>): st
 async function parseExcelSheetSelection(sheetName?: string) {
   if (!uploadedFileBase64.value) return;
   isUploading.value = true;
-  modalErrorMsg.value = '';
+  modalErrorMsg.value = "";
   previewResult.value = null;
   try {
-    const res = await apiFetch('/reconciliation/parse-file', {
-      method: 'POST',
+    const res = await apiFetch("/reconciliation/parse-file", {
+      method: "POST",
       body: JSON.stringify({
         fileBase64: uploadedFileBase64.value,
         fileName: uploadedFileName.value,
@@ -562,7 +640,7 @@ async function parseExcelSheetSelection(sheetName?: string) {
       }),
     });
     uploadedSheetNames.value = res.data.sheetNames || [];
-    selectedSheetName.value = res.data.selectedSheetName || '';
+    selectedSheetName.value = res.data.selectedSheetName || "";
     parsedTotals.value = {
       totalCredit: Number(res.data.totalCredit || 0),
       totalDebit: Number(res.data.totalDebit || 0),
@@ -574,7 +652,8 @@ async function parseExcelSheetSelection(sheetName?: string) {
       await runPreview();
     }
   } catch (err: any) {
-    modalErrorMsg.value = err.message || 'Gagal membaca sheet Excel yang dipilih.';
+    modalErrorMsg.value =
+      err.message || "Gagal membaca sheet Excel yang dipilih.";
   } finally {
     isUploading.value = false;
   }
@@ -582,37 +661,38 @@ async function parseExcelSheetSelection(sheetName?: string) {
 
 async function processUploadedFile(file: File) {
   isUploading.value = true;
-  modalErrorMsg.value = '';
+  modalErrorMsg.value = "";
   previewResult.value = null;
   uploadedSheetNames.value = [];
-  selectedSheetName.value = '';
-  uploadedFileBase64.value = '';
+  selectedSheetName.value = "";
+  uploadedFileBase64.value = "";
   parsedTotals.value = { totalCredit: 0, totalDebit: 0 };
   try {
     const lowerName = file.name.toLowerCase();
-    if (lowerName.endsWith('.xls') && !lowerName.endsWith('.xlsx')) {
+    if (lowerName.endsWith(".xls") && !lowerName.endsWith(".xlsx")) {
       modalErrorMsg.value =
         'Format Excel lama (.xls) belum didukung langsung. Buka di Excel lalu pilih "Save As -> Excel Workbook (.xlsx)" dan unggah kembali.';
       return;
     }
 
     const isExcel =
-      lowerName.endsWith('.xlsx') ||
-      file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      lowerName.endsWith(".xlsx") ||
+      file.type ===
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-    const fileB64 = isExcel ? await readFileAsBase64(file) : '';
+    const fileB64 = isExcel ? await readFileAsBase64(file) : "";
     const payload = isExcel
       ? { fileBase64: fileB64, fileName: file.name }
       : { rawContent: await file.text(), fileName: file.name };
 
-    const res = await apiFetch('/reconciliation/parse-file', {
-      method: 'POST',
+    const res = await apiFetch("/reconciliation/parse-file", {
+      method: "POST",
       body: JSON.stringify(payload),
     });
     uploadedFileName.value = file.name;
     uploadedFileBase64.value = fileB64;
     uploadedSheetNames.value = res.data.sheetNames || [];
-    selectedSheetName.value = res.data.selectedSheetName || '';
+    selectedSheetName.value = res.data.selectedSheetName || "";
     parsedTotals.value = {
       totalCredit: Number(res.data.totalCredit || 0),
       totalDebit: Number(res.data.totalDebit || 0),
@@ -625,21 +705,25 @@ async function processUploadedFile(file: File) {
       await runPreview();
     }
   } catch (err: any) {
-    modalErrorMsg.value = err.message || 'Gagal membaca file rekening koran. Pastikan format file (.xlsx / .csv) sesuai template.';
+    modalErrorMsg.value =
+      err.message ||
+      "Gagal membaca file rekening koran. Pastikan format file (.xlsx / .csv) sesuai template.";
   } finally {
     isUploading.value = false;
-    if (fileInputRef.value) fileInputRef.value.value = '';
+    if (fileInputRef.value) fileInputRef.value.value = "";
   }
 }
 
 function addSampleRow() {
   const pm = getCurrentPeriodMeta();
-  const isOut = selectedAccountDomain.value === 'PENGELUARAN';
+  const isOut = selectedAccountDomain.value === "PENGELUARAN";
   importForm.value.rows.push({
     transactionDate: pm.todayIso,
-    description: isOut ? 'Mutasi Keluar Rekening Bank' : 'Transfer Masuk Rekening Bank Mandiri',
-    referenceNo: `${isOut ? 'BTN' : 'MDR'}-${Date.now().toString().slice(-6)}`,
-    direction: isOut ? 'DEBIT' : 'CREDIT',
+    description: isOut
+      ? "Mutasi Keluar Rekening Bank"
+      : "Transfer Masuk Rekening Bank Mandiri",
+    referenceNo: `${isOut ? "BTN" : "MDR"}-${Date.now().toString().slice(-6)}`,
+    direction: isOut ? "DEBIT" : "CREDIT",
     amount: 0,
   });
   previewResult.value = null;
@@ -651,53 +735,62 @@ function removeRow(idx: number) {
 }
 
 async function runPreview() {
-  modalErrorMsg.value = '';
+  modalErrorMsg.value = "";
   if (!importForm.value.bankAccountId) {
-    modalErrorMsg.value = 'Pilih rekening bank tujuan terlebih dahulu.';
+    modalErrorMsg.value = "Pilih rekening bank tujuan terlebih dahulu.";
     return;
   }
   if (importForm.value.rows.length === 0) {
-    modalErrorMsg.value = 'Belum ada baris mutasi. Unggah file CSV atau tambahkan baris manual terlebih dahulu.';
+    modalErrorMsg.value =
+      "Belum ada baris mutasi. Unggah file CSV atau tambahkan baris manual terlebih dahulu.";
     return;
   }
-  const invalidRow = importForm.value.rows.find((r) => !r.amount || Number(r.amount) <= 0 || !r.referenceNo?.trim());
+  const invalidRow = importForm.value.rows.find(
+    (r) => !r.amount || Number(r.amount) <= 0 || !r.referenceNo?.trim(),
+  );
   if (invalidRow) {
-    modalErrorMsg.value = 'Setiap baris mutasi wajib memiliki No. Referensi Bank dan Nominal lebih dari Rp 0.';
+    modalErrorMsg.value =
+      "Setiap baris mutasi wajib memiliki No. Referensi Bank dan Nominal lebih dari Rp 0.";
     return;
   }
   isPreviewing.value = true;
   try {
-    const res = await apiFetch('/reconciliation/preview', {
-      method: 'POST',
+    const res = await apiFetch("/reconciliation/preview", {
+      method: "POST",
       body: JSON.stringify(importForm.value),
     });
     previewResult.value = res.data;
   } catch (err: any) {
-    modalErrorMsg.value = err.message || 'Gagal memeriksa pratinjau mutasi bank.';
+    modalErrorMsg.value =
+      err.message || "Gagal memeriksa pratinjau mutasi bank.";
   } finally {
     isPreviewing.value = false;
   }
 }
 
 async function commitImport() {
-  modalErrorMsg.value = '';
-  errorMsg.value = '';
-  feedbackMsg.value = '';
+  modalErrorMsg.value = "";
+  errorMsg.value = "";
+  feedbackMsg.value = "";
   isCommitting.value = true;
   try {
     const targetAccId = importForm.value.bankAccountId;
-    const res = await apiFetch('/reconciliation/import', {
-      method: 'POST',
+    const res = await apiFetch("/reconciliation/import", {
+      method: "POST",
       body: JSON.stringify(importForm.value),
     });
     importModalOpen.value = false;
     selectedAccountId.value = targetAccId;
-    const dupText = res.data.duplicateCount > 0 ? `, ${res.data.duplicateCount} baris duplikat dilewati` : '';
+    const dupText =
+      res.data.duplicateCount > 0
+        ? `, ${res.data.duplicateCount} baris duplikat dilewati`
+        : "";
     feedbackMsg.value = `Mutasi ${res.data.importNumber} berhasil disimpan (${res.data.totalLines} baris valid, ${res.data.matchedCount} langsung cocok otomatis${dupText}).`;
     await loadReconciliation();
-    selectedImport.value = accountImports.value[0] || statementImports.value[0] || null;
+    selectedImport.value =
+      accountImports.value[0] || statementImports.value[0] || null;
   } catch (err: any) {
-    modalErrorMsg.value = err.message || 'Gagal menyimpan mutasi bank.';
+    modalErrorMsg.value = err.message || "Gagal menyimpan mutasi bank.";
   } finally {
     isCommitting.value = false;
   }
@@ -705,10 +798,13 @@ async function commitImport() {
 
 async function runAutoMatchPenerimaan(imp: any) {
   autoMatching.value = true;
-  errorMsg.value = '';
-  feedbackMsg.value = '';
+  errorMsg.value = "";
+  feedbackMsg.value = "";
   try {
-    const res = await apiFetch(`/reconciliation/imports/${imp.id}/auto-match-penerimaan`, { method: 'POST' });
+    const res = await apiFetch(
+      `/reconciliation/imports/${imp.id}/auto-match-penerimaan`,
+      { method: "POST" },
+    );
     const count = res.data?.newlyMatchedCount || 0;
     feedbackMsg.value =
       count > 0
@@ -716,40 +812,42 @@ async function runAutoMatchPenerimaan(imp: any) {
         : 'Tidak ada kecocokan otomatis baru. Klik tombol "Cocokkan" di baris mutasi untuk memilih transaksi secara manual.';
     await loadReconciliation();
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal menjalankan pencocokan otomatis Buku Harian.';
+    errorMsg.value =
+      err.message || "Gagal menjalankan pencocokan otomatis Buku Harian.";
   } finally {
     autoMatching.value = false;
   }
 }
 
 function openMatchLine(line: any) {
-  modalErrorMsg.value = '';
+  modalErrorMsg.value = "";
   selectedLine.value = line;
   const defaultType =
-    selectedAccountDomain.value === 'PENERIMAAN'
-      ? line.direction === 'DEBIT'
-        ? 'Refund'
-        : 'Payment'
-      : 'Expense';
+    selectedAccountDomain.value === "PENERIMAAN"
+      ? line.direction === "DEBIT"
+        ? "Refund"
+        : "Payment"
+      : "Expense";
   const defaultStatus =
-    line.matchStatus === 'UNMATCHED'
-      ? selectedAccountDomain.value === 'PENERIMAAN' && line.direction === 'DEBIT'
-        ? 'EXCEPTION'
-        : 'MATCHED'
+    line.matchStatus === "UNMATCHED"
+      ? mutasiOnly.value || (selectedAccountDomain.value === "PENERIMAAN" &&
+        line.direction === "DEBIT")
+        ? "EXCEPTION"
+        : "MATCHED"
       : line.matchStatus;
   matchForm.value = {
     matchStatus: defaultStatus,
     matchedEntityType: line.matchedEntityType || defaultType,
-    matchedEntityId: line.matchedEntityId || '',
-    matchedDocNumber: line.matchedDocNumber || '',
-    exceptionNote: line.exceptionNote || '',
+    matchedEntityId: line.matchedEntityId || "",
+    matchedDocNumber: line.matchedDocNumber || "",
+    exceptionNote: line.exceptionNote || "",
   };
   matchModalOpen.value = true;
 }
 
 function handleCandidatePaymentSelect() {
   const found = (penerimaanCandidates.value?.unreconciled || []).find(
-    (p: any) => p.id === matchForm.value.matchedEntityId
+    (p: any) => p.id === matchForm.value.matchedEntityId,
   );
   if (found) {
     matchForm.value.matchedDocNumber = found.receiptNumber;
@@ -758,19 +856,23 @@ function handleCandidatePaymentSelect() {
 
 async function submitMatchLine() {
   if (!selectedLine.value) return;
-  modalErrorMsg.value = '';
-  errorMsg.value = '';
-  feedbackMsg.value = '';
+  modalErrorMsg.value = "";
+  errorMsg.value = "";
+  feedbackMsg.value = "";
 
-  if (matchForm.value.matchStatus === 'EXCEPTION' && matchForm.value.exceptionNote.trim().length < 4) {
-    modalErrorMsg.value = 'Isi keterangan selisih / biaya bank minimal 4 karakter (misal: Biaya admin bulanan Mandiri).';
+  if (
+    matchForm.value.matchStatus === "EXCEPTION" &&
+    matchForm.value.exceptionNote.trim().length < 4
+  ) {
+    modalErrorMsg.value =
+      "Isi keterangan selisih / biaya bank minimal 4 karakter (misal: Biaya admin bulanan Mandiri).";
     return;
   }
 
   isSavingMatch.value = true;
   try {
     await apiFetch(`/reconciliation/lines/${selectedLine.value.id}/match`, {
-      method: 'POST',
+      method: "POST",
       body: JSON.stringify({
         ...matchForm.value,
         matchedEntityId: matchForm.value.matchedEntityId || null,
@@ -780,7 +882,8 @@ async function submitMatchLine() {
     feedbackMsg.value = `Status mutasi ref ${selectedLine.value.referenceNo} diperbarui menjadi "${formatMatchStatusLabel(matchForm.value.matchStatus)}".`;
     await loadReconciliation();
   } catch (err: any) {
-    modalErrorMsg.value = err.message || 'Gagal menyimpan hasil pencocokan mutasi.';
+    modalErrorMsg.value =
+      err.message || "Gagal menyimpan hasil pencocokan mutasi.";
   } finally {
     isSavingMatch.value = false;
   }
@@ -794,16 +897,18 @@ function requestFinalizeReconciliation() {
 async function confirmFinalizeReconciliation() {
   if (!selectedImport.value) return;
   finalizing.value = true;
-  errorMsg.value = '';
-  feedbackMsg.value = '';
+  errorMsg.value = "";
+  feedbackMsg.value = "";
   try {
     const imp = selectedImport.value;
-    await apiFetch(`/reconciliation/imports/${imp.id}/finalize`, { method: 'POST' });
+    await apiFetch(`/reconciliation/imports/${imp.id}/finalize`, {
+      method: "POST",
+    });
     finalizeModalOpen.value = false;
     feedbackMsg.value = `Sesi rekonsiliasi ${imp.importNumber} (${imp.periodLabel}) telah dikunci resmi.`;
     await Promise.all([loadReconciliation(), auth.refreshCounters()]);
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal mengunci sesi rekonsiliasi.';
+    errorMsg.value = err.message || "Gagal mengunci sesi rekonsiliasi.";
   } finally {
     finalizing.value = false;
   }
@@ -819,29 +924,42 @@ onMounted(loadReconciliation);
       <div>
         <h1 class="recon-title">
           {{
-            auth.activeWorkspace === 'PENERIMAAN'
-              ? 'Rekonsiliasi Bank Mandiri'
-              : auth.activeWorkspace === 'PENGELUARAN'
-                ? 'Rekonsiliasi Bank Pengeluaran'
-                : 'Rekonsiliasi Rekening Bank'
+            mutasiOnly
+              ? "Mutasi Bank"
+              : auth.activeWorkspace === "PENERIMAAN"
+                ? "Rekonsiliasi Bank Mandiri"
+                : auth.activeWorkspace === "PENGELUARAN"
+                  ? "Rekonsiliasi Bank Pengeluaran"
+                  : "Rekonsiliasi Rekening Bank"
           }}
         </h1>
         <p class="recon-subtitle">
           {{
-            auth.activeWorkspace === 'PENERIMAAN'
-              ? 'Cocokkan mutasi rekening koran rekening Pendapatan dengan transaksi Buku Harian yang sudah disetujui.'
-              : auth.activeWorkspace === 'PENGELUARAN'
-                ? 'Cocokkan mutasi rekening koran Bank Pengeluaran dengan pelunasan pengadaan, kas kecil (GUP/TUP), dan gaji.'
-                : 'Cocokkan mutasi rekening koran bank resmi PMO terhadap catatan Buku Harian dan Buku Besar.'
+            mutasiOnly
+              ? "Upload dan lihat mutasi rekening koran rekening Penerimaan. Pencocokan dengan Buku Harian dilakukan di menu Rekonsiliasi Pendapatan."
+              : auth.activeWorkspace === "PENERIMAAN"
+                ? "Cocokkan mutasi rekening koran rekening Penerimaan dengan transaksi Buku Harian yang sudah disetujui."
+                : auth.activeWorkspace === "PENGELUARAN"
+                  ? "Cocokkan mutasi rekening koran Bank Pengeluaran dengan pelunasan pengadaan, kas kecil (GUP/TUP), dan gaji."
+                  : "Cocokkan mutasi rekening koran bank resmi PMO terhadap catatan Buku Harian dan Buku Besar."
           }}
         </p>
       </div>
       <div class="recon-top-actions">
-        <button type="button" class="pill-btn-soft" @click="downloadExcelTemplate">
+        <button
+          type="button"
+          class="pill-btn-soft"
+          @click="downloadExcelTemplate"
+        >
           Unduh Template Excel (.xlsx)
         </button>
-        <button type="button" class="pill-btn-soft" :disabled="loading" @click="loadReconciliation">
-          {{ loading ? 'Memuat...' : 'Muat Ulang' }}
+        <button
+          type="button"
+          class="pill-btn-soft"
+          :disabled="loading"
+          @click="loadReconciliation"
+        >
+          {{ loading ? "Memuat..." : "Muat Ulang" }}
         </button>
         <button
           v-if="auth.hasPermission('bankstatement:import')"
@@ -871,7 +989,7 @@ onMounted(loadReconciliation);
     />
 
     <!-- Bank Account Selector Cards -->
-    <section v-if="visibleBankAccounts.length > 0" class="bank-selector-grid" aria-label="Pilih Rekening Bank">
+    <!-- <section v-if="visibleBankAccounts.length > 0" class="bank-selector-grid" aria-label="Pilih Rekening Bank">
       <button
         v-for="acc in visibleBankAccounts"
         :key="acc.id"
@@ -884,7 +1002,7 @@ onMounted(loadReconciliation);
           <div class="bank-card-badges">
             <span class="mono-pill">{{ acc.code }}</span>
             <span class="tag-pill" :class="getAccountDomain(acc) === 'PENERIMAAN' ? 'ok' : 'muted'">
-              {{ getAccountDomain(acc) === 'PENERIMAAN' ? 'Pendapatan' : 'Pengeluaran' }}
+              {{ getAccountDomain(acc) === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran' }}
             </span>
           </div>
           <span class="coa-pill">COA {{ acc.glAccountCode }}</span>
@@ -897,24 +1015,43 @@ onMounted(loadReconciliation);
           <span>{{ getFriendlyAccountHint(acc) }}</span>
         </div>
       </button>
-    </section>
+    </section> -->
 
     <!-- DropX Luminous 3-Card Balance Comparison Summary -->
     <section v-if="accountSummary" class="kpi-metric-row">
       <div class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
           <span class="kpi-label">
-            {{ accountSummary.bookBalanceBasis === 'APPROVED_PAYMENTS_PER_ACCOUNT' ? 'Saldo Buku Harian (Disetujui)' : 'Saldo Catatan Buku Kas (GL)' }}
+            {{
+              accountSummary.bookBalanceBasis ===
+              "APPROVED_PAYMENTS_PER_ACCOUNT"
+                ? "Saldo Buku Harian (Disetujui)"
+                : "Saldo Catatan Buku Kas (GL)"
+            }}
           </span>
           <span class="kpi-icon-box" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+            >
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+              <path
+                d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"
+              />
+            </svg>
           </span>
         </div>
-        <div class="kpi-value money">{{ formatRupiah(accountSummary.bookBalance) }}</div>
+        <div class="kpi-value money">
+          {{ formatRupiah(accountSummary.bookBalance) }}
+        </div>
         <span class="kpi-foot">
           {{
-            accountSummary.bookBalanceBasis === 'APPROVED_PAYMENTS_PER_ACCOUNT'
-              ? 'Total transaksi rekening ini yang sudah disetujui Bendahara'
+            accountSummary.bookBalanceBasis === "APPROVED_PAYMENTS_PER_ACCOUNT"
+              ? "Total transaksi rekening ini yang sudah disetujui Bendahara"
               : `Akumulasi jurnal posted pada COA ${accountSummary.glAccountCode}`
           }}
         </span>
@@ -924,29 +1061,63 @@ onMounted(loadReconciliation);
         <div class="kpi-top-row">
           <span class="kpi-label">Saldo Rekening Koran Bank</span>
           <span class="kpi-icon-box" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M18 10v11"/></svg>
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+            >
+              <path d="M3 21h18" />
+              <path d="M3 10h18" />
+              <path d="M5 6l7-3 7 3" />
+              <path d="M6 10v11" />
+              <path d="M18 10v11" />
+            </svg>
           </span>
         </div>
-        <div class="kpi-value money">{{ formatRupiah(accountSummary.bankBalance) }}</div>
+        <div class="kpi-value money">
+          {{ formatRupiah(accountSummary.bankBalance) }}
+        </div>
         <span class="kpi-foot">
           {{
             accountSummary.totalImports > 0
               ? `Dari ${accountSummary.totalImports} batch mutasi bank yang diimpor`
-              : 'Belum ada mutasi bank yang diimpor'
+              : "Belum ada mutasi bank yang diimpor"
           }}
         </span>
       </div>
 
-      <div class="dropx-kpi-card" :class="accountSummary.isBalanced ? 'kpi-grad-emerald' : 'kpi-grad-amber'">
+      <div
+        class="dropx-kpi-card"
+        :class="
+          accountSummary.isBalanced ? 'kpi-grad-emerald' : 'kpi-grad-amber'
+        "
+      >
         <div class="kpi-top-row">
           <span class="kpi-label">
-            Selisih Buku vs Bank ({{ accountSummary.isBalanced ? 'Seimbang' : 'Ada Selisih' }})
+            Selisih Buku vs Bank ({{
+              accountSummary.isBalanced ? "Seimbang" : "Ada Selisih"
+            }})
           </span>
           <span class="kpi-icon-box" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+            >
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <path d="m9 12 2 2 4-4" />
+            </svg>
           </span>
         </div>
-        <div class="kpi-value money">{{ formatRupiah(Math.abs(accountSummary.difference)) }}</div>
+        <div class="kpi-value money">
+          {{ formatRupiah(Math.abs(accountSummary.difference)) }}
+        </div>
         <span class="kpi-foot">{{ differenceExplanation }}</span>
       </div>
     </section>
@@ -966,19 +1137,31 @@ onMounted(loadReconciliation);
           <div class="batch-meta-col">
             <div class="batch-title-row">
               <span class="mono-pill">{{ selectedImport.importNumber }}</span>
-              <span class="tag-pill" :class="selectedImport.status === 'FINALIZED' ? 'ok' : 'info'">
-                {{ selectedImport.status === 'FINALIZED' ? 'Terkunci Resmi' : 'Sedang Dicocokkan' }}
+              <span
+                class="tag-pill"
+                :class="selectedImport.status === 'FINALIZED' ? 'ok' : 'info'"
+              >
+                {{
+                  selectedImport.status === "FINALIZED"
+                    ? "Terkunci Resmi"
+                    : "Sedang Dicocokkan"
+                }}
               </span>
               <span class="batch-period">{{ selectedImport.periodLabel }}</span>
             </div>
-            <h2 class="card-title">Mutasi Rekening Koran: {{ selectedImport.fileName }}</h2>
+            <h2 class="card-title">
+              Mutasi Rekening Koran: {{ selectedImport.fileName }}
+            </h2>
             <span class="card-sub">
-              Total {{ selectedImportStats.total }} baris &middot;
-              Cocok: <strong>{{ selectedImportStats.matched }}</strong> &middot;
-              Belum Cocok: <strong>{{ selectedImportStats.unmatched }}</strong> &middot;
-              Catatan Khusus: <strong>{{ selectedImportStats.exception }}</strong>
+              Total {{ selectedImportStats.total }} baris &middot; Cocok:
+              <strong>{{ selectedImportStats.matched }}</strong> &middot; Belum
+              Cocok:
+              <strong>{{ selectedImportStats.unmatched }}</strong> &middot;
+              Catatan Khusus:
+              <strong>{{ selectedImportStats.exception }}</strong>
               <template v-if="selectedImport.duplicateCount > 0">
-                &middot; Duplikat dilewati: <strong>{{ selectedImport.duplicateCount }}</strong>
+                &middot; Duplikat dilewati:
+                <strong>{{ selectedImport.duplicateCount }}</strong>
               </template>
             </span>
           </div>
@@ -991,22 +1174,32 @@ onMounted(loadReconciliation);
               aria-label="Pilih batch impor mutasi"
             >
               <option v-for="imp in accountImports" :key="imp.id" :value="imp">
-                {{ imp.importNumber }} - {{ imp.periodLabel }} ({{ imp.fileName }})
+                {{ imp.importNumber }} - {{ imp.periodLabel }} ({{
+                  imp.fileName
+                }})
               </option>
             </select>
 
             <button
-              v-if="selectedAccountDomain === 'PENERIMAAN' && selectedImport.status !== 'FINALIZED' && auth.hasPermission('reconciliation:manage')"
+              v-if="
+                !mutasiOnly &&
+                selectedAccountDomain === 'PENERIMAAN' &&
+                selectedImport.status !== 'FINALIZED' &&
+                auth.hasPermission('reconciliation:manage')
+              "
               type="button"
               class="pill-btn-outline"
               :disabled="autoMatching"
               @click="runAutoMatchPenerimaan(selectedImport)"
             >
-              {{ autoMatching ? 'Mencocokkan...' : 'Cocokkan Otomatis' }}
+              {{ autoMatching ? "Mencocokkan..." : "Cocokkan Otomatis" }}
             </button>
 
             <button
-              v-if="selectedImport.status !== 'FINALIZED' && auth.hasPermission('reconciliation:manage')"
+              v-if="
+                selectedImport.status !== 'FINALIZED' &&
+                auth.hasPermission('reconciliation:manage')
+              "
               type="button"
               class="pill-btn-emerald"
               :disabled="finalizing"
@@ -1019,17 +1212,41 @@ onMounted(loadReconciliation);
 
         <!-- Filter Bar for Statement Lines -->
         <div class="table-filter-bar">
-          <div class="filter-pills" role="tablist" aria-label="Filter Status Mutasi">
-            <button type="button" class="filter-pill" :class="{ active: lineStatusFilter === 'ALL' }" @click="lineStatusFilter = 'ALL'">
+          <div
+            class="filter-pills"
+            role="tablist"
+            aria-label="Filter Status Mutasi"
+          >
+            <button
+              type="button"
+              class="filter-pill"
+              :class="{ active: lineStatusFilter === 'ALL' }"
+              @click="lineStatusFilter = 'ALL'"
+            >
               Semua ({{ selectedImportStats.total }})
             </button>
-            <button type="button" class="filter-pill" :class="{ active: lineStatusFilter === 'UNMATCHED' }" @click="lineStatusFilter = 'UNMATCHED'">
+            <button
+              type="button"
+              class="filter-pill"
+              :class="{ active: lineStatusFilter === 'UNMATCHED' }"
+              @click="lineStatusFilter = 'UNMATCHED'"
+            >
               Belum Cocok ({{ selectedImportStats.unmatched }})
             </button>
-            <button type="button" class="filter-pill" :class="{ active: lineStatusFilter === 'MATCHED' }" @click="lineStatusFilter = 'MATCHED'">
+            <button
+              type="button"
+              class="filter-pill"
+              :class="{ active: lineStatusFilter === 'MATCHED' }"
+              @click="lineStatusFilter = 'MATCHED'"
+            >
               Cocok ({{ selectedImportStats.matched }})
             </button>
-            <button type="button" class="filter-pill" :class="{ active: lineStatusFilter === 'EXCEPTION' }" @click="lineStatusFilter = 'EXCEPTION'">
+            <button
+              type="button"
+              class="filter-pill"
+              :class="{ active: lineStatusFilter === 'EXCEPTION' }"
+              @click="lineStatusFilter = 'EXCEPTION'"
+            >
               Catatan Khusus ({{ selectedImportStats.exception }})
             </button>
             <button
@@ -1072,46 +1289,97 @@ onMounted(loadReconciliation);
             </tr>
             <tr v-for="line in paginatedStatementLines" :key="line.id">
               <td>
-                <div class="mono-code ref-clamp" :title="line.referenceNo">{{ line.referenceNo }}</div>
-                <div class="cell-sub">{{ formatDate(line.transactionDate) }}</div>
+                <div class="mono-code ref-clamp" :title="line.referenceNo">
+                  {{ line.referenceNo }}
+                </div>
+                <div class="cell-sub">
+                  {{ formatDate(line.transactionDate) }}
+                </div>
               </td>
               <td>
-                <div class="row-main-text recon-desc-clamp" :title="line.description">{{ line.description }}</div>
+                <div
+                  class="row-main-text recon-desc-clamp"
+                  :title="line.description"
+                >
+                  {{ line.description }}
+                </div>
                 <div v-if="line.exceptionNote" class="note-sub">
                   Catatan: {{ line.exceptionNote }}
                 </div>
               </td>
               <td class="nowrap-doc">
-                <span class="tag-pill" :class="line.direction === 'CREDIT' ? 'ok' : 'muted'">
-                  {{ line.direction === 'CREDIT' ? 'Masuk' : 'Keluar' }}
+                <span
+                  class="tag-pill"
+                  :class="line.direction === 'CREDIT' ? 'ok' : 'muted'"
+                >
+                  {{ line.direction === "CREDIT" ? "Masuk" : "Keluar" }}
                 </span>
               </td>
               <td class="col-num nowrap-doc">
-                <strong class="money" :class="line.direction === 'CREDIT' ? 'text-pos' : 'text-dark'">
-                  {{ line.direction === 'CREDIT' ? '+' : '-' }}{{ formatRupiah(line.amount) }}
+                <strong
+                  class="money"
+                  :class="
+                    line.direction === 'CREDIT' ? 'text-pos' : 'text-dark'
+                  "
+                >
+                  {{ line.direction === "CREDIT" ? "+" : "-"
+                  }}{{ formatRupiah(line.amount) }}
                 </strong>
               </td>
               <td>
                 <template v-if="line.matchedDocNumber">
-                  <div class="mono-code nowrap-doc">{{ line.matchedDocNumber }}</div>
-                  <div class="cell-sub">{{ formatEntityTypeLabel(line.matchedEntityType) }}</div>
+                  <div class="mono-code nowrap-doc">
+                    {{ line.matchedDocNumber }}
+                  </div>
+                  <div class="cell-sub">
+                    {{ mutasiOnly && line.matchedEntityType === 'PaymentSourceLine' ? 'Dicocokkan di Rekonsiliasi Pendapatan' : formatEntityTypeLabel(line.matchedEntityType) }}
+                  </div>
                 </template>
-                <span v-else class="cell-sub">Belum cocok</span>
+                <span v-else-if="mutasiOnly && line.exceptionNote" class="cell-sub">{{ line.exceptionNote }}</span>
+                <span v-else-if="!mutasiOnly" class="cell-sub">Belum cocok</span>
               </td>
               <td class="nowrap-doc">
-                <span class="tag-pill" :class="getMatchStatusClass(line.matchStatus)">
-                  {{ formatMatchStatusLabel(line.matchStatus) }}
+                <span
+                  class="tag-pill"
+                  :class="getMatchStatusClass(line.matchStatus)"
+                >
+                  {{ mutasiOnly ? formatMutasiStatusLabel(line.matchStatus) : formatMatchStatusLabel(line.matchStatus) }}
                 </span>
               </td>
               <td class="col-num nowrap-doc">
+                <span
+                  v-if="mutasiOnly && line.matchedEntityType === 'PaymentSourceLine'"
+                  class="cell-sub"
+                  title="Pasangan mutasi ini diubah lewat menu Rekonsiliasi Pendapatan"
+                >
+                  Lewat Rekonsiliasi
+                </span>
                 <button
-                  v-if="selectedImport.status !== 'FINALIZED' && auth.hasPermission('reconciliation:manage')"
+                  v-else-if="
+                    mutasiOnly &&
+                    selectedImport.status !== 'FINALIZED' &&
+                    auth.hasPermission('reconciliation:manage')
+                  "
+                  type="button"
+                  class="mini-action-btn"
+                  :class="line.matchStatus === 'UNMATCHED' ? 'navy' : 'soft'"
+                  title="Tandai mutasi yang bukan pendapatan (jasa giro, biaya admin) atau perlu dicek"
+                  @click="openMatchLine(line)"
+                >
+                  {{ line.matchStatus === "UNMATCHED" ? "Tandai" : "Ubah" }}
+                </button>
+                <button
+                  v-else-if="
+                    !mutasiOnly &&
+                    selectedImport.status !== 'FINALIZED' &&
+                    auth.hasPermission('reconciliation:manage')
+                  "
                   type="button"
                   class="mini-action-btn"
                   :class="line.matchStatus === 'UNMATCHED' ? 'navy' : 'soft'"
                   @click="openMatchLine(line)"
                 >
-                  {{ line.matchStatus === 'UNMATCHED' ? 'Cocokkan' : 'Ubah' }}
+                  {{ line.matchStatus === "UNMATCHED" ? "Cocokkan" : "Ubah" }}
                 </button>
                 <span v-else class="cell-sub">Terkunci</span>
               </td>
@@ -1130,12 +1398,15 @@ onMounted(loadReconciliation);
     <!-- Honest Empty State when no import batch exists yet -->
     <section v-else class="poital-card empty-recon-card">
       <div class="empty-recon-inner">
-        <h2>Belum Ada Mutasi Bank di {{ getFriendlyAccountTitle(selectedAccount) }}</h2>
+        <h2>
+          Belum Ada Mutasi Bank di
+          {{ getFriendlyAccountTitle(selectedAccount) }}
+        </h2>
         <p>
           {{
-            auth.activeWorkspace === 'PENERIMAAN'
-              ? 'Unggah file rekening koran Excel (.xlsx) atau CSV dari Kopra / Internet Banking Bank Mandiri, lalu sistem akan mencocokkannya otomatis dengan Buku Harian.'
-              : 'Unggah file rekening koran Excel (.xlsx) atau CSV dari Internet Banking bank operasional untuk mulai pencocokan.'
+            auth.activeWorkspace === "PENERIMAAN"
+              ? "Unggah file rekening koran Excel (.xlsx) atau CSV dari Kopra / Internet Banking Bank Mandiri, lalu sistem akan mencocokkannya otomatis dengan Buku Harian."
+              : "Unggah file rekening koran Excel (.xlsx) atau CSV dari Internet Banking bank operasional untuk mulai pencocokan."
           }}
         </p>
         <div class="empty-recon-actions">
@@ -1155,7 +1426,11 @@ onMounted(loadReconciliation);
           >
             Input Baris Manual
           </button>
-          <button type="button" class="pill-btn-soft" @click="downloadExcelTemplate">
+          <button
+            type="button"
+            class="pill-btn-soft"
+            @click="downloadExcelTemplate"
+          >
             Unduh Template Excel (.xlsx)
           </button>
         </div>
@@ -1163,16 +1438,33 @@ onMounted(loadReconciliation);
     </section>
 
     <!-- FIN-32: Rekonsiliasi Tiga Sumber Data (Bendahara) -->
-    <RekonsiliasiTigaSumberPanel v-if="auth.hasPermission('revenue:reconcile')" />
+    <RekonsiliasiTigaSumberPanel
+      v-if="!mutasiOnly && auth.hasPermission('revenue:reconcile')"
+    />
 
     <!-- Unreconciled Buku Harian Queue (Pendapatan Only) -->
-    <section v-if="selectedAccountDomain === 'PENERIMAAN' && penerimaanCandidates" class="poital-card">
+    <section
+      v-if="
+        !mutasiOnly &&
+        selectedAccountDomain === 'PENERIMAAN' &&
+        penerimaanCandidates
+      "
+      class="poital-card"
+    >
       <div class="card-head-row">
         <div>
           <h2 class="card-title">Antrean Buku Harian Menunggu Rekonsiliasi</h2>
           <span class="card-sub">
-            Menampilkan Kwitansi dan pembayaran Invoice yang sudah <strong>Disetujui Bendahara</strong> pada {{ getFriendlyAccountTitle(selectedAccount) }}.
-            ({{ penerimaanCandidates.unreconciledCount }} transaksi &middot; Total <strong class="money">{{ formatRupiah(penerimaanCandidates.unreconciledTotal) }}</strong>)
+            Menampilkan Kwitansi dan pembayaran Invoice yang sudah
+            <strong>Disetujui Bendahara</strong> pada
+            {{ getFriendlyAccountTitle(selectedAccount) }}. ({{
+              penerimaanCandidates.unreconciledCount
+            }}
+            transaksi &middot; Total
+            <strong class="money">{{
+              formatRupiah(penerimaanCandidates.unreconciledTotal)
+            }}</strong
+            >)
           </span>
         </div>
         <div class="batch-actions">
@@ -1201,8 +1493,8 @@ onMounted(loadReconciliation);
               <td colspan="5" class="empty-cell">
                 {{
                   (penerimaanCandidates.unreconciled?.length || 0) === 0
-                    ? 'Tidak ada transaksi Buku Harian yang menunggu rekonsiliasi pada rekening ini.'
-                    : 'Tidak ada transaksi yang cocok dengan pencarian Anda.'
+                    ? "Tidak ada transaksi Buku Harian yang menunggu rekonsiliasi pada rekening ini."
+                    : "Tidak ada transaksi yang cocok dengan pencarian Anda."
                 }}
               </td>
             </tr>
@@ -1214,18 +1506,27 @@ onMounted(loadReconciliation);
               <td>
                 <div class="row-main-text">
                   {{ cand.payerName }}
-                  <span class="unit-mini-tag">{{ cand.businessUnitCode.replace('BU-', '') }}</span>
+                  <span class="unit-mini-tag">{{
+                    cand.businessUnitCode.replace("BU-", "")
+                  }}</span>
                 </div>
                 <div class="cell-sub">{{ cand.activityTitle }}</div>
               </td>
-              <td><span class="mono-code">{{ cand.referenceNo }}</span></td>
               <td>
-                <span class="tag-pill" :class="cand.invoiceDocNumber ? 'info' : 'muted'">
-                  {{ cand.invoiceDocNumber || 'Pendapatan Langsung' }}
+                <span class="mono-code">{{ cand.referenceNo }}</span>
+              </td>
+              <td>
+                <span
+                  class="tag-pill"
+                  :class="cand.invoiceDocNumber ? 'info' : 'muted'"
+                >
+                  {{ cand.invoiceDocNumber || "Pendapatan Langsung" }}
                 </span>
               </td>
               <td class="col-num">
-                <strong class="money text-pos">{{ formatRupiah(cand.grossAmount) }}</strong>
+                <strong class="money text-pos">{{
+                  formatRupiah(cand.grossAmount)
+                }}</strong>
               </td>
             </tr>
           </tbody>
@@ -1250,7 +1551,11 @@ onMounted(loadReconciliation);
         />
 
         <!-- 2-Mode Entry Switcher -->
-        <div class="entry-mode-tabs" role="tablist" aria-label="Cara Memasukkan Mutasi Bank">
+        <div
+          class="entry-mode-tabs"
+          role="tablist"
+          aria-label="Cara Memasukkan Mutasi Bank"
+        >
           <button
             type="button"
             class="entry-tab-btn"
@@ -1258,7 +1563,9 @@ onMounted(loadReconciliation);
             @click="switchImportTab('upload')"
           >
             <strong>Upload File Excel (.xlsx) / CSV</strong>
-            <span>Ekspor langsung dari Kopra Bank Mandiri atau Template Excel</span>
+            <span
+              >Ekspor langsung dari Kopra Bank Mandiri atau Template Excel</span
+            >
           </button>
           <button
             type="button"
@@ -1275,19 +1582,40 @@ onMounted(loadReconciliation);
         <div class="form-3col">
           <div class="field">
             <label for="imp-bank">Rekening Bank Tujuan</label>
-            <select id="imp-bank" v-model="importForm.bankAccountId" class="input" @change="previewResult = null">
-              <option v-for="b in visibleBankAccounts" :key="b.id" :value="b.id">
+            <select
+              id="imp-bank"
+              v-model="importForm.bankAccountId"
+              class="input"
+              @change="previewResult = null"
+            >
+              <option
+                v-for="b in visibleBankAccounts"
+                :key="b.id"
+                :value="b.id"
+              >
                 {{ getFriendlyAccountTitle(b) }}
               </option>
             </select>
           </div>
           <div class="field">
             <label for="imp-period">Periode Mutasi</label>
-            <input id="imp-period" v-model="importForm.periodLabel" type="text" class="input" placeholder="Contoh: November 2026" />
+            <input
+              id="imp-period"
+              v-model="importForm.periodLabel"
+              type="text"
+              class="input"
+              placeholder="Contoh: November 2026"
+            />
           </div>
           <div class="field">
             <label for="imp-file">Nama Sumber / File</label>
-            <input id="imp-file" v-model="importForm.fileName" type="text" class="input" placeholder="mutasi-mandiri.xlsx" />
+            <input
+              id="imp-file"
+              v-model="importForm.fileName"
+              type="text"
+              class="input"
+              placeholder="mutasi-mandiri.xlsx"
+            />
           </div>
         </div>
 
@@ -1314,35 +1642,54 @@ onMounted(loadReconciliation);
               <strong>
                 {{
                   isUploading
-                    ? 'Membaca file rekening koran...'
+                    ? "Membaca file rekening koran..."
                     : uploadedFileName
                       ? `File terpilih: ${uploadedFileName} (${importForm.rows.length} baris)`
-                      : 'Klik di sini atau tarik file Excel (.xlsx) / CSV Rekening Koran'
+                      : "Klik di sini atau tarik file Excel (.xlsx) / CSV Rekening Koran"
                 }}
               </strong>
-              <span>Mendukung format .xlsx (Excel Kopra Bank Mandiri / Template PMO) serta .csv dan .tsv</span>
+              <span
+                >Mendukung format .xlsx (Excel Kopra Bank Mandiri / Template
+                PMO) serta .csv dan .tsv</span
+              >
             </div>
           </div>
 
           <div v-if="uploadedSheetNames.length > 1" class="sheet-picker-row">
-            <label for="imp-sheet">Sheet Excel yang Dibaca ({{ uploadedSheetNames.length }} sheet tersedia)</label>
+            <label for="imp-sheet"
+              >Sheet Excel yang Dibaca ({{ uploadedSheetNames.length }} sheet
+              tersedia)</label
+            >
             <select
               id="imp-sheet"
               v-model="selectedSheetName"
               class="input"
               @change="parseExcelSheetSelection(selectedSheetName)"
             >
-              <option v-for="sn in uploadedSheetNames" :key="sn" :value="sn">{{ sn }}</option>
+              <option v-for="sn in uploadedSheetNames" :key="sn" :value="sn">
+                {{ sn }}
+              </option>
             </select>
           </div>
 
           <div class="upload-helper-row">
             <span class="cell-sub">Belum punya file contoh?</span>
             <div class="inline-actions">
-              <button type="button" class="mini-action-btn soft" @click="downloadExcelTemplate">
+              <button
+                type="button"
+                class="mini-action-btn soft"
+                @click="downloadExcelTemplate"
+              >
                 Unduh Template Excel (.xlsx)
               </button>
-              <button type="button" class="mini-action-btn soft" @click="loadSampleRows(); runPreview()">
+              <button
+                type="button"
+                class="mini-action-btn soft"
+                @click="
+                  loadSampleRows();
+                  runPreview();
+                "
+              >
                 Isi Contoh Cepat &amp; Pratinjau
               </button>
             </div>
@@ -1352,19 +1699,33 @@ onMounted(loadReconciliation);
         <!-- MODE 2: Manual Row Editor -->
         <div v-else class="manual-section">
           <div class="manual-head">
-            <strong>Daftar Baris Mutasi ({{ importForm.rows.length }} baris)</strong>
+            <strong
+              >Daftar Baris Mutasi ({{ importForm.rows.length }} baris)</strong
+            >
             <div class="inline-actions">
-              <button type="button" class="mini-action-btn soft" @click="loadSampleRows">
+              <button
+                type="button"
+                class="mini-action-btn soft"
+                @click="loadSampleRows"
+              >
                 Muat Contoh Baris
               </button>
-              <button type="button" class="mini-action-btn navy" @click="addSampleRow">
+              <button
+                type="button"
+                class="mini-action-btn navy"
+                @click="addSampleRow"
+              >
                 + Tambah Baris
               </button>
             </div>
           </div>
 
           <div class="manual-rows-scroll">
-            <div v-for="(r, idx) in importForm.rows" :key="idx" class="manual-row-card">
+            <div
+              v-for="(r, idx) in importForm.rows"
+              :key="idx"
+              class="manual-row-card"
+            >
               <div class="manual-row-head">
                 <span class="mono-pill">Baris #{{ idx + 1 }}</span>
                 <button
@@ -1379,27 +1740,60 @@ onMounted(loadReconciliation);
               <div class="form-2col">
                 <div class="field">
                   <label :for="`r-date-${idx}`">Tanggal Mutasi</label>
-                  <input :id="`r-date-${idx}`" v-model="r.transactionDate" type="date" class="input" @input="previewResult = null" />
+                  <input
+                    :id="`r-date-${idx}`"
+                    v-model="r.transactionDate"
+                    type="date"
+                    class="input"
+                    @input="previewResult = null"
+                  />
                 </div>
                 <div class="field">
                   <label :for="`r-ref-${idx}`">No. Referensi Bank</label>
-                  <input :id="`r-ref-${idx}`" v-model="r.referenceNo" type="text" class="input" placeholder="Contoh: TRF-123456" @input="previewResult = null" />
+                  <input
+                    :id="`r-ref-${idx}`"
+                    v-model="r.referenceNo"
+                    type="text"
+                    class="input"
+                    placeholder="Contoh: TRF-123456"
+                    @input="previewResult = null"
+                  />
                 </div>
                 <div class="field">
                   <label :for="`r-dir-${idx}`">Jenis Mutasi</label>
-                  <select :id="`r-dir-${idx}`" v-model="r.direction" class="input" @change="previewResult = null">
+                  <select
+                    :id="`r-dir-${idx}`"
+                    v-model="r.direction"
+                    class="input"
+                    @change="previewResult = null"
+                  >
                     <option value="CREDIT">Uang Masuk (Kredit Bank)</option>
-                    <option value="DEBIT">Uang Keluar (Debet Bank / Biaya Admin)</option>
+                    <option value="DEBIT">
+                      Uang Keluar (Debet Bank / Biaya Admin)
+                    </option>
                   </select>
                 </div>
                 <div class="field">
                   <label :for="`r-amt-${idx}`">Nominal (IDR)</label>
-                  <CurrencyInput v-model="r.amount" :min="1" @update:model-value="previewResult = null" />
+                  <CurrencyInput
+                    v-model="r.amount"
+                    :min="1"
+                    @update:model-value="previewResult = null"
+                  />
                 </div>
               </div>
               <div class="field">
-                <label :for="`r-desc-${idx}`">Uraian Transaksi di Rekening Koran</label>
-                <input :id="`r-desc-${idx}`" v-model="r.description" type="text" class="input" placeholder="Keterangan mutasi bank" @input="previewResult = null" />
+                <label :for="`r-desc-${idx}`"
+                  >Uraian Transaksi di Rekening Koran</label
+                >
+                <input
+                  :id="`r-desc-${idx}`"
+                  v-model="r.description"
+                  type="text"
+                  class="input"
+                  placeholder="Keterangan mutasi bank"
+                  @input="previewResult = null"
+                />
               </div>
             </div>
           </div>
@@ -1408,18 +1802,45 @@ onMounted(loadReconciliation);
         <!-- Preview Result Box -->
         <div v-if="previewResult" class="preview-result-box">
           <div class="preview-summary-strip">
-            <div><span>Total Baris</span><strong>{{ previewResult.summary.totalRows }}</strong></div>
-            <div><span>Cocok Otomatis</span><strong class="text-pos">{{ previewResult.summary.autoMatchedCount }}</strong></div>
-            <div><span>Belum Cocok</span><strong class="text-warn">{{ previewResult.summary.unmatchedCount }}</strong></div>
-            <div><span>Duplikat Dilewati</span><strong class="text-danger">{{ previewResult.summary.duplicateCount }}</strong></div>
+            <div>
+              <span>Total Baris</span
+              ><strong>{{ previewResult.summary.totalRows }}</strong>
+            </div>
+            <div>
+              <span>Cocok Otomatis</span
+              ><strong class="text-pos">{{
+                previewResult.summary.autoMatchedCount
+              }}</strong>
+            </div>
+            <div>
+              <span>Belum Cocok</span
+              ><strong class="text-warn">{{
+                previewResult.summary.unmatchedCount
+              }}</strong>
+            </div>
+            <div>
+              <span>Duplikat Dilewati</span
+              ><strong class="text-danger">{{
+                previewResult.summary.duplicateCount
+              }}</strong>
+            </div>
           </div>
 
-          <div v-if="previewTotals.totalCredit > 0 || previewTotals.totalDebit > 0" class="preview-totals-bar">
+          <div
+            v-if="previewTotals.totalCredit > 0 || previewTotals.totalDebit > 0"
+            class="preview-totals-bar"
+          >
             <span>
-              Total Uang Masuk (Kredit): <strong class="money text-pos">{{ formatRupiah(previewTotals.totalCredit) }}</strong>
+              Total Uang Masuk (Kredit):
+              <strong class="money text-pos">{{
+                formatRupiah(previewTotals.totalCredit)
+              }}</strong>
             </span>
             <span>
-              Total Uang Keluar (Debet): <strong class="money">{{ formatRupiah(previewTotals.totalDebit) }}</strong>
+              Total Uang Keluar (Debet):
+              <strong class="money">{{
+                formatRupiah(previewTotals.totalDebit)
+              }}</strong>
             </span>
           </div>
 
@@ -1436,44 +1857,76 @@ onMounted(loadReconciliation);
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="row in previewResult.rows.slice(0, 100)" :key="row.rowNumber">
+                <tr
+                  v-for="row in previewResult.rows.slice(0, 100)"
+                  :key="row.rowNumber"
+                >
                   <td>{{ row.rowNumber }}</td>
                   <td>
                     <div class="mono-code">{{ row.referenceNo }}</div>
-                    <div class="cell-sub">{{ formatDate(row.transactionDate) }}</div>
+                    <div class="cell-sub">
+                      {{ formatDate(row.transactionDate) }}
+                    </div>
                   </td>
                   <td>{{ row.description }}</td>
                   <td>
-                    <span class="tag-pill" :class="row.direction === 'CREDIT' ? 'ok' : 'muted'">
-                      {{ row.direction === 'CREDIT' ? 'Masuk' : 'Keluar' }}
+                    <span
+                      class="tag-pill"
+                      :class="row.direction === 'CREDIT' ? 'ok' : 'muted'"
+                    >
+                      {{ row.direction === "CREDIT" ? "Masuk" : "Keluar" }}
                     </span>
                   </td>
                   <td class="col-num money">{{ formatRupiah(row.amount) }}</td>
                   <td>
-                    <span class="tag-pill" :class="getMatchStatusClass(row.isDuplicate ? 'DUPLICATE' : row.matchStatus)">
-                      {{ row.isDuplicate ? 'Duplikat (Dilewati)' : formatMatchStatusLabel(row.matchStatus) }}
+                    <span
+                      class="tag-pill"
+                      :class="
+                        getMatchStatusClass(
+                          row.isDuplicate ? 'DUPLICATE' : row.matchStatus,
+                        )
+                      "
+                    >
+                      {{
+                        row.isDuplicate
+                          ? "Duplikat (Dilewati)"
+                          : formatMatchStatusLabel(row.matchStatus)
+                      }}
                     </span>
-                    <div v-if="row.matchedDocNumber" class="cell-sub nowrap-doc">{{ row.matchedDocNumber }}</div>
+                    <div
+                      v-if="row.matchedDocNumber"
+                      class="cell-sub nowrap-doc"
+                    >
+                      {{ row.matchedDocNumber }}
+                    </div>
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
           <div v-if="previewResult.rows.length > 100" class="cell-sub">
-            Menampilkan 100 baris pertama dari total {{ previewResult.rows.length }} baris. Seluruh baris valid akan disimpan saat klik "2. Simpan Mutasi ke Rekonsiliasi".
+            Menampilkan 100 baris pertama dari total
+            {{ previewResult.rows.length }} baris. Seluruh baris valid akan
+            disimpan saat klik "2. Simpan Mutasi ke Rekonsiliasi".
           </div>
         </div>
 
         <!-- Sticky Modal Footer -->
         <div class="modal-foot">
-          <button type="button" class="pill-btn-soft" @click="importModalOpen = false">Batal</button>
+          <button
+            type="button"
+            class="pill-btn-soft"
+            @click="importModalOpen = false"
+          >
+            Batal
+          </button>
           <button
             type="button"
             class="pill-btn-outline"
             :disabled="isPreviewing || importForm.rows.length === 0"
             @click="runPreview"
           >
-            {{ isPreviewing ? 'Memeriksa...' : '1. Periksa & Cek Otomatis' }}
+            {{ isPreviewing ? "Memeriksa..." : "1. Periksa & Cek Otomatis" }}
           </button>
           <button
             type="button"
@@ -1481,7 +1934,9 @@ onMounted(loadReconciliation);
             :disabled="!previewResult || isCommitting"
             @click="commitImport"
           >
-            {{ isCommitting ? 'Menyimpan...' : '2. Simpan Mutasi ke Rekonsiliasi' }}
+            {{
+              isCommitting ? "Menyimpan..." : "2. Simpan Mutasi ke Rekonsiliasi"
+            }}
           </button>
         </div>
       </div>
@@ -1490,11 +1945,15 @@ onMounted(loadReconciliation);
     <!-- ==================== MODAL 2: COCOKKAN / VERIFIKASI BARIS MUTASI ==================== -->
     <ModalDialog
       :open="matchModalOpen"
-      title="Cocokkan Baris Mutasi Bank"
+      :title="mutasiOnly ? 'Tandai Mutasi Bank' : 'Cocokkan Baris Mutasi Bank'"
       maxWidth="680px"
       @close="matchModalOpen = false"
     >
-      <form v-if="selectedLine" class="clean-form" @submit.prevent="submitMatchLine">
+      <form
+        v-if="selectedLine"
+        class="clean-form"
+        @submit.prevent="submitMatchLine"
+      >
         <AlertBanner
           v-if="modalErrorMsg"
           variant="danger"
@@ -1506,15 +1965,31 @@ onMounted(loadReconciliation);
         <!-- Bank Line Summary Banner -->
         <div class="line-summary-banner">
           <div>
-            <div class="mono-code">{{ selectedLine.referenceNo }} &middot; {{ formatDate(selectedLine.transactionDate) }}</div>
+            <div class="mono-code">
+              {{ selectedLine.referenceNo }} &middot;
+              {{ formatDate(selectedLine.transactionDate) }}
+            </div>
             <strong>{{ selectedLine.description }}</strong>
           </div>
           <div class="line-summary-amt">
-            <span class="tag-pill" :class="selectedLine.direction === 'CREDIT' ? 'ok' : 'muted'">
-              {{ selectedLine.direction === 'CREDIT' ? 'Uang Masuk' : 'Uang Keluar' }}
+            <span
+              class="tag-pill"
+              :class="selectedLine.direction === 'CREDIT' ? 'ok' : 'muted'"
+            >
+              {{
+                selectedLine.direction === "CREDIT"
+                  ? "Uang Masuk"
+                  : "Uang Keluar"
+              }}
             </span>
-            <strong class="money" :class="selectedLine.direction === 'CREDIT' ? 'text-pos' : 'text-dark'">
-              {{ selectedLine.direction === 'CREDIT' ? '+' : '-' }}{{ formatRupiah(selectedLine.amount) }}
+            <strong
+              class="money"
+              :class="
+                selectedLine.direction === 'CREDIT' ? 'text-pos' : 'text-dark'
+              "
+            >
+              {{ selectedLine.direction === "CREDIT" ? "+" : "-"
+              }}{{ formatRupiah(selectedLine.amount) }}
             </strong>
           </div>
         </div>
@@ -1522,10 +1997,17 @@ onMounted(loadReconciliation);
         <div class="field">
           <label for="m-status">Keputusan Pencocokan</label>
           <select id="m-status" v-model="matchForm.matchStatus" class="input">
-            <option value="MATCHED">Cocok dengan Transaksi Internal</option>
-            <option value="EXCEPTION">Catatan Khusus / Selisih Bank (Biaya Admin, Jasa Giro, dll.)</option>
-            <option value="NEEDS_REVIEW">Tandai Perlu Pengecekan Lebih Lanjut</option>
-            <option v-if="selectedLine.matchStatus !== 'UNMATCHED'" value="UNMATCHED">
+            <option v-if="!mutasiOnly" value="MATCHED">Cocok dengan Transaksi Internal</option>
+            <option value="EXCEPTION">
+              Catatan Khusus / Selisih Bank (Biaya Admin, Jasa Giro, dll.)
+            </option>
+            <option value="NEEDS_REVIEW">
+              Tandai Perlu Pengecekan Lebih Lanjut
+            </option>
+            <option
+              v-if="selectedLine.matchStatus !== 'UNMATCHED'"
+              value="UNMATCHED"
+            >
               Batalkan Pencocokan (Kembalikan ke Belum Cocok)
             </option>
           </select>
@@ -1534,27 +2016,47 @@ onMounted(loadReconciliation);
         <template v-if="matchForm.matchStatus === 'MATCHED'">
           <div class="field">
             <label for="m-type">Jenis Dokumen Internal</label>
-            <select id="m-type" v-model="matchForm.matchedEntityType" class="input">
-              <option v-for="opt in entityTypeOptions" :key="opt.value" :value="opt.value">
+            <select
+              id="m-type"
+              v-model="matchForm.matchedEntityType"
+              class="input"
+            >
+              <option
+                v-for="opt in entityTypeOptions"
+                :key="opt.value"
+                :value="opt.value"
+              >
                 {{ opt.label }}
               </option>
             </select>
           </div>
 
           <div
-            v-if="matchForm.matchedEntityType === 'Payment' && (penerimaanCandidates?.unreconciled?.length || 0) > 0"
+            v-if="
+              matchForm.matchedEntityType === 'Payment' &&
+              (penerimaanCandidates?.unreconciled?.length || 0) > 0
+            "
             class="field"
           >
-            <label for="m-payment-cand">Pilih Transaksi Buku Harian (Belum Terekonsiliasi)</label>
+            <label for="m-payment-cand"
+              >Pilih Transaksi Buku Harian (Belum Terekonsiliasi)</label
+            >
             <select
               id="m-payment-cand"
               v-model="matchForm.matchedEntityId"
               class="input"
               @change="handleCandidatePaymentSelect"
             >
-              <option value="">-- Pilih transaksi Buku Harian yang sesuai --</option>
-              <option v-for="p in penerimaanCandidates.unreconciled" :key="p.id" :value="p.id">
-                {{ p.receiptNumber }} | {{ formatDate(p.paymentDate) }} | {{ p.payerName }} | {{ formatRupiah(p.grossAmount) }}
+              <option value="">
+                -- Pilih transaksi Buku Harian yang sesuai --
+              </option>
+              <option
+                v-for="p in penerimaanCandidates.unreconciled"
+                :key="p.id"
+                :value="p.id"
+              >
+                {{ p.receiptNumber }} | {{ formatDate(p.paymentDate) }} |
+                {{ p.payerName }} | {{ formatRupiah(p.grossAmount) }}
               </option>
             </select>
           </div>
@@ -1574,7 +2076,11 @@ onMounted(loadReconciliation);
 
         <div class="field">
           <label for="m-note">
-            {{ matchForm.matchStatus === 'EXCEPTION' ? 'Keterangan Selisih / Biaya Bank *' : 'Catatan Tambahan (Opsional)' }}
+            {{
+              matchForm.matchStatus === "EXCEPTION"
+                ? "Keterangan Selisih / Biaya Bank *"
+                : "Catatan Tambahan (Opsional)"
+            }}
           </label>
           <textarea
             id="m-note"
@@ -1591,9 +2097,15 @@ onMounted(loadReconciliation);
         </div>
 
         <div class="modal-foot">
-          <button type="button" class="pill-btn-soft" @click="matchModalOpen = false">Batal</button>
+          <button
+            type="button"
+            class="pill-btn-soft"
+            @click="matchModalOpen = false"
+          >
+            Batal
+          </button>
           <button type="submit" class="pill-btn-navy" :disabled="isSavingMatch">
-            {{ isSavingMatch ? 'Menyimpan...' : 'Simpan Pencocokan' }}
+            {{ isSavingMatch ? "Menyimpan..." : "Simpan Pencocokan" }}
           </button>
         </div>
       </form>
@@ -1608,25 +2120,49 @@ onMounted(loadReconciliation);
     >
       <div v-if="selectedImport" class="clean-form">
         <p class="confirm-text">
-          Sesi rekonsiliasi <strong>{{ selectedImport.importNumber }}</strong> ({{ selectedImport.periodLabel }}) akan dikunci permanen dan tidak bisa diubah lagi.
+          Sesi rekonsiliasi
+          <strong>{{ selectedImport.importNumber }}</strong> ({{
+            selectedImport.periodLabel
+          }}) akan dikunci permanen dan tidak bisa diubah lagi.
         </p>
 
-        <div v-if="selectedImportStats.unmatched > 0 || selectedImportStats.review > 0" class="warn-callout">
+        <div
+          v-if="
+            selectedImportStats.unmatched > 0 || selectedImportStats.review > 0
+          "
+          class="warn-callout"
+        >
           <strong>Perhatian:</strong> Masih ada
           <strong>{{ selectedImportStats.unmatched }} baris Belum Cocok</strong>
           <template v-if="selectedImportStats.review > 0">
-            dan <strong>{{ selectedImportStats.review }} baris Perlu Cek</strong>
+            dan
+            <strong>{{ selectedImportStats.review }} baris Perlu Cek</strong>
           </template>
-          pada sesi ini. Sebaiknya cocokkan seluruh baris terlebih dahulu sebelum mengunci.
+          pada sesi ini. Sebaiknya cocokkan seluruh baris terlebih dahulu
+          sebelum mengunci.
         </div>
         <div v-else class="ok-callout">
-          Seluruh {{ selectedImportStats.total }} baris mutasi sudah ditangani ({{ selectedImportStats.matched }} cocok, {{ selectedImportStats.exception }} catatan khusus). Siap dikunci resmi.
+          Seluruh {{ selectedImportStats.total }} baris mutasi sudah ditangani
+          ({{ selectedImportStats.matched }} cocok,
+          {{ selectedImportStats.exception }} catatan khusus). Siap dikunci
+          resmi.
         </div>
 
         <div class="modal-foot">
-          <button type="button" class="pill-btn-soft" @click="finalizeModalOpen = false">Batal</button>
-          <button type="button" class="pill-btn-emerald" :disabled="finalizing" @click="confirmFinalizeReconciliation">
-            {{ finalizing ? 'Mengunci...' : 'Ya, Kunci Rekonsiliasi' }}
+          <button
+            type="button"
+            class="pill-btn-soft"
+            @click="finalizeModalOpen = false"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            class="pill-btn-emerald"
+            :disabled="finalizing"
+            @click="confirmFinalizeReconciliation"
+          >
+            {{ finalizing ? "Mengunci..." : "Ya, Kunci Rekonsiliasi" }}
           </button>
         </div>
       </div>
@@ -1695,8 +2231,13 @@ onMounted(loadReconciliation);
   height: 36px;
   transition: background 150ms ease;
 }
-.pill-btn-navy:hover:not(:disabled) { background: #023470; }
-.pill-btn-navy:disabled { opacity: 0.55; cursor: not-allowed; }
+.pill-btn-navy:hover:not(:disabled) {
+  background: #023470;
+}
+.pill-btn-navy:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 
 .pill-btn-emerald {
   padding: 0 16px;
@@ -1710,8 +2251,13 @@ onMounted(loadReconciliation);
   height: 36px;
   transition: background 150ms ease;
 }
-.pill-btn-emerald:hover:not(:disabled) { background: #059669; }
-.pill-btn-emerald:disabled { opacity: 0.55; cursor: not-allowed; }
+.pill-btn-emerald:hover:not(:disabled) {
+  background: #059669;
+}
+.pill-btn-emerald:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 
 .pill-btn-soft {
   padding: 0 14px;
@@ -1726,8 +2272,13 @@ onMounted(loadReconciliation);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   transition: background 150ms ease;
 }
-.pill-btn-soft:hover:not(:disabled) { background: #f3f4f6; }
-.pill-btn-soft:disabled { opacity: 0.55; cursor: not-allowed; }
+.pill-btn-soft:hover:not(:disabled) {
+  background: #f3f4f6;
+}
+.pill-btn-soft:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 
 .pill-btn-outline {
   padding: 0 14px;
@@ -1741,8 +2292,13 @@ onMounted(loadReconciliation);
   height: 36px;
   transition: background 150ms ease;
 }
-.pill-btn-outline:hover:not(:disabled) { background: rgba(3, 70, 147, 0.12); }
-.pill-btn-outline:disabled { opacity: 0.55; cursor: not-allowed; }
+.pill-btn-outline:hover:not(:disabled) {
+  background: rgba(3, 70, 147, 0.12);
+}
+.pill-btn-outline:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 
 /* Bank Account Selector Cards */
 .bank-selector-grid {
@@ -1761,10 +2317,16 @@ onMounted(loadReconciliation);
   flex-direction: column;
   gap: 6px;
   cursor: pointer;
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
-  transition: border-color 150ms ease, background 150ms ease;
+  box-shadow:
+    0 1px 3px 0 rgba(0, 0, 0, 0.05),
+    0 1px 2px -1px rgba(0, 0, 0, 0.05);
+  transition:
+    border-color 150ms ease,
+    background 150ms ease;
 }
-.bank-card:hover { border-color: #d1d5db; }
+.bank-card:hover {
+  border-color: #d1d5db;
+}
 .bank-card.active {
   border-color: #034693;
   box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.14);
@@ -1777,15 +2339,37 @@ onMounted(loadReconciliation);
   gap: 8px;
   flex-wrap: wrap;
 }
-.bank-card-badges { display: flex; align-items: center; gap: 6px; }
-.bank-card-name { font-size: 14.5px; font-weight: 600; color: #111827; margin-top: 2px; letter-spacing: -0.015em; }
-.bank-card-balance { font-size: 20px; font-weight: 600; color: #111827; letter-spacing: -0.025em; }
-.bank-card-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; color: #6b7280; }
+.bank-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bank-card-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #111827;
+  margin-top: 2px;
+  letter-spacing: -0.015em;
+}
+.bank-card-balance {
+  font-size: 20px;
+  font-weight: 600;
+  color: #111827;
+  letter-spacing: -0.025em;
+}
+.bank-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: #6b7280;
+}
 
 .mono-pill {
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
-  font-feature-settings: 'tnum' 1;
+  font-feature-settings: "tnum" 1;
   font-size: 12px;
   font-weight: 500;
   padding: 2px 8px;
@@ -1797,7 +2381,7 @@ onMounted(loadReconciliation);
 .coa-pill {
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
-  font-feature-settings: 'tnum' 1;
+  font-feature-settings: "tnum" 1;
   font-size: 12px;
   font-weight: 500;
   color: #034693;
@@ -1825,7 +2409,7 @@ onMounted(loadReconciliation);
 
 .dropx-kpi-card::before,
 .dropx-kpi-card::after {
-  content: '';
+  content: "";
   position: absolute;
   border-radius: 9999px;
   pointer-events: none;
@@ -1847,16 +2431,62 @@ onMounted(loadReconciliation);
   background: rgba(255, 255, 255, 0.07);
 }
 
-.kpi-grad-navy { background: linear-gradient(135deg, #0b2144 0%, #034693 100%); }
-.kpi-grad-emerald { background: linear-gradient(135deg, #22c55e 0%, #10b981 55%, #059669 100%); }
-.kpi-grad-ocean { background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 55%, #0284c7 100%); }
-.kpi-grad-amber { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
+.kpi-grad-navy {
+  background: linear-gradient(135deg, #0b2144 0%, #034693 100%);
+}
+.kpi-grad-emerald {
+  background: linear-gradient(135deg, #22c55e 0%, #10b981 55%, #059669 100%);
+}
+.kpi-grad-ocean {
+  background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 55%, #0284c7 100%);
+}
+.kpi-grad-amber {
+  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+}
 
-.kpi-top-row { position: relative; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.kpi-label { font-size: 13px; font-weight: 400; color: rgba(255, 255, 255, 0.9); }
-.kpi-icon-box { width: 38px; height: 38px; border-radius: 8px; background: rgba(255, 255, 255, 0.18); color: #ffffff; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-.kpi-value { position: relative; z-index: 1; margin-top: 6px; font-size: clamp(1.25rem, 1.55vw, 1.5rem); line-height: 1.2; font-weight: 700; color: #ffffff; letter-spacing: -0.025em; }
-.kpi-foot { position: relative; z-index: 1; margin-top: 4px; font-size: 12px; font-weight: 400; color: rgba(255, 255, 255, 0.84); line-height: 1.4; }
+.kpi-top-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.kpi-label {
+  font-size: 13px;
+  font-weight: 400;
+  color: rgba(255, 255, 255, 0.9);
+}
+.kpi-icon-box {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.kpi-value {
+  position: relative;
+  z-index: 1;
+  margin-top: 6px;
+  font-size: clamp(1.25rem, 1.55vw, 1.5rem);
+  line-height: 1.2;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: -0.025em;
+}
+.kpi-foot {
+  position: relative;
+  z-index: 1;
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  color: rgba(255, 255, 255, 0.84);
+  line-height: 1.4;
+}
 
 /* Main Cards & Tables */
 .poital-card {
@@ -1864,7 +2494,9 @@ onMounted(loadReconciliation);
   border: 1px solid #e5e7eb;
   border-radius: 12px;
   padding: 20px;
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
+  box-shadow:
+    0 1px 3px 0 rgba(0, 0, 0, 0.05),
+    0 1px 2px -1px rgba(0, 0, 0, 0.05);
 }
 
 .table-card-flush {
@@ -1926,9 +2558,23 @@ onMounted(loadReconciliation);
   flex-wrap: wrap;
   margin-bottom: 6px;
 }
-.batch-period { font-size: 13px; font-weight: 500; color: #6b7280; }
-.card-title { margin: 0; font-size: 15px; font-weight: 600; color: #111827; }
-.card-sub { display: block; margin-top: 3px; font-size: 13px; color: #6b7280; }
+.batch-period {
+  font-size: 13px;
+  font-weight: 500;
+  color: #6b7280;
+}
+.card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #111827;
+}
+.card-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  color: #6b7280;
+}
 
 .batch-actions {
   display: flex;
@@ -1958,7 +2604,12 @@ onMounted(loadReconciliation);
   margin-bottom: 14px;
 }
 
-.filter-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.filter-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 .filter-pill {
   height: 32px;
   padding: 0 12px;
@@ -1969,9 +2620,14 @@ onMounted(loadReconciliation);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
 }
-.filter-pill:hover:not(.active) { background: #f3f4f6; color: #111827; }
+.filter-pill:hover:not(.active) {
+  background: #f3f4f6;
+  color: #111827;
+}
 .filter-pill.active {
   background: #034693;
   color: #ffffff;
@@ -1994,9 +2650,18 @@ onMounted(loadReconciliation);
   box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2);
 }
 
-.table-wrap { width: 100%; overflow-x: auto; }
-.clean-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-.clean-table.compact { font-size: 13px; }
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+.clean-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+.clean-table.compact {
+  font-size: 13px;
+}
 .clean-table th {
   text-align: left;
   padding: 11px 12px;
@@ -2018,21 +2683,45 @@ onMounted(loadReconciliation);
 .clean-table tbody tr:hover td {
   background: rgba(249, 250, 251, 0.85);
 }
-.col-num { text-align: right !important; white-space: nowrap; }
-.nowrap-doc { white-space: nowrap; }
-.empty-cell { text-align: center; padding: 32px !important; color: #6b7280; }
+.col-num {
+  text-align: right !important;
+  white-space: nowrap;
+}
+.nowrap-doc {
+  white-space: nowrap;
+}
+.empty-cell {
+  text-align: center;
+  padding: 32px !important;
+  color: #6b7280;
+}
 .mono-code {
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
-  font-feature-settings: 'tnum' 1;
+  font-feature-settings: "tnum" 1;
   font-size: 13px;
   font-weight: 500;
   letter-spacing: -0.005em;
   color: #034693;
 }
-.row-main-text { font-weight: 500; color: #111827; }
-.cell-sub { font-size: 12px; color: #6b7280; margin-top: 2px; }
-.note-sub { font-size: 12px; color: #b45309; background: rgba(245, 158, 11, 0.12); padding: 2px 8px; border-radius: 6px; display: inline-block; margin-top: 4px; }
+.row-main-text {
+  font-weight: 500;
+  color: #111827;
+}
+.cell-sub {
+  font-size: 12px;
+  color: #6b7280;
+  margin-top: 2px;
+}
+.note-sub {
+  font-size: 12px;
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.12);
+  padding: 2px 8px;
+  border-radius: 6px;
+  display: inline-block;
+  margin-top: 4px;
+}
 .unit-mini-tag {
   display: inline-block;
   margin-left: 6px;
@@ -2055,18 +2744,46 @@ onMounted(loadReconciliation);
   white-space: nowrap;
   border: none;
 }
-.tag-pill.ok { background: rgba(16, 185, 129, 0.12); color: #059669; }
-.tag-pill.warn { background: rgba(245, 158, 11, 0.14); color: #d97706; }
-.tag-pill.info { background: rgba(59, 130, 246, 0.12); color: #2563eb; }
-.tag-pill.muted { background: #f3f4f6; color: #4b5563; }
-.tag-pill.danger { background: rgba(239, 68, 68, 0.12); color: #dc2626; }
+.tag-pill.ok {
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+.tag-pill.warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+}
+.tag-pill.info {
+  background: rgba(59, 130, 246, 0.12);
+  color: #2563eb;
+}
+.tag-pill.muted {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+.tag-pill.danger {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
 
-.text-pos { color: #059669; }
-.text-warn { color: #d97706; }
-.text-danger { color: #dc2626; }
-.text-dark { color: #111827; }
+.text-pos {
+  color: #059669;
+}
+.text-warn {
+  color: #d97706;
+}
+.text-danger {
+  color: #dc2626;
+}
+.text-dark {
+  color: #111827;
+}
 
-.inline-actions { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.inline-actions {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
 .mini-action-btn {
   height: 28px;
   padding: 0 10px;
@@ -2077,27 +2794,84 @@ onMounted(loadReconciliation);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
 }
-.mini-action-btn:hover { background: #f3f4f6; color: #111827; }
-.mini-action-btn.navy { background: #034693; border-color: #034693; color: #ffffff; }
-.mini-action-btn.navy:hover { background: #023470; }
-.mini-action-btn.soft { background: #ffffff; }
-.mini-action-btn.danger { background: rgba(239, 68, 68, 0.1); border-color: transparent; color: #dc2626; }
+.mini-action-btn:hover {
+  background: #f3f4f6;
+  color: #111827;
+}
+.mini-action-btn.navy {
+  background: #034693;
+  border-color: #034693;
+  color: #ffffff;
+}
+.mini-action-btn.navy:hover {
+  background: #023470;
+}
+.mini-action-btn.soft {
+  background: #ffffff;
+}
+.mini-action-btn.danger {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: transparent;
+  color: #dc2626;
+}
 
 /* Empty Recon Card */
-.empty-recon-card { text-align: center; padding: 38px 24px; }
-.empty-recon-inner { max-width: 580px; margin: 0 auto; display: flex; flex-direction: column; align-items: center; gap: 10px; }
-.empty-recon-inner h2 { margin: 0; font-size: 1.15rem; font-weight: 750; color: #0b2144; }
-.empty-recon-inner p { margin: 0; font-size: 0.88rem; color: #475569; line-height: 1.5; }
-.empty-recon-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.empty-recon-card {
+  text-align: center;
+  padding: 38px 24px;
+}
+.empty-recon-inner {
+  max-width: 580px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.empty-recon-inner h2 {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 750;
+  color: #0b2144;
+}
+.empty-recon-inner p {
+  margin: 0;
+  font-size: 0.88rem;
+  color: #475569;
+  line-height: 1.5;
+}
+.empty-recon-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
 
 /* Modal Forms */
 .modal-stack,
-.clean-form { display: flex; flex-direction: column; gap: 14px; }
+.clean-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 .clean-form .input,
-.modal-stack .input { height: 46px; min-height: 46px; font-size: 0.9rem; box-sizing: border-box; }
-.clean-form textarea.input { height: auto; min-height: 84px; padding: 10px 12px; }
+.modal-stack .input {
+  height: 46px;
+  min-height: 46px;
+  font-size: 0.9rem;
+  box-sizing: border-box;
+}
+.clean-form textarea.input {
+  height: auto;
+  min-height: 84px;
+  padding: 10px 12px;
+}
 
 .entry-mode-tabs {
   display: grid;
@@ -2115,19 +2889,48 @@ onMounted(loadReconciliation);
   flex-direction: column;
   gap: 2px;
 }
-.entry-tab-btn strong { font-size: 0.88rem; color: #0b2144; }
-.entry-tab-btn span { font-size: 0.76rem; color: #475569; }
+.entry-tab-btn strong {
+  font-size: 0.88rem;
+  color: #0b2144;
+}
+.entry-tab-btn span {
+  font-size: 0.76rem;
+  color: #475569;
+}
 .entry-tab-btn.active {
   border-color: #0b2144;
   background: #eff6ff;
 }
 
-.form-2col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
-.form-3col { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; }
-.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.field label { font-size: 0.8rem; font-weight: 650; color: #334155; }
+.form-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.form-3col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.field label {
+  font-size: 0.8rem;
+  font-weight: 650;
+  color: #334155;
+}
 
-.upload-section { display: flex; flex-direction: column; gap: 10px; }
+.upload-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 .drop-zone {
   border: 2px dashed #94a3b8;
   border-radius: 14px;
@@ -2135,13 +2938,34 @@ onMounted(loadReconciliation);
   text-align: center;
   background: #f8fafc;
   cursor: pointer;
-  transition: border-color 150ms ease, background 150ms ease;
+  transition:
+    border-color 150ms ease,
+    background 150ms ease;
 }
-.drop-zone:hover { border-color: #034693; background: #eff6ff; }
-.drop-zone-content { display: flex; flex-direction: column; gap: 4px; }
-.drop-zone-content strong { font-size: 0.92rem; color: #0b2144; }
-.drop-zone-content span { font-size: 0.78rem; color: #475569; }
-.upload-helper-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.drop-zone:hover {
+  border-color: #034693;
+  background: #eff6ff;
+}
+.drop-zone-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.drop-zone-content strong {
+  font-size: 0.92rem;
+  color: #0b2144;
+}
+.drop-zone-content span {
+  font-size: 0.78rem;
+  color: #475569;
+}
+.upload-helper-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .sheet-picker-row {
   display: flex;
   flex-direction: column;
@@ -2151,7 +2975,11 @@ onMounted(loadReconciliation);
   background: #eff6ff;
   border: 1px solid #bfdbfe;
 }
-.sheet-picker-row label { font-size: 0.78rem; font-weight: 700; color: #034693; }
+.sheet-picker-row label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #034693;
+}
 .preview-totals-bar {
   display: flex;
   align-items: center;
@@ -2166,9 +2994,26 @@ onMounted(loadReconciliation);
   color: #334155;
 }
 
-.manual-section { display: flex; flex-direction: column; gap: 10px; }
-.manual-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-.manual-rows-scroll { display: flex; flex-direction: column; gap: 10px; max-height: 290px; overflow-y: auto; padding-right: 4px; }
+.manual-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.manual-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.manual-rows-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
 .manual-row-card {
   padding: 12px 14px;
   border-radius: 12px;
@@ -2178,7 +3023,11 @@ onMounted(loadReconciliation);
   flex-direction: column;
   gap: 10px;
 }
-.manual-row-head { display: flex; align-items: center; justify-content: space-between; }
+.manual-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
 
 .preview-result-box {
   border: 1px solid #cbd5e1;
@@ -2203,9 +3052,21 @@ onMounted(loadReconciliation);
   flex-direction: column;
   gap: 2px;
 }
-.preview-summary-strip span { font-size: 0.74rem; color: #475569; }
-.preview-summary-strip strong { font-size: 1.05rem; color: #0b2144; }
-.preview-table-wrap { max-height: 280px; overflow-y: auto; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0; }
+.preview-summary-strip span {
+  font-size: 0.74rem;
+  color: #475569;
+}
+.preview-summary-strip strong {
+  font-size: 1.05rem;
+  color: #0b2144;
+}
+.preview-table-wrap {
+  max-height: 280px;
+  overflow-y: auto;
+  background: #ffffff;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+}
 
 .line-summary-banner {
   display: flex;
@@ -2218,9 +3079,19 @@ onMounted(loadReconciliation);
   background: #f8fafc;
   border: 1px solid #e2e8f0;
 }
-.line-summary-amt { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.line-summary-amt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
 
-.confirm-text { margin: 0; font-size: 0.9rem; color: #1e293b; line-height: 1.5; }
+.confirm-text {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #1e293b;
+  line-height: 1.5;
+}
 .warn-callout {
   padding: 12px 14px;
   border-radius: 12px;
@@ -2255,9 +3126,15 @@ onMounted(loadReconciliation);
 }
 
 @media (max-width: 1024px) {
-  .kpi-metric-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .form-3col { grid-template-columns: 1fr; }
-  .preview-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-metric-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .form-3col {
+    grid-template-columns: 1fr;
+  }
+  .preview-summary-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 768px) {
@@ -2283,10 +3160,21 @@ onMounted(loadReconciliation);
 @media (max-width: 680px) {
   .kpi-metric-row,
   .form-2col,
-  .entry-mode-tabs { grid-template-columns: 1fr; }
-  .dropx-kpi-card { padding: 16px; }
-  .recon-card-head { padding: 14px; }
-  .pill-search-input { width: 100%; min-width: 0; }
-  .line-summary-amt { align-items: flex-start; }
+  .entry-mode-tabs {
+    grid-template-columns: 1fr;
+  }
+  .dropx-kpi-card {
+    padding: 16px;
+  }
+  .recon-card-head {
+    padding: 14px;
+  }
+  .pill-search-input {
+    width: 100%;
+    min-width: 0;
+  }
+  .line-summary-amt {
+    align-items: flex-start;
+  }
 }
 </style>

@@ -765,6 +765,9 @@ model Payment {
   id                  String           @id @default(uuid())
   receiptNumber       String           @unique
   receiptType         String           @default("KUITANSI")
+  /// Pendapatan harian (FIN-30): Kwitansi terbit otomatis saat Final dengan nomor sendiri, nomor BH tetap.
+  kwitansiNumber      String?          @unique
+  kwitansiType        String?
   paymentStage        String           @default("PELUNASAN")
   customerInvoiceId   String?
   customerInvoice     CustomerInvoice? @relation(fields: [customerInvoiceId], references: [id])

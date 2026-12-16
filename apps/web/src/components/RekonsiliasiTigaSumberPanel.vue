@@ -6,10 +6,27 @@
  */
 import { computed, ref, onMounted } from 'vue';
 import { apiFetch, fetchApiBlob } from '../services/api';
+import { useAuthStore } from '../stores/auth';
+import Select from 'primevue/select';
 import ModalDialog from './ModalDialog.vue';
 import LampiranPanel from './LampiranPanel.vue';
 
 type Status = 'COCOK' | 'SELISIH' | 'BELUM_ADA';
+// Belum Lengkap: masih ada bagian yang belum diisi. Selisih: ada beda angka.
+type Result = 'COCOK' | 'SELISIH' | 'BELUM_LENGKAP';
+const RESULT_LABEL: Record<Result, string> = { COCOK: 'Cocok', SELISIH: 'Selisih', BELUM_LENGKAP: 'Belum Lengkap' };
+interface InvoiceCandidate {
+  id: string;
+  docNumber: string;
+  customerName: string | null;
+  activityTitle: string | null;
+  invoiceType: string;
+  issueDate: string;
+  totalAmount: string;
+  paidAmount: string;
+  balanceDue: string;
+  current: boolean;
+}
 interface SourceRow {
   id: string;
   source: string;
@@ -34,9 +51,13 @@ interface Row {
   activityTitle: string | null;
   businessUnitCode: string | null;
   grossAmount: string;
-  result: 'COCOK' | 'SELISIH';
+  result: Result;
   reasons: string[];
-  invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; difference?: string };
+  rincianLabel?: string | null;
+  receivedByName?: string | null;
+  paymentStage?: string;
+  businessUnitName?: string | null;
+  invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; dppPpn?: string; ppnAmount?: string; balanceBefore?: string; expectedAmount?: string; paymentStage?: string; difference?: string };
   faktur: { status: Status; invoiceId?: string; nomorFaktur?: string; tanggalFaktur?: string; dpp?: string; ppn?: string };
   sources: SourceRow[];
   discrepancy: { id: string; docNumber: string; status: string } | null;
@@ -60,20 +81,19 @@ function today(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-const filters = ref({ from: monthStart(), to: today(), result: 'ALL' as 'ALL' | 'COCOK' | 'SELISIH' });
+const filters = ref({ from: monthStart(), to: today() });
 const rows = ref<Row[]>([]);
-const summary = ref({ total: 0, cocok: 0, selisih: 0 });
 const loading = ref(false);
 const busy = ref(false);
 const errorMsg = ref('');
 const infoMsg = ref('');
 
+const auth = useAuthStore();
 const detail = ref<Row | null>(null);
 const candidates = ref<Record<string, Candidate[]>>({});
 const cashNote = ref('');
 const fakturForm = ref({ nomorFaktur: '', tanggalFaktur: today(), dpp: '', ppn: '' });
 
-const STATUS_LABEL: Record<Status, string> = { COCOK: 'Cocok', SELISIH: 'Selisih', BELUM_ADA: 'Belum ada' };
 // FIN-33
 const DISC_LABEL: Record<string, string> = {
   SELISIH: 'Menunggu Manajer Unit',
@@ -83,6 +103,55 @@ const DISC_LABEL: Record<string, string> = {
 };
 const discForm = ref({ amount: '', cause: '' });
 const MDR_SOURCES = ['QRIS', 'DEBIT', 'KREDIT'];
+const STAGE_LABEL: Record<string, string> = { UANG_MUKA: 'DP', TERMIN: 'Termin', PELUNASAN: 'Pelunasan' };
+/** Pembayaran bertahap: nominal pembanding adalah tagihan tahap ini, bukan total invoice. */
+const isStaged = (inv: Row['invoice']) =>
+  Boolean(inv.paymentStage && inv.paymentStage !== 'PELUNASAN') || (inv.balanceBefore !== undefined && inv.balanceBefore !== inv.totalAmount);
+const invoiceAmount = (inv: Row['invoice']) => Number(inv.expectedAmount ?? inv.totalAmount ?? 0);
+// Tab status ala Buku Harian. Final dipisah dari Cocok supaya yang tersisa jelas: Cocok = siap difinalisasi.
+type StatusTab = '' | 'BELUM_LENGKAP' | 'SELISIH' | 'COCOK' | 'FINAL';
+const statusTab = ref<StatusTab>('');
+const searchQuery = ref('');
+const unitFilter = ref('');
+const isUnitScopedUser = computed(() => ['STAFF_UNIT', 'UNIT_MANAGER'].includes(auth.user?.roleCode || ''));
+const unitShort = (code: string | null | undefined) => (code || '').replace(/^BU-/, '');
+const tabOf = (r: Row): StatusTab => (r.locked ? 'FINAL' : r.result);
+const unitOptions = computed(() => [...new Set(rows.value.map((r) => r.businessUnitCode).filter(Boolean) as string[])].sort());
+const scopedRows = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  return rows.value.filter((r) => {
+    if (unitFilter.value && r.businessUnitCode !== unitFilter.value) return false;
+    if (!q) return true;
+    return [r.receiptNumber, r.payerName, r.activityTitle, r.invoice.docNumber, r.faktur.nomorFaktur, ...r.sources.map((s) => s.bank?.referenceNo)]
+      .filter(Boolean)
+      .some((v) => String(v).toLowerCase().includes(q));
+  });
+});
+const tabCounts = computed(() => {
+  const c = { all: scopedRows.value.length, BELUM_LENGKAP: 0, SELISIH: 0, COCOK: 0, FINAL: 0 };
+  for (const r of scopedRows.value) c[tabOf(r) as Exclude<StatusTab, ''>]++;
+  return c;
+});
+const visibleRows = computed(() => (statusTab.value ? scopedRows.value.filter((r) => tabOf(r) === statusTab.value) : scopedRows.value));
+const pickTab = (t: StatusTab) => (statusTab.value = statusTab.value === t ? '' : t);
+const STATUS_PILL: Record<Exclude<StatusTab, ''>, { cls: string; label: string }> = {
+  BELUM_LENGKAP: { cls: 'warn-soft', label: 'Belum Lengkap' },
+  SELISIH: { cls: 'danger', label: 'Selisih' },
+  COCOK: { cls: 'ok', label: 'Cocok' },
+  FINAL: { cls: 'info', label: 'Final' },
+};
+function statusSub(r: Row): string {
+  if (r.discrepancy) return DISC_LABEL[r.discrepancy.status] || r.discrepancy.status;
+  if (r.locked) return 'Pendapatan sudah Final';
+  if (r.result === 'COCOK') return 'Siap difinalisasi';
+  if (r.result === 'SELISIH') return 'Ada beda nominal';
+  const missing = [
+    r.sources.some((s) => s.status === 'BELUM_ADA') ? 'mutasi' : '',
+    r.invoice.status === 'BELUM_ADA' ? 'invoice' : '',
+    r.faktur.status === 'BELUM_ADA' ? 'faktur' : '',
+  ].filter(Boolean);
+  return missing.length ? `Belum ada ${missing.join(', ')}` : 'Perlu diperiksa';
+}
 const idr = (v: string | number | undefined) =>
   new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 2 }).format(Number(v || 0));
 
@@ -90,10 +159,9 @@ async function load() {
   loading.value = true;
   errorMsg.value = '';
   try {
-    const qs = new URLSearchParams({ from: filters.value.from, to: filters.value.to, result: filters.value.result });
-    const res = await apiFetch<{ summary: typeof summary.value; rows: Row[] }>(`/reconciliation/three-way?${qs.toString()}`);
+    const qs = new URLSearchParams({ from: filters.value.from, to: filters.value.to, result: 'ALL' });
+    const res = await apiFetch<{ rows: Row[] }>(`/reconciliation/three-way?${qs.toString()}`);
     rows.value = res.data.rows;
-    summary.value = res.data.summary;
     if (detail.value) detail.value = rows.value.find((r) => r.paymentId === detail.value!.paymentId) ?? detail.value;
   } catch (err: any) {
     rows.value = [];
@@ -103,6 +171,15 @@ async function load() {
   }
 }
 
+// Notifikasi singkat setiap kali satu bagian Periksa tersimpan.
+const toast = ref('');
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+function showToast(msg = 'Tersimpan') {
+  toast.value = msg;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (toast.value = ''), 2200);
+}
+
 async function run<T>(fn: () => Promise<T>, okMsg?: string): Promise<T | null> {
   busy.value = true;
   errorMsg.value = '';
@@ -110,6 +187,7 @@ async function run<T>(fn: () => Promise<T>, okMsg?: string): Promise<T | null> {
   try {
     const out = await fn();
     if (okMsg) infoMsg.value = okMsg;
+    if (detail.value) showToast(okMsg || 'Tersimpan');
     return out;
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal memproses.';
@@ -135,13 +213,18 @@ async function autoMatch() {
 function openDetail(row: Row) {
   detail.value = row;
   candidates.value = {};
+  bankSel.value = {};
+  invoiceCands.value = [];
+  invoiceSel.value = row.invoice.id || '';
+  toast.value = '';
   cashNote.value = '';
+  void loadDetailOptions(row);
   discForm.value = { amount: '', cause: '' };
   fakturForm.value = {
     nomorFaktur: row.faktur.nomorFaktur || '',
     tanggalFaktur: row.faktur.tanggalFaktur || row.paymentDate,
-    dpp: row.faktur.dpp || '',
-    ppn: row.faktur.ppn || '',
+    dpp: toIdNumber(row.faktur.dpp || row.invoice.dppPpn),
+    ppn: toIdNumber(row.faktur.ppn || row.invoice.ppnAmount),
   };
 }
 
@@ -151,9 +234,121 @@ function applyRow(updated: Row | null) {
   rows.value = rows.value.map((r) => (r.paymentId === updated.paymentId ? updated : r));
 }
 
-async function loadCandidates(s: SourceRow) {
-  const res = await run(() => apiFetch<Candidate[]>(`/reconciliation/three-way/source-lines/${s.id}/bank-candidates`));
-  if (res) candidates.value = { ...candidates.value, [s.id]: res.data };
+// Dropdown mutasi (bisa dicari): semua mutasi masuk yang belum dipakai, per sumber bayar non-Tunai.
+const bankSel = ref<Record<string, string>>({});
+async function loadBankCandidates(s: SourceRow) {
+  try {
+    const res = await apiFetch<Candidate[]>(`/reconciliation/three-way/source-lines/${s.id}/bank-candidates?all=1`);
+    candidates.value = { ...candidates.value, [s.id]: res.data };
+  } catch (err: any) {
+    errorMsg.value = err.message || 'Gagal memuat mutasi bank.';
+  }
+}
+function bankOptions(s: SourceRow) {
+  return (candidates.value[s.id] || []).map((c) => ({
+    ...c,
+    optionLabel: `${c.referenceNo} · ${idr(c.amount)}`,
+    searchText: `${c.referenceNo} ${c.description} ${c.transactionDate} ${Math.round(Number(c.amount))}`,
+  }));
+}
+function selectedCandidate(s: SourceRow): Candidate | null {
+  return (candidates.value[s.id] || []).find((c) => c.id === bankSel.value[s.id]) || null;
+}
+async function saveBankMatch(s: SourceRow) {
+  const c = selectedCandidate(s);
+  if (!c) return;
+  await matchBank(s, c);
+  bankSel.value = { ...bankSel.value, [s.id]: '' };
+}
+
+// Dropdown invoice (bisa dicari): invoice unit yang sama yang masih punya sisa tagihan.
+const invoiceCands = ref<InvoiceCandidate[]>([]);
+const invoiceSel = ref('');
+const invoiceOptions = computed(() =>
+  invoiceCands.value.map((c) => ({
+    ...c,
+    optionLabel: `${c.docNumber} · ${c.customerName || '-'}`,
+    searchText: `${c.docNumber} ${c.customerName || ''} ${c.activityTitle || ''}`,
+  }))
+);
+const selectedInvoiceCand = computed(() => invoiceCands.value.find((c) => c.id === invoiceSel.value) || null);
+async function loadDetailOptions(row: Row) {
+  const tasks: Promise<unknown>[] = row.sources.filter((s) => s.kind === 'BANK' && !s.bank).map((s) => loadBankCandidates(s));
+  tasks.push(
+    apiFetch<InvoiceCandidate[]>(`/reconciliation/three-way/payments/${row.paymentId}/invoice-candidates`)
+      .then((res) => (invoiceCands.value = res.data))
+      .catch(() => (invoiceCands.value = []))
+  );
+  await Promise.all(tasks);
+}
+async function saveInvoice() {
+  if (!detail.value || !invoiceSel.value || invoiceSel.value === detail.value.invoice.id) return;
+  const res = await run(() =>
+    apiFetch<Row>(`/reconciliation/three-way/payments/${detail.value!.paymentId}/invoice`, {
+      method: 'PUT',
+      body: JSON.stringify({ customerInvoiceId: invoiceSel.value }),
+    })
+  );
+  if (res) {
+    applyRow(res.data);
+    await load();
+  }
+}
+
+// Finalisasi langsung dari Periksa kalau hasilnya sudah Cocok. Status invoice ikut (Lunas atau Belum Lunas).
+async function finalizeDetail() {
+  if (!detail.value) return;
+  const no = detail.value.receiptNumber;
+  const res = await run(() =>
+    apiFetch<{ kwitansiNumber?: string | null }>(`/revenue/daily-revenues/${detail.value!.paymentId}/finalize`, { method: 'POST', body: JSON.stringify({}) })
+  );
+  if (res) {
+    // Kwitansi terbit otomatis saat Final dan langsung masuk ke menu Kwitansi.
+    const msg = res.data.kwitansiNumber ? `${no} Final. Kwitansi ${res.data.kwitansiNumber} terbit di menu Kwitansi.` : `${no} difinalisasi.`;
+    infoMsg.value = msg;
+    showToast(msg);
+    await load();
+  }
+}
+
+// Ikon status di judul tiap bagian: ✓ cocok, ! ada beda angka, ○ belum diisi.
+function stateOf(key: string): string {
+  return checklist.value.find((c) => c.key === key)?.state || 'todo';
+}
+function stateIcon(key: string): string {
+  const st = stateOf(key);
+  return st === 'ok' ? '✓' : st === 'bad' ? '!' : '○';
+}
+
+// Status per bagian: bagian mana yang sudah lengkap.
+const checklist = computed(() => {
+  const d = detail.value;
+  if (!d) return [];
+  const sourcesDone = d.sources.length > 0 && d.sources.every((s) => s.status !== 'BELUM_ADA');
+  const sourcesOk = d.sources.length > 0 && d.sources.every((s) => s.status === 'COCOK');
+  return [
+    { key: 'mutasi', label: 'Mutasi/Tunai', state: sourcesOk ? 'ok' : sourcesDone ? 'bad' : 'todo' },
+    { key: 'invoice', label: 'Invoice', state: d.invoice.status === 'COCOK' ? 'ok' : d.invoice.status === 'SELISIH' ? 'bad' : 'todo' },
+    { key: 'faktur', label: 'Faktur', state: d.faktur.status === 'COCOK' ? 'ok' : d.faktur.status === 'SELISIH' ? 'bad' : 'todo' },
+  ];
+});
+
+// Detail invoice untuk pengecekan sebelum mencocokkan.
+const invDetail = ref<any | null>(null);
+async function openInvoiceDetail() {
+  if (!detail.value?.invoice.docNumber) return;
+  const docNumber = detail.value.invoice.docNumber;
+  const res = await run(() => apiFetch<any[]>(`/revenue/customer-invoices?search=${encodeURIComponent(docNumber)}`));
+  if (res) invDetail.value = res.data.find((x) => x.id === detail.value?.invoice.id) || res.data[0] || null;
+}
+async function openInvoiceFile() {
+  if (!invDetail.value) return;
+  await run(async () => {
+    const { blob } = await fetchApiBlob(`/revenue/customer-invoices/${invDetail.value.id}/proof`);
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  });
 }
 
 async function matchBank(s: SourceRow, c: Candidate) {
@@ -196,9 +391,25 @@ async function viewCashProof(row: Row, s: SourceRow) {
   });
 }
 
+/** Isian nominal format Indonesia: titik ribuan, koma desimal. "2.477.477,48" -> "2477477.48". */
 function moneyString(v: string): string {
-  const n = Number(String(v).replace(/\./g, '').replace(',', '.'));
+  const n = Number(String(v).replace(/[^\d,]/g, '').replace(',', '.'));
   return Number.isFinite(n) ? n.toFixed(2) : v;
+}
+/** Angka dari API ("2477477.48") ke tampilan isian ("2.477.477,48"). */
+function toIdNumber(v: string | number | null | undefined): string {
+  if (v === null || v === undefined || v === '') return '';
+  const n = Number(v);
+  return Number.isFinite(n) ? new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(n) : String(v);
+}
+/** Rapikan isian saat diketik: hanya angka dan satu koma, ribuan diberi titik. */
+function formatMoneyInput(raw: string): string {
+  const cleaned = raw.replace(/[^\d,]/g, '');
+  const [intPart, ...rest] = cleaned.split(',');
+  const intDigits = intPart.replace(/^0+(?=\d)/, '');
+  const grouped = intDigits ? new Intl.NumberFormat('id-ID').format(Number(intDigits)) : '';
+  if (!rest.length) return grouped;
+  return `${grouped || '0'},${rest.join('').slice(0, 2)}`;
 }
 
 async function saveFaktur() {
@@ -256,80 +467,120 @@ const canRecordDiscrepancy = computed(
   () => canEditDetail.value && detail.value?.result === 'SELISIH' && detail.value?.discrepancy?.status !== 'SELISIH'
 );
 
-const canEditDetail = computed(() => Boolean(detail.value && !detail.value.locked && detail.value.status === 'UNIT_VERIFIED'));
+const canFinalize = computed(() => Boolean(canEditDetail.value && detail.value?.result === 'COCOK' && auth.hasPermission('revenue:finalize')));
+const canEditDetail = computed(() => Boolean(detail.value && !detail.value.locked && ['UNIT_VERIFIED', 'PENDING_APPROVAL'].includes(detail.value.status)));
 
 onMounted(load);
 </script>
 
 <template>
-  <section class="poital-card tw">
-    <div class="card-head-row">
-      <div>
-        <h2 class="card-title">Rekonsiliasi Tiga Sumber Data</h2>
-        <span class="card-sub">
-          Pendapatan harian yang sudah diverifikasi Manajer Unit dicocokkan ke mutasi rekening koran, invoice, dan faktur pajak.
-          Nominal harus sama persis. Tunai diperiksa dari bukti yang diunggah.
-        </span>
+  <section class="tw-card">
+    <div class="dropx-card-head">
+      <form class="dropx-filter-row" @submit.prevent="load">
+        <div class="dropx-toolbar-left">
+          <div class="dropx-search-box">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+            <input v-model="searchQuery" type="search" class="dropx-search-input" placeholder="Cari no. bukti, pembayar, invoice, mutasi..." />
+          </div>
+          <select v-if="!isUnitScopedUser" v-model="unitFilter" class="pill-select compact" aria-label="Filter Unit Bisnis">
+            <option value="">Semua Unit</option>
+            <option v-for="u in unitOptions" :key="u" :value="u">Unit {{ unitShort(u) }}</option>
+          </select>
+          <input v-model="filters.from" type="date" class="pill-select" aria-label="Dari tanggal" required @change="load" />
+          <span class="tw-range-sep">s.d.</span>
+          <input v-model="filters.to" type="date" class="pill-select" aria-label="Sampai tanggal" required @change="load" />
+        </div>
+        <div class="dropx-toolbar-right">
+          <button
+            type="button"
+            class="pill-btn-navy"
+            :disabled="busy"
+            title="Pasangkan Buku Harian non-tunai dengan mutasi yang nominalnya sama persis dan tanggalnya H atau H+1"
+            @click="autoMatch"
+          >
+            Cocokkan Mutasi Otomatis
+          </button>
+        </div>
+      </form>
+
+      <div class="dropx-pill-row" role="group" aria-label="Filter Status Rekonsiliasi">
+        <button type="button" class="dx-filter-tab" :class="{ active: !statusTab }" @click="statusTab = ''">
+          Semua <span class="dx-count">{{ tabCounts.all }}</span>
+        </button>
+        <button type="button" class="dx-filter-tab" :class="{ active: statusTab === 'BELUM_LENGKAP' }" @click="pickTab('BELUM_LENGKAP')">
+          <span class="dx-dot dot-amber"></span> Belum Lengkap <span class="dx-count">{{ tabCounts.BELUM_LENGKAP }}</span>
+        </button>
+        <button type="button" class="dx-filter-tab" :class="{ active: statusTab === 'SELISIH' }" @click="pickTab('SELISIH')">
+          <span class="dx-dot dot-red"></span> Selisih <span class="dx-count">{{ tabCounts.SELISIH }}</span>
+        </button>
+        <button type="button" class="dx-filter-tab" :class="{ active: statusTab === 'COCOK' }" @click="pickTab('COCOK')">
+          <span class="dx-dot dot-emerald"></span> Cocok <span class="dx-count">{{ tabCounts.COCOK }}</span>
+        </button>
+        <button type="button" class="dx-filter-tab" :class="{ active: statusTab === 'FINAL' }" @click="pickTab('FINAL')">
+          <span class="dx-dot dot-blue"></span> Final <span class="dx-count">{{ tabCounts.FINAL }}</span>
+        </button>
       </div>
-      <button type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="autoMatch">Cocokkan Mutasi Otomatis</button>
     </div>
 
-    <form class="tw-filters" @submit.prevent="load">
-      <label>Dari <input v-model="filters.from" type="date" class="input" required /></label>
-      <label>Sampai <input v-model="filters.to" type="date" class="input" required /></label>
-      <label>
-        Hasil
-        <select v-model="filters.result" class="input">
-          <option value="ALL">Semua</option>
-          <option value="COCOK">Cocok</option>
-          <option value="SELISIH">Selisih</option>
-        </select>
-      </label>
-      <button type="submit" class="btn btn-sm" :disabled="loading">Tampilkan</button>
-      <span class="tw-summary">
-        {{ summary.total }} pendapatan · <strong class="ok">{{ summary.cocok }} Cocok</strong> ·
-        <strong class="bad">{{ summary.selisih }} Selisih</strong>
-      </span>
-    </form>
-
-    <div v-if="errorMsg" class="tw-alert" role="alert">{{ errorMsg }}</div>
-    <div v-if="infoMsg" class="tw-info" role="status">{{ infoMsg }}</div>
+    <div v-if="errorMsg && !detail" class="tw-alert tw-pad" role="alert">{{ errorMsg }}</div>
+    <div v-if="infoMsg" class="tw-info tw-pad" role="status">{{ infoMsg }}</div>
 
     <div class="table-wrap">
-      <table class="data-table">
+      <table class="clean-table">
         <thead>
           <tr>
-            <th>No. BH</th>
-            <th>Tanggal</th>
-            <th>Unit</th>
+            <th>No. Bukti</th>
             <th>Pembayar</th>
-            <th class="money-col">Total</th>
-            <th>Mutasi / Tunai</th>
+            <th class="col-num">Nominal</th>
+            <th>Mutasi</th>
             <th>Invoice</th>
             <th>Faktur</th>
-            <th>Hasil</th>
-            <th></th>
+            <th>Status</th>
+            <th class="col-num">Aksi</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-if="loading"><td colspan="10" class="tw-muted">Memuat...</td></tr>
-          <tr v-else-if="!rows.length"><td colspan="10" class="tw-muted">Tidak ada pendapatan pada rentang ini.</td></tr>
-          <tr v-for="r in rows" v-else :key="r.paymentId">
-            <td><span class="doc-code">{{ r.receiptNumber }}</span><div v-if="r.locked" class="tw-muted">Final</div></td>
-            <td>{{ r.paymentDate }}</td>
-            <td>{{ (r.businessUnitCode || '').replace(/^BU-/, '') }}</td>
-            <td>{{ r.payerName }}</td>
-            <td class="money-col">{{ idr(r.grossAmount) }}</td>
-            <td>
-              <span v-for="s in r.sources" :key="s.id" class="tw-chip" :data-s="s.status">{{ s.label }}</span>
+          <tr v-if="loading"><td colspan="8" class="empty-cell">Memuat...</td></tr>
+          <tr v-else-if="!visibleRows.length">
+            <td colspan="8" class="empty-cell">
+              {{ rows.length ? 'Tidak ada pendapatan yang cocok dengan filter saat ini.' : 'Belum ada pendapatan di Bendahara pada rentang ini.' }}
             </td>
-            <td><span class="tw-chip" :data-s="r.invoice.status">{{ r.invoice.docNumber || STATUS_LABEL[r.invoice.status] }}</span></td>
-            <td><span class="tw-chip" :data-s="r.faktur.status">{{ STATUS_LABEL[r.faktur.status] }}</span></td>
-            <td>
-              <span class="tw-result" :data-r="r.result">{{ r.result === 'COCOK' ? 'Cocok' : 'Selisih' }}</span>
-              <div v-if="r.discrepancy" class="tw-muted">{{ DISC_LABEL[r.discrepancy.status] || r.discrepancy.status }}</div>
+          </tr>
+          <tr v-for="r in visibleRows" v-else :key="r.paymentId">
+            <td class="nowrap">
+              <button type="button" class="doc-link-btn mono-code" title="Periksa rekonsiliasi" @click="openDetail(r)">{{ r.receiptNumber }}</button>
+              <div class="cell-sub">{{ r.paymentDate }}<template v-if="r.receivedByName"> · {{ r.receivedByName }}</template></div>
             </td>
-            <td><button type="button" class="btn btn-sm" @click="openDetail(r)">Periksa</button></td>
+            <td>
+              <div class="payer-line">
+                <strong class="payer-name-trim" :title="r.payerName || ''">{{ r.payerName || '-' }}</strong>
+                <span v-if="r.businessUnitCode" class="unit-mini-tag">{{ unitShort(r.businessUnitCode) }}</span>
+              </div>
+              <div class="cell-sub desc-single" :title="r.activityTitle || ''">{{ r.activityTitle || '-' }}<template v-if="r.rincianLabel"> · {{ r.rincianLabel }}</template></div>
+            </td>
+            <td class="col-num">
+              <strong class="money" :class="{ 'text-pos': r.locked }">{{ idr(r.grossAmount) }}</strong>
+            </td>
+            <td>
+              <div v-for="s in r.sources" :key="s.id" class="src-line">
+                <span v-if="s.kind === 'BANK' && s.bank" class="mono-code">{{ s.bank.referenceNo }}</span>
+                <span v-else-if="s.kind === 'MANUAL' && s.status !== 'BELUM_ADA'">Tunai <span class="cell-sub">diperiksa</span></span>
+              </div>
+            </td>
+            <td>
+              <template v-if="r.invoice.docNumber">
+                <div class="mono-code">{{ r.invoice.docNumber }}</div>
+                <div v-if="isStaged(r.invoice)" class="cell-sub">{{ STAGE_LABEL[r.invoice.paymentStage || 'PELUNASAN'] }} dari {{ idr(r.invoice.totalAmount) }}</div>
+              </template>
+            </td>
+            <td><span v-if="r.faktur.nomorFaktur" class="mono-code">{{ r.faktur.nomorFaktur }}</span></td>
+            <td class="nowrap">
+              <span class="tag-pill" :class="STATUS_PILL[tabOf(r) as Exclude<StatusTab, ''>].cls">{{ STATUS_PILL[tabOf(r) as Exclude<StatusTab, ''>].label }}</span>
+              <div class="cell-sub">{{ statusSub(r) }}</div>
+            </td>
+            <td class="col-num">
+              <button type="button" class="mini-action-btn" :class="r.locked ? '' : 'navy'" @click="openDetail(r)">{{ r.locked ? 'Lihat' : 'Periksa' }}</button>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -337,116 +588,298 @@ onMounted(load);
 
     <ModalDialog
       :open="Boolean(detail)"
-      :title="detail ? `Rekonsiliasi ${detail.receiptNumber}` : 'Rekonsiliasi'"
-      maxWidth="860px"
+      :title="detail ? `Periksa ${detail.receiptNumber}` : 'Periksa'"
+      maxWidth="880px"
       @close="detail = null"
     >
       <div v-if="detail" class="tw-detail">
         <div v-if="errorMsg" class="tw-alert" role="alert">{{ errorMsg }}</div>
-        <div class="tw-head">
-          <span>{{ detail.payerName }} · {{ detail.activityTitle }} · <strong>{{ idr(detail.grossAmount) }}</strong></span>
-          <span class="tw-result" :data-r="detail.result">{{ detail.result === 'COCOK' ? 'Cocok' : 'Selisih' }}</span>
-        </div>
-        <ul v-if="detail.reasons.length" class="tw-reasons">
-          <li v-for="(x, i) in detail.reasons" :key="i">{{ x }}</li>
-        </ul>
+
         <p v-if="detail.locked" class="tw-muted">Pendapatan sudah Final. Rekonsiliasi terkunci.</p>
 
-        <h4>1. Mutasi rekening koran dan Tunai</h4>
-        <div v-for="s in detail.sources" :key="s.id" class="tw-block">
-          <div class="tw-block-head">
-            <strong>{{ s.label }} {{ idr(s.amount) }}</strong>
-            <span class="tw-chip" :data-s="s.status">{{ STATUS_LABEL[s.status] }}</span>
+        <!-- 1. Detail Buku Harian: acuan yang dicocokkan ke mutasi, invoice, dan faktur di bawahnya -->
+        <section class="tw-section tw-bh">
+          <div class="tw-bh-head">
+            <h4>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="14" y2="11"/></svg>
+              Detail Buku Harian
+            </h4>
+            <span class="tag-pill strong tw-result-pill" :data-s="detail.result">{{ RESULT_LABEL[detail.result] }}</span>
           </div>
-          <template v-if="s.kind === 'BANK'">
-            <div v-if="s.bank" class="tw-line">
-              {{ s.bank.transactionDate }} · {{ s.bank.referenceNo }} · {{ idr(s.bank.amount) }}
-              <span v-if="Number(s.bank.difference) !== 0" class="bad">(selisih {{ idr(s.bank.difference) }})</span>
-              <button v-if="canEditDetail" type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="unmatchBank(s)">Lepas</button>
+          <div class="tw-picked tw-bh-grid">
+            <div><span>No. Bukti</span><strong class="mono">{{ detail.receiptNumber }}</strong></div>
+            <div><span>Tanggal</span><strong>{{ detail.paymentDate }}</strong></div>
+            <div><span>Unit</span><strong>{{ detail.businessUnitName || detail.businessUnitCode || '-' }}</strong></div>
+            <div><span>Pembayar</span><strong>{{ detail.payerName || '-' }}</strong></div>
+            <div><span>Operator</span><strong>{{ detail.receivedByName || '-' }}</strong></div>
+            <div><span>Nominal</span><strong>{{ idr(detail.grossAmount) }}</strong></div>
+            <div class="wide"><span>Kegiatan &amp; Rincian</span><strong>{{ detail.activityTitle || '-' }}<template v-if="detail.rincianLabel"> · {{ detail.rincianLabel }}</template></strong></div>
+            <div class="wide">
+              <span>Sumber bayar</span>
+              <strong>
+                <template v-for="(s, i) in detail.sources" :key="s.id">{{ i ? ' · ' : '' }}{{ s.label }} {{ idr(s.amount) }}</template>
+              </strong>
             </div>
-            <div v-if="s.bank && s.mdrFee" class="tw-line">
-              Potongan MDR {{ idr(s.mdrFee) }} dicatat {{ s.mdrRecordedByName }}
-              <button v-if="canEditDetail" type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="removeMdr(s)">Hapus MDR</button>
+          </div>
+        </section>
+
+        <!-- 2. Mutasi bank dan Tunai -->
+        <section class="tw-section">
+          <h4 class="tw-sec-title"><span class="tw-state" :data-state="stateOf('mutasi')" aria-hidden="true">{{ stateIcon('mutasi') }}</span>Mutasi Bank</h4>
+          <div v-for="s in detail.sources" :key="s.id" class="tw-block">
+            <div class="tw-block-head">
+              <strong>{{ s.label }} {{ idr(s.amount) }}</strong>
             </div>
-            <div v-else-if="s.bank && canEditDetail && MDR_SOURCES.includes(s.source) && Number(s.bank.difference) < 0" class="tw-line">
-              <button type="button" class="btn btn-sm" :disabled="busy" @click="recordMdr(s)">
-                Catat {{ idr(-Number(s.bank.difference)) }} sebagai potongan MDR
+
+            <template v-if="s.kind === 'BANK'">
+              <template v-if="s.bank">
+                <div class="tw-picked">
+                  <div><span>Kode</span><strong class="mono">{{ s.bank.referenceNo }}</strong></div>
+                  <div><span>Tanggal</span><strong>{{ s.bank.transactionDate }}</strong></div>
+                  <div><span>Nominal mutasi</span><strong>{{ idr(s.bank.amount) }}</strong></div>
+                  <div class="wide"><span>Uraian</span><strong>{{ s.bank.description }}</strong></div>
+                  <div v-if="Number(s.bank.difference) !== 0">
+                    <span>Selisih (mutasi − Buku Harian)</span><strong class="bad">{{ idr(s.bank.difference) }}</strong>
+                  </div>
+                  <div v-if="s.mdrFee"><span>Potongan MDR</span><strong>{{ idr(s.mdrFee) }} · {{ s.mdrRecordedByName }}</strong></div>
+                </div>
+                <div v-if="canEditDetail" class="tw-picker-actions">
+                  <button v-if="s.mdrFee" type="button" class="pill-btn-soft" :disabled="busy" @click="removeMdr(s)">Hapus MDR</button>
+                  <button
+                    v-else-if="MDR_SOURCES.includes(s.source) && Number(s.bank.difference) < 0"
+                    type="button"
+                    class="pill-btn-soft"
+                    :disabled="busy"
+                    @click="recordMdr(s)"
+                  >
+                    Catat {{ idr(-Number(s.bank.difference)) }} sebagai potongan MDR
+                  </button>
+                  <button type="button" class="pill-btn-soft" :disabled="busy" @click="unmatchBank(s)">Lepas Mutasi</button>
+                </div>
+              </template>
+
+              <template v-else-if="canEditDetail">
+                <div class="tw-pick-row">
+                  <Select
+                    v-model="bankSel[s.id]"
+                    :options="bankOptions(s)"
+                    optionLabel="optionLabel"
+                    optionValue="id"
+                    :filterFields="['searchText']"
+                    filter
+                    filterPlaceholder="Cari kode, uraian, tanggal, atau nominal..."
+                    emptyFilterMessage="Mutasi tidak ditemukan"
+                    emptyMessage="Belum ada mutasi yang belum dipakai. Upload dulu di Mutasi Bank."
+                    placeholder="Pilih mutasi bank..."
+                    class="poital-pv-select"
+                    :loading="!candidates[s.id]"
+                  >
+                    <template #option="{ option }">
+                      <div class="tw-opt">
+                        <div class="tw-opt-top">
+                          <span class="mono">{{ option.referenceNo }}</span>
+                          <strong>{{ idr(option.amount) }}</strong>
+                        </div>
+                        <div class="tw-opt-sub">{{ option.transactionDate }} · {{ option.description }}</div>
+                      </div>
+                    </template>
+                  </Select>
+                  <button type="button" class="pill-btn-navy" :disabled="busy || !selectedCandidate(s)" @click="saveBankMatch(s)">Simpan</button>
+                </div>
+                <div v-if="selectedCandidate(s)" class="tw-picked">
+                  <div><span>Kode</span><strong class="mono">{{ selectedCandidate(s)!.referenceNo }}</strong></div>
+                  <div><span>Tanggal</span><strong>{{ selectedCandidate(s)!.transactionDate }}</strong></div>
+                  <div><span>Nominal mutasi</span><strong>{{ idr(selectedCandidate(s)!.amount) }}</strong></div>
+                  <div class="wide"><span>Uraian</span><strong>{{ selectedCandidate(s)!.description }}</strong></div>
+                  <div>
+                    <span>Selisih ({{ s.label }} − mutasi)</span>
+                    <strong :class="Number(s.amount) - Number(selectedCandidate(s)!.amount) === 0 ? 'ok' : 'bad'">
+                      {{ idr(Number(s.amount) - Number(selectedCandidate(s)!.amount)) }}
+                    </strong>
+                  </div>
+                </div>
+              </template>
+              <p v-else class="tw-muted">Belum ada mutasi.</p>
+            </template>
+
+            <template v-else>
+              <div class="tw-line">
+                <button v-if="s.hasProof" type="button" class="pill-btn-soft" @click="viewCashProof(detail, s)">Lihat bukti Tunai</button>
+                <span v-else class="bad">Bukti Tunai belum diunggah</span>
+                <span v-if="s.cashCheckedByName" class="tw-muted">
+                  Diperiksa {{ s.cashCheckedByName }}: {{ s.status === 'COCOK' ? 'Cocok' : 'Selisih' }}{{ s.cashCheckNote ? `, ${s.cashCheckNote}` : '' }}
+                </span>
+              </div>
+              <div v-if="canEditDetail" class="tw-line">
+                <button type="button" class="pill-btn-soft ok-btn" :disabled="busy" @click="cashCheck(s, 'COCOK')">Tunai Cocok</button>
+                <input v-model="cashNote" type="text" class="input tw-grow" maxlength="500" placeholder="Alasan kalau Tunai tidak sesuai" />
+                <button type="button" class="pill-btn-soft bad-btn" :disabled="busy || cashNote.trim().length < 5" @click="cashCheck(s, 'SELISIH')">Tunai Selisih</button>
+              </div>
+            </template>
+          </div>
+        </section>
+
+        <!-- 3. Invoice -->
+        <section class="tw-section">
+          <h4 class="tw-sec-title"><span class="tw-state" :data-state="stateOf('invoice')" aria-hidden="true">{{ stateIcon('invoice') }}</span>Invoice</h4>
+          <div class="tw-block">
+            <div v-if="canEditDetail" class="tw-pick-row">
+              <Select
+                v-model="invoiceSel"
+                :options="invoiceOptions"
+                optionLabel="optionLabel"
+                optionValue="id"
+                :filterFields="['searchText']"
+                filter
+                filterPlaceholder="Cari nomor invoice, pelanggan, atau kegiatan..."
+                emptyFilterMessage="Invoice tidak ditemukan"
+                emptyMessage="Tidak ada invoice unit ini yang masih punya sisa tagihan"
+                placeholder="Pilih invoice..."
+                class="poital-pv-select"
+              >
+                <template #option="{ option }">
+                  <div class="tw-opt">
+                    <div class="tw-opt-top">
+                      <span class="mono">{{ option.docNumber }}</span>
+                      <strong>Sisa {{ idr(option.balanceDue) }}</strong>
+                    </div>
+                    <div class="tw-opt-sub">
+                      {{ option.customerName || '-' }}<template v-if="option.activityTitle"> · {{ option.activityTitle }}</template>
+                      <template v-if="option.current"> · tertaut sekarang</template>
+                    </div>
+                  </div>
+                </template>
+              </Select>
+              <button
+                type="button"
+                class="pill-btn-navy"
+                :disabled="busy || !invoiceSel || invoiceSel === detail.invoice.id"
+                @click="saveInvoice"
+              >
+                Simpan
               </button>
             </div>
-            <template v-else-if="canEditDetail">
-              <button type="button" class="btn btn-sm" :disabled="busy" @click="loadCandidates(s)">Pilih mutasi</button>
-              <ul v-if="candidates[s.id]" class="tw-cands">
-                <li v-if="!candidates[s.id].length" class="tw-muted">Tidak ada mutasi masuk di sekitar tanggal ini.</li>
-                <li v-for="c in candidates[s.id]" :key="c.id">
-                  <span>{{ c.transactionDate }} · {{ c.referenceNo }} · {{ idr(c.amount) }}</span>
-                  <span v-if="Number(c.difference) !== 0" class="bad">selisih {{ idr(c.difference) }}</span>
-                  <button type="button" class="btn btn-sm btn-ghost" :disabled="busy" @click="matchBank(s, c)">Pilih</button>
-                </li>
-              </ul>
+            <template v-if="detail.invoice.id">
+              <div class="tw-picked">
+                <div><span>No. Invoice</span><strong class="mono">{{ detail.invoice.docNumber }}</strong></div>
+                <div><span>Pelanggan</span><strong>{{ detail.invoice.customerName || '-' }}</strong></div>
+                <div><span>Total invoice</span><strong>{{ idr(detail.invoice.totalAmount) }}</strong></div>
+                <div>
+                  <span>{{ isStaged(detail.invoice) ? `Tagihan tahap ini (${STAGE_LABEL[detail.invoice.paymentStage || 'PELUNASAN']})` : 'Tagihan' }}</span>
+                  <strong>{{ idr(invoiceAmount(detail.invoice)) }}</strong>
+                </div>
+                <div><span>Sisa sebelum catatan ini</span><strong>{{ idr(detail.invoice.balanceBefore ?? detail.invoice.totalAmount) }}</strong></div>
+                <div>
+                  <span>Selisih (Buku Harian − tagihan)</span>
+                  <strong :class="Number(detail.invoice.difference || 0) === 0 ? 'ok' : 'bad'">{{ idr(detail.invoice.difference) }}</strong>
+                </div>
+              </div>
+              <div class="tw-picker-actions">
+                <button type="button" class="pill-btn-soft" :disabled="busy" @click="openInvoiceDetail">Lihat detail invoice</button>
+              </div>
             </template>
-          </template>
-          <template v-else>
-            <div class="tw-line">
-              <button v-if="s.hasProof" type="button" class="btn btn-sm btn-ghost" @click="viewCashProof(detail, s)">Lihat bukti Tunai</button>
-              <span v-else class="bad">Bukti Tunai belum diunggah</span>
-              <span v-if="s.cashCheckedByName" class="tw-muted">Diperiksa {{ s.cashCheckedByName }}{{ s.cashCheckNote ? `: ${s.cashCheckNote}` : '' }}</span>
-            </div>
-            <div v-if="canEditDetail" class="tw-line">
-              <button type="button" class="btn btn-sm btn-success" :disabled="busy" @click="cashCheck(s, 'COCOK')">Cocok</button>
-              <input v-model="cashNote" type="text" class="input" maxlength="500" placeholder="Alasan selisih (wajib untuk Selisih)" />
-              <button type="button" class="btn btn-sm btn-danger" :disabled="busy || cashNote.trim().length < 5" @click="cashCheck(s, 'SELISIH')">Selisih</button>
-            </div>
-          </template>
-        </div>
-
-        <h4>2. Invoice</h4>
-        <div class="tw-block">
-          <template v-if="detail.invoice.id">
-            <div class="tw-block-head">
-              <strong>{{ detail.invoice.docNumber }} · {{ detail.invoice.customerName || '-' }} · {{ idr(detail.invoice.totalAmount) }}</strong>
-              <span class="tw-chip" :data-s="detail.invoice.status">{{ STATUS_LABEL[detail.invoice.status] }}</span>
-            </div>
-          </template>
-          <p v-else class="bad">Invoice belum ditautkan. Kembalikan ke Staf Unit untuk memilih invoice.</p>
-        </div>
-
-        <h4>3. Faktur pajak</h4>
-        <div class="tw-block">
-          <p v-if="!detail.invoice.id" class="tw-muted">Faktur pajak diisi per invoice.</p>
-          <template v-else>
-            <div class="tw-block-head">
-              <span>{{ detail.faktur.nomorFaktur || 'Belum diisi' }}</span>
-              <span class="tw-chip" :data-s="detail.faktur.status">{{ STATUS_LABEL[detail.faktur.status] }}</span>
-            </div>
-            <form v-if="canEditDetail" class="tw-faktur" @submit.prevent="saveFaktur">
-              <label>Nomor faktur <input v-model="fakturForm.nomorFaktur" type="text" class="input" maxlength="30" required /></label>
-              <label>Tanggal <input v-model="fakturForm.tanggalFaktur" type="date" class="input" required /></label>
-              <label>DPP <input v-model="fakturForm.dpp" type="text" inputmode="decimal" class="input" placeholder="0.00" required /></label>
-              <label>PPN <input v-model="fakturForm.ppn" type="text" inputmode="decimal" class="input" placeholder="0.00" required /></label>
-              <button type="submit" class="btn btn-sm btn-primary" :disabled="busy">Simpan faktur</button>
-            </form>
-            <LampiranPanel
-              module="FAKTUR_PAJAK"
-              :entity-id="detail.invoice.id"
-              :document-types="[{ value: 'FAKTUR_PAJAK', label: 'File faktur pajak' }]"
-              :can-upload="canEditDetail"
-            />
-          </template>
-        </div>
-
-        <h4>4. Selisih</h4>
-        <div class="tw-block">
-          <div v-if="detail.discrepancy" class="tw-line">
-            <span class="doc-code">{{ detail.discrepancy.docNumber }}</span>
-            <span>{{ DISC_LABEL[detail.discrepancy.status] || detail.discrepancy.status }}</span>
-            <RouterLink :to="`/penerimaan/selisih?id=${detail.discrepancy.id}`" class="btn btn-sm btn-ghost">Buka</RouterLink>
+            <p v-else-if="!canEditDetail" class="tw-muted">Belum ada invoice.</p>
           </div>
-          <form v-if="canRecordDiscrepancy" class="tw-faktur" @submit.prevent="createDiscrepancy">
-            <label>Nominal selisih <input v-model="discForm.amount" type="text" inputmode="decimal" class="input" placeholder="0.00" required /></label>
-            <label class="tw-grow">Penyebab <input v-model="discForm.cause" type="text" class="input" maxlength="1000" required /></label>
-            <button type="submit" class="btn btn-sm btn-danger" :disabled="busy || discForm.cause.trim().length < 5">Catat dan kirim ke Manajer Unit</button>
-          </form>
-          <p v-else-if="!detail.discrepancy" class="tw-muted">Tidak ada selisih tercatat.</p>
+        </section>
+
+        <!-- 4. Faktur pajak -->
+        <section class="tw-section">
+          <h4 class="tw-sec-title"><span class="tw-state" :data-state="stateOf('faktur')" aria-hidden="true">{{ stateIcon('faktur') }}</span>Faktur Pajak</h4>
+          <div class="tw-block">
+            <p v-if="!detail.invoice.id" class="tw-muted">Pilih invoice dulu. Faktur pajak diisi per invoice.</p>
+            <template v-else>
+              <p v-if="canEditDetail" class="tw-muted">
+                Salin dari faktur pajak keluaran yang terbit di Coretax untuk invoice ini. Nomor faktur 17 digit, contoh 04002600000012345.
+                DPP dan PPN sudah terisi dari invoice ({{ idr(detail.invoice.dppPpn) }} dan {{ idr(detail.invoice.ppnAmount) }}), ubah kalau di faktur berbeda.
+              </p>
+              <form v-if="canEditDetail" class="tw-faktur" @submit.prevent="saveFaktur">
+                <label>Nomor faktur <input v-model="fakturForm.nomorFaktur" type="text" class="input" maxlength="30" placeholder="04002600000012345" required /></label>
+                <label>Tanggal faktur <input v-model="fakturForm.tanggalFaktur" type="date" class="input" required /></label>
+                <label>DPP
+                  <span class="tw-money"><span>Rp</span><input :value="fakturForm.dpp" type="text" inputmode="decimal" class="input" placeholder="2.477.477,48" required @input="fakturForm.dpp = formatMoneyInput(($event.target as HTMLInputElement).value); ($event.target as HTMLInputElement).value = fakturForm.dpp" /></span>
+                </label>
+                <label>PPN
+                  <span class="tw-money"><span>Rp</span><input :value="fakturForm.ppn" type="text" inputmode="decimal" class="input" placeholder="272.522,52" required @input="fakturForm.ppn = formatMoneyInput(($event.target as HTMLInputElement).value); ($event.target as HTMLInputElement).value = fakturForm.ppn" /></span>
+                </label>
+                <button type="submit" class="pill-btn-navy" :disabled="busy">Simpan</button>
+              </form>
+              <p v-else-if="detail.faktur.nomorFaktur" class="tw-line">
+                <span class="mono">{{ detail.faktur.nomorFaktur }}</span> · {{ detail.faktur.tanggalFaktur }} · DPP {{ idr(detail.faktur.dpp) }} · PPN {{ idr(detail.faktur.ppn) }}
+              </p>
+              <LampiranPanel
+                module="FAKTUR_PAJAK"
+                :entity-id="detail.invoice.id"
+                :document-types="[{ value: 'FAKTUR_PAJAK', label: 'File faktur pajak' }]"
+                :can-upload="canEditDetail"
+              />
+            </template>
+          </div>
+        </section>
+
+        <!-- 5. Catat Selisih Resmi: hanya kalau memang ada beda angka -->
+        <section v-if="detail.result === 'SELISIH' || detail.discrepancy" class="tw-section">
+          <h4>Catat Selisih Resmi</h4>
+          <div class="tw-block">
+            <p class="tw-muted">
+              DP dan termin tidak dihitung selisih selama nominalnya tidak melebihi sisa tagihan. Selisih di sini berarti angka memang tidak sama,
+              misalnya mutasi lebih kecil dari Buku Harian atau pelunasan tidak sama dengan sisa tagihan.
+            </p>
+            <div v-if="detail.discrepancy" class="tw-line">
+              <span class="mono">{{ detail.discrepancy.docNumber }}</span>
+              <span>{{ DISC_LABEL[detail.discrepancy.status] || detail.discrepancy.status }}</span>
+              <RouterLink :to="`/penerimaan/selisih?id=${detail.discrepancy.id}`" class="pill-btn-soft tw-link-btn">Buka</RouterLink>
+            </div>
+            <form v-if="canRecordDiscrepancy" class="tw-faktur" @submit.prevent="createDiscrepancy">
+              <label>Nominal selisih
+                <span class="tw-money"><span>Rp</span><input :value="discForm.amount" type="text" inputmode="decimal" class="input" placeholder="0" required @input="discForm.amount = formatMoneyInput(($event.target as HTMLInputElement).value); ($event.target as HTMLInputElement).value = discForm.amount" /></span>
+              </label>
+              <label class="tw-grow">Penyebab <input v-model="discForm.cause" type="text" class="input" maxlength="1000" required /></label>
+              <button type="submit" class="pill-btn-navy" :disabled="busy || discForm.cause.trim().length < 5">Kirim ke Manajer Unit</button>
+            </form>
+          </div>
+        </section>
+
+        <div class="tw-foot">
+          <span v-if="toast" class="tw-toast" role="status">✓ {{ toast }}</span>
+          <button type="button" class="pill-btn-soft" @click="detail = null">Tutup</button>
+          <button v-if="canFinalize" type="button" class="pill-btn-navy" :disabled="busy" @click="finalizeDetail">Finalisasi</button>
+        </div>
+      </div>
+    </ModalDialog>
+
+    <ModalDialog :open="Boolean(invDetail)" :title="invDetail ? `Detail Invoice ${invDetail.docNumber}` : 'Detail Invoice'" maxWidth="760px" @close="invDetail = null">
+      <div v-if="invDetail" class="tw-detail">
+        <div class="tw-picked">
+          <div><span>Pelanggan</span><strong>{{ invDetail.customer?.name || '-' }}</strong></div>
+          <div><span>Unit</span><strong>{{ invDetail.businessUnit?.name || '-' }}</strong></div>
+          <div><span>Tanggal</span><strong>{{ String(invDetail.issueDate || '').slice(0, 10) }}</strong></div>
+          <div><span>Jatuh tempo</span><strong>{{ String(invDetail.dueDate || '').slice(0, 10) }}</strong></div>
+          <div><span>Jenis tagihan</span><strong>{{ invDetail.invoiceType === 'UANG_MUKA' ? 'Uang Muka' : invDetail.invoiceType === 'TERMIN' ? 'Termin' : 'Pelunasan' }}</strong></div>
+          <div><span>Skema pajak</span><strong>{{ invDetail.taxScheme || '-' }}</strong></div>
+          <div class="wide"><span>Uraian kegiatan</span><strong>{{ invDetail.activityTitle || '-' }}</strong></div>
+        </div>
+        <table class="tw-table">
+          <thead>
+            <tr><th>Layanan</th><th class="num">Volume</th><th class="num">Durasi</th><th class="num">Harga satuan</th><th class="num">Jumlah</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="l in invDetail.lines || []" :key="l.id">
+              <td>{{ l.description }}</td>
+              <td class="num">{{ Number(l.quantity) }}</td>
+              <td class="num">{{ Number(l.duration || 1) }} {{ l.durationUnit || '' }}</td>
+              <td class="num">{{ idr(l.unitPrice) }}</td>
+              <td class="num">{{ idr(l.lineTotal) }}</td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr><td colspan="4" class="num">Subtotal</td><td class="num">{{ idr(invDetail.subtotal) }}</td></tr>
+            <tr><td colspan="4" class="num">Pajak</td><td class="num">{{ idr(invDetail.taxAmount) }}</td></tr>
+            <tr><td colspan="4" class="num"><strong>Total</strong></td><td class="num"><strong>{{ idr(invDetail.totalAmount) }}</strong></td></tr>
+          </tfoot>
+        </table>
+        <div class="tw-picker-actions">
+          <button v-if="invDetail.invoiceProof || invDetail.proofFileName" type="button" class="btn btn-sm" @click="openInvoiceFile">Lihat file invoice</button>
+          <button type="button" class="btn btn-sm btn-ghost" @click="invDetail = null">Tutup</button>
         </div>
       </div>
     </ModalDialog>
@@ -454,9 +887,71 @@ onMounted(load);
 </template>
 
 <style scoped>
-.tw-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 12px 0; }
-.tw-filters label { display: flex; flex-direction: column; font-size: 0.8rem; gap: 4px; }
-.tw-summary { margin-left: auto; font-size: 0.85rem; }
+.tw-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05); }
+.tw-pad { margin: 0 20px 12px; }
+.clean-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.clean-table th { text-align: left; padding: 11px 14px; color: #6b7280; background: #fafafa; font-size: 12px; font-weight: 500; border-top: 1px solid #e5e7eb; border-bottom: 1px solid #e5e7eb; white-space: nowrap; }
+.clean-table td { padding: 12px 14px; color: #111827; border-bottom: 1px solid #f3f4f6; vertical-align: middle; }
+.clean-table tbody tr:hover td { background: rgba(249, 250, 251, 0.85); }
+.col-num { text-align: right !important; white-space: nowrap; }
+.nowrap { white-space: nowrap; }
+.empty-cell { text-align: center; padding: 32px !important; color: #6b7280; }
+.cell-sub { font-size: 12px; color: #6b7280; margin-top: 2px; }
+.cell-main { font-size: 13px; margin-bottom: 4px; }
+.mono-code { font-variant-numeric: tabular-nums; font-weight: 600; }
+.src-line { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
+.tag-pill { display: inline-flex; align-items: center; height: 22px; padding: 2px 10px; border-radius: 9999px; font-size: 12px; font-weight: 500; white-space: nowrap; background: #f3f4f6; color: #6b7280; }
+.tag-pill.strong { font-weight: 600; }
+.tag-pill[data-s='COCOK'] { background: rgba(16, 185, 129, 0.12); color: #059669; }
+.tag-pill[data-s='SELISIH'] { background: rgba(239, 68, 68, 0.12); color: #dc2626; }
+.tag-pill[data-s='BELUM_ADA'] { background: rgba(245, 158, 11, 0.14); color: #b45309; }
+.tag-pill[data-s='BELUM_LENGKAP'] { background: rgba(245, 158, 11, 0.14); color: #b45309; }
+.tag-pill.ok { background: rgba(16, 185, 129, 0.12); color: #059669; }
+.tag-pill.info { background: rgba(59, 130, 246, 0.12); color: #2563eb; }
+.tag-pill.danger { background: rgba(239, 68, 68, 0.12); color: #dc2626; }
+.tag-pill.warn-soft { background: rgba(245, 158, 11, 0.14); color: #d97706; }
+
+.dropx-card-head { padding: 14px 18px 12px; display: flex; flex-direction: column; gap: 10px; }
+.dropx-filter-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 0; }
+.dropx-toolbar-left, .dropx-toolbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dropx-search-box { position: relative; display: flex; align-items: center; width: 290px; max-width: 100%; }
+.dropx-search-box svg { position: absolute; left: 11px; color: #6b7280; pointer-events: none; }
+.dropx-search-input { width: 100%; height: 36px; padding: 0 12px 0 34px; border-radius: 8px; border: 1px solid #e5e7eb; background: #fff; color: #111827; font-size: 13.5px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); outline: none; }
+.dropx-search-input:focus, .pill-select:focus { border-color: #034693; box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.2); }
+.pill-select { height: 36px; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 0 12px; font-size: 13.5px; color: #111827; outline: none; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
+.pill-select.compact { padding: 0 30px 0 11px; font-size: 13px; appearance: none; -webkit-appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 10px center; background-size: 14px 14px; cursor: pointer; }
+.tw-money { position: relative; display: flex; align-items: center; }
+.tw-money > span { position: absolute; left: 10px; font-size: 13px; color: #6b7280; pointer-events: none; }
+.tw-money > .input { padding-left: 32px; width: 100%; font-variant-numeric: tabular-nums; }
+.tw-range-sep { font-size: 12.5px; color: #6b7280; }
+.dropx-pill-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.dx-filter-tab { height: 32px; padding: 0 12px; border: none; border-radius: 6px; background: transparent; color: #6b7280; font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; transition: background 140ms ease, color 140ms ease; }
+.dx-filter-tab:hover:not(.active) { background: #f3f4f6; color: #111827; }
+.dx-filter-tab.active { background: #034693; color: #fff; }
+.dx-count { font-size: 11.5px; font-weight: 500; padding: 1px 6px; border-radius: 9999px; background: #f3f4f6; color: #6b7280; }
+.dx-filter-tab.active .dx-count { background: rgba(255, 255, 255, 0.22); color: #fff; }
+.dx-dot { width: 6px; height: 6px; border-radius: 9999px; flex-shrink: 0; }
+.dx-filter-tab.active .dx-dot { background: #fff; }
+.dot-emerald { background: #10b981; }
+.dot-blue { background: #3b82f6; }
+.dot-amber { background: #f59e0b; }
+.dot-red { background: #ef4444; }
+.doc-link-btn { border: none; background: transparent; padding: 0; text-align: left; cursor: pointer; white-space: nowrap; color: #034693; font-size: 13.5px; text-underline-offset: 3px; }
+.doc-link-btn:hover { color: #023470; text-decoration: underline; text-decoration-color: rgba(3, 70, 147, 0.38); }
+.payer-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.payer-line strong { font-weight: 500; color: #111827; }
+.payer-name-trim { max-width: 160px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.desc-single { max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.unit-mini-tag { display: inline-block; padding: 1px 7px; border-radius: 9999px; background: #f3f4f6; color: #4b5563; font-size: 11px; font-weight: 500; }
+.money { font-variant-numeric: tabular-nums; font-weight: 600; }
+.text-pos { color: #059669; }
+.mini-action-btn { border: 1px solid #e5e7eb; border-radius: 6px; padding: 3px 10px; height: 27px; font-size: 12px; font-weight: 500; background: #fff; color: #374151; cursor: pointer; white-space: nowrap; }
+.mini-action-btn:hover { background: #f3f4f6; color: #111827; }
+.mini-action-btn.navy { background: #034693; border-color: #034693; color: #fff; }
+.mini-action-btn.navy:hover { background: #023470; }
+.pill-btn-navy { height: 36px; padding: 0 14px; border: none; border-radius: 8px; background: #0b2144; color: #fff; font-size: 13.5px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.pill-btn-navy:disabled, .pill-btn-soft:disabled { opacity: 0.6; cursor: not-allowed; }
+.pill-btn-soft { height: 36px; padding: 0 14px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; color: #111827; font-size: 13.5px; font-weight: 500; cursor: pointer; }
 .ok { color: #047857; }
 .bad { color: #b91c1c; }
 .tw-alert { padding: 8px 10px; border-radius: 8px; background: #fdecec; color: #9b1c1c; font-size: 0.85rem; margin-bottom: 8px; }
@@ -481,4 +976,72 @@ onMounted(load);
 .tw-faktur { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 .tw-faktur label { display: flex; flex-direction: column; font-size: 0.78rem; gap: 3px; }
 .tw-grow { flex: 1; min-width: 220px; }
+.tw-inline { display: inline-flex; align-items: center; gap: 8px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
+
+/* Tabel */
+.table-wrap { overflow-x: auto; }
+.tw-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.tw-table thead th {
+  background: #f8fafc; color: #475569; font-weight: 600; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.03em;
+  text-align: left; padding: 10px 12px; border-bottom: 1px solid #e5e7eb; white-space: nowrap;
+}
+.tw-table tbody td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+.tw-table tbody tr:hover td { background: #f8fbff; }
+.tw-table tbody tr:last-child td { border-bottom: none; }
+.tw-table tfoot td { padding: 6px 12px; border-top: 1px solid #f1f5f9; }
+.tw-table .num, .tw-table .money-col { text-align: right; white-space: nowrap; }
+
+/* Dropdown mutasi */
+.tw-picker { position: relative; display: flex; flex-direction: column; gap: 8px; }
+.tw-picker-label { font-size: 0.78rem; color: #475569; font-weight: 600; }
+.tw-picker-list {
+  position: absolute; top: 58px; left: 0; right: 0; z-index: 20; list-style: none; margin: 0; padding: 4px;
+  max-height: 260px; overflow-y: auto; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
+}
+.tw-picker-list li { display: grid; grid-template-columns: 150px 1fr auto; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 0.82rem; }
+.tw-picker-list li.tw-muted { display: block; cursor: default; }
+.tw-picker-list li:hover, .tw-picker-list li[aria-selected='true'] { background: #eff6ff; }
+.tw-picker-desc { color: #475569; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tw-picked { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; padding: 12px; border-radius: 10px; background: #f8fafc; }
+.tw-picked > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tw-picked > div.wide { grid-column: 1 / -1; }
+.tw-picked span { font-size: 0.74rem; color: #64748b; }
+.tw-picked strong { font-size: 0.86rem; color: #0f172a; overflow-wrap: anywhere; }
+.tw-picked strong.ok { color: #047857; }
+.tw-picked strong.bad { color: #b91c1c; }
+.tw-picker-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.tw-section { display: flex; flex-direction: column; gap: 8px; }
+.tw-section h4 { margin: 4px 0 0; font-size: 13.5px; font-weight: 600; color: #0f172a; }
+.tw-status-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.tw-result-pill { height: 26px; font-size: 13px; }
+.tag-pill[data-s='BELUM_LENGKAP'] { background: #f1f5f9; color: #475569; }
+.tw-checklist { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.tw-checklist li { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px; font-size: 12.5px; background: #f8fafc; border: 1px solid #e2e8f0; color: #64748b; }
+.tw-checklist li[data-state='ok'] { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.tw-checklist li[data-state='bad'] { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+.tw-pick-row { display: flex; gap: 8px; align-items: center; }
+.tw-pick-row .poital-pv-select { flex: 1; }
+.tw-opt { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; }
+.tw-opt-top { display: flex; justify-content: space-between; gap: 12px; }
+.tw-opt-sub { font-size: 12px; color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tw-foot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid #f1f5f9; }
+.tw-toast { margin-right: auto; padding: 6px 12px; border-radius: 8px; background: #ecfdf5; color: #047857; font-size: 13px; font-weight: 500; }
+.tw-link-btn { display: inline-flex; align-items: center; text-decoration: none; }
+.ok-btn { color: #047857; border-color: #a7f3d0; }
+.bad-btn { color: #b91c1c; border-color: #fecaca; }
+.muted { color: #64748b; }
+.poital-pv-select { width: 100%; min-width: 0; height: 40px; display: flex; align-items: center; border-radius: 10px !important; border: 1px solid #cbd5e1 !important; background: #fff !important; font-size: 0.88rem; }
+:deep(.poital-pv-select .p-select-label) { padding: 0 4px 0 12px; font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:deep(.poital-pv-select .p-select-label.p-placeholder) { color: #6b7280; }
+:deep(.poital-pv-select .p-select-dropdown) { width: 36px; color: #6b7280; }
+.tw-bh { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 12px 14px; }
+.tw-bh-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.tw-bh-head h4 { display: inline-flex; align-items: center; gap: 8px; margin: 0; color: #034693; }
+.tw-bh-grid { background: transparent; padding: 4px 0 0; }
+.tw-sec-title { display: inline-flex; align-items: center; gap: 8px; }
+.tw-state { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #f1f5f9; color: #94a3b8; }
+.tw-state[data-state='ok'] { background: #d1fae5; color: #047857; }
+.tw-state[data-state='bad'] { background: #fee2e2; color: #b91c1c; }
 </style>

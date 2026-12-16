@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import { linkTestInvoice, cleanupTestInvoices } from './support/daily-invoice.js';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 
@@ -90,6 +91,7 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
     for (const l of lines) {
       expect((await request(app).post(`${DAILY}/${id}/lines/${l.source}/proof`).set(auth('staff')).send({ dataUrl: PNG, fileName: 'b.png' })).status).toBe(201);
     }
+    await linkTestInvoice(tokens.staff, id);
     expect((await request(app).post(`${DAILY}/${id}/submit`).set(auth('staff')).send({})).status).toBe(200);
     expect((await request(app).post(`${DAILY}/${id}/verify`).set(auth('unitManager')).send({})).status).toBe(200);
     return res.body.data;
@@ -125,6 +127,8 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
     importId = imp.id;
     created.imports.push(imp.id);
   });
+
+  afterAll(cleanupTestInvoices);
 
   afterAll(async () => {
     const payments = await prisma.payment.findMany({ where: { id: { in: created.payments } }, select: { journalEntryId: true } });
@@ -196,9 +200,9 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
       matchedId = rev.id;
       expect(rev.customerInvoiceId).toBe(inv.id);
 
-      // Awalnya Selisih: mutasi, faktur, dan pemeriksaan Tunai belum ada.
+      // Awalnya Belum Lengkap: mutasi, faktur, dan pemeriksaan Tunai belum ada.
       let row = await rowOf(rev.id);
-      expect(row.result).toBe('SELISIH');
+      expect(row.result).toBe('BELUM_LENGKAP');
       expect(row.invoice.status).toBe('COCOK');
       expect(row.faktur.status).toBe('BELUM_ADA');
       const early = await request(app).post(`${DAILY}/${rev.id}/finalize`).set(auth('bendahara')).send({});
@@ -206,12 +210,17 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
       expect(early.body.error.code).toBe('RECONCILIATION_NOT_MATCHED');
       expect((await prisma.payment.findUniqueOrThrow({ where: { id: rev.id } })).approvalStatus).toBe('UNIT_VERIFIED');
 
+      // Mutasi yang ditandai Exception tidak boleh ikut dipasangkan, walau nominal dan tanggalnya pas.
+      const excluded = await bankLine(DAY, '1000000.00', `EX-${rev.receiptNumber}`);
+      await prisma.bankStatementLine.update({ where: { id: excluded.id }, data: { matchStatus: 'EXCEPTION', exceptionNote: 'Bukan pendapatan' } });
+
       // Mutasi QRIS cair H+1 dengan nominal persis: dicocokkan otomatis.
       const qris = await bankLine(NEXT_DAY, '1000000.00', `QR-${rev.receiptNumber}`);
       const auto = await request(app).post(`${TW}/auto-match`).set(auth('bendahara')).send({ from: DAY, to: DAY });
       expect(auto.status).toBe(200);
       expect(auto.body.data.matched).toBeGreaterThanOrEqual(1);
       expect((await prisma.bankStatementLine.findUniqueOrThrow({ where: { id: qris.id } })).matchedEntityType).toBe('PaymentSourceLine');
+      expect((await prisma.bankStatementLine.findUniqueOrThrow({ where: { id: excluded.id } })).matchStatus).toBe('EXCEPTION');
 
       // Faktur dengan DPP salah: Selisih. Diperbaiki: Cocok.
       const fakturPath = `${TW}/invoices/${inv.id}/faktur`;
@@ -249,6 +258,10 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
       const invAfter = await prisma.customerInvoice.findUniqueOrThrow({ where: { id: inv.id } });
       expect(invAfter.status).toBe('PAID');
       expect(Number(invAfter.balanceDue)).toBe(0);
+      // Kwitansi Pelunasan terbit otomatis dengan nomor sendiri, nomor BH tetap.
+      expect(fin.body.data.receiptNumber).toBe(rev.receiptNumber);
+      expect(fin.body.data.kwitansiType).toBe('KUITANSI');
+      expect(fin.body.data.kwitansiNumber).toMatch(/^No\.\d+\/KU\/PMO\//);
 
       const actions = (await prisma.auditLog.findMany({ where: { entityCode: { in: [rev.receiptNumber, inv.docNumber] } }, select: { action: true } })).map((a) => a.action);
       expect(actions).toEqual(expect.arrayContaining(['FAKTUR_PAJAK_CREATED', 'FAKTUR_PAJAK_UPDATED', 'THREE_WAY_CASH_CHECKED', 'DAILY_REVENUE_FINALIZED']));
@@ -306,10 +319,13 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
       expect((await prisma.bankStatementLine.findUniqueOrThrow({ where: { id: net.id } })).matchStatus).toBe('UNMATCHED');
     });
 
-    it('pendapatan tanpa invoice dan faktur berstatus Selisih (belum lengkap)', async () => {
+    it('pendapatan tanpa invoice dan faktur berstatus Belum Lengkap', async () => {
       const rev = await verifiedRevenue([{ source: 'TRANSFER', amount: '250000' }]);
+      // Sejak Lengkapi Invoice, catatan tidak bisa dikirim tanpa invoice. Tautan dilepas langsung di DB
+      // untuk mensimulasikan data lama yang belum punya invoice.
+      await prisma.payment.update({ where: { id: rev.id }, data: { customerInvoiceId: null } });
       const row = await rowOf(rev.id);
-      expect(row.result).toBe('SELISIH');
+      expect(row.result).toBe('BELUM_LENGKAP');
       expect(row.invoice.status).toBe('BELUM_ADA');
       expect(row.reasons.join(' ')).toContain('Invoice belum ditautkan');
     });

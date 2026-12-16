@@ -127,6 +127,52 @@ describe('FIN-40 Import Rekening Koran', () => {
       }
     });
 
+    it('rekening Penerimaan hanya menyimpan mutasi masuk, dan tidak bisa dipasangkan dari menu Mutasi Bank', async () => {
+      const pusat = await prisma.businessUnit.findFirstOrThrow({ where: { bankAccounts: { some: {} } } });
+      const acc = await prisma.bankAccount.create({
+        data: {
+          code: `BNK-PNR-UJI-${Date.now()}`,
+          bankName: 'Bank Mandiri - Penerimaan Uji',
+          accountNumberMasked: '123-00-****-0002',
+          accountHolder: 'PMO UTama Penerimaan',
+          businessUnitId: pusat.id,
+          glAccountCode: '110102010100',
+          domain: 'PENERIMAAN',
+        },
+      });
+      createdAccountIds.push(acc.id);
+      const ref = `UJI-PNR-${Date.now()}`;
+      const imp = await request(app)
+        .post(`${API}/import`)
+        .set(auth('bendahara'))
+        .send({
+          bankAccountId: acc.id,
+          periodLabel: 'Desember 2026',
+          fileName: 'mutasi-penerimaan.xlsx',
+          rows: [
+            { transactionDate: '2026-12-03', description: 'Transfer masuk', referenceNo: `${ref}-IN`, direction: 'CREDIT', amount: 500000 },
+            { transactionDate: '2026-12-03', description: 'Biaya admin', referenceNo: `${ref}-OUT`, direction: 'DEBIT', amount: 15000 },
+          ],
+        });
+      expect(imp.status, JSON.stringify(imp.body)).toBe(201);
+      const lines = await prisma.bankStatementLine.findMany({ where: { bankAccountId: acc.id } });
+      expect(lines.map((l) => l.direction)).toEqual(['CREDIT']);
+      expect(lines[0].matchStatus).toBe('UNMATCHED');
+
+      const legacy = await request(app)
+        .post(`${API}/lines/${lines[0].id}/match`)
+        .set(auth('bendahara'))
+        .send({ matchStatus: 'MATCHED', matchedEntityType: 'Payment', matchedEntityId: lines[0].id, matchedDocNumber: 'X' });
+      expect(legacy.status).toBe(409);
+      expect(legacy.body.error.code).toBe('USE_THREE_WAY_RECONCILIATION');
+
+      const exception = await request(app)
+        .post(`${API}/lines/${lines[0].id}/match`)
+        .set(auth('bendahara'))
+        .send({ matchStatus: 'EXCEPTION', exceptionNote: 'Jasa giro bulanan' });
+      expect(exception.status, JSON.stringify(exception.body)).toBe(200);
+    });
+
     it('mutasi rekening Pengeluaran tidak dicocokkan ke pembayaran pendapatan', async () => {
       const imp = await request(app)
         .post(`${API}/import`)

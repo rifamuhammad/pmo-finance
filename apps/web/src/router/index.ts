@@ -108,6 +108,20 @@ export const router = createRouter({
           meta: { title: 'Rekap per Sumber Bayar', permission: 'revenuerecap:view' },
         },
         {
+          // Pendapatan: upload dan daftar mutasi rekening koran (tanpa panel rekonsiliasi)
+          path: 'penerimaan/mutasi-bank',
+          name: 'penerimaan-mutasi-bank',
+          component: ReconciliationView,
+          meta: { title: 'Mutasi Bank', permission: 'reconciliation:view', mutasiOnly: true },
+        },
+        {
+          // Pendapatan: rekonsiliasi tiga sumber Buku Harian (Bendahara)
+          path: 'penerimaan/rekonsiliasi',
+          name: 'penerimaan-rekonsiliasi',
+          component: () => import('../modules/RekonsiliasiPenerimaanView.vue'),
+          meta: { title: 'Rekonsiliasi Pendapatan', permission: 'revenue:reconcile' },
+        },
+        {
           // FIN-33 Pencatatan Selisih (Bendahara dan Manajer Unit)
           path: 'penerimaan/selisih',
           name: 'penerimaan-selisih',
@@ -242,6 +256,11 @@ router.beforeEach(async (to) => {
     if (!auth.user) {
       return { path: '/login' };
     }
+  }
+
+  // Staf Unit tidak punya dashboard Pendapatan: langsung ke input Buku Harian.
+  if (to.path === '/dashboard' && auth.user.roleCode === 'STAFF_UNIT' && auth.activeWorkspace !== 'PENGELUARAN') {
+    return { path: '/revenue', query: { tab: 'buku_harian' } };
   }
 
   const requiredPerm = to.meta.permission as string | undefined;

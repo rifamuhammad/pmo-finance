@@ -10,6 +10,8 @@ import AlertBanner from '../components/AlertBanner.vue';
 import PenerimaanPrintModal, { type PrintDocMode } from '../components/PenerimaanPrintModal.vue';
 
 const auth = useAuthStore();
+// Role unit hanya melihat unitnya sendiri: filter unit disembunyikan.
+const isUnitScopedUser = computed(() => ['STAFF_UNIT', 'UNIT_MANAGER'].includes(auth.user?.roleCode || ''));
 const route = useRoute();
 
 type PembukuanSection = 'bku' | 'jurnal' | 'perincian' | 'surat';
@@ -251,7 +253,7 @@ onMounted(() => {
     </div>
 
     <!-- Filter Row: 4 Units + Reconciliation Gate Toggle -->
-    <div class="unit-filter-bar">
+    <div v-if="!isUnitScopedUser" class="unit-filter-bar">
       <div class="unit-filter-row" role="tablist" aria-label="Filter Unit Bisnis">
         <button type="button" class="unit-pill" :class="{ active: selectedUnitId === '' }" @click="selectedUnitId = ''">
           Semua Unit
