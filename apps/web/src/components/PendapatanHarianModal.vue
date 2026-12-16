@@ -11,6 +11,7 @@
 import { computed, ref, watch } from 'vue';
 import ModalDialog from './ModalDialog.vue';
 import CurrencyInput from './CurrencyInput.vue';
+import Select from 'primevue/select';
 import { apiFetch, fetchApiBlob } from '../services/api';
 import { useAuthStore } from '../stores/auth';
 
@@ -39,6 +40,9 @@ interface DailyRevenue {
   payerName: string;
   activityTitle: string;
   rincianLabel: string;
+  businessUnitId: string | null;
+  productServiceId: string | null;
+  serviceSku: string | null;
   customerInvoiceId: string | null;
   invoiceDocNumber: string | null;
   revenueAccountCode: string | null;
@@ -109,8 +113,41 @@ function emptyForm() {
     payerName: '',
     activityTitle: '',
     rincianLabel: '',
+    productServiceId: '',
     notes: '',
   };
+}
+
+/** Rincian dipilih dari master Tarif Layanan unit. Akun COA mengikuti layanan. */
+interface ServiceOption {
+  id: string;
+  sku: string;
+  name: string;
+  category: string;
+  unit: string;
+  unitPrice: string;
+  revenueAccountCode: string;
+  revenueAccountName: string | null;
+}
+const serviceOptions = ref<ServiceOption[]>([]);
+const serviceLoadError = ref('');
+/** Pilihan layanan untuk dropdown yang bisa dicari: tanpa pengelompokan kategori. */
+const serviceSelectOptions = computed(() =>
+  serviceOptions.value.map((o) => ({ ...o, optionLabel: o.name }))
+);
+const selectedService = computed(() => serviceOptions.value.find((o) => o.id === form.value.productServiceId) ?? null);
+/** Catatan lama yang rinciannya masih teks bebas dan belum terpetakan ke layanan. */
+const legacyRincian = computed(() => (entry.value && !entry.value.productServiceId && !form.value.productServiceId ? entry.value.rincianLabel : ''));
+
+async function loadServiceOptions(unitId: string | null | undefined) {
+  serviceLoadError.value = '';
+  try {
+    const qs = unitId ? `?businessUnitId=${encodeURIComponent(unitId)}` : '';
+    serviceOptions.value = (await apiFetch<ServiceOption[]>(`/revenue/daily-revenues/service-options${qs}`)).data;
+  } catch (err: any) {
+    serviceOptions.value = [];
+    serviceLoadError.value = err.message || 'Gagal memuat daftar layanan.';
+  }
 }
 
 const form = ref(emptyForm());
@@ -209,6 +246,7 @@ function fillFrom(data: DailyRevenue) {
     payerName: data.payerName || '',
     activityTitle: data.activityTitle || '',
     rincianLabel: data.rincianLabel || '',
+    productServiceId: data.productServiceId || '',
     notes: data.notes || '',
   };
   rows.value = data.lines.length
@@ -227,11 +265,23 @@ watch(
     entry.value = null;
     form.value = emptyForm();
     rows.value = [{ key: nextKey(), source: '', amount: 0 }];
-    if (!id) return;
+    if (!id) {
+      if (auth.hasPermission('revenue:create')) await loadServiceOptions(auth.user?.businessUnitId);
+      return;
+    }
     loading.value = true;
     try {
       const res = await apiFetch<DailyRevenue>(`/revenue/daily-revenues/${encodeURIComponent(id)}`);
       fillFrom(res.data);
+      if (res.data.status === 'DRAFT' && auth.hasPermission('revenue:create')) {
+        await loadServiceOptions(res.data.businessUnitId);
+        // Rincian lama yang namanya sama persis dengan layanan langsung terpilih.
+        if (!form.value.productServiceId && res.data.rincianLabel) {
+          const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
+          const hit = serviceOptions.value.find((o) => norm(o.name) === norm(res.data.rincianLabel) || norm(o.sku) === norm(res.data.rincianLabel));
+          if (hit) form.value.productServiceId = hit.id;
+        }
+      }
     } catch (err: any) {
       errorMsg.value = err.message || 'Gagal memuat catatan pendapatan harian.';
     } finally {
@@ -311,6 +361,7 @@ function validate(): string {
   if (rows.value.some((r) => (r.source && !(Number(r.amount) > 0)) || (!r.source && Number(r.amount) > 0))) {
     return 'Setiap baris sumber pembayaran wajib memilih sumber dan mengisi nominal.';
   }
+  if (!form.value.productServiceId) return 'Pilih rincian layanan dari Tarif Layanan.';
   if (filledRows.value.length === 0) return 'Pilih sumber pembayaran dan isi nominalnya.';
   const bad = newDocs.value.find((d) => (d.name.trim() || d.file) && (d.name.trim().length < 2 || !d.file));
   if (bad) return 'Setiap dokumen pendukung wajib punya nama (minimal 2 huruf) dan file.';
@@ -323,7 +374,8 @@ function buildPayload() {
     paymentDate: form.value.paymentDate,
     payerName: form.value.payerName.trim(),
     activityTitle: form.value.activityTitle.trim(),
-    rincianLabel: form.value.rincianLabel.trim(),
+    productServiceId: form.value.productServiceId,
+    rincianLabel: selectedService.value?.name ?? form.value.rincianLabel.trim(),
     ...(form.value.notes.trim() ? { notes: form.value.notes.trim() } : {}),
     lines: filledRows.value.map((r) => ({ source: r.source, amount: toMoneyString(r.amount) })),
   };
@@ -467,14 +519,37 @@ async function onSubmit() {
               <span>Nama pembayar <span class="ph-req">*</span></span>
               <input v-model="form.payerName" type="text" class="input" maxlength="200" placeholder="Nama instansi atau perorangan" required />
             </label>
-            <label class="ph-field ph-span-2">
-              <span>Uraian kegiatan <span class="ph-req">*</span></span>
-              <input v-model="form.activityTitle" type="text" class="input" maxlength="300" placeholder="Contoh: Pelatihan Pengadaan Barang dan Jasa" required />
-            </label>
-            <label class="ph-field">
-              <span>Rincian <span class="ph-req">*</span></span>
-              <input v-model="form.rincianLabel" type="text" class="input" maxlength="120" placeholder="Contoh: Kamar Wisma" required />
-            </label>
+            <div class="ph-span-full ph-pair">
+              <div class="ph-field">
+                <span>Rincian layanan <span class="ph-req">*</span></span>
+                <Select
+                  v-if="canEdit"
+                  v-model="form.productServiceId"
+                  :options="serviceSelectOptions"
+                  optionLabel="optionLabel"
+                  optionValue="id"
+                  
+                  filter
+                  filterPlaceholder="Cari nama layanan..."
+                  emptyFilterMessage="Layanan tidak ditemukan"
+                  emptyMessage="Tarif Layanan unit belum ada"
+                  :placeholder="serviceOptions.length ? 'Pilih dari Tarif Layanan' : 'Tarif Layanan unit belum ada'"
+                  class="ph-pv-select"
+                  aria-label="Rincian layanan"
+                />
+                <input v-else type="text" class="input" :value="form.rincianLabel" disabled />
+                <small v-if="selectedService" class="ph-svc-hint">
+                  Akun COA {{ selectedService.revenueAccountCode }}<template v-if="selectedService.revenueAccountName"> · {{ selectedService.revenueAccountName }}</template>
+                  · tarif {{ Number(selectedService.unitPrice).toLocaleString('id-ID') }} / {{ selectedService.unit }}
+                </small>
+                <small v-else-if="canEdit && legacyRincian" class="ph-svc-warn">Rincian lama "{{ legacyRincian }}" belum terhubung ke layanan. Pilih layanan yang sesuai.</small>
+                <small v-if="serviceLoadError" class="ph-svc-warn">{{ serviceLoadError }}</small>
+              </div>
+              <label class="ph-field">
+                <span>Uraian kegiatan <span class="ph-req">*</span></span>
+                <input v-model="form.activityTitle" type="text" class="input" maxlength="300" placeholder="Contoh: Pelatihan Pengadaan Barang dan Jasa" required />
+              </label>
+            </div>
           </div>
         </fieldset>
       </section>
@@ -607,6 +682,7 @@ async function onSubmit() {
 
 .ph-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .ph-span-2 { grid-column: span 2; }
+.ph-span-full { grid-column: 1 / -1; }
 .ph-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; font-weight: 500; color: #374151; }
 .ph-req { color: #dc2626; }
 
@@ -655,7 +731,16 @@ async function onSubmit() {
 @media (max-width: 720px) {
   .ph-grid { grid-template-columns: 1fr; }
   .ph-span-2 { grid-column: auto; }
+  .ph-pair { grid-template-columns: 1fr; }
   .ph-src { grid-template-columns: 38px 1fr; }
   .ph-src > .ph-amount, .ph-src > .ph-proof { grid-column: 1 / -1; }
 }
+.ph-svc-hint { font-size: 0.74rem; color: #64748b; margin-top: 2px; }
+.ph-svc-warn { font-size: 0.74rem; color: #b45309; margin-top: 2px; }
+.ph-pair { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); gap: 12px; align-items: start; }
+.ph-pv-select { width: 100%; min-width: 0; min-height: 44px; display: flex; align-items: center; border-radius: var(--radius-md) !important; border: 1px solid var(--border-subtle) !important; background: var(--bg-surface) !important; font-size: 0.9rem; box-shadow: none !important; }
+.ph-pv-select.p-focus { border-color: var(--focus-ring) !important; box-shadow: 0 0 0 3px rgba(3, 70, 147, 0.14) !important; }
+:deep(.ph-pv-select .p-select-label) { padding: 0 4px 0 14px; font-size: 0.9rem; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:deep(.ph-pv-select .p-select-label.p-placeholder) { color: #94a3b8; }
+:deep(.ph-pv-select .p-select-dropdown) { width: 36px; color: #6b7280; }
 </style>

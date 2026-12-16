@@ -31,6 +31,7 @@ import {
   type BukuHarianRowExport,
 } from './penerimaan-export.js';
 import { loadRevenueTargetsForPeriod, currentJakartaPeriod } from './revenue-target.js';
+import { RECEIVABLE_INVOICE_WHERE } from './receivables.js';
 import {
   savePaymentProofFromDataUrl,
   loadPaymentProofBinary,
@@ -2853,13 +2854,15 @@ async function loadMonthlyBukuHarianData(params: {
             },
           },
         },
+        sourceLines: { select: { id: true, source: true, cashCheckStatus: true } },
       },
       orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }],
     }),
     prisma.chartOfAccount.findMany({ select: { code: true, name: true } }),
     prisma.bankStatementLine.findMany({
       where: {
-        matchedEntityType: 'Payment',
+        // FIN-32: rekonsiliasi tiga sumber memasangkan mutasi ke sumber bayar (PaymentSourceLine), bukan ke Payment.
+        matchedEntityType: { in: ['Payment', 'PaymentSourceLine'] },
         matchStatus: 'MATCHED',
         matchedEntityId: { not: null },
       },
@@ -2873,8 +2876,21 @@ async function loadMonthlyBukuHarianData(params: {
   const bankByCode = new Map(allBanks.map((b) => [b.code, b]));
   const coaNameMap = new Map(coaList.map((c) => [c.code, c.name]));
   const reconByPaymentId = new Map<string, (typeof matchedBankLines)[number]>();
+  const cashOnlyReconciled = new Set<string>();
+  const bankLineBySourceLine = new Map<string, (typeof matchedBankLines)[number]>();
   for (const ml of matchedBankLines) {
-    if (ml.matchedEntityId) reconByPaymentId.set(ml.matchedEntityId, ml);
+    if (!ml.matchedEntityId) continue;
+    if (ml.matchedEntityType === 'PaymentSourceLine') bankLineBySourceLine.set(ml.matchedEntityId, ml);
+    else reconByPaymentId.set(ml.matchedEntityId, ml);
+  }
+  // Sudah rekon kalau setiap sumber bayar sudah dicek: non-Tunai cocok dengan mutasi bank, Tunai sudah dicek manual.
+  for (const p of payments) {
+    if (reconByPaymentId.has(p.id) || !p.sourceLines.length) continue;
+    const bankLines = p.sourceLines.map((l) => bankLineBySourceLine.get(l.id));
+    const allChecked = p.sourceLines.every((l, i) => (l.source === 'TUNAI' ? Boolean(l.cashCheckStatus) : Boolean(bankLines[i])));
+    const firstBank = bankLines.find(Boolean);
+    if (allChecked && firstBank) reconByPaymentId.set(p.id, firstBank);
+    else if (allChecked) cashOnlyReconciled.add(p.id);
   }
   const proofMap = await getPaymentProofMap(payments.map((p) => p.id));
 
@@ -2933,7 +2949,7 @@ async function loadMonthlyBukuHarianData(params: {
 
     const bankReceivedAmount = Number(p.grossAmount);
     const reconLine = reconByPaymentId.get(p.id) || null;
-    const isReconciled = Boolean(reconLine);
+    const isReconciled = Boolean(reconLine) || cashOnlyReconciled.has(p.id);
 
     if (isApprovedConfirmed) {
       allScopeCount++;
@@ -3140,12 +3156,8 @@ async function loadMonthlyBukuHarianData(params: {
       netClean: number;
       targetRabAnnual: number;
       targetRabMonthly: number;
-      targetEksternalMonthly: number;
-      targetInternalUtMonthly: number;
       receivedEksternal: number;
       receivedInternalUt: number;
-      realizationPercentEksternal: number;
-      realizationPercentInternalUt: number;
       realizationPercentAnnual: number;
       realizationPercentMonthly: number;
     }
@@ -3172,12 +3184,8 @@ async function loadMonthlyBukuHarianData(params: {
       netClean: 0,
       targetRabAnnual: t?.annualTotal ?? 0,
       targetRabMonthly: t?.monthTotal ?? 0,
-      targetEksternalMonthly: t?.monthEksternal ?? 0,
-      targetInternalUtMonthly: t?.monthInternalUt ?? 0,
       receivedEksternal: 0,
       receivedInternalUt: 0,
-      realizationPercentEksternal: 0,
-      realizationPercentInternalUt: 0,
       realizationPercentAnnual: 0,
       realizationPercentMonthly: 0,
     };
@@ -3269,8 +3277,6 @@ async function loadMonthlyBukuHarianData(params: {
   for (const uv of unitMap.values()) {
     uv.realizationPercentAnnual = uv.targetRabAnnual > 0 ? Math.round((uv.totalReceived / uv.targetRabAnnual) * 10000) / 100 : 0;
     uv.realizationPercentMonthly = uv.targetRabMonthly > 0 ? Math.round((uv.totalReceived / uv.targetRabMonthly) * 10000) / 100 : 0;
-    uv.realizationPercentEksternal = uv.targetEksternalMonthly > 0 ? Math.round((uv.receivedEksternal / uv.targetEksternalMonthly) * 10000) / 100 : 0;
-    uv.realizationPercentInternalUt = uv.targetInternalUtMonthly > 0 ? Math.round((uv.receivedInternalUt / uv.targetInternalUtMonthly) * 10000) / 100 : 0;
   }
 
   const unitOrder = ['BU-MICE', 'BU-KLINIK', 'BU-ITS', 'BU-TCI'];
@@ -3364,8 +3370,6 @@ async function loadMonthlyBukuHarianData(params: {
       totalNetClean,
       totalRabAnnualTarget: byUnit.reduce((s, u) => s + u.targetRabAnnual, 0),
       totalRabMonthlyTarget: byUnit.reduce((s, u) => s + u.targetRabMonthly, 0),
-      totalTargetEksternalMonthly: byUnit.reduce((s, u) => s + u.targetEksternalMonthly, 0),
-      totalTargetInternalUtMonthly: byUnit.reduce((s, u) => s + u.targetInternalUtMonthly, 0),
       totalReceivedEksternal: byUnit.reduce((s, u) => s + u.receivedEksternal, 0),
       totalReceivedInternalUt: byUnit.reduce((s, u) => s + u.receivedInternalUt, 0),
       totalUangMuka: rows.filter((r) => r.paymentStage === 'UANG_MUKA').reduce((s, r) => s + r.bankReceivedAmount, 0),
@@ -3474,6 +3478,7 @@ penerimaanRouter.get('/tax-recap/export.xlsx', requirePermission('revenue:view')
 // ============================================================================
 async function computeAgingReceivables(params: { businessUnitId?: string; bucket?: string; search?: string; user: any }) {
   const where: any = {
+    ...RECEIVABLE_INVOICE_WHERE,
     status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
     approvalStatus: 'APPROVED',
   };

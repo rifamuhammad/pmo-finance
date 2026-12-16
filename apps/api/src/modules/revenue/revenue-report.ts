@@ -17,7 +17,8 @@ import { loadRevenueUnits } from './revenue-target.js';
  *   bukan VOID. Buku Harian lama sebelum FIN-30 yang sudah disetujui ikut dihitung (sama dengan FIN-31).
  * - Akses `revenuereport:view`: Bendahara, Manager Keuangan, GM PMO, dan Manager Unit (hanya unitnya sendiri).
  * - Target tampil hanya di bulanan, triwulan, tahunan, untuk pemegang `revenuetarget:view`.
- *   Target tidak dibandingkan saat filter sumber bayar aktif, karena target tidak dipecah per sumber.
+ *   Target satu angka per unit (keputusan 14 Desember 2026); capaian = realisasi Eksternal + Internal UT dibanding target.
+ *   Target tidak dibandingkan saat filter sumber bayar atau jenis pendapatan aktif.
  *
  * Nominal yang dihitung adalah nominal bruto per sumber bayar (rincian FIN-30). Tanggal memakai Asia/Jakarta.
  */
@@ -161,7 +162,8 @@ export async function buildPeriodicReport(req: Request, query: ReportQuery) {
   const anchor = query.date ?? todayJakarta();
   const range = resolvePeriodRange(query.period, anchor);
   const unitId = resolveUnitFilter(req, query.businessUnitId);
-  const showTarget = TARGET_PERIODS.includes(query.period) && canSeeTargets(req) && !query.source;
+  // Target satu angka per unit (tidak dipecah per jenis), jadi tidak dibandingkan saat filter jenis atau sumber aktif.
+  const showTarget = TARGET_PERIODS.includes(query.period) && canSeeTargets(req) && !query.source && !query.revenueType;
   const types: readonly RevenueType[] = query.revenueType ? [query.revenueType] : REVENUE_TYPES;
 
   const [units, payments] = await Promise.all([
@@ -237,41 +239,25 @@ export async function buildPeriodicReport(req: Request, query: ReportQuery) {
     }
   }
 
-  // Target per unit: jumlah target bulan-bulan dalam periode, hanya jenis yang dipilih.
-  const targetByUnit = new Map<string, Bucket>();
+  // Target per unit: jumlah target bulan-bulan dalam periode.
+  const targetByUnit = new Map<string, bigint>();
   if (showTarget) {
     const months = monthsInRange(range.from, range.to);
     const targetRows = await prisma.revenueTarget.findMany({
       where: {
         OR: months.map((m) => ({ year: m.year, month: m.month })),
-        revenueType: { in: [...types] },
         ...(unitId ? { businessUnitId: unitId } : {}),
       },
     });
-    for (const t of targetRows) {
-      const b = targetByUnit.get(t.businessUnitId) ?? emptyBucket();
-      if (t.revenueType === 'INTERNAL_UT') b.internalUt += toCents(t.amount);
-      else b.eksternal += toCents(t.amount);
-      targetByUnit.set(t.businessUnitId, b);
-    }
+    for (const t of targetRows) targetByUnit.set(t.businessUnitId, (targetByUnit.get(t.businessUnitId) ?? 0n) + toCents(t.amount));
   }
-  const compare = (real: Bucket, target: Bucket | undefined) => {
+  /** Capaian = realisasi total (Eksternal + Internal UT) dibanding target total. */
+  const compare = (real: Bucket, target: bigint | undefined) => {
     if (!showTarget) return { target: null, achievement: null };
-    const t = target ?? emptyBucket();
-    return {
-      target: { eksternal: fromCents(t.eksternal), internalUt: fromCents(t.internalUt), total: fromCents(t.eksternal + t.internalUt) },
-      achievement: {
-        eksternal: pct(real.eksternal, t.eksternal),
-        internalUt: pct(real.internalUt, t.internalUt),
-        total: pct(real.eksternal + real.internalUt, t.eksternal + t.internalUt),
-      },
-    };
+    const t = target ?? 0n;
+    return { target: fromCents(t), achievement: pct(real.eksternal + real.internalUt, t) };
   };
-  const grandTarget = [...targetByUnit.values()].reduce((acc, b) => {
-    acc.eksternal += b.eksternal;
-    acc.internalUt += b.internalUt;
-    return acc;
-  }, emptyBucket());
+  const grandTarget = [...targetByUnit.values()].reduce((acc, t) => acc + t, 0n);
 
   const rowLabel = (key: string) => {
     if (byMonth) {
@@ -295,7 +281,9 @@ export async function buildPeriodicReport(req: Request, query: ReportQuery) {
         ? 'Target tidak ditampilkan di laporan harian dan mingguan.'
         : query.source
           ? 'Target tidak dibandingkan saat filter sumber bayar aktif, karena target tidak dipecah per sumber.'
-          : null,
+          : query.revenueType
+            ? 'Target tidak dibandingkan saat filter jenis pendapatan aktif, karena target tidak dipecah Eksternal dan Internal UT.'
+            : null,
     rowGranularity: byMonth ? 'MONTH' : 'DAY',
     rows: rowKeys.map((key) => ({ key, label: rowLabel(key), ...serializeBucket(rows.get(key)!) })),
     perUnit: [...unitRows.values()].map((u) => ({
@@ -348,16 +336,16 @@ revenueReportRouter.get('/periodic/export.xlsx', requirePermission('revenuerepor
 
     const wsUnit = wb.addWorksheet('Per Unit');
     const unitCols = ['Unit', 'Realisasi Eksternal', 'Realisasi Internal UT', 'Realisasi Total', 'Jumlah Catatan'];
-    if (data.showTarget) unitCols.push('Target Eksternal', 'Target Internal UT', 'Target Total', 'Capaian Total (%)');
+    if (data.showTarget) unitCols.push('Target', 'Capaian (%)');
     header(wsUnit, unitCols);
     const unitLine = (label: string, u: (typeof data.perUnit)[number] | typeof data.totals) => {
       const line: Array<string | number | null> = [label, Number(u.eksternal), Number(u.internalUt), Number(u.total), u.count];
-      if (data.showTarget && u.target) line.push(Number(u.target.eksternal), Number(u.target.internalUt), Number(u.target.total), u.achievement?.total ?? null);
+      if (data.showTarget && u.target != null) line.push(Number(u.target), u.achievement ?? null);
       return line;
     };
     for (const u of data.perUnit) wsUnit.addRow(unitLine(`${u.unitCode} - ${u.unitName}`, u));
     wsUnit.addRow(unitLine('TOTAL', data.totals)).font = { bold: true };
-    [2, 3, 4, 6, 7, 8].forEach((c) => (wsUnit.getColumn(c).numFmt = money));
+    [2, 3, 4, 6].forEach((c) => (wsUnit.getColumn(c).numFmt = money));
     wsUnit.getColumn(1).width = 40;
 
     const wsSource = wb.addWorksheet('Per Sumber Bayar');

@@ -865,31 +865,28 @@ reconciliationRouter.get('/summary/:bankAccountId', requirePermission('reconcili
     });
 
     let bookBalanceCents = 0n;
-    const isDualMandiriPerAccount = sharedGlCount > 1 && bankAccountDomain(bankAccount) === 'PENERIMAAN';
-    if (isDualMandiriPerAccount) {
-      // Separate per-account book balance when Dual Bank Mandiri (999-5 Final & 8989 Kelolaan) share Pertor 310 GL 110102010100
-      const [accPayments, accDeposits, accRefunds] = await Promise.all([
-        prisma.payment.findMany({
-          where: {
-            bankAccountId: bankAccount.id,
-            status: 'CONFIRMED',
-            approvalStatus: 'APPROVED',
-            method: { not: 'CASH' },
-          },
-          select: { netAmount: true },
-        }),
-        prisma.cashDeposit.findMany({
-          where: { bankAccountId: bankAccount.id, status: 'VERIFIED' },
-          select: { amount: true },
-        }),
-        prisma.refund.findMany({
-          where: { status: 'PROCESSED', payment: { bankAccountId: bankAccount.id } },
-          select: { amount: true },
-        }),
-      ]);
-      for (const p of accPayments) bookBalanceCents += toCents(p.netAmount);
-      for (const d of accDeposits) bookBalanceCents += toCents(d.amount);
-      for (const r of accRefunds) bookBalanceCents -= toCents(r.amount);
+    const isRevenueAccount = bankAccountDomain(bankAccount) === 'PENERIMAAN';
+    if (isRevenueAccount) {
+      // Rekening Penerimaan: catatan buku kas = jurnal Buku Harian yang sudah Final ke rekening ini saja.
+      // Setoran kasir dan jurnal lain di COA yang sama tidak ikut. Bagian Tunai dan potongan MDR mengikuti jurnalnya.
+      const finals = await prisma.payment.findMany({
+        where: {
+          bankAccountId: bankAccount.id,
+          revenueType: { not: null },
+          approvalStatus: 'APPROVED',
+          status: { not: 'VOID' },
+          journalEntryId: { not: null },
+        },
+        select: { journalEntryId: true },
+      });
+      const journalIds = finals.map((p) => p.journalEntryId).filter((x): x is string => !!x);
+      if (journalIds.length) {
+        const sums = await prisma.journalLine.aggregate({
+          where: { accountCode: bankAccount.glAccountCode, journalEntryId: { in: journalIds }, journalEntry: { status: 'POSTED' } },
+          _sum: { debit: true, credit: true },
+        });
+        bookBalanceCents = toCents(sums._sum.debit ?? 0) - toCents(sums._sum.credit ?? 0);
+      }
     } else {
       const journalLines = await prisma.journalLine.findMany({
         where: {
@@ -948,7 +945,7 @@ reconciliationRouter.get('/summary/:bankAccountId', requirePermission('reconcili
         bankName: bankAccount.bankName,
         accountNumberMasked: bankAccount.accountNumberMasked,
         glAccountCode: bankAccount.glAccountCode,
-        bookBalanceBasis: isDualMandiriPerAccount ? 'APPROVED_PAYMENTS_PER_ACCOUNT' : 'GL_JOURNAL',
+        bookBalanceBasis: isRevenueAccount ? 'FINAL_DAILY_REVENUE' : 'GL_JOURNAL',
         bookBalance,
         bankBalance,
         difference: diff,

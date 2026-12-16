@@ -86,7 +86,8 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Tambah:** daftar target per unit dan periode; ubah target selama periode belum berjalan (usulan).
 - **Titik mulai:** `penerimaan-routes.ts` (`OFFICIAL_UNIT_RAB_TARGETS`, `PUT /revenue/master/config`), halaman `/penerimaan/master/target-rab`, `PenerimaanLaporanView.vue`.
 - **Keputusan (10 Desember 2026):** target ditetapkan GM PMO saja, tanpa approval. Target per unit, per bulan, dipisah per jenis Eksternal dan Internal UT. Target hanya bisa diubah sebelum bulannya berjalan; bulan berjalan dan bulan lalu terkunci.
-- **Hasil:** tabel `RevenueTarget`, API `GET/PUT /revenue/targets`, halaman `/penerimaan/target` (menu Target Pendapatan). Pengaturan `rabTargets` dan halaman `/penerimaan/master/target-rab` dihapus.
+- **Keputusan (14 Desember 2026):** target tidak lagi dipisah per jenis. Satu angka per unit per bulan (diisi lewat upload RAB). Realisasi tetap dipecah Eksternal dan Internal UT; capaian = realisasi Eksternal + Internal UT dibanding target. Saat laporan difilter per jenis atau per sumber bayar, target tidak dibandingkan. Internal UT tetap bisa dibayar dan mengikuti alur yang sama, tetapi tidak menjadi piutang.
+- **Hasil:** tabel `RevenueTarget`, API `GET/PUT /revenue/targets`, halaman `/penerimaan/master/target` (menu Master Pendapatan > Target Pendapatan; `/penerimaan/target` dialihkan ke sini). Pengaturan `rabTargets` dan halaman `/penerimaan/master/target-rab` dihapus.
 
 ### FIN-30 Input Pendapatan Harian
 
@@ -146,7 +147,8 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Sudah sesuai:** daftar umur piutang, export, sisa tagihan, pengingat.
 - **Ubah:** akses dibatasi sesuai use case: Manager Keuangan.
 - **Titik mulai:** `GET /revenue/aging`, `/accounting/ar-ap-aging`.
-- **TODO:** sumber piutang (dugaan: pendapatan Internal UT); siapa yang mencatat pelunasan.
+- **Keputusan (9 Desember 2026):** pelunasan dicatat lewat pendapatan harian yang ditautkan ke invoice (Staf Unit input, Bendahara finalisasi). Pengingat penagihan dikirim Manajer Keuangan.
+- **Keputusan (13 Desember 2026):** piutang hanya dari invoice Eksternal yang sudah disetujui dan belum lunas. Pendapatan Internal UT hanya dicatat, tidak menjadi piutang dan tidak ditagih. Invoice Internal UT (profil pemungut `INTERNAL_UT`) tidak tampil di daftar piutang, aging, Dashboard Penerimaan, ringkasan laporan, dan tidak bisa diberi pengingat penagihan.
 
 ### FIN-36 Laporan Periodik dan Target vs Realisasi
 

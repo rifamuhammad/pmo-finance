@@ -41,6 +41,8 @@ async function main() {
   await prisma.salesOrderLine.deleteMany();
   await prisma.salesOrder.deleteMany();
   await prisma.productPriceHistory.deleteMany();
+  // Rincian target RAB menunjuk ke Tarif Layanan, jadi dihapus dulu.
+  await prisma.revenueTargetDetail.deleteMany();
   await prisma.productService.deleteMany();
   await prisma.customer.deleteMany();
   await prisma.expense.deleteMany();

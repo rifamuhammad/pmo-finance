@@ -348,7 +348,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
               {
                 id: 'target-pendapatan',
                 label: 'Target Pendapatan',
-                to: '/penerimaan/target',
+                to: '/penerimaan/master/target',
                 icon: 'target',
                 permission: 'revenuetarget:view',
               },
@@ -621,9 +621,10 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     return base;
   }
   if (route.path.startsWith('/penerimaan/master')) {
-    const sec = String(route.params.section || route.query.section || 'layanan');
+    const sec = route.path === '/penerimaan/master/target' ? 'target' : String(route.params.section || route.query.section || 'layanan');
     base.push({ label: 'Master Pendapatan' });
-    if (sec === 'pelanggan') base.push({ label: 'Pelanggan' });
+    if (sec === 'target') base.push({ label: 'Target Pendapatan' });
+    else if (sec === 'pelanggan') base.push({ label: 'Pelanggan' });
     else if (sec === 'coa' || sec === 'coa-pajak') base.push({ label: 'Akun COA' });
     else if (sec === 'bank' || sec === 'bank-pejabat') base.push({ label: 'Rekening Bank' });
     else if (sec === 'penandatangan') base.push({ label: 'Penandatangan' });
@@ -1008,7 +1009,8 @@ onUnmounted(() => {
                         <svg v-else-if="child.icon === 'layers'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
                         <svg v-else-if="child.icon === 'percent'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
                         <svg v-else-if="child.icon === 'mail'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
-                        <svg v-else-if="child.icon === 'target'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg>
+                        <svg v-else-if="child.icon === 'target'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 10.5A8.5 8.5 0 1 1 13.5 3.6"/><path d="M16 11.6A4 4 0 1 1 12.4 8"/><path d="M12 12l7.5-7.5"/><path d="M16 4.5h3.5V8"/></svg>
+                        <svg v-else-if="child.icon === 'chart'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="5" rx="0.5"/><rect x="12" y="8" width="3" height="9" rx="0.5"/><rect x="17" y="5" width="3" height="12" rx="0.5"/></svg>
                         <svg v-else-if="child.icon === 'clock'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
                         <svg v-else-if="child.icon === 'tag'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r="1" fill="currentColor"/></svg>
                         <svg v-else-if="child.icon === 'users'" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a3.5 3.5 0 0 1 0 6.74"/></svg>

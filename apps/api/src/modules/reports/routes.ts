@@ -11,6 +11,7 @@ import {
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
 import { attachmentsRouter } from '../attachments/routes.js';
 import { isUnitScopedRole } from '../master/syncRoles.js';
+import { isInternalUtInvoice } from '../revenue/receivables.js';
 import { queryQwenAiAssistant } from '../../shared/qwen.js';
 
 export const reportsRouter = Router();
@@ -139,7 +140,9 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
     const totalCashReceivedNet = payments.reduce((acc, p) => acc + Number(p.netAmount), 0);
     const netCashflow = totalCashReceivedNet - totalExpenseActual;
 
-    const totalReceivablesOutstanding = customerInvoices.reduce((acc, inv) => acc + Number(inv.balanceDue), 0);
+    // Pendapatan Internal UT hanya dicatat, tidak menjadi piutang.
+    const receivableInvoices = customerInvoices.filter((inv) => !isInternalUtInvoice(inv));
+    const totalReceivablesOutstanding = receivableInvoices.reduce((acc, inv) => acc + Number(inv.balanceDue), 0);
     const totalPayablesOutstanding = vendorInvoices.reduce(
       (acc, inv) => acc + (Number(inv.totalAmount) - Number(inv.paidAmount)),
       0
@@ -767,7 +770,7 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
     };
 
     const agingReceivables = calcAging(
-      customerInvoices.map((inv) => ({ dueDate: inv.dueDate, outstanding: Number(inv.balanceDue) }))
+      receivableInvoices.map((inv) => ({ dueDate: inv.dueDate, outstanding: Number(inv.balanceDue) }))
     );
     const agingPayables = calcAging(
       vendorInvoices.map((inv) => ({
@@ -1947,7 +1950,7 @@ async function buildAiAssistantContext(user: NonNullable<Express.Request['user']
         status: p.status,
       })),
       unpaidInvoices: customerInvoices
-        .filter((i) => i.status !== 'PAID')
+        .filter((i) => i.status !== 'PAID' && !isInternalUtInvoice(i))
         .slice(0, 10)
         .map((i) => ({
           docNumber: i.docNumber,

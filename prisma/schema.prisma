@@ -38,6 +38,7 @@ model BusinessUnit {
   pettyCashSubmissions PettyCashSubmission[]
   employees            Employee[]
   revenueTargets       RevenueTarget[]
+  revenueTargetDetails RevenueTargetDetail[]
 }
 
 model CostCenter {
@@ -609,6 +610,8 @@ model ProductService {
 
   priceHistories  ProductPriceHistory[]
   salesOrderLines SalesOrderLine[]
+  targetDetails   RevenueTargetDetail[]
+  payments        Payment[]
 }
 
 model ProductPriceHistory {
@@ -790,6 +793,9 @@ model Payment {
   activityTitle       String?
   activityDate        String?
   rincianLabel        String?
+  /// Layanan dari master Tarif Layanan yang dipilih di Buku Harian. Rincian dan Akun COA mengikuti layanan ini.
+  productServiceId    String?
+  productService      ProductService?  @relation(fields: [productServiceId], references: [id], onDelete: SetNull)
   revenueAccountCode  String?
   externalInvoiceNo   String?
   taxScheme           String           @default("PPN12_PMK131")
@@ -846,6 +852,8 @@ model Payment {
   refunds     Refund[]
   discrepancies RevenueDiscrepancy[]
   sourceLines PaymentSourceLine[]
+
+  @@index([productServiceId])
 }
 
 /// FIN-30: rincian nominal pendapatan harian per sumber bayar. Bukti bayar disimpan di FileAttachment
@@ -1464,4 +1472,32 @@ model RevenueTarget {
 
   @@unique([businessUnitId, year, month, revenueType])
   @@index([year, month])
+}
+
+/// Rincian target dari upload Excel RAB: satu baris per rincian, terikat ke layanan (Tarif Layanan) dan akun COA-nya.
+/// Target Eksternal unit per bulan di RevenueTarget = jumlah rincian bulan itu.
+model RevenueTargetDetail {
+  id               String         @id @default(uuid())
+  businessUnitId   String
+  businessUnit     BusinessUnit   @relation(fields: [businessUnitId], references: [id])
+  year             Int
+  productServiceId String
+  productService   ProductService @relation(fields: [productServiceId], references: [id])
+  serviceSku       String
+  serviceName      String
+  accountCode      String
+  accountName      String
+  description      String
+  unitPrice        Decimal?       @db.Decimal(18, 2)
+  annualTarget     Decimal        @db.Decimal(18, 2)
+  /// 12 angka, Januari s.d. Desember.
+  monthlyAmounts   Json
+  note             String?
+  sortOrder        Int            @default(0)
+  sourceFileName   String?
+  createdById      String
+  createdAt        DateTime       @default(now())
+
+  @@index([businessUnitId, year])
+  @@index([year])
 }

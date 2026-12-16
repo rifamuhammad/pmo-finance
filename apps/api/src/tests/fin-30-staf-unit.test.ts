@@ -171,6 +171,41 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
     });
   });
 
+  describe('Rincian dari Tarif Layanan', () => {
+    it('Staf Unit hanya melihat layanan aktif unitnya, dengan Akun COA', async () => {
+      const res = await request(app).get(`${BASE}/service-options?businessUnitId=${unitItsId}`).set('Authorization', `Bearer ${staffTciToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.length).toBeGreaterThan(0);
+      const ids = res.body.data.map((o: any) => o.id);
+      const own = await prisma.productService.findMany({ where: { businessUnitId: unitTciId, isActive: true }, select: { id: true } });
+      expect(ids.sort()).toEqual(own.map((o) => o.id).sort());
+      expect(res.body.data[0].revenueAccountCode).toBeTruthy();
+      expect((await request(app).get(`${BASE}/service-options`).set('Authorization', `Bearer ${bendaharaToken}`)).status).toBe(403);
+    });
+
+    it('layanan yang dipilih tersimpan, rincian dan Akun COA ikut layanan; layanan unit lain ditolak', async () => {
+      const svc = await prisma.productService.findFirstOrThrow({ where: { businessUnitId: unitTciId, isActive: true } });
+      const body = {
+        revenueType: 'EKSTERNAL',
+        paymentDate: today,
+        payerName: 'Peserta Pelatihan',
+        activityTitle: 'Pelatihan reguler',
+        rincianLabel: 'teks bebas diabaikan',
+        productServiceId: svc.id,
+        lines: [{ source: 'TUNAI', amount: '100000.00' }],
+      };
+      const res = await request(app).post(BASE).set('Authorization', `Bearer ${staffTciToken}`).send(body);
+      expect(res.status).toBe(201);
+      createdPayments.push(res.body.data.id);
+      expect(res.body.data).toMatchObject({ productServiceId: svc.id, serviceSku: svc.sku, rincianLabel: svc.name, revenueAccountCode: svc.revenueAccountCode });
+
+      const other = await prisma.productService.findFirstOrThrow({ where: { businessUnitId: unitItsId, isActive: true } });
+      const bad = await request(app).post(BASE).set('Authorization', `Bearer ${staffTciToken}`).send({ ...body, productServiceId: other.id });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error.code).toBe('PRODUCT_UNIT_MISMATCH');
+    });
+  });
+
   describe('Lengkapi Invoice', () => {
     it('catatan baru belum lengkap invoice; setelah ditautkan COA dan skema pajak ikut invoice', async () => {
       const draft = await createDraft(staffTciToken);

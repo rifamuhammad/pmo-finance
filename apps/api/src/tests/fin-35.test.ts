@@ -26,7 +26,7 @@ describe('FIN-35 Piutang', () => {
     return res.body.data.token;
   }
 
-  async function makeInvoice(total: string, dueDate = '2026-10-01') {
+  async function makeInvoice(total: string, dueDate = '2026-10-01', taxCollectorProfile = 'FP_040_UMUM') {
     const customer = await prisma.customer.findFirstOrThrow();
     const inv = await prisma.customerInvoice.create({
       data: {
@@ -38,6 +38,7 @@ describe('FIN-35 Piutang', () => {
         taxAmount: '0',
         totalAmount: total,
         balanceDue: total,
+        taxCollectorProfile,
         status: 'ISSUED',
         approvalStatus: 'APPROVED',
         createdById: 'uji',
@@ -107,6 +108,36 @@ describe('FIN-35 Piutang', () => {
       expect(await prisma.auditLog.count({ where: { action: 'RECEIVABLE_REMINDED', entityId: inv.id } })).toBe(1);
       const row = (await request(app).get(API).set(auth('finance'))).body.data.find((d: any) => d.id === inv.id);
       expect(row.collectionReminderCount).toBe(1);
+    });
+  });
+
+  describe('Internal UT bukan piutang', () => {
+    it('invoice Internal UT tidak muncul di daftar piutang, aging, dan Dashboard Penerimaan, serta tidak bisa diingatkan', async () => {
+      const internal = await makeInvoice('400000.00', '2026-10-01', 'INTERNAL_UT');
+      const external = await makeInvoice('150000.00');
+
+      const all = (await request(app).get(API).query({ status: 'ALL' }).set(auth('finance'))).body.data.map((d: any) => d.id);
+      expect(all).toContain(external.id);
+      expect(all).not.toContain(internal.id);
+
+      const aging = await request(app).get('/api/v1/revenue/aging').set(auth('finance'));
+      expect(aging.status).toBe(200);
+      expect(JSON.stringify(aging.body)).not.toContain(internal.docNumber);
+      expect(JSON.stringify(aging.body)).toContain(external.docNumber);
+
+      const arAging = await request(app).get('/api/v1/accounting/ar-ap-aging').set(auth('finance'));
+      expect(arAging.status).toBe(200);
+      expect(JSON.stringify(arAging.body)).not.toContain(internal.docNumber);
+      expect(JSON.stringify(arAging.body)).toContain(external.docNumber);
+
+      const dash = await request(app).get('/api/v1/revenue/dashboard').set(auth('finance'));
+      expect(dash.status, JSON.stringify(dash.body)).toBe(200);
+      expect(JSON.stringify(dash.body)).not.toContain(internal.docNumber);
+
+      const r = await request(app).post(`${API}/${internal.id}/remind`).set(auth('finance')).send({});
+      expect(r.status).toBe(409);
+      expect(r.body.error.code).toBe('INTERNAL_UT_NOT_RECEIVABLE');
+      expect(await prisma.notification.count({ where: { entityId: internal.id } })).toBe(0);
     });
   });
 
