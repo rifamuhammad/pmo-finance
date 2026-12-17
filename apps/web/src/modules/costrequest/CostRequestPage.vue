@@ -670,8 +670,8 @@ onMounted(async () => {
               </select>
             </div>
             <div class="field">
-              <label class="form-label" for="pg-date">Dibutuhkan tanggal <span class="opt">(opsional)</span></label>
-              <input id="pg-date" v-model="form.neededDate" class="form-input" type="date" />
+              <label class="form-label" for="pg-date">Dibutuhkan tanggal</label>
+              <input id="pg-date" v-model="form.neededDate" class="form-input" type="date" required />
             </div>
           </div>
           <p v-if="form.businessUnitId && options.drauks.length === 0" class="note-box info">

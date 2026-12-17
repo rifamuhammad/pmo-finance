@@ -60,7 +60,7 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     const created = await request(app)
       .post('/api/v1/cost-requests')
       .set(as(creator))
-      .send({ budgetId, title: `Pengadaan tes ${amount}`, items: [{ budgetLineId: lineId, name: 'Barang tes', costType: 'VARIABLE', quantity: 1, unit: 'UNIT', unitPrice: amount }] });
+      .send({ neededDate: '2026-12-31', budgetId, title: `Pengadaan tes ${amount}`, items: [{ budgetLineId: lineId, name: 'Barang tes', costType: 'VARIABLE', quantity: 1, unit: 'UNIT', unitPrice: amount }] });
     expect(created.status).toBe(201);
     const id = created.body.data.id as string;
     expect((await request(app).post(`${base(id)}/submit`).set(as(creator))).status).toBe(200);
@@ -386,7 +386,7 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
       .post('/api/v1/cost-requests')
       .set(as(creator))
       .send({
-        budgetId,
+        neededDate: '2026-12-31', budgetId,
         title: `Fixed cost tes ${amount}`,
         items: types.map((t, i) => ({ budgetLineId: lineId, name: `Item ${i + 1}`, costType: t, quantity: 1, unit: 'BLN', unitPrice: amount / types.length })),
       });

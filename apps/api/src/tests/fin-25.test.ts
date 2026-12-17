@@ -39,8 +39,8 @@ describe('FIN-25 Pengajuan Cost', () => {
   }
   const as = (k: string) => ({ Authorization: `Bearer ${token[k]}` });
   const api = {
-    create: (k: string, body: object) => request(app).post('/api/v1/cost-requests').set(as(k)).send(body),
-    put: (k: string, id: string, body: object) => request(app).put(`/api/v1/cost-requests/${id}`).set(as(k)).send(body),
+    create: (k: string, body: object) => request(app).post('/api/v1/cost-requests').set(as(k)).send({ neededDate: '2026-12-31', ...body }),
+    put: (k: string, id: string, body: object) => request(app).put(`/api/v1/cost-requests/${id}`).set(as(k)).send({ neededDate: '2026-12-31', ...body }),
     act: (k: string, id: string, action: string, body: object = {}) =>
       request(app).post(`/api/v1/cost-requests/${id}/${action}`).set(as(k)).send(body),
   };

@@ -36,6 +36,7 @@ describe('FIN-52 Pengajuan khusus geser pos', () => {
     return ids.map((id) => Number(m.get(id)!.available) / 100);
   };
   const body = (special?: unknown) => ({
+    neededDate: '2026-12-31',
     budgetId,
     title: 'Konsumsi event wisuda',
     items: [{ budgetLineId: posA, name: 'Snack wisuda', costType: 'VARIABLE', quantity: 1, unitPrice: 1_500_000 }],

@@ -200,7 +200,7 @@ describe('FIN-26 Pengadaan', () => {
       .post('/api/v1/cost-requests')
       .set(as('staff'))
       .send({
-        budgetId,
+        neededDate: '2026-12-31', budgetId,
         title: 'Pengadaan laptop operasional',
         items: [
           { budgetLineId: line.L1, name: 'Laptop', costType: 'VARIABLE', quantity: 2, unit: 'UNIT', unitPrice: 150000 },
@@ -457,7 +457,7 @@ describe('FIN-26 Pengadaan', () => {
     const created = await request(app)
       .post('/api/v1/cost-requests')
       .set(as('staffPur'))
-      .send({ budgetId, title: 'Kertas untuk unit', items: [{ budgetLineId: line.L2, name: 'Kertas', costType: 'VARIABLE', quantity: 1, unit: 'RIM', unitPrice: 50000 }] });
+      .send({ neededDate: '2026-12-31', budgetId, title: 'Kertas untuk unit', items: [{ budgetLineId: line.L2, name: 'Kertas', costType: 'VARIABLE', quantity: 1, unit: 'RIM', unitPrice: 50000 }] });
     expect(created.status).toBe(201);
     cr.own = created.body.data.id;
     await request(app).post(`${base(cr.own)}/submit`).set(as('staffPur'));

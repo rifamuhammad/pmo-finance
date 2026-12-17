@@ -56,7 +56,7 @@ describe('FIN-28 Riwayat dan Laporan Pengeluaran', () => {
       .post('/api/v1/cost-requests')
       .set(as('staff'))
       .send({
-        budgetId: budget[0],
+        neededDate: '2026-12-31', budgetId: budget[0],
         title,
         items: items.map((i) => ({ budgetLineId: line[i.line], name: `Item ${title}`, costType: i.costType, quantity: i.qty, unit: 'PKT', unitPrice: i.price })),
       });
