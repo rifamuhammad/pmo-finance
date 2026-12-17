@@ -60,7 +60,7 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     const created = await request(app)
       .post('/api/v1/cost-requests')
       .set(as(creator))
-      .send({ budgetId, title: `Pengadaan tes ${amount}`, items: [{ budgetLineId: lineId, name: 'Barang tes', costType: 'VARIABLE', quantity: 1, unit: 'UNIT', unitPrice: amount }] });
+      .send({ neededDate: '2026-12-31', budgetId, title: `Pengadaan tes ${amount}`, items: [{ budgetLineId: lineId, name: 'Barang tes', costType: 'VARIABLE', quantity: 1, unit: 'UNIT', unitPrice: amount }] });
     expect(created.status).toBe(201);
     const id = created.body.data.id as string;
     expect((await request(app).post(`${base(id)}/submit`).set(as(creator))).status).toBe(200);
@@ -378,5 +378,74 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     // Realisasi DRAUK tetap total tagihan, bukan nilai bersih.
     const line = await prisma.budgetLine.findUniqueOrThrow({ where: { id: lineId } });
     expect(Number(line.actualAmount)).toBeGreaterThanOrEqual(555000);
+  });
+
+  // Fixed cost (Syah, 17 Des 2026): semua item Fixed Cost, setelah Manager Unit langsung ke Bendahara tanpa Purchasing sampai GM PMO.
+  async function draft(creator: string, amount: number, types: ('FIXED' | 'VARIABLE')[]) {
+    const created = await request(app)
+      .post('/api/v1/cost-requests')
+      .set(as(creator))
+      .send({
+        neededDate: '2026-12-31', budgetId,
+        title: `Fixed cost tes ${amount}`,
+        items: types.map((t, i) => ({ budgetLineId: lineId, name: `Item ${i + 1}`, costType: t, quantity: 1, unit: 'BLN', unitPrice: amount / types.length })),
+      });
+    expect(created.status).toBe(201);
+    return created.body.data.id as string;
+  }
+
+  it('Fixed cost a. Semua item Fixed Cost: diajukan ke Manager Unit, disetujui langsung ke Bendahara dan dana jadi komitmen', async () => {
+    cr.fixed = await draft('staff', 50000, ['FIXED', 'FIXED']);
+    const submitted = await request(app).post(`${base(cr.fixed)}/submit`).set(as('staff'));
+    expect(submitted.status).toBe(200);
+    expect(submitted.body.data.status).toBe('DIAJUKAN');
+    expect(submitted.body.data.isFixedCost).toBe(true);
+    const before = await funds();
+    const res = await request(app).post(`${base(cr.fixed)}/approve`).set(as('manager'));
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe('MENUNGGU_BENDAHARA');
+    expect(res.body.data.dueDate).not.toBeNull();
+    expect((await funds()).committed).toBe(before.committed + 50000);
+    const detail = await api.detail('bendahara', cr.fixed);
+    expect(detail.body.data.isFixedCost).toBe(true);
+    expect(detail.body.data.actions).toEqual({ canRecord: true, canReturn: true, canVoid: false });
+  });
+
+  it('Fixed cost b. Bendahara mengembalikan ke pengaju, bukan ke Purchasing, dan komitmen dilepas', async () => {
+    const before = await funds();
+    const res = await api.ret('bendahara', { note: 'Nominal tagihan bulan ini berbeda' }, cr.fixed);
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe('DIKEMBALIKAN');
+    expect(res.body.data.returnedTo).toBe('STAFF');
+    expect((await funds()).committed).toBe(before.committed - 50000);
+  });
+
+  it('Fixed cost c. Diajukan ulang, disetujui, lalu dibayar: komitmen jadi realisasi', async () => {
+    expect((await request(app).post(`${base(cr.fixed)}/submit`).set(as('staff'))).body.data.status).toBe('DIAJUKAN');
+    expect((await request(app).post(`${base(cr.fixed)}/approve`).set(as('manager'))).body.data.status).toBe('MENUNGGU_BENDAHARA');
+    const before = await funds();
+    const res = await api.record('bendahara', valid({ amount: '50000', paymentRef: 'BKK-FIX-1' }), cr.fixed);
+    expect(res.status).toBe(200);
+    expect(await status(cr.fixed)).toBe('SELESAI');
+    const after = await funds();
+    expect(after.committed).toBe(before.committed - 50000);
+    expect(after.actual).toBe(before.actual + 50000);
+  });
+
+  it('Fixed cost d. Dana tidak cukup: Manager Unit belum bisa menyetujui', async () => {
+    const id = await draft('staff', 5000000, ['FIXED']);
+    expect((await request(app).post(`${base(id)}/submit`).set(as('staff'))).status).toBe(200);
+    const res = await request(app).post(`${base(id)}/approve`).set(as('manager'));
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('COST_REQUEST_EXCEEDS_FUNDS');
+    expect(await status(id)).toBe('DIAJUKAN');
+  });
+
+  it('Fixed cost e. Campuran Fixed dan Variable tetap ke Purchasing setelah Manager Unit', async () => {
+    const id = await draft('staff', 40000, ['FIXED', 'VARIABLE']);
+    expect((await request(app).post(`${base(id)}/submit`).set(as('staff'))).body.data.isFixedCost).toBe(false);
+    const res = await request(app).post(`${base(id)}/approve`).set(as('manager'));
+    expect(res.status).toBe(200);
+    expect(res.body.data.status).toBe('DISETUJUI_UNIT');
   });
 });

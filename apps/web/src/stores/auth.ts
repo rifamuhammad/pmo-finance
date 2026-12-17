@@ -113,6 +113,8 @@ export const useAuthStore = defineStore('auth', () => {
     if (!user.value) return false;
     return (
       hasPermission('blockgrant:view') ||
+      // Staf Unit (FIN-37) hanya memegang izin pengajuan cost, tapi tetap perlu masuk Pengeluaran untuk mengajukan.
+      hasPermission('costrequest:view') ||
       hasPermission('budget:view') ||
       hasPermission('procurement:view') ||
       hasPermission('expense:view') ||

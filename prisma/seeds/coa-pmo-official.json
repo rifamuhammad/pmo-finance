@@ -402,7 +402,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Penyelenggaraan Wisuda",
-    "businessUnit": "BU-MICE"
+    "businessUnit": "BU-MICE",
+    "isActive": false
   },
   {
     "code": "510201020300",
@@ -411,7 +412,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Penyelenggaraan Wisuda",
-    "businessUnit": "BU-MICE"
+    "businessUnit": "BU-MICE",
+    "isActive": false
   },
   {
     "code": "510201020400",
@@ -420,7 +422,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Kemahasiswaan",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "PMO-MGMT",
+    "isActive": false
   },
   {
     "code": "510201029900",
@@ -429,7 +432,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Operasional Umum",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "510601010400",
@@ -438,7 +442,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Perjalanan Dinas",
-    "businessUnit": "BU-MICE"
+    "businessUnit": "BU-MICE",
+    "isActive": false
   },
   {
     "code": "510601010600",
@@ -447,7 +452,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Perjalanan Dinas",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "PMO-MGMT",
+    "isActive": false
   },
   {
     "code": "520101030100",
@@ -456,7 +462,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Pegawai",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "520101050100",
@@ -465,7 +472,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Pegawai",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "PMO-MGMT",
+    "isActive": false
   },
   {
     "code": "520101050200",
@@ -474,7 +482,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Pegawai",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "520101060200",
@@ -483,7 +492,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Pegawai",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "520201010100",
@@ -492,7 +502,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Barang & Jasa",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "520201030100",
@@ -501,7 +512,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Barang & Jasa",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "520301030100",
@@ -510,7 +522,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Bahan Medis",
-    "businessUnit": "BU-KLINIK"
+    "businessUnit": "BU-KLINIK",
+    "isActive": false
   },
   {
     "code": "520401010100",
@@ -519,7 +532,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Jasa",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "520401020100",
@@ -528,7 +542,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Jasa",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "520401029900",
@@ -537,7 +552,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Jasa",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "PMO-MGMT",
+    "isActive": false
   },
   {
     "code": "520401039900",
@@ -546,7 +562,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Jasa",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "520501020200",
@@ -555,7 +572,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Pemeliharaan",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "PMO-MGMT",
+    "isActive": false
   },
   {
     "code": "520601010100",
@@ -564,7 +582,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Perjalanan Dinas",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "520701030100",
@@ -573,7 +592,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Pelatihan & SDM",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "520701040100",
@@ -582,7 +602,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Pelatihan & SDM",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "520901010100",
@@ -645,7 +666,8 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Operasional Unit Usaha",
-    "businessUnit": "ALL"
+    "businessUnit": "ALL",
+    "isActive": false
   },
   {
     "code": "530103030100",
@@ -654,6 +676,25 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Investasi Peralatan",
+    "businessUnit": "ALL",
+    "isActive": false
+  },
+  {
+    "code": "530103040200",
+    "name": "Beban Belanja Investasi Irigasi Unit Usaha",
+    "type": "EXPENSE",
+    "normalBalance": "DEBIT",
+    "isControlAccount": false,
+    "category": "Belanja Investasi Unit Usaha",
+    "businessUnit": "ALL"
+  },
+  {
+    "code": "530103050100",
+    "name": "Beban Belanja Investasi Aset Tetap Lainnya Unit Usaha",
+    "type": "EXPENSE",
+    "normalBalance": "DEBIT",
+    "isControlAccount": false,
+    "category": "Belanja Investasi Unit Usaha",
     "businessUnit": "ALL"
   },
   {
