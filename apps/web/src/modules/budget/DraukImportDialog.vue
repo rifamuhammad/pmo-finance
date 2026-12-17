@@ -1,10 +1,13 @@
 <script setup lang="ts">
 /**
- * FIN-24 Impor DRAUK. Bendahara mengisi pagu tiap unit dari file Excel DRAUK (format Tabel Semula-Menjadi).
- * Dipakai di halaman Ringkasan DRAUK. Pagu adalah rencana setahun, bukan uang yang dibagi ke unit (itu Alokasi Dana).
+ * FIN-24 Impor DRAUK. Bendahara mengisi pagu tiap unit dari file Excel DRAUK.
+ * File diunggah lewat tarik-lepas atau pilih file, lalu diperiksa server (pratinjau) sebelum disimpan.
+ * Template berformat RKATU (40 kolom e-Budgeting, ditambah Unit PMO dan Prognosis Januari sampai Desember) bisa diunduh
+ * dari dialog ini. File RKATU dari e-Budgeting dan format Tabel Semula-Menjadi lama tetap diterima.
+ * Pagu adalah rencana setahun, bukan uang yang dibagi ke unit (itu Alokasi Dana).
  */
 import { ref, computed, watch } from 'vue';
-import { api, ApiClientError } from '../../services/api';
+import { api, ApiClientError, downloadApiBlob } from '../../services/api';
 import { formatRupiah } from '../../utils/format';
 import ModalDialog from '../../components/ModalDialog.vue';
 import AlertBanner from '../../components/AlertBanner.vue';
@@ -12,12 +15,17 @@ import AlertBanner from '../../components/AlertBanner.vue';
 const props = defineProps<{ open: boolean; master: { businessUnits: { id: string; code: string; name: string }[] }; year?: number }>();
 const emit = defineEmits<{ (e: 'close'): void; (e: 'imported', message: string, year: number): void }>();
 
+/** Sama dengan batas di server (DRAUK_MAX_FILE_BYTES). */
+const MAX_FILE_BYTES = 3 * 1024 * 1024;
+const TW = ['TW I', 'TW II', 'TW III', 'TW IV'];
+
 interface PreviewUnit {
   businessUnitId: string;
   code: string;
   name: string;
   lineCount: number;
   pagu: number;
+  triwulan: number[] | null;
   zeroPaguLines: number;
   missingCoaLines: number;
   existingDocNumber: string | null;
@@ -27,23 +35,32 @@ interface Preview {
   fileName: string | null;
   fiscalYear: number;
   sheetName: string;
+  format: 'TEMPLATE' | 'SEMULA_MENJADI';
   hasUnitColumn: boolean;
+  /** Ekspor RKATU mentah: unit dibaca dari Sub Kegiatan "PMO UTama ...", baris unit UT lain dilewati. */
+  unitFromSubKegiatan: boolean;
+  skippedRows: number;
+  hasTriwulan: boolean;
   periodReady: boolean;
   totalLines: number;
   totalPagu: number;
+  totalTriwulan: number[] | null;
   units: PreviewUnit[];
-  errors: { rowNumber: number; message: string }[];
+  errors: { rowNumber: number; column: string | null; message: string }[];
   errorCount: number;
 }
 const importOpen = ref(false);
 const importYear = ref(new Date().getFullYear());
 const importUnitId = ref('');
-const importFile = ref<{ name: string; base64: string } | null>(null);
+const importFile = ref<{ name: string; size: number; base64: string } | null>(null);
 const preview = ref<Preview | null>(null);
 const importError = ref('');
 const importBusy = ref(false);
+const templateBusy = ref(false);
+const dragOver = ref(false);
+const fileInput = ref<HTMLInputElement | null>(null);
 
-const needsUnit = computed(() => Boolean(preview.value && !preview.value.hasUnitColumn));
+const needsUnit = computed(() => Boolean(preview.value && !preview.value.hasUnitColumn && !preview.value.unitFromSubKegiatan));
 const blockedUnits = computed(() => (preview.value?.units ?? []).filter((u) => u.existingInUse));
 const canImport = computed(
   () =>
@@ -53,6 +70,7 @@ const canImport = computed(
     preview.value.units.length > 0 &&
     blockedUnits.value.length === 0
 );
+const fileSize = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 function openImport(year?: number) {
   importYear.value = year ?? new Date().getFullYear();
@@ -60,20 +78,62 @@ function openImport(year?: number) {
   importFile.value = null;
   preview.value = null;
   importError.value = '';
+  dragOver.value = false;
   importOpen.value = true;
 }
 
-function onFile(e: Event) {
-  const f = (e.target as HTMLInputElement).files?.[0];
+function takeFile(f: File | undefined | null) {
   preview.value = null;
   importError.value = '';
   if (!f) return;
+  if (!/\.xlsx$/i.test(f.name)) {
+    importError.value = `"${f.name}" bukan file Excel .xlsx. Simpan ulang file sebagai Excel Workbook (.xlsx).`;
+    return;
+  }
+  if (f.size > MAX_FILE_BYTES) {
+    importError.value = `Ukuran file ${fileSize(f.size)}. Maksimal ${fileSize(MAX_FILE_BYTES)}.`;
+    return;
+  }
   const reader = new FileReader();
   reader.onload = () => {
-    importFile.value = { name: f.name, base64: String(reader.result) };
+    importFile.value = { name: f.name, size: f.size, base64: String(reader.result) };
     runPreview();
   };
+  reader.onerror = () => {
+    importError.value = 'File tidak bisa dibaca dari komputer. Coba pilih ulang.';
+  };
   reader.readAsDataURL(f);
+}
+function onPick(e: Event) {
+  const input = e.target as HTMLInputElement;
+  takeFile(input.files?.[0]);
+  input.value = '';
+}
+function onDrop(e: DragEvent) {
+  dragOver.value = false;
+  const files = e.dataTransfer?.files;
+  if (files && files.length > 1) {
+    importError.value = 'Tarik satu file saja.';
+    return;
+  }
+  takeFile(files?.[0]);
+}
+function clearFile() {
+  importFile.value = null;
+  preview.value = null;
+  importError.value = '';
+}
+
+async function downloadTemplate() {
+  templateBusy.value = true;
+  importError.value = '';
+  try {
+    await downloadApiBlob(`/budgets/drauk/template?fiscalYear=${Number(importYear.value)}`, `Template DRAUK ${importYear.value}.xlsx`);
+  } catch (err) {
+    importError.value = err instanceof Error ? err.message : 'Gagal mengunduh template.';
+  } finally {
+    templateBusy.value = false;
+  }
 }
 
 const importBody = () => ({
@@ -113,7 +173,6 @@ async function runImport() {
   }
 }
 
-
 function close() {
   importOpen.value = false;
   emit('close');
@@ -130,71 +189,147 @@ watch(
 </script>
 
 <template>
-    <ModalDialog :open="importOpen" title="Impor DRAUK" maxWidth="820px" @close="close">
+    <ModalDialog :open="importOpen" title="Impor DRAUK" maxWidth="980px" @close="close">
       <div class="modal-body">
         <AlertBanner v-if="importError" variant="danger" title="Gagal" :message="importError" @dismiss="importError = ''" />
-        <p class="hint-text">
-          Pakai file Excel DRAUK format Tabel Semula-Menjadi. Pagu tiap pos dihitung dari volume dikali harga satuan.
-          Kalau file berisi beberapa unit, unit dibaca dari kolom PMO.
-        </p>
+
+        <div class="tpl-bar">
+          <p class="hint-text">
+            Template memakai kolom yang sama dengan ekspor RKATU e-Budgeting, ditambah kolom Unit PMO dan Prognosis Januari sampai
+            Desember dalam rupiah. Prognosis TW dihitung otomatis dari bulannya. File RKATU langsung dari e-Budgeting juga bisa diunggah.
+          </p>
+          <button type="button" class="pill-btn-soft tpl-btn" :disabled="templateBusy" @click="downloadTemplate">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            {{ templateBusy ? 'Mengunduh...' : `Unduh Template ${importYear}` }}
+          </button>
+        </div>
+
         <div class="form-row-2">
           <div class="field">
             <label class="form-label" for="drauk-year">Tahun Anggaran</label>
             <input id="drauk-year" v-model.number="importYear" class="form-input" type="number" min="2020" max="2100" @change="runPreview" />
           </div>
-          <div class="field">
-            <label class="form-label" for="drauk-file">File DRAUK (.xlsx)</label>
-            <input id="drauk-file" class="form-input file-input" type="file" accept=".xlsx" @change="onFile" />
+          <div v-if="needsUnit" class="field">
+            <label class="form-label" for="drauk-unit">Unit untuk file ini</label>
+            <select id="drauk-unit" v-model="importUnitId" class="form-input" @change="runPreview">
+              <option value="" disabled>Pilih unit</option>
+              <option v-for="u in master.businessUnits" :key="u.id" :value="u.id">{{ u.name }}</option>
+            </select>
+            <span class="cell-sub">File ini tidak punya kolom Unit PMO, jadi semua posnya masuk ke unit yang dipilih.</span>
           </div>
-        </div>
-        <div v-if="needsUnit" class="field">
-          <label class="form-label" for="drauk-unit">Unit untuk file ini</label>
-          <select id="drauk-unit" v-model="importUnitId" class="form-input" @change="runPreview">
-            <option value="" disabled>Pilih unit</option>
-            <option v-for="u in master.businessUnits" :key="u.id" :value="u.id">{{ u.name }}</option>
-          </select>
-          <span class="cell-sub">File ini tidak punya kolom unit, jadi semua posnya masuk ke unit yang dipilih.</span>
         </div>
 
-        <div v-if="importBusy" class="cell-sub">Membaca file...</div>
-        <template v-if="preview && !importBusy">
-          <div class="cell-sub">Sheet {{ preview.sheetName }} · {{ preview.totalLines }} pos · total pagu {{ formatRupiah(preview.totalPagu) }}</div>
-          <table v-if="preview.units.length" class="clean-table compact">
-            <thead>
-              <tr>
-                <th>Unit</th>
-                <th class="col-num">Pos</th>
-                <th class="col-num">Pagu</th>
-                <th>Perlu dicek</th>
-                <th>Dokumen</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="u in preview.units" :key="u.businessUnitId">
-                <td>{{ u.name }}</td>
-                <td class="col-num">{{ u.lineCount }}</td>
-                <td class="col-num">{{ formatRupiah(u.pagu) }}</td>
-                <td>
-                  <span v-if="u.zeroPaguLines" class="warn-text">{{ u.zeroPaguLines }} pos tanpa harga</span>
-                  <span v-if="u.zeroPaguLines && u.missingCoaLines"> · </span>
-                  <span v-if="u.missingCoaLines" class="warn-text">{{ u.missingCoaLines }} pos tanpa COA</span>
-                  <span v-if="!u.zeroPaguLines && !u.missingCoaLines" class="cell-sub">Lengkap</span>
-                </td>
-                <td>
-                  <span v-if="u.existingInUse" class="warn-text">Sudah dipakai, ubah lewat Revisi</span>
-                  <span v-else-if="u.existingDocNumber" class="cell-sub">Mengganti {{ u.existingDocNumber }}</span>
-                  <span v-else class="cell-sub">Baru</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <p v-if="!preview.periodReady" class="alk-over-text">Tahun buku FY-{{ preview.fiscalYear }} belum ada atau sudah ditutup.</p>
-          <div v-if="preview.errorCount" class="alk-errors">
-            <strong>{{ preview.errorCount }} baris belum bisa dibaca</strong>
-            <ul>
-              <li v-for="e in preview.errors.slice(0, 8)" :key="e.rowNumber">Baris {{ e.rowNumber }}: {{ e.message }}</li>
-            </ul>
+        <input ref="fileInput" class="sr-only" type="file" tabindex="-1" aria-hidden="true" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" @change="onPick" />
+        <div
+          v-if="!importFile"
+          class="dropzone"
+          :class="{ over: dragOver }"
+          role="button"
+          tabindex="0"
+          aria-label="Tarik file Excel DRAUK ke sini atau klik untuk memilih file"
+          @click="fileInput?.click()"
+          @keydown.enter.prevent="fileInput?.click()"
+          @keydown.space.prevent="fileInput?.click()"
+          @dragenter.prevent="dragOver = true"
+          @dragover.prevent="dragOver = true"
+          @dragleave.prevent="dragOver = false"
+          @drop.prevent="onDrop"
+        >
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="M9 15l3-3 3 3"/></svg>
+          <strong>{{ dragOver ? 'Lepaskan file di sini' : 'Tarik file Excel ke sini' }}</strong>
+          <span>atau <u>klik untuk memilih file</u> · .xlsx, maksimal 3 MB</span>
+        </div>
+        <div v-else class="file-chip">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#047857" stroke-width="1.8" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13l3 4"/><path d="M11 13l-3 4"/></svg>
+          <div class="file-chip-text">
+            <strong>{{ importFile.name }}</strong>
+            <span class="cell-sub">{{ fileSize(importFile.size) }}<template v-if="preview"> · sheet {{ preview.sheetName }}</template></span>
           </div>
+          <button type="button" class="link-btn" :disabled="importBusy" @click="clearFile">Ganti file</button>
+        </div>
+
+        <div v-if="importBusy" class="cell-sub">Memeriksa file...</div>
+        <template v-if="preview && !importBusy">
+          <div class="check-summary" :class="preview.errorCount ? 'bad' : 'ok'">
+            <strong v-if="preview.errorCount">{{ preview.errorCount }} masalah ditemukan. Perbaiki di Excel lalu upload ulang.</strong>
+            <strong v-else>File lolos pemeriksaan.</strong>
+            <span>{{ preview.totalLines }} detil · total pagu {{ formatRupiah(preview.totalPagu) }}</span>
+          </div>
+          <p v-if="preview.unitFromSubKegiatan" class="cell-sub">
+            File ekspor RKATU: unit dibaca dari Sub Kegiatan "PMO UTama ...".<template v-if="preview.skippedRows">
+              {{ preview.skippedRows }} baris unit UT lain dilewati.</template>
+          </p>
+
+          <div v-if="preview.errorCount" class="err-box">
+            <table class="clean-table compact">
+              <thead>
+                <tr>
+                  <th class="col-row">Baris</th>
+                  <th class="col-col">Kolom</th>
+                  <th>Masalah</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(e, i) in preview.errors" :key="`${e.rowNumber}-${i}`">
+                  <td class="col-row">{{ e.rowNumber }}</td>
+                  <td class="col-col">{{ e.column ?? '-' }}</td>
+                  <td>{{ e.message }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="preview.errorCount > preview.errors.length" class="cell-sub">
+              Ditampilkan {{ preview.errors.length }} dari {{ preview.errorCount }} masalah.
+            </p>
+          </div>
+
+          <div class="table-scroll">
+            <table v-if="preview.units.length" class="clean-table compact">
+              <thead>
+                <tr>
+                  <th>Unit</th>
+                  <th class="col-num">Detil</th>
+                  <th class="col-num">Pagu</th>
+                  <th v-for="t in TW" :key="t" class="col-num">{{ t }}</th>
+                  <th>Perlu dicek</th>
+                  <th>Dokumen</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="u in preview.units" :key="u.businessUnitId">
+                  <td>{{ u.name }}</td>
+                  <td class="col-num">{{ u.lineCount }}</td>
+                  <td class="col-num">{{ formatRupiah(u.pagu) }}</td>
+                  <td v-for="(t, i) in TW" :key="t" class="col-num">{{ u.triwulan ? formatRupiah(u.triwulan[i]) : '-' }}</td>
+                  <td>
+                    <span v-if="u.zeroPaguLines" class="warn-text">{{ u.zeroPaguLines }} pos tanpa harga</span>
+                    <span v-if="u.zeroPaguLines && u.missingCoaLines"> · </span>
+                    <span v-if="u.missingCoaLines" class="warn-text">{{ u.missingCoaLines }} pos tanpa COA</span>
+                    <span v-if="!u.zeroPaguLines && !u.missingCoaLines" class="cell-sub">Lengkap</span>
+                  </td>
+                  <td>
+                    <span v-if="u.existingInUse" class="warn-text">Sudah dipakai, ubah lewat Revisi</span>
+                    <span v-else-if="u.existingDocNumber" class="cell-sub">Mengganti {{ u.existingDocNumber }}</span>
+                    <span v-else class="cell-sub">Baru</span>
+                  </td>
+                </tr>
+                <tr v-if="preview.units.length > 1" class="total-row">
+                  <td>Total</td>
+                  <td class="col-num">{{ preview.totalLines }}</td>
+                  <td class="col-num">{{ formatRupiah(preview.totalPagu) }}</td>
+                  <td v-for="(t, i) in TW" :key="t" class="col-num">{{ preview.totalTriwulan ? formatRupiah(preview.totalTriwulan[i]) : '-' }}</td>
+                  <td colspan="2"></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-if="!preview.hasTriwulan" class="warn-text">
+            File ini belum punya prognosis (kolom Prognosis Januari sampai Desember atau Prognosis TW I sampai IV). Pagu tetap bisa
+            diimpor, tetapi rencana per triwulan kosong. Pakai template supaya prognosis ikut terisi.
+          </p>
+          <p v-if="!preview.periodReady" class="alk-over-text">Tahun buku FY-{{ preview.fiscalYear }} belum ada atau sudah ditutup.</p>
+          <p v-if="blockedUnits.length" class="alk-over-text">
+            DRAUK {{ blockedUnits.map((u) => u.name).join(', ') }} sudah dipakai untuk alokasi atau pengajuan, jadi tidak bisa diganti lewat impor.
+          </p>
         </template>
 
         <div class="modal-footer">
@@ -288,7 +423,45 @@ watch(
 .pill-btn-navy:disabled,
 .pill-btn-soft:disabled { opacity: 0.55; cursor: not-allowed; }
 
+.tpl-bar { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; }
+.tpl-btn { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 16px;
+  border: 2px dashed #c7d2e3;
+  border-radius: 12px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 13px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease;
+}
+.dropzone strong { font-size: 14.5px; color: #111827; font-weight: 600; }
+.dropzone svg { color: #034693; }
+.dropzone:hover, .dropzone:focus-visible { border-color: #034693; background: #f1f5fb; outline: none; }
+.dropzone.over { border-color: #034693; background: #e8eef8; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); border: 0; }
+.file-chip { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid #d1fae5; border-radius: 10px; background: #f0fdf4; }
+.file-chip-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.file-chip-text strong { font-size: 13.5px; color: #111827; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.check-summary { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px; font-size: 13px; }
+.check-summary.ok { background: #ecfdf5; color: #065f46; }
+.check-summary.bad { background: #fef2f2; color: #991b1b; }
+.err-box { max-height: 260px; overflow: auto; border: 1px solid #fecaca; border-radius: 10px; }
+.err-box .clean-table th { position: sticky; top: 0; background: #fef2f2; color: #991b1b; }
+.err-box .clean-table td { color: #7f1d1d; }
+.col-row { width: 60px; text-align: right; font-variant-numeric: tabular-nums; }
+.col-col { width: 130px; white-space: nowrap; font-weight: 500; }
+.table-scroll { overflow-x: auto; }
+.total-row td { font-weight: 600; background: #fafbfc; }
+.compact td, .compact th { padding: 7px 9px; }
+
 @media (max-width: 760px) {
+  .tpl-bar { flex-direction: column; }
   .form-row-2 { grid-template-columns: 1fr; }
 }
 </style>

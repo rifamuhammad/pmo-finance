@@ -307,6 +307,30 @@ model BudgetLine {
   menjadiAmount     Decimal? @default(0) @db.Decimal(18, 2)
   alasanRevisi      String?
 
+  // Kolom format RKATU dan rencana per triwulan, diisi dari impor DRAUK.
+  // Prognosis TW kosong (null) kalau file yang diimpor belum punya pembagian triwulan.
+  kodeProgramSastra String?
+  programSastra     String?
+  kodeIkps          String?
+  namaIkps          String?
+  kegiatanUnit      String?
+  kegiatanUnit2     String?
+  kodeSubKegiatan   String?
+  kodeDetil         String?
+  jumlahRevisi      Int?
+  basCode           String?
+  accountName       String?
+  statusBarjas      String?
+  sumberDana        String?
+  detailSumberDana  String?
+  bulanPelaksanaan  String?
+  // Prognosis Januari-Desember (12 angka rupiah sebagai string). Null kalau file hanya berisi Prognosis TW.
+  prognosisBulanan  Json?
+  prognosisTw1      Decimal? @db.Decimal(18, 2)
+  prognosisTw2      Decimal? @db.Decimal(18, 2)
+  prognosisTw3      Decimal? @db.Decimal(18, 2)
+  prognosisTw4      Decimal? @db.Decimal(18, 2)
+
   commitments      BudgetCommitment[]
   purchaseRequests PurchaseRequest[]
   expenses         Expense[]
