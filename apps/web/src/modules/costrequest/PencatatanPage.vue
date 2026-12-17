@@ -39,6 +39,8 @@ interface Row {
 }
 interface BankOption { id: string; code: string; bankName: string; accountNumberMasked: string; accountHolder: string; glAccountCode: string }
 interface Payment {
+  /** Fixed cost langsung dari pengaju, tanpa Purchasing. Dikembalikan ke pengaju. */
+  isFixedCost: boolean;
   id: string;
   docNumber: string;
   status: string;
@@ -207,7 +209,7 @@ async function record() {
   }
 }
 
-/** Kembalikan ke Purchasing atau batalkan pembayaran. Klik pertama membuka kolom catatan. */
+/** Kembalikan ke Purchasing (fixed cost: ke pengaju) atau batalkan pembayaran. Klik pertama membuka kolom catatan. */
 async function withNote(mode: 'return' | 'void') {
   if (!pay.value) return;
   if (noteMode.value !== mode) {
@@ -221,7 +223,7 @@ async function withNote(mode: 'return' | 'void') {
   try {
     if (mode === 'return') {
       await api.post(`/cost-requests/${pay.value.id}/bendahara-return`, { note: noteText.value.trim() });
-      notice.value = `${pay.value.docNumber} dikembalikan ke Purchasing. Komitmen anggarannya dilepas.`;
+      notice.value = `${pay.value.docNumber} dikembalikan ke ${pay.value.isFixedCost ? 'pengaju' : 'Purchasing'}. Komitmen anggarannya dilepas.`;
     } else {
       await api.post(`/cost-requests/${pay.value.id}/pembayaran/batal`, { reason: noteText.value.trim() });
       notice.value = `Pembayaran ${pay.value.docNumber} dibatalkan. Jurnal sudah dibalik dan pengajuan kembali ke antrean Bendahara.`;
@@ -560,14 +562,14 @@ onMounted(async () => {
           <AlertBanner v-if="detailError" variant="danger" title="Gagal" :message="detailError" @dismiss="detailError = ''" />
           <div v-if="noteMode" class="field">
             <label class="form-label" for="pct-reason">
-              {{ noteMode === 'void' ? 'Alasan membatalkan pembayaran (wajib)' : 'Catatan untuk Purchasing (wajib)' }}
+              {{ noteMode === 'void' ? 'Alasan membatalkan pembayaran (wajib)' : `Catatan untuk ${pay.isFixedCost ? 'pengaju' : 'Purchasing'} (wajib)` }}
             </label>
             <textarea id="pct-reason" v-model="noteText" class="form-input pg-notes" rows="2" maxlength="1000" />
           </div>
           <div class="drawer-actions-bar">
             <template v-if="pay.actions.canRecord">
               <button v-if="pay.actions.canReturn" type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="withNote('return')">
-                <i class="pi pi-replay"></i> {{ noteMode === 'return' ? 'Kirim ke Purchasing' : 'Kembalikan ke Purchasing' }}
+                <i class="pi pi-replay"></i> {{ noteMode === 'return' ? 'Kirim' : 'Kembalikan' }} ke {{ pay.isFixedCost ? 'Pengaju' : 'Purchasing' }}
               </button>
               <span class="spacer"></span>
               <button v-if="noteMode" type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="busy" @click="noteMode = ''">Batal</button>

@@ -17,6 +17,7 @@ import {
   type CrAction,
   fundProblems,
   hasPermission,
+  isFixedCost,
   lineFunds,
   transitionCostRequest,
   unitFunds,
@@ -85,6 +86,8 @@ export function serialize(cr: CrFull, user: User) {
       canWithdraw: cr.status === CR_STATUS.DIAJUKAN && isCreator && Boolean(can('costrequest:submit')),
     },
     stage: STAGES.findIndex((st) => (st.statuses as readonly string[]).includes(cr.status)),
+    // Fixed cost langsung ke Bendahara, tahap di antaranya dilewati.
+    isFixedCost: isFixedCost(cr.items),
     estimatedAmount: Number(cr.estimatedAmount),
     // FIN-52
     ...serializeSpecial(cr),

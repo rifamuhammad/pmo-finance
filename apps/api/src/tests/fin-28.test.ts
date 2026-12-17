@@ -63,6 +63,14 @@ describe('FIN-28 Riwayat dan Laporan Pengeluaran', () => {
     expect(res.status).toBe(201);
     cr[key] = res.body.data.id;
     if (upto >= 1) expect((await request(app).post(`/api/v1/cost-requests/${cr[key]}/submit`).set(as('staff'))).status).toBe(200);
+    // Semua item Fixed Cost langsung ke Bendahara (17 Des 2026): tahap Manager Unit sampai GM dilewati.
+    if (items.every((i) => i.costType === 'FIXED')) {
+      if (upto >= 7) {
+        const [user, action] = steps[steps.length - 1];
+        await transitionCostRequest({ user: user as any, id: cr[key], action, ref: `BKK-${key}` });
+      }
+      return;
+    }
     if (upto >= 2) expect((await request(app).post(`/api/v1/cost-requests/${cr[key]}/approve`).set(as('manager'))).status).toBe(200);
     for (let i = 0; i < upto - 2; i++) {
       const [user, action] = steps[i];

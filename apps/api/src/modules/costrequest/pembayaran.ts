@@ -7,7 +7,7 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
 import { UNIT_STATUS } from '../budget/blockGrantAllocation.js';
-import { CR_STATUS, ENTITY_TYPE, TRANSITIONS, type CrAction, hasPermission, transitionCostRequest } from './flow.js';
+import { CR_STATUS, ENTITY_TYPE, TRANSITIONS, type CrAction, hasPermission, isFixedCost, transitionCostRequest } from './flow.js';
 import { loadOrThrow, requireView, serialize } from './routes.js';
 import { computeTax, pphAccountCode, serializeTax, taxInputOf } from './pajak.js';
 
@@ -173,6 +173,7 @@ pembayaranRouter.get('/:id/pembayaran', requireView, async (req, res, next) => {
         id: cr.id,
         docNumber: cr.docNumber,
         status: cr.status,
+        isFixedCost: isFixedCost(cr.items),
         // FIN-49: yang ditransfer ke vendor adalah nilai bersih setelah PPh dipotong.
         amount: Number(fromCents(tax.netCents)),
         tax: serializeTax(cr),
