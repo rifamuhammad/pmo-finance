@@ -59,7 +59,7 @@ describe('FIN-58 Siklus Akuntansi', () => {
       createdById: userIds[0],
       createdByName: 'Tes',
       lines: [
-        { accountCode: '520401029900', description: 'Beban konsultan', debit: '1000000.00', credit: '0' },
+        { accountCode: '520901050100', description: 'Beban konsultan', debit: '1000000.00', credit: '0' },
         { accountCode: '110102010300', description: 'Bank', debit: '0', credit: '1000000.00' },
       ],
     });
@@ -92,7 +92,7 @@ describe('FIN-58 Siklus Akuntansi', () => {
       businessUnitId: unitId,
       description: 'Akrual jasa tenaga ahli Januari yang belum ditagih',
       lines: [
-        { accountCode: '520401020100', debit: 250000, credit: 0 },
+        { accountCode: '520901020100', debit: 250000, credit: 0 },
         { accountCode: '210301010200', debit: 0, credit: 250000 },
       ],
     };
@@ -112,7 +112,7 @@ describe('FIN-58 Siklus Akuntansi', () => {
     const res = await request(app).get(`/api/v1/siklus/neraca-lajur?fiscalPeriodId=${periodIds['01']}&businessUnitId=${unitId}`).set(auth('akuntansi'));
     expect(res.status).toBe(200);
     const d = res.body.data;
-    const ahli = d.rows.find((r: { code: string }) => r.code === '520401020100');
+    const ahli = d.rows.find((r: { code: string }) => r.code === '520901020100');
     expect(ahli.adjDebit).toBeGreaterThanOrEqual(250000);
     const accrued = d.rows.find((r: { code: string }) => r.code === '210301010200');
     expect(accrued.adjCredit).toBeGreaterThanOrEqual(250000);
@@ -174,7 +174,7 @@ describe('FIN-58 Siklus Akuntansi', () => {
         createdById: userIds[0],
         createdByName: 'Tes',
         lines: [
-          { accountCode: '520401029900', description: 'x', debit: '1.00', credit: '0' },
+          { accountCode: '520901050100', description: 'x', debit: '1.00', credit: '0' },
           { accountCode: '110102010300', description: 'x', debit: '0', credit: '1.00' },
         ],
       })
@@ -202,7 +202,7 @@ describe('FIN-58 Siklus Akuntansi', () => {
       businessUnitId: unitId,
       description: 'Tes FIN-58 jurnal umum',
       lines: [
-        { accountCode: '520401029900', description: 'Beban', debit: 50000, credit: 0 },
+        { accountCode: '520901050100', description: 'Beban', debit: 50000, credit: 0 },
         { accountCode: '110102010300', description: 'Bank', debit: 0, credit: 50000 },
       ],
     });
@@ -223,7 +223,7 @@ describe('FIN-58 Siklus Akuntansi', () => {
         businessUnitId: unitId,
         description: desc,
         lines: [
-          { accountCode: '520401029900', description: 'Beban', debit: amount, credit: 0 },
+          { accountCode: '520901050100', description: 'Beban', debit: amount, credit: 0 },
           { accountCode: '110102010300', description: 'Bank', debit: 0, credit: amount },
         ],
       });

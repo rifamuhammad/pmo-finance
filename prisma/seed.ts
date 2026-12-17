@@ -634,7 +634,7 @@ async function main() {
     ],
   });
 
-  // 6. Chart of Accounts (COA) - Official PMO UTama (~70 Akun Operasional Riil)
+  // 6. Chart of Accounts (COA) - Official PMO UTama. Akun beban aktif = COA PMO di RKATU 2026
   const officialCoaPath = path.resolve(__dirname, 'seeds/coa-pmo-official.json');
   let officialCoaList: Array<{
     code: string;
@@ -642,6 +642,7 @@ async function main() {
     type: string;
     normalBalance: string;
     isControlAccount: boolean;
+    isActive?: boolean; // false = COA unit UT lain, tidak dipakai PMO (RKATU 2026)
   }> = [];
 
   if (fs.existsSync(officialCoaPath)) {
@@ -657,7 +658,7 @@ async function main() {
         type: c.type,
         normalBalance: c.normalBalance,
         isControlAccount: c.isControlAccount,
-        isActive: true,
+        isActive: c.isActive ?? true,
       },
       create: {
         code: c.code,
@@ -665,7 +666,7 @@ async function main() {
         type: c.type,
         normalBalance: c.normalBalance,
         isControlAccount: c.isControlAccount,
-        isActive: true,
+        isActive: c.isActive ?? true,
       },
     });
   }

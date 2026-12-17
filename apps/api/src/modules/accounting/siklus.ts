@@ -397,7 +397,8 @@ siklusRouter.get('/neraca-lajur', async (req, res, next) => {
     const base = { status: { in: ['POSTED', 'REVERSED'] }, ...(unit ? { businessUnitId: unit } : {}) };
     const end = range ? { lte: range.end } : undefined;
     const [accounts, regular, adjust] = await Promise.all([
-      prisma.chartOfAccount.findMany({ where: { isActive: true, code: { not: { contains: '-' } } }, orderBy: { code: 'asc' } }),
+      // Akun nonaktif tetap ikut kalau masih punya jurnal, supaya neraca lajur tetap seimbang.
+      prisma.chartOfAccount.findMany({ where: { OR: [{ isActive: true }, { journalLines: { some: {} } }], code: { not: { contains: '-' } } }, orderBy: { code: 'asc' } }),
       prisma.journalLine.groupBy({
         by: ['accountCode'],
         where: { journalEntry: { ...base, entryKind: { not: 'PENYESUAIAN' }, ...(end ? { entryDate: end } : {}) } },
