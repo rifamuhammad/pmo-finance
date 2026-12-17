@@ -319,7 +319,8 @@ accountingRouter.get('/ledger', requirePermission('accounting:view'), async (req
     const [accounts, lines, openingSums] = await Promise.all([
       prisma.chartOfAccount.findMany({
         where: {
-          isActive: true,
+          // Akun nonaktif tetap ikut kalau masih punya jurnal, supaya saldonya tidak hilang dari Buku Besar.
+          OR: [{ isActive: true }, { journalLines: { some: {} } }],
           code: { not: { contains: '-' } },
           name: { not: { startsWith: '[LEGACY]' } },
         },
