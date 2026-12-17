@@ -39,7 +39,7 @@ interface Row {
 }
 interface BankOption { id: string; code: string; bankName: string; accountNumberMasked: string; accountHolder: string; glAccountCode: string }
 interface Payment {
-  /** Fixed cost langsung dari pengaju, tanpa Purchasing. Dikembalikan ke pengaju. */
+  /** Fixed cost dari Manager Unit, tanpa Purchasing. Dikembalikan ke pengaju. */
   isFixedCost: boolean;
   id: string;
   docNumber: string;

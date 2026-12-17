@@ -15,9 +15,9 @@ import { releasedCentsForBudget } from '../budget/blockGrantAllocation.js';
  *
  * Manager Keuangan tetap ikut menyetujui pengadaan, berurutan sebelum GM PMO (dikonfirmasi saat FIN-26).
  *
- * Fixed cost (disepakati Syah, 17 Des 2026): kalau semua item pengajuan Fixed Cost, pengajuan langsung ke Bendahara
- * tanpa Manager Unit, Purchasing, Cost Control, Manager Keuangan, dan GM PMO. Dana langsung jadi komitmen saat diajukan,
- * jadi dana unit dan sisa pagu pos harus cukup. Bendahara yang mengembalikan, mengembalikannya ke pengaju.
+ * Fixed cost (disepakati Syah, 17 Des 2026): kalau semua item pengajuan Fixed Cost, setelah disetujui Manager Unit
+ * pengajuan langsung ke Bendahara, tanpa Purchasing, Cost Control, Manager Keuangan, dan GM PMO. Dana jadi komitmen
+ * saat Manager Unit menyetujui. Bendahara yang mengembalikan, mengembalikannya ke pengaju.
  * Pengajuan campuran Fixed dan Variable tetap lewat alur lengkap.
  * Tahap 1 dan 2 dikerjakan di FIN-25. Tahap Purchasing, Cost Control, Manager Keuangan, dan GM PMO milik FIN-26,
  * tahap Bendahara milik FIN-27. Keduanya memakai transitionCostRequest() dari file ini supaya status,
@@ -132,11 +132,11 @@ export const TRANSITIONS: Record<CrAction, Transition> = {
 /** Semua item Fixed Cost: pengajuan langsung ke Bendahara. Campuran tetap alur lengkap. */
 export const isFixedCost = (items: { costType: string }[]) => items.length > 0 && items.every((i) => i.costType === 'FIXED');
 
-/** Transisi yang berlaku untuk pengajuan ini. Fixed cost memotong jalur ke Bendahara. */
+/** Transisi yang berlaku untuk pengajuan ini. Fixed cost: dari Manager Unit langsung ke Bendahara. */
 export function transitionFor(action: CrAction, fixed: boolean): Transition {
   const t = TRANSITIONS[action];
   if (!fixed) return t;
-  if (action === 'submit') return { ...t, to: CR_STATUS.MENUNGGU_BENDAHARA, fundCheck: true, effect: 'commit', label: 'Mengajukan fixed cost ke Bendahara' };
+  if (action === 'unit_approve') return { ...t, to: CR_STATUS.MENUNGGU_BENDAHARA, effect: 'commit', label: 'Menyetujui dan meneruskan ke Bendahara' };
   if (action === 'bendahara_return') return { ...t, to: CR_STATUS.DIKEMBALIKAN, returnedTo: 'STAFF', label: 'Mengembalikan ke pengaju' };
   return t;
 }
@@ -384,8 +384,8 @@ async function runTransition(tx: Prisma.TransactionClient, { user, id, action, n
   if (t.returnedTo === 'PURCHASING') Object.assign(data, { taxCheckedByName: null, taxCheckedAt: null, ratifiedAt: null });
   // FIN-51: jatuh tempo bayar vendor dihitung dari tanggal GM mengesahkan.
   if (action === 'gm_ratify') Object.assign(data, { ratifiedAt: now });
-  // Fixed cost tidak lewat GM: jatuh tempo dihitung dari tanggal diajukan ke Bendahara.
-  if (action === 'submit' && fixed) Object.assign(data, { ratifiedAt: now });
+  // Fixed cost tidak lewat GM: jatuh tempo dihitung dari tanggal disetujui Manager Unit.
+  if (action === 'unit_approve' && fixed) Object.assign(data, { ratifiedAt: now });
   if (action === 'bendahara_return' && fixed) Object.assign(data, { ratifiedAt: null });
   if (action === 'finalize') Object.assign(data, { completedAt: now, completedRef: ref ?? null });
   if (action === 'payment_void') Object.assign(data, { completedAt: null, completedRef: null });
@@ -467,6 +467,7 @@ async function notifyNext(
     case CR_STATUS.MENUNGGU_GM:
       return void (await toRole('GM_PMO', `Pengadaan ${cr.docNumber} menunggu pengesahan`));
     case CR_STATUS.MENUNGGU_BENDAHARA:
+      if (fixed && !note) await toCreator(`Pengajuan ${cr.docNumber} disetujui Manager Unit`, 'APPROVAL_APPROVED');
       // Ada catatan berarti pembayaran sebelumnya dibatalkan (FIN-27).
       return void (await toRole(
         'BENDAHARA',

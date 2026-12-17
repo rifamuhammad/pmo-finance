@@ -43,7 +43,7 @@ interface CostRequest {
   estimatedAmount: number;
   completedRef: string | null;
   stage: number;
-  /** Semua item Fixed Cost: langsung ke Bendahara. */
+  /** Semua item Fixed Cost: dari Manager Unit langsung ke Bendahara. */
   isFixedCost: boolean;
   overBudgetAtSubmit: boolean;
   createdByName: string;
@@ -103,13 +103,13 @@ const FILTERS: { key: string; label: string; statuses: string[] }[] = [
   { key: 'done', label: 'Selesai', statuses: ['SELESAI'] },
   { key: 'rejected', label: 'Ditolak', statuses: ['DITOLAK'] },
 ];
-/** Fixed cost hanya dua tahap: Pengajuan lalu Bendahara. */
+/** Fixed cost tiga tahap: Pengajuan, Persetujuan Unit, lalu Bendahara. */
 const BENDAHARA_STAGE = STAGES.length - 1;
-const trackOf = (cr: CostRequest) => (cr.isFixedCost ? [STAGES[0], STAGES[BENDAHARA_STAGE]] : STAGES);
+const trackOf = (cr: CostRequest) => (cr.isFixedCost ? [STAGES[0], STAGES[1], STAGES[BENDAHARA_STAGE]] : STAGES);
 function stepState(cr: CostRequest, idx: number) {
   if (cr.status === 'SELESAI') return 'done';
   if (cr.status === 'DITOLAK') return 'muted';
-  const stage = cr.isFixedCost ? (cr.stage === BENDAHARA_STAGE ? 1 : 0) : cr.stage;
+  const stage = cr.isFixedCost && cr.stage === BENDAHARA_STAGE ? 2 : cr.stage;
   if (idx < stage) return 'done';
   return idx === stage ? 'current' : 'todo';
 }
@@ -214,9 +214,9 @@ async function act(action: 'submit' | 'withdraw' | 'approve' | 'return' | 'rejec
     const res = await api.post<CostRequest>(`/cost-requests/${detail.value.id}/${action}`, { note: decisionNote.value.trim() || undefined });
     const doc = detail.value.docNumber;
     const messages: Record<string, string> = {
-      submit: detail.value.isFixedCost ? `${doc} fixed cost, langsung diteruskan ke Bendahara.` : `${doc} sudah diajukan ke Manager Unit.`,
+      submit: `${doc} sudah diajukan ke Manager Unit.`,
       withdraw: `${doc} ditarik kembali dan menjadi draft. Silakan ubah, ajukan lagi, atau hapus.`,
-      approve: `${doc} disetujui dan diteruskan ke Purchasing.`,
+      approve: `${doc} disetujui dan diteruskan ke ${detail.value.isFixedCost ? 'Bendahara' : 'Purchasing'}.`,
       return: `${doc} dikembalikan ke pengaju untuk direvisi.`,
       reject: `${doc} ditolak.`,
       duplicate: `Salinan ${res.data?.docNumber ?? ''} dibuat sebagai draft.`,
@@ -296,7 +296,7 @@ const shiftsCovered = computed(() => {
 });
 const lineOver = computed(() => (shiftsCovered.value ? [] : overLines.value.map((o) => o.description)));
 const overBudget = computed(() => availableAfter.value < 0 || lineOver.value.length > 0);
-/** Semua item Fixed Cost: langsung ke Bendahara, sama dengan isFixedCost di API (flow.ts). */
+/** Semua item Fixed Cost: dari Manager Unit langsung ke Bendahara, sama dengan isFixedCost di API (flow.ts). */
 const formFixed = computed(() => form.value.items.length > 0 && form.value.items.every((i) => i.costType === 'FIXED'));
 
 async function loadOptions(unitId = '') {
@@ -376,9 +376,7 @@ async function saveForm(submit: boolean) {
     const saved = res.data!;
     if (submit) {
       await api.post(`/cost-requests/${saved.id}/submit`);
-      notice.value = formFixed.value
-        ? `${saved.docNumber} fixed cost, langsung diteruskan ke Bendahara.`
-        : `${saved.docNumber} sudah diajukan ke Manager Unit.${overBudget.value ? ' Pengajuan melebihi dana tersedia, jadi Manager Unit baru bisa menyetujui setelah dana unit cukup.' : ''}`;
+      notice.value = `${saved.docNumber} sudah diajukan ke Manager Unit.${formFixed.value ? ' Setelah disetujui, fixed cost langsung ke Bendahara.' : ''}${overBudget.value ? ' Pengajuan melebihi dana tersedia, jadi Manager Unit baru bisa menyetujui setelah dana unit cukup.' : ''}`;
     } else {
       notice.value = `${saved.docNumber} tersimpan sebagai draft.`;
     }
@@ -414,7 +412,7 @@ onMounted(async () => {
         <h1 class="pg-title">Pengajuan Cost</h1>
         <p class="pg-subtitle">
           Unit mengajukan kebutuhan biaya dari pos DRAUK. Setelah disetujui Manager Unit, pengajuan diproses Purchasing, diperiksa Cost Control,
-          disetujui Manager Keuangan, disahkan GM PMO, lalu dibeli dan dicatat Bendahara. Pengajuan yang semua itemnya Fixed Cost langsung ke Bendahara.
+          disetujui Manager Keuangan, disahkan GM PMO, lalu dibeli dan dicatat Bendahara. Pengajuan yang semua itemnya Fixed Cost langsung ke Bendahara setelah disetujui Manager Unit.
         </p>
       </div>
       <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openForm()">+ Buat Pengajuan</button>
@@ -547,7 +545,7 @@ onMounted(async () => {
           </div>
         </div>
 
-        <ol class="stage-track" aria-label="Tahap pengajuan" :class="{ 'two-step': detail.isFixedCost }">
+        <ol class="stage-track" aria-label="Tahap pengajuan" :class="{ 'three-step': detail.isFixedCost }">
           <li v-for="(st, idx) in trackOf(detail)" :key="st.label" :class="`st-${stepState(detail, idx)}`">
             <span class="st-dot">{{ stepState(detail, idx) === 'done' ? '✓' : idx + 1 }}</span>
             <span class="st-label">{{ st.label }}</span>
@@ -731,7 +729,7 @@ onMounted(async () => {
         </section>
 
         <div class="field">
-          <label class="form-label" for="pg-notes">Catatan untuk {{ formFixed ? 'Bendahara' : 'Manager Unit' }} <span class="opt">(opsional)</span></label>
+          <label class="form-label" for="pg-notes">Catatan untuk Manager Unit <span class="opt">(opsional)</span></label>
           <textarea id="pg-notes" v-model="form.notes" class="form-input pg-notes" rows="2" maxlength="1000" />
         </div>
 
@@ -772,8 +770,7 @@ onMounted(async () => {
         <p v-if="overBudget" class="note-box warn">
           <template v-if="availableAfter < 0">Total melebihi dana unit yang sudah diterima dari block grant.</template>
           <template v-if="lineOver.length"> Pos {{ lineOver.join(', ') }} melebihi sisa pagunya.{{ special.enabled ? ' Pilih pos sumber yang sisanya cukup.' : ' Kalau memang perlu, centang pengajuan khusus untuk menggeser pagu dari pos lain.' }}</template>
-          <template v-if="formFixed">Fixed cost langsung ke Bendahara, jadi dananya harus cukup dulu sebelum bisa diajukan.</template>
-          <template v-else>Pengajuan tetap bisa diajukan, tapi Manager Unit baru bisa menyetujui setelah dananya cukup.</template>
+          Pengajuan tetap bisa diajukan, tapi Manager Unit baru bisa menyetujui setelah dananya cukup.
         </p>
 
         <div class="modal-footer">
@@ -838,7 +835,7 @@ onMounted(async () => {
 .note-box.warn { background: #fffbeb; color: #92400e; }
 .note-box.ok { background: #ecfdf5; color: #065f46; }
 .stage-track { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
-.stage-track.two-step { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.stage-track.three-step { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .stage-track li { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px 10px; border-radius: 8px; background: #f9fafb; border: 1px solid #eef0f3; min-width: 0; }
 .st-dot { width: 20px; height: 20px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; background: #e5e7eb; color: #4b5563; }
 .st-label { font-size: 12.5px; font-weight: 500; color: #111827; }

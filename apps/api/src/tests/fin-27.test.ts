@@ -380,7 +380,7 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     expect(Number(line.actualAmount)).toBeGreaterThanOrEqual(555000);
   });
 
-  // Fixed cost (Syah, 17 Des 2026): semua item Fixed Cost langsung ke Bendahara, tanpa Manager Unit sampai GM PMO.
+  // Fixed cost (Syah, 17 Des 2026): semua item Fixed Cost, setelah Manager Unit langsung ke Bendahara tanpa Purchasing sampai GM PMO.
   async function draft(creator: string, amount: number, types: ('FIXED' | 'VARIABLE')[]) {
     const created = await request(app)
       .post('/api/v1/cost-requests')
@@ -394,17 +394,18 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     return created.body.data.id as string;
   }
 
-  it('Fixed cost a. Semua item Fixed Cost: diajukan langsung ke Bendahara dan dana jadi komitmen', async () => {
+  it('Fixed cost a. Semua item Fixed Cost: diajukan ke Manager Unit, disetujui langsung ke Bendahara dan dana jadi komitmen', async () => {
     cr.fixed = await draft('staff', 50000, ['FIXED', 'FIXED']);
+    const submitted = await request(app).post(`${base(cr.fixed)}/submit`).set(as('staff'));
+    expect(submitted.status).toBe(200);
+    expect(submitted.body.data.status).toBe('DIAJUKAN');
+    expect(submitted.body.data.isFixedCost).toBe(true);
     const before = await funds();
-    const res = await request(app).post(`${base(cr.fixed)}/submit`).set(as('staff'));
+    const res = await request(app).post(`${base(cr.fixed)}/approve`).set(as('manager'));
     expect(res.status).toBe(200);
     expect(res.body.data.status).toBe('MENUNGGU_BENDAHARA');
-    expect(res.body.data.isFixedCost).toBe(true);
     expect(res.body.data.dueDate).not.toBeNull();
     expect((await funds()).committed).toBe(before.committed + 50000);
-    // Manager Unit tidak punya tahap untuk pengajuan ini.
-    expect((await request(app).post(`${base(cr.fixed)}/approve`).set(as('manager'))).status).toBe(409);
     const detail = await api.detail('bendahara', cr.fixed);
     expect(detail.body.data.isFixedCost).toBe(true);
     expect(detail.body.data.actions).toEqual({ canRecord: true, canReturn: true, canVoid: false });
@@ -419,8 +420,9 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     expect((await funds()).committed).toBe(before.committed - 50000);
   });
 
-  it('Fixed cost c. Diajukan ulang lalu dibayar: komitmen jadi realisasi', async () => {
-    expect((await request(app).post(`${base(cr.fixed)}/submit`).set(as('staff'))).body.data.status).toBe('MENUNGGU_BENDAHARA');
+  it('Fixed cost c. Diajukan ulang, disetujui, lalu dibayar: komitmen jadi realisasi', async () => {
+    expect((await request(app).post(`${base(cr.fixed)}/submit`).set(as('staff'))).body.data.status).toBe('DIAJUKAN');
+    expect((await request(app).post(`${base(cr.fixed)}/approve`).set(as('manager'))).body.data.status).toBe('MENUNGGU_BENDAHARA');
     const before = await funds();
     const res = await api.record('bendahara', valid({ amount: '50000', paymentRef: 'BKK-FIX-1' }), cr.fixed);
     expect(res.status).toBe(200);
@@ -430,19 +432,20 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     expect(after.actual).toBe(before.actual + 50000);
   });
 
-  it('Fixed cost d. Dana tidak cukup: ditolak saat diajukan, tetap draft', async () => {
+  it('Fixed cost d. Dana tidak cukup: Manager Unit belum bisa menyetujui', async () => {
     const id = await draft('staff', 5000000, ['FIXED']);
-    const res = await request(app).post(`${base(id)}/submit`).set(as('staff'));
+    expect((await request(app).post(`${base(id)}/submit`).set(as('staff'))).status).toBe(200);
+    const res = await request(app).post(`${base(id)}/approve`).set(as('manager'));
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('COST_REQUEST_EXCEEDS_FUNDS');
-    expect(await status(id)).toBe('DRAFT');
+    expect(await status(id)).toBe('DIAJUKAN');
   });
 
-  it('Fixed cost e. Campuran Fixed dan Variable tetap lewat Manager Unit', async () => {
+  it('Fixed cost e. Campuran Fixed dan Variable tetap ke Purchasing setelah Manager Unit', async () => {
     const id = await draft('staff', 40000, ['FIXED', 'VARIABLE']);
-    const res = await request(app).post(`${base(id)}/submit`).set(as('staff'));
+    expect((await request(app).post(`${base(id)}/submit`).set(as('staff'))).body.data.isFixedCost).toBe(false);
+    const res = await request(app).post(`${base(id)}/approve`).set(as('manager'));
     expect(res.status).toBe(200);
-    expect(res.body.data.status).toBe('DIAJUKAN');
-    expect(res.body.data.isFixedCost).toBe(false);
+    expect(res.body.data.status).toBe('DISETUJUI_UNIT');
   });
 });
