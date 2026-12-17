@@ -350,12 +350,12 @@ watch(draukYear, () => {
   if (formOpen.value) pickDrauk();
 });
 
+// Termasuk pilihan unit pertama (prev kosong) untuk user yang memegang beberapa unit.
+// Isi item dipertahankan; pos DRAUK yang bukan milik DRAUK unit baru dikosongkan oleh pickDrauk.
 watch(
   () => form.value.businessUnitId,
   async (id, prev) => {
-    if (formOpen.value && id && prev && id !== prev) {
-      form.value.budgetId = '';
-      form.value.items = [emptyItem()];
+    if (formOpen.value && id && id !== prev && id !== options.value.businessUnitId) {
       await loadOptions(id);
     }
   }
