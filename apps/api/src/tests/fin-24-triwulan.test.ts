@@ -4,7 +4,7 @@ import ExcelJS from 'exceljs';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { hashPassword } from '../shared/security.js';
-import { BULAN, splitPerBulan, splitPerTriwulan } from '../modules/budget/drauk.js';
+import { BULAN, parseDraukXlsx, splitPerBulan, splitPerTriwulan } from '../modules/budget/drauk.js';
 import { RKATU_HEADERS } from '../modules/budget/draukConstants.js';
 
 /**
@@ -323,5 +323,55 @@ describe('FIN-24 Impor DRAUK per triwulan', () => {
     expect(res.body.data.errorCount).toBe(0);
     const u0 = res.body.data.units.find((x: any) => x.businessUnitId === units[0].id);
     expect(u0.triwulan).toEqual([300_000, 150_000, 0, 150_000]);
+  });
+
+  it('10. Ekspor RKATU mentah tanpa kolom Unit PMO: unit dari Sub Kegiatan "PMO UTama ...", unit UT lain dilewati', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Worksheet-1');
+    ws.getRow(1).values = [null, ...RKATU_HEADERS];
+    // values diawali null, jadi judul pertama ada di kolom B.
+    const col = (h: string) => RKATU_HEADERS.indexOf(h) + 2;
+    const rows: [string, string, number, number][] = [
+      ['PMO UTama IT Solution', 'Honorarium Pegawai PMO IT Solution', 7, 6_472_000],
+      ['PMO UTama Non Operational', 'Biaya Jasa Administrasi Perbankan', 1, 31_240_000],
+      ['Kegiatan Wisuda UT Pusat', 'Konsumsi Wisuda', 1, 1_000_000],
+      ['PMO UTama Klinik', 'Pemeliharaan Alat Kesehatan Klinik', 1, 20_000_000],
+      ['PMO UTama Lainnya', 'Unit baru', 1, 5_000_000],
+    ];
+    rows.forEach(([sub, detil, vol, harga], i) => {
+      const r = ws.getRow(2 + i);
+      r.getCell(col('Sub Kegiatan Unit')).value = sub;
+      r.getCell(col('Detil')).value = detil;
+      r.getCell(col('Kelompok Pagu')).value = 'Layanan Dasar';
+      r.getCell(col('COA')).value = '520901050100';
+      r.getCell(col('Volume 1')).value = vol;
+      r.getCell(col('Satuan Harga')).value = harga;
+      r.getCell(col('Jumlah')).value = vol * harga;
+      r.getCell(col('Prognosis TW IV')).value = vol * harga;
+    });
+    const fake = ['BU-ITS', 'BU-KLINIK', 'PMO-MGMT'].map((code) => ({ id: `id-${code}`, code, name: code }));
+    const p = await parseDraukXlsx(Buffer.from(await wb.xlsx.writeBuffer()), fake);
+    expect(p.unitFromSubKegiatan).toBe(true);
+    expect(p.skippedRows).toBe(1);
+    expect(p.lines.map((l) => l.businessUnitId)).toEqual(['id-BU-ITS', 'id-PMO-MGMT', 'id-BU-KLINIK', null]);
+    expect(p.errors).toEqual([expect.objectContaining({ rowNumber: 6, column: 'Sub Kegiatan Unit' })]);
+  });
+
+  it('11. File dengan kolom Unit PMO tidak memakai Sub Kegiatan dan tidak melewati baris', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('DRAUK');
+    ws.getRow(1).values = [null, ...RKATU_HEADERS, 'Unit PMO'];
+    const col = (h: string) => (h === 'Unit PMO' ? RKATU_HEADERS.length + 2 : RKATU_HEADERS.indexOf(h) + 2);
+    const r = ws.getRow(2);
+    r.getCell(col('Sub Kegiatan Unit')).value = 'Program kerja lain';
+    r.getCell(col('Detil')).value = 'Pos biasa';
+    r.getCell(col('Kelompok Pagu')).value = 'Layanan Dasar';
+    r.getCell(col('Volume 1')).value = 1;
+    r.getCell(col('Satuan Harga')).value = 100_000;
+    r.getCell(col('Unit PMO')).value = 'IT SOLUTION';
+    const p = await parseDraukXlsx(Buffer.from(await wb.xlsx.writeBuffer()), [{ id: 'id-its', code: 'BU-ITS', name: 'IT' }]);
+    expect(p.unitFromSubKegiatan).toBe(false);
+    expect(p.skippedRows).toBe(0);
+    expect(p.lines.map((l) => l.businessUnitId)).toEqual(['id-its']);
   });
 });

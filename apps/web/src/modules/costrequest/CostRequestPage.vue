@@ -271,6 +271,21 @@ const special = ref({ enabled: false, reason: '', sources: {} as Record<string, 
 
 const emptyItem = (): Item => ({ budgetLineId: '', name: '', costType: 'VARIABLE', quantity: 1, unit: '', unitPrice: 0, note: '' });
 const drauk = computed(() => options.value.drauks.find((d) => d.budgetId === form.value.budgetId) ?? null);
+/**
+ * DRAUK tidak dipilih pengaju. Tiap unit punya satu DRAUK per tahun anggaran, jadi DRAUK diambil dari tahun
+ * tanggal dibutuhkan (atau tahun berjalan kalau tanggal belum diisi). Keputusan Syah, 17 Des 2026.
+ */
+const draukYear = computed(() => (form.value.neededDate ? Number(form.value.neededDate.slice(0, 4)) : new Date().getFullYear()));
+function pickDrauk() {
+  const match = options.value.drauks.find((d) => d.fiscalYear === draukYear.value);
+  const next = match?.budgetId ?? '';
+  if (next === form.value.budgetId) return;
+  form.value.budgetId = next;
+  // Pos dari DRAUK tahun lain tidak berlaku lagi. Isi item lain tetap dipertahankan.
+  const ids = new Set(match?.lines.map((l) => l.id) ?? []);
+  for (const i of form.value.items) if (i.budgetLineId && !ids.has(i.budgetLineId)) i.budgetLineId = '';
+  special.value.sources = {};
+}
 const lineById = (id: string) => drauk.value?.lines.find((l) => l.id === id);
 const itemTotal = (i: Item) => Math.round((Number(i.quantity) || 0) * (Number(i.unitPrice) || 0));
 const formTotal = computed(() => form.value.items.reduce((s, i) => s + itemTotal(i), 0));
@@ -304,9 +319,7 @@ async function loadOptions(unitId = '') {
   const res = await api.get<typeof options.value>(`/cost-requests/options${q}`);
   options.value = res.data ?? { units: [], businessUnitId: null, drauks: [] };
   form.value.businessUnitId = options.value.businessUnitId ?? unitId;
-  if (!options.value.drauks.some((d) => d.budgetId === form.value.budgetId)) {
-    form.value.budgetId = options.value.drauks[0]?.budgetId ?? '';
-  }
+  pickDrauk();
 }
 
 async function openForm(existing?: CostRequest) {
@@ -332,6 +345,10 @@ async function openForm(existing?: CostRequest) {
     errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal memuat DRAUK unit.';
   }
 }
+
+watch(draukYear, () => {
+  if (formOpen.value) pickDrauk();
+});
 
 watch(
   () => form.value.businessUnitId,
@@ -664,18 +681,21 @@ onMounted(async () => {
               </select>
             </div>
             <div class="field">
-              <label class="form-label" for="pg-drauk">DRAUK</label>
-              <select id="pg-drauk" v-model="form.budgetId" class="form-input" required>
-                <option v-for="d in options.drauks" :key="d.budgetId" :value="d.budgetId">{{ d.docNumber }}</option>
-              </select>
-            </div>
-            <div class="field">
               <label class="form-label" for="pg-date">Dibutuhkan tanggal</label>
               <input id="pg-date" v-model="form.neededDate" class="form-input" type="date" required />
             </div>
+            <div class="field">
+              <span class="form-label">DRAUK</span>
+              <div class="drauk-auto" :class="{ empty: !drauk }" aria-live="polite">
+                <strong v-if="drauk">{{ drauk.docNumber }}</strong>
+                <span v-else-if="form.businessUnitId">Belum ada</span>
+                <span v-else>Pilih unit dulu</span>
+                <small>Tahun anggaran {{ draukYear }}</small>
+              </div>
+            </div>
           </div>
-          <p v-if="form.businessUnitId && options.drauks.length === 0" class="note-box info">
-            Unit ini belum punya DRAUK. Minta Bendahara mengimpor DRAUK unit di menu Anggaran.
+          <p v-if="form.businessUnitId && !drauk" class="note-box info">
+            Unit ini belum punya DRAUK tahun {{ draukYear }}. Minta Bendahara mengimpor DRAUK unit di menu Anggaran.
           </p>
         </section>
 
@@ -812,6 +832,11 @@ onMounted(async () => {
 .mono-code { font-variant-numeric: tabular-nums; font-size: 12.5px; font-weight: 500; color: #034693; }
 .cell-main { font-weight: 500; color: #111827; margin-top: 2px; }
 .cell-sub { font-size: 12px; color: #6b7280; }
+.drauk-auto { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-height: 42px; padding: 9px 12px; border: 1px solid #e5e7eb; border-radius: 10px; background: #f9fafb; }
+.drauk-auto strong { font-size: 14px; color: #1e3a8a; }
+.drauk-auto span { font-size: 14px; color: #6b7280; }
+.drauk-auto small { font-size: 12px; color: #6b7280; white-space: nowrap; }
+.drauk-auto.empty strong, .drauk-auto.empty span { color: #9ca3af; }
 
 .tag { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; }
 .tag.small { height: 20px; font-size: 11px; margin-left: 4px; }

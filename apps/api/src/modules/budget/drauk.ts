@@ -49,7 +49,12 @@ const UNIT_ALIASES: Record<string, string[]> = {
   'KEUANGAN DAN UMUM': ['PMO-MGMT', 'BU-PUSAT'],
   'KEUANGAN & UMUM': ['PMO-MGMT', 'BU-PUSAT'],
   'OPERASIONAL, MANAJEMEN, KEUANGAN & UMUM': ['PMO-MGMT', 'BU-PUSAT'],
+  // Sub Kegiatan "PMO UTama Non Operational" di RKATU e-Budgeting dipegang Keuangan dan Umum PMO.
+  'NON OPERATIONAL': ['PMO-MGMT', 'BU-PUSAT'],
+  'NON OPERASIONAL': ['PMO-MGMT', 'BU-PUSAT'],
 };
+/** Sub Kegiatan Unit PMO di ekspor RKATU UT: "PMO UTama IT Solution", "PMO UTama Klinik", dan seterusnya. */
+const PMO_SUB = /^PMO\s*UTAMA\b\s*/i;
 const ROMAN = ['I', 'II', 'III', 'IV'];
 // Judul kolom centang bulan di file lama.
 const MONTH_CHECK_HEADERS = [
@@ -141,6 +146,13 @@ export interface ParsedDrauk {
   sheetName: string;
   format: 'TEMPLATE' | 'SEMULA_MENJADI';
   hasUnitColumn: boolean;
+  /**
+   * File ekspor RKATU tanpa kolom Unit PMO: unit dibaca dari Sub Kegiatan Unit "PMO UTama ...",
+   * dan baris unit UT lain (bukan PMO UTama) dilewati.
+   */
+  unitFromSubKegiatan: boolean;
+  /** Jumlah baris unit UT lain yang dilewati. */
+  skippedRows: number;
   /** File punya kolom prognosis: Prognosis Januari-Desember, Prognosis TW I-IV, atau centang bulan. */
   hasTriwulan: boolean;
   lines: DraukLine[];
@@ -274,6 +286,16 @@ export async function parseDraukXlsx(
     };
     const knownUnitLabels = [...new Set(units.map((u) => UNIT_TEMPLATE_LABEL[u.code] ?? u.name))].join(', ');
 
+    // Ekspor RKATU mentah tidak punya kolom Unit PMO dan bisa berisi semua unit UT.
+    let fromSub = false;
+    if (col.unit < 0 && col.sub >= 0) {
+      for (let r = headerRow + 1; r <= ws.rowCount && !fromSub; r++) {
+        const v = ws.getRow(r).values as ExcelJS.CellValue[];
+        fromSub = PMO_SUB.test(text(cellValue(v[col.sub])));
+      }
+    }
+    let skippedRows = 0;
+
     const lines: DraukLine[] = [];
     const errors: DraukIssue[] = [];
     const kodeDetilRow = new Map<string, number>();
@@ -298,6 +320,10 @@ export async function parseDraukXlsx(
           continue;
         }
         if (/^(SUB ?TOTAL|TOTAL)\b/i.test(detilText)) continue;
+      }
+      if (fromSub && !PMO_SUB.test(subText)) {
+        skippedRows++;
+        continue;
       }
 
       const err = (column: string, message: string) => errors.push({ rowNumber: r, column, message });
@@ -354,8 +380,12 @@ export async function parseDraukXlsx(
       const paguCents = menjadiCents > 0n ? menjadiCents : semulaCents;
       const nominalBad = errors.length > nominalStart;
 
-      const unit = unitLabel ? unitByAlias(unitLabel) : null;
+      const subUnitLabel = fromSub ? subText.replace(PMO_SUB, '') : '';
+      const unit = unitLabel ? unitByAlias(unitLabel) : fromSub ? unitByAlias(subUnitLabel) : null;
       if (unitLabel && !unit) err('Unit PMO', `Unit "${unitLabel}" tidak dikenal. Pakai salah satu: ${knownUnitLabels}.`);
+      if (fromSub && !unit) {
+        err('Sub Kegiatan Unit', `Sub Kegiatan "${subText.slice(0, 60)}" belum dikenali sebagai unit PMO. Tambahkan kolom Unit PMO (${knownUnitLabels}).`);
+      }
 
       const coaRaw = text(get(col.coa));
       const coaDigits = coaRaw.replace(/\D/g, '');
@@ -415,7 +445,7 @@ export async function parseDraukXlsx(
 
       lines.push({
         rowNumber: r,
-        unitLabel,
+        unitLabel: unitLabel || subUnitLabel,
         businessUnitId: unit?.id ?? null,
         kodeProgramSastra: text(get(col.kodeProgram)),
         programSastra: text(get(col.program)),
@@ -454,6 +484,8 @@ export async function parseDraukXlsx(
       sheetName: ws.name,
       format: semulaEnd >= 0 ? 'SEMULA_MENJADI' : 'TEMPLATE',
       hasUnitColumn: col.unit >= 0,
+      unitFromSubKegiatan: fromSub,
+      skippedRows,
       hasTriwulan: hasTwCols || hasMonthAmt || hasMonthChecks,
       lines,
       errors,
@@ -549,6 +581,8 @@ const summarize = (plan: Awaited<ReturnType<typeof buildImportPlan>>, input: Imp
     sheetName: plan.parsed.sheetName,
     format: plan.parsed.format,
     hasUnitColumn: plan.parsed.hasUnitColumn,
+    unitFromSubKegiatan: plan.parsed.unitFromSubKegiatan,
+    skippedRows: plan.parsed.skippedRows,
     hasTriwulan: plan.parsed.hasTriwulan,
     periodReady: Boolean(plan.period && !plan.period.isClosed),
     totalLines: plan.parsed.lines.length,

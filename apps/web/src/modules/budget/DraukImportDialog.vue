@@ -37,6 +37,9 @@ interface Preview {
   sheetName: string;
   format: 'TEMPLATE' | 'SEMULA_MENJADI';
   hasUnitColumn: boolean;
+  /** Ekspor RKATU mentah: unit dibaca dari Sub Kegiatan "PMO UTama ...", baris unit UT lain dilewati. */
+  unitFromSubKegiatan: boolean;
+  skippedRows: number;
   hasTriwulan: boolean;
   periodReady: boolean;
   totalLines: number;
@@ -57,7 +60,7 @@ const templateBusy = ref(false);
 const dragOver = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 
-const needsUnit = computed(() => Boolean(preview.value && !preview.value.hasUnitColumn));
+const needsUnit = computed(() => Boolean(preview.value && !preview.value.hasUnitColumn && !preview.value.unitFromSubKegiatan));
 const blockedUnits = computed(() => (preview.value?.units ?? []).filter((u) => u.existingInUse));
 const canImport = computed(
   () =>
@@ -252,6 +255,10 @@ watch(
             <strong v-else>File lolos pemeriksaan.</strong>
             <span>{{ preview.totalLines }} detil · total pagu {{ formatRupiah(preview.totalPagu) }}</span>
           </div>
+          <p v-if="preview.unitFromSubKegiatan" class="cell-sub">
+            File ekspor RKATU: unit dibaca dari Sub Kegiatan "PMO UTama ...".<template v-if="preview.skippedRows">
+              {{ preview.skippedRows }} baris unit UT lain dilewati.</template>
+          </p>
 
           <div v-if="preview.errorCount" class="err-box">
             <table class="clean-table compact">
