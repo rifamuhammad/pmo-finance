@@ -14,6 +14,11 @@ import { releasedCentsForBudget } from '../budget/blockGrantAllocation.js';
  *                                 harga final   kembalikan                           (DRAUK)    bayar, dan catat
  *
  * Manager Keuangan tetap ikut menyetujui pengadaan, berurutan sebelum GM PMO (dikonfirmasi saat FIN-26).
+ *
+ * Fixed cost (disepakati Syah, 17 Des 2026): kalau semua item pengajuan Fixed Cost, setelah disetujui Manager Unit
+ * pengajuan langsung ke Bendahara, tanpa Purchasing, Cost Control, Manager Keuangan, dan GM PMO. Dana jadi komitmen
+ * saat Manager Unit menyetujui. Bendahara yang mengembalikan, mengembalikannya ke pengaju.
+ * Pengajuan campuran Fixed dan Variable tetap lewat alur lengkap.
  * Tahap 1 dan 2 dikerjakan di FIN-25. Tahap Purchasing, Cost Control, Manager Keuangan, dan GM PMO milik FIN-26,
  * tahap Bendahara milik FIN-27. Keduanya memakai transitionCostRequest() dari file ini supaya status,
  * izin, dan pergerakan dana tetap satu aturan.
@@ -123,6 +128,18 @@ export const TRANSITIONS: Record<CrAction, Transition> = {
   bendahara_return: { from: [CR_STATUS.MENUNGGU_BENDAHARA], to: CR_STATUS.DISETUJUI_UNIT, permission: 'procurement:finalize', noteRequired: 'return', returnedTo: 'PURCHASING', effect: 'uncommit', audit: 'COST_REQUEST_RETURNED', label: 'Mengembalikan ke Purchasing' },
   payment_void: { from: [CR_STATUS.SELESAI], to: CR_STATUS.MENUNGGU_BENDAHARA, permission: 'procurement:finalize', noteRequired: 'void', effect: 'unrealize', audit: 'COST_REQUEST_PAYMENT_VOIDED', label: 'Membatalkan pembayaran' },
 };
+
+/** Semua item Fixed Cost: pengajuan langsung ke Bendahara. Campuran tetap alur lengkap. */
+export const isFixedCost = (items: { costType: string }[]) => items.length > 0 && items.every((i) => i.costType === 'FIXED');
+
+/** Transisi yang berlaku untuk pengajuan ini. Fixed cost: dari Manager Unit langsung ke Bendahara. */
+export function transitionFor(action: CrAction, fixed: boolean): Transition {
+  const t = TRANSITIONS[action];
+  if (!fixed) return t;
+  if (action === 'unit_approve') return { ...t, to: CR_STATUS.MENUNGGU_BENDAHARA, effect: 'commit', label: 'Menyetujui dan meneruskan ke Bendahara' };
+  if (action === 'bendahara_return') return { ...t, to: CR_STATUS.DIKEMBALIKAN, returnedTo: 'STAFF', label: 'Mengembalikan ke pengaju' };
+  return t;
+}
 
 export const ENTITY_TYPE = 'CostRequest';
 const MODULE = 'COST_REQUEST';
@@ -295,8 +312,8 @@ export async function transitionCostRequest(input: TransitionInput, db?: Prisma.
 }
 
 async function runTransition(tx: Prisma.TransactionClient, { user, id, action, note, ref, requestId }: TransitionInput) {
-  const t = TRANSITIONS[action];
-  if (!hasPermission(user, t.permission)) throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk tahap ini.');
+  const base = TRANSITIONS[action];
+  if (!hasPermission(user, base.permission)) throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk tahap ini.');
   if (!canActAsStageRole(user, action)) throw new AppError(403, 'WRONG_STAGE_ROLE', 'Tahap ini dikerjakan oleh role lain.');
 
   // Kunci DRAUK supaya dua persetujuan bersamaan tidak bisa melewati dana unit.
@@ -308,6 +325,8 @@ async function runTransition(tx: Prisma.TransactionClient, { user, id, action, n
     include: { items: true, shifts: true, businessUnit: { select: { code: true } } },
   });
 
+  const fixed = isFixedCost(cr.items);
+  const t = transitionFor(action, fixed);
   if (!t.from.includes(cr.status)) {
     throw new AppError(409, 'INVALID_STATE', 'Pengajuan ini tidak sedang berada di tahap tersebut. Muat ulang halaman.');
   }
@@ -365,6 +384,9 @@ async function runTransition(tx: Prisma.TransactionClient, { user, id, action, n
   if (t.returnedTo === 'PURCHASING') Object.assign(data, { taxCheckedByName: null, taxCheckedAt: null, ratifiedAt: null });
   // FIN-51: jatuh tempo bayar vendor dihitung dari tanggal GM mengesahkan.
   if (action === 'gm_ratify') Object.assign(data, { ratifiedAt: now });
+  // Fixed cost tidak lewat GM: jatuh tempo dihitung dari tanggal disetujui Manager Unit.
+  if (action === 'unit_approve' && fixed) Object.assign(data, { ratifiedAt: now });
+  if (action === 'bendahara_return' && fixed) Object.assign(data, { ratifiedAt: null });
   if (action === 'finalize') Object.assign(data, { completedAt: now, completedRef: ref ?? null });
   if (action === 'payment_void') Object.assign(data, { completedAt: null, completedRef: null });
   const updated = await tx.costRequest.update({ where: { id }, data });
@@ -388,7 +410,7 @@ async function runTransition(tx: Prisma.TransactionClient, { user, id, action, n
     tx as any
   );
 
-  await notifyNext(tx, cr, updated.status, user, cleanNote, problems.length > 0);
+  await notifyNext(tx, cr, updated.status, user, cleanNote, problems.length > 0, fixed);
   return { updated, problems };
 }
 
@@ -399,7 +421,8 @@ async function notifyNext(
   status: string,
   actor: User,
   note: string | undefined,
-  overBudget: boolean
+  overBudget: boolean,
+  fixed = false
 ) {
   await tx.notification.updateMany({
     where: { entityType: ENTITY_TYPE, entityId: cr.id, category: { in: ['APPROVAL_REQUIRED', 'PROCUREMENT_READY'] }, isRead: false },
@@ -444,10 +467,15 @@ async function notifyNext(
     case CR_STATUS.MENUNGGU_GM:
       return void (await toRole('GM_PMO', `Pengadaan ${cr.docNumber} menunggu pengesahan`));
     case CR_STATUS.MENUNGGU_BENDAHARA:
+      if (fixed && !note) await toCreator(`Pengajuan ${cr.docNumber} disetujui Manager Unit`, 'APPROVAL_APPROVED');
       // Ada catatan berarti pembayaran sebelumnya dibatalkan (FIN-27).
       return void (await toRole(
         'BENDAHARA',
-        note ? `Pembayaran ${cr.docNumber} dibatalkan, perlu dicatat ulang` : `Pengadaan ${cr.docNumber} siap dibayar dan dicatat`
+        note
+          ? `Pembayaran ${cr.docNumber} dibatalkan, perlu dicatat ulang`
+          : fixed
+            ? `Fixed cost ${cr.docNumber} siap dibayar dan dicatat`
+            : `Pengadaan ${cr.docNumber} siap dibayar dan dicatat`
       ));
     case CR_STATUS.SELESAI:
       return void (await toCreator(`Pengajuan ${cr.docNumber} sudah dibeli dan dicatat`, 'APPROVAL_APPROVED'));

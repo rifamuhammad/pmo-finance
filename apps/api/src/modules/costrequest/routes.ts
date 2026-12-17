@@ -17,6 +17,7 @@ import {
   type CrAction,
   fundProblems,
   hasPermission,
+  isFixedCost,
   lineFunds,
   transitionCostRequest,
   unitFunds,
@@ -85,6 +86,8 @@ export function serialize(cr: CrFull, user: User) {
       canWithdraw: cr.status === CR_STATUS.DIAJUKAN && isCreator && Boolean(can('costrequest:submit')),
     },
     stage: STAGES.findIndex((st) => (st.statuses as readonly string[]).includes(cr.status)),
+    // Fixed cost langsung ke Bendahara, tahap di antaranya dilewati.
+    isFixedCost: isFixedCost(cr.items),
     estimatedAmount: Number(cr.estimatedAmount),
     // FIN-52
     ...serializeSpecial(cr),
@@ -134,7 +137,8 @@ const itemSchema = z.object({
 const bodySchema = z.object({
   budgetId: z.string().min(1, 'Pilih DRAUK unit.'),
   title: z.string().trim().min(4, 'Judul pengajuan minimal 4 karakter.').max(200),
-  neededDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  // Wajib (Syah, 17 Des 2026) supaya kebutuhan tiap pengajuan selalu tercatat.
+  neededDate: z.string({ required_error: 'Isi tanggal dibutuhkan.' }).regex(/^\d{4}-\d{2}-\d{2}$/, 'Isi tanggal dibutuhkan.'),
   notes: z.string().trim().max(1000).optional(),
   items: z.array(itemSchema).min(1, 'Isi minimal satu item.').max(100),
   // FIN-52: pengajuan khusus, misalnya event, yang menggeser sisa pagu dari pos lain di DRAUK yang sama.
@@ -345,7 +349,7 @@ costRequestRouter.post('/', requirePermission('costrequest:create'), async (req,
           businessUnitId: budget.businessUnitId,
           budgetId: budget.id,
           title: body.title,
-          neededDate: body.neededDate ? new Date(`${body.neededDate}T00:00:00.000Z`) : null,
+          neededDate: new Date(`${body.neededDate}T00:00:00.000Z`),
           notes: body.notes || null,
           totalAmount: fromCents(totalCents),
           createdById: user.userId,
@@ -383,7 +387,7 @@ costRequestRouter.put('/:id', requirePermission('costrequest:create'), async (re
         data: {
           budgetId: budget.id,
           title: body.title,
-          neededDate: body.neededDate ? new Date(`${body.neededDate}T00:00:00.000Z`) : null,
+          neededDate: new Date(`${body.neededDate}T00:00:00.000Z`),
           notes: body.notes || null,
           totalAmount: fromCents(totalCents),
           items: { create: items },
