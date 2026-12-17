@@ -112,6 +112,13 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
   - Dropdown layanan Master Tarif hanya menampilkan nama layanan, tanpa harga.
   - Cek Bukti ada di Buku Harian (tombol clip dan detail No. Bukti) dan di detail Invoice. Dari invoice, bukti bayar dan dokumen pendukung input harian yang tertaut ikut tampil.
   - Perbaikan: Draft dan status Terverifikasi sebelumnya tidak tampil di tabel Buku Harian karena filter status di `loadMonthlyBukuHarianData`.
+- **Keputusan (17 Desember 2026), pelanggan dan form invoice:**
+  - Pelanggan punya kategori Bisnis atau Perorangan, dengan filter kategori di Master Pelanggan. Perorangan selalu bertipe Perorangan / Umum. NPWP wajib untuk Bisnis (15 atau 16 digit), opsional untuk Perorangan.
+  - Staf Unit boleh menambah dan mengubah pelanggan di Master Pelanggan (menu Master Data > Pelanggan), tetapi tidak mengubah Tarif Layanan.
+  - Pelanggan yang diketik manual di invoice wajib memilih kategori dan langsung tersimpan ke Master Pelanggan.
+  - Pelanggan Bisnis baru dari ketik manual belum lengkap datanya. Buku Harian yang invoicenya ke pelanggan ini berstatus Lengkapi Data Pelanggan dan belum terkirim ke Bendahara. Setelah Staf Unit melengkapi NPWP, PIC, email, telepon, dan alamat, catatan langsung terkirim ke Bendahara.
+  - Lengkapi Invoice: pilihan invoice adalah invoice unit yang sudah ada dan belum lunas (DP, termin, pelunasan), termasuk yang belum disetujui. Nominal invoice baru mengikuti nominal Buku Harian.
+  - Form invoice: Tanggal Kegiatan berupa tanggal, Jumlah bilangan bulat, Satuan maksimal 3 huruf kapital (mis. PAX). Staf Unit tidak memilih unit.
 
 ### FIN-31 Pemeriksaan Rekening dan Rekap Pembayaran
 

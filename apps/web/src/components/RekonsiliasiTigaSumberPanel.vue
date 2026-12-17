@@ -860,13 +860,13 @@ onMounted(load);
         </div>
         <table class="tw-table">
           <thead>
-            <tr><th>Layanan</th><th class="num">Volume</th><th class="num">Durasi</th><th class="num">Harga satuan</th><th class="num">Jumlah</th></tr>
+            <tr><th>Layanan</th><th class="num">Jumlah</th><th class="num">Satuan</th><th class="num">Harga satuan</th><th class="num">Total</th></tr>
           </thead>
           <tbody>
             <tr v-for="l in invDetail.lines || []" :key="l.id">
               <td>{{ l.description }}</td>
               <td class="num">{{ Number(l.quantity) }}</td>
-              <td class="num">{{ Number(l.duration || 1) }} {{ l.durationUnit || '' }}</td>
+              <td class="num">{{ Number(l.duration || 1) !== 1 ? `${Number(l.duration)} × ` : '' }}{{ l.durationUnit || '-' }}</td>
               <td class="num">{{ idr(l.unitPrice) }}</td>
               <td class="num">{{ idr(l.lineTotal) }}</td>
             </tr>

@@ -1,4 +1,5 @@
 import { notYetForReviewerWhere } from './review-visibility.js';
+import { resolveCustomerCategory } from './customer-category.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -780,13 +781,15 @@ penerimaanRouter.post('/tax-preview', requirePermission('revenue:view'), async (
 });
 
 /**
- * Pelanggan yang belum tercatat bisa diketik manual saat membuat invoice. Kalau namanya sudah ada di master
- * (tanpa beda huruf besar kecil), pelanggan itu yang dipakai supaya tidak dobel.
+ * Pelanggan yang belum tercatat bisa diketik manual saat membuat invoice dan langsung tersimpan di master.
+ * Kalau namanya sudah ada di master (tanpa beda huruf besar kecil), pelanggan itu yang dipakai supaya tidak dobel.
+ * Pelanggan Bisnis baru belum lengkap datanya: Staf Unit melengkapinya dulu sebelum Buku Harian terkirim ke Bendahara.
  */
-async function findOrCreateManualCustomer(req: any, input: { name: string; organizationType: string }) {
-  const name = input.name.trim().replace(/\s+/g, ' ');
+async function findOrCreateManualCustomer(req: any, raw: { name: string; category: 'BISNIS' | 'PERORANGAN'; organizationType: string }) {
+  const name = raw.name.trim().replace(/\s+/g, ' ');
   const existing = await prisma.customer.findFirst({ where: { name: { equals: name, mode: 'insensitive' } } });
   if (existing) return existing;
+  const input = resolveCustomerCategory(raw.category, raw.organizationType);
   const profile =
     input.organizationType === 'GOVERNMENT'
       ? 'FP_020_INSTANSI'
@@ -804,6 +807,8 @@ async function findOrCreateManualCustomer(req: any, input: { name: string; organ
         data: {
           code,
           name,
+          category: input.category,
+          dataComplete: input.category === 'PERORANGAN',
           organizationType: input.organizationType,
           taxCollectorProfile: profile,
           contactPerson: name,
@@ -823,7 +828,7 @@ async function findOrCreateManualCustomer(req: any, input: { name: string; organ
         entityId: created.id,
         entityCode: created.code,
         summary: `Pelanggan baru ${created.code} (${created.name}) diinput manual saat membuat invoice`,
-        afterData: { code: created.code, name: created.name, organizationType: created.organizationType },
+        afterData: { code: created.code, name: created.name, category: created.category, organizationType: created.organizationType },
         requestId: req.requestId,
       });
       return created;
@@ -843,6 +848,7 @@ const createOfficialInvoiceSchema = z.object({
   newCustomer: z
     .object({
       name: z.string().trim().min(3, 'Nama pelanggan baru minimal 3 huruf.').max(200),
+      category: z.enum(['BISNIS', 'PERORANGAN'], { required_error: 'Pilih kategori pelanggan: Bisnis atau Perorangan.' }),
       organizationType: z.enum(['CORPORATE', 'GOVERNMENT', 'SOE_BUMN', 'INDIVIDUAL', 'INTERNAL_UT']).default('INDIVIDUAL'),
     })
     .strict()
@@ -878,9 +884,16 @@ const createOfficialInvoiceSchema = z.object({
       z.object({
         productServiceId: z.string().optional().nullable(),
         description: z.string().min(2),
-        quantity: z.number().positive(),
+        // Jumlah bilangan bulat, satuan maksimal 3 huruf kapital (mis. PAX, JAM, HRI).
+        quantity: z.number().int('Jumlah harus bilangan bulat.').positive('Jumlah minimal 1.'),
         duration: z.number().positive().default(1),
-        durationUnit: z.string().optional().nullable(),
+        durationUnit: z
+          .string()
+          .trim()
+          .transform((v) => v.toUpperCase())
+          .pipe(z.string().regex(/^[A-Z]{1,3}$/, 'Satuan diisi 1 sampai 3 huruf, mis. PAX atau JAM.'))
+          .optional()
+          .nullable(),
         unitPrice: z.number().nonnegative(),
       })
     )
@@ -3047,6 +3060,8 @@ async function loadMonthlyBukuHarianData(params: {
       revenueType: string | null;
       kwitansiNumber: string | null;
       kwitansiType: string | null;
+      customerDataPending: boolean;
+      invoiceCustomerId: string | null;
     } = {
       id: p.id,
       createdAt: p.createdAt.toISOString(),
@@ -3120,6 +3135,9 @@ async function loadMonthlyBukuHarianData(params: {
       reconciledImportNumber: reconLine?.statementImport?.importNumber || null,
       reconciledImportFinalized: reconLine?.statementImport?.status === 'FINALIZED',
       status: p.status,
+      // Lengkapi Data Pelanggan: pelanggan Bisnis baru di invoice belum dilengkapi Staf Unit.
+      customerDataPending: Boolean(p.customerDataPending),
+      invoiceCustomerId: inv?.customerId || null,
       approvalStatus: p.approvalStatus || 'APPROVED',
       approvedByName: p.approvedByName || null,
       approvedAt: p.approvedAt ? p.approvedAt.toISOString() : null,

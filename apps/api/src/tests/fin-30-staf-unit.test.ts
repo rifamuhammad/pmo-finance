@@ -77,7 +77,7 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
     bendaharaToken = await loginAs('bendahara@pmoutama.demo.id');
     unitTciId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'BU-TCI' } })).id;
     unitItsId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'BU-ITS' } })).id;
-    customerId = (await prisma.customer.findFirstOrThrow({ select: { id: true } })).id;
+    customerId = (await prisma.customer.findFirstOrThrow({ where: { dataComplete: true }, select: { id: true } })).id;
   });
 
   afterAll(cleanupTestInvoices);
@@ -566,10 +566,10 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
         lines: [{ productServiceId: product.id, description: product.name, quantity: 1, duration: 1, unitPrice: 100000 }],
       });
       const auth = { Authorization: `Bearer ${staffTciToken}` };
-      const a = await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name, organizationType: 'INDIVIDUAL' }));
+      const a = await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name, category: 'PERORANGAN', organizationType: 'INDIVIDUAL' }));
       expect(a.status, JSON.stringify(a.body)).toBe(201);
       createdInvoices.push(a.body.data.id);
-      const b = await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name: name.toUpperCase() }));
+      const b = await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name: name.toUpperCase(), category: 'PERORANGAN' }));
       expect(b.status).toBe(201);
       createdInvoices.push(b.body.data.id);
       const custs = await prisma.customer.findMany({ where: { name: { equals: name, mode: 'insensitive' } } });
@@ -579,8 +579,138 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       createdCustomers.push(custs[0].id);
 
       expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload(null))).status).toBe(400);
-      expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name: 'X' }))).status).toBe(400);
-      expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name }, customerId))).status).toBe(400);
+      expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name: 'X', category: 'BISNIS' }))).status).toBe(400);
+      // Kategori wajib untuk pelanggan manual.
+      expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name: `Tanpa Kategori ${tag}` }))).status).toBe(400);
+      expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(payload({ name, category: 'PERORANGAN' }, customerId))).status).toBe(400);
+      expect(custs[0].category).toBe('PERORANGAN');
+      expect(custs[0].dataComplete).toBe(true);
+    });
+
+    it('jumlah baris invoice harus bilangan bulat, satuan maksimal 3 huruf dan disimpan kapital', async () => {
+      const product = await prisma.productService.findFirstOrThrow({ where: { businessUnitId: unitTciId, isActive: true } });
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      const body = (line: Record<string, unknown>) => ({
+        customerId,
+        businessUnitId: unitTciId,
+        activityTitle: 'Pelatihan',
+        activityDate: today,
+        autoFitTax: true,
+        lines: [{ productServiceId: product.id, description: product.name, unitPrice: 100000, ...line }],
+      });
+      expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(body({ quantity: 1.5, durationUnit: 'PAX' }))).status).toBe(400);
+      expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(body({ quantity: 2, durationUnit: 'Paket' }))).status).toBe(400);
+      const ok = await request(app).post('/api/v1/revenue/invoices').set(auth).send(body({ quantity: 2, durationUnit: 'pax' }));
+      expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+      createdInvoices.push(ok.body.data.id);
+      const line = await prisma.customerInvoiceLine.findFirstOrThrow({ where: { customerInvoiceId: ok.body.data.id } });
+      expect(line.durationUnit).toBe('PAX');
+      expect(Number(line.quantity)).toBe(2);
+    });
+
+    it('pelanggan Bisnis baru: Buku Harian tertahan di Lengkapi Data Pelanggan sampai datanya dilengkapi', async () => {
+      const product = await prisma.productService.findFirstOrThrow({ where: { businessUnitId: unitTciId, isActive: true } });
+      const staff = { Authorization: `Bearer ${staffTciToken}` };
+      const treasurer = { Authorization: `Bearer ${bendaharaToken}` };
+      const name = `PT Bisnis Baru ${tag}`;
+      const invRes = await request(app)
+        .post('/api/v1/revenue/invoices')
+        .set(staff)
+        .send({
+          newCustomer: { name, category: 'BISNIS', organizationType: 'CORPORATE' },
+          businessUnitId: unitTciId,
+          activityTitle: 'Pelatihan karyawan',
+          autoFitTax: true,
+          lines: [{ productServiceId: product.id, description: product.name, quantity: 1, durationUnit: 'PKT', unitPrice: 550000 }],
+        });
+      expect(invRes.status, JSON.stringify(invRes.body)).toBe(201);
+      createdInvoices.push(invRes.body.data.id);
+      const cust = await prisma.customer.findUniqueOrThrow({ where: { id: invRes.body.data.customerId } });
+      createdCustomers.push(cust.id);
+      expect(cust.category).toBe('BISNIS');
+      expect(cust.dataComplete).toBe(false);
+      // Nominal invoice mengikuti nominal Buku Harian supaya bisa ditautkan.
+      await prisma.customerInvoice.update({ where: { id: invRes.body.data.id }, data: { balanceDue: '550000.00', totalAmount: '550000.00' } });
+
+      const draft = await createDraft(staffTciToken);
+      await request(app).post(`${BASE}/${draft.id}/lines/TUNAI/proof`).set(staff).send({ dataUrl: PNG });
+      expect((await request(app).post(`${BASE}/${draft.id}/submit`).set(staff).send({})).status).toBe(200);
+      const linked = await request(app).post(`${BASE}/${draft.id}/link-invoice`).set(staff).send({ customerInvoiceId: invRes.body.data.id });
+      expect(linked.status, JSON.stringify(linked.body)).toBe(200);
+      expect(linked.body.data.customerDataPending).toBe(true);
+      expect(linked.body.data.invoiceCustomerId).toBe(cust.id);
+
+      // Belum terkirim: tanpa notifikasi Bendahara, tidak tampil di daftar Bendahara, tidak bisa difinalisasi.
+      expect(await prisma.notification.count({ where: { entityId: draft.id, roleCode: 'BENDAHARA' } })).toBe(0);
+      const list = await request(app).get(BASE).query({ customerInvoiceId: invRes.body.data.id }).set(treasurer);
+      expect(list.status).toBe(200);
+      expect(JSON.stringify(list.body.data)).not.toContain(draft.id);
+      expect((await request(app).post(`${BASE}/${draft.id}/finalize`).set(treasurer).send({})).status).toBe(409);
+      const bh = await request(app).get('/api/v1/revenue/buku-harian').query({ month: today.slice(0, 7) }).set(staff);
+      expect(bh.body.data.rows.find((r: any) => r.id === draft.id)?.customerDataPending).toBe(true);
+
+      // Data belum lengkap: masih tertahan.
+      const partial = await request(app).put(`/api/v1/revenue/customers/${cust.id}`).set(staff).send({ contactPerson: 'Budi' });
+      expect(partial.status).toBe(200);
+      expect(partial.body.data.releasedRevenueCount).toBe(0);
+      expect((await prisma.payment.findUniqueOrThrow({ where: { id: draft.id } })).customerDataPending).toBe(true);
+
+      // Kontak lengkap tapi tanpa NPWP: masih tertahan, NPWP wajib untuk Bisnis.
+      const contact = { contactPerson: 'Budi', email: 'keuangan@bisnisbaru.co.id', phone: '0812345678', address: 'Jl. Merdeka No. 1, Jakarta' };
+      const noNpwp = await request(app).put(`/api/v1/revenue/customers/${cust.id}`).set(staff).send(contact);
+      expect(noNpwp.status).toBe(200);
+      expect(noNpwp.body.data.dataComplete).toBe(false);
+      expect(noNpwp.body.data.releasedRevenueCount).toBe(0);
+      expect((await request(app).put(`/api/v1/revenue/customers/${cust.id}`).set(staff).send({ taxIdNpwp: '123' })).status).toBe(400);
+
+      // Dilengkapi Staf Unit: catatan terkirim ke Bendahara.
+      const done = await request(app)
+        .put(`/api/v1/revenue/customers/${cust.id}`)
+        .set(staff)
+        .send({ ...contact, taxIdNpwp: '01.234.567.8-901.000' });
+      expect(done.status, JSON.stringify(done.body)).toBe(200);
+      expect(done.body.data.dataComplete).toBe(true);
+      expect(done.body.data.releasedRevenueCount).toBe(1);
+      expect((await prisma.payment.findUniqueOrThrow({ where: { id: draft.id } })).customerDataPending).toBe(false);
+      expect(await prisma.notification.count({ where: { entityId: draft.id, roleCode: 'BENDAHARA' } })).toBeGreaterThan(0);
+    });
+
+    it('Staf Unit bisa menambah pelanggan di master dengan kategori, Perorangan selalu bertipe INDIVIDUAL', async () => {
+      const staff = { Authorization: `Bearer ${staffTciToken}` };
+      const res = await request(app)
+        .post('/api/v1/revenue/customers')
+        .set(staff)
+        .send({
+          name: `Ibu Sari ${tag}`,
+          category: 'PERORANGAN',
+          organizationType: 'CORPORATE',
+          contactPerson: 'Sari',
+          email: 'sari@example.com',
+          phone: '0812000111',
+          address: 'Jl. Kenanga 5, Tangerang',
+        });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      createdCustomers.push(res.body.data.id);
+      expect(res.body.data.category).toBe('PERORANGAN');
+      expect(res.body.data.organizationType).toBe('INDIVIDUAL');
+      expect(res.body.data.dataComplete).toBe(true);
+
+      // Bisnis wajib NPWP.
+      const bisnis = {
+        name: `CV Maju ${tag}`,
+        category: 'BISNIS',
+        organizationType: 'CORPORATE',
+        contactPerson: 'Andi',
+        email: 'andi@majucv.co.id',
+        phone: '0812000222',
+        address: 'Jl. Melati 7, Bogor',
+      };
+      expect((await request(app).post('/api/v1/revenue/customers').set(staff).send(bisnis)).status).toBe(400);
+      const ok = await request(app).post('/api/v1/revenue/customers').set(staff).send({ ...bisnis, taxIdNpwp: '02.345.678.9-012.000' });
+      expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+      createdCustomers.push(ok.body.data.id);
+      // NPWP pelanggan Bisnis yang sudah lengkap tidak boleh dikosongkan.
+      expect((await request(app).put(`/api/v1/revenue/customers/${ok.body.data.id}`).set(staff).send({ taxIdNpwp: null })).status).toBe(400);
     });
   });
 });

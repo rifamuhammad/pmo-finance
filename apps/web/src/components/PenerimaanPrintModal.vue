@@ -17,6 +17,13 @@ const emit = defineEmits<{
   (e: 'close'): void;
 }>();
 
+// Tanggal kegiatan baru disimpan YYYY-MM-DD, data lama berupa teks bebas.
+const activityDateLabel = computed(() => {
+  const v = String(props.data?.activityDate || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${v}T00:00:00Z`));
+});
+
 const signConfig = ref({
   managerTitle: 'Manajer Keuangan, Sumber Daya, dan Umum',
   managerName: 'Husain Husin Mamonto, S.M.',
@@ -194,14 +201,14 @@ function printDocument() {
 
         <div v-if="data.activityTitle" class="activity-box">
           <strong>Kegiatan:</strong> {{ data.activityTitle }}
-          <span v-if="data.activityDate"> · Tanggal {{ data.activityDate }}</span>
+          <span v-if="data.activityDate"> · Tanggal {{ activityDateLabel }}</span>
         </div>
 
         <table class="doc-table">
           <thead>
             <tr>
               <th>Uraian</th>
-              <th class="num">Volume</th>
+              <th class="num">Jumlah</th>
               <th class="num">Harga Satuan</th>
               <th class="num">Jumlah (Rp)</th>
             </tr>
@@ -210,10 +217,8 @@ function printDocument() {
             <tr v-for="line in data.lines" :key="line.id">
               <td>{{ line.description }}</td>
               <td class="num money">
-                {{ Number(line.quantity) }}
-                <template v-if="Number(line.duration || 1) !== 1">
-                  &times; {{ Number(line.duration) }}{{ line.durationUnit ? ` ${line.durationUnit}` : '' }}
-                </template>
+                {{ Number(line.quantity) }}{{ line.durationUnit ? ` ${line.durationUnit}` : '' }}
+                <template v-if="Number(line.duration || 1) !== 1">&times; {{ Number(line.duration) }}</template>
               </td>
               <td class="num money">{{ formatRupiah(line.unitPrice) }}</td>
               <td class="num money">{{ formatRupiah(line.lineTotal) }}</td>
@@ -324,7 +329,7 @@ function printDocument() {
             <span>Untuk Pembayaran</span>
             <div>
               : <strong>{{ data.activityTitle }}</strong>
-              <div v-if="data.activityDate" class="k-sub">Tanggal {{ data.activityDate }} di Universitas Terbuka</div>
+              <div v-if="data.activityDate" class="k-sub">Tanggal {{ activityDateLabel }} di Universitas Terbuka</div>
               <div class="k-sub">{{ data.rincianLabel }} · COA {{ data.revenueAccountCode }}</div>
               <div v-if="data.invoiceDocNumber" class="k-sub">Referensi Invoice: {{ data.invoiceDocNumber }}</div>
             </div>
@@ -424,7 +429,7 @@ function printDocument() {
             <span>Untuk Pembayaran</span>
             <div>
               : <strong>{{ data.activityTitle }}</strong>
-              <div v-if="data.activityDate" class="k-sub">Tanggal {{ data.activityDate }}</div>
+              <div v-if="data.activityDate" class="k-sub">Tanggal {{ activityDateLabel }}</div>
               <div v-if="data.invoiceDocNumber" class="k-sub">No. Invoice: {{ data.invoiceDocNumber }}</div>
               <div class="k-sub">{{ data.rincianLabel }} · Diterimakan</div>
             </div>

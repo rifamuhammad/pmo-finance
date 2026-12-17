@@ -81,8 +81,32 @@ const FINALIZABLE_FROM = UNIT_VERIFIED;
  * dilengkapi, catatan langsung masuk antrean Bendahara tanpa verifikasi Manager Unit. Catatan lama yang sudah
  * Terverifikasi tetap bisa difinalisasi.
  */
-function isReadyForTreasurer(p: { approvalStatus: string; customerInvoiceId: string | null }): boolean {
-  return p.approvalStatus === FINALIZABLE_FROM || (p.approvalStatus === SUBMITTED && Boolean(p.customerInvoiceId));
+function isReadyForTreasurer(p: { approvalStatus: string; customerInvoiceId: string | null; customerDataPending?: boolean }): boolean {
+  return p.approvalStatus === FINALIZABLE_FROM || (p.approvalStatus === SUBMITTED && Boolean(p.customerInvoiceId) && !p.customerDataPending);
+}
+
+/** Pelanggan invoice belum lengkap datanya (Bisnis yang diketik manual): catatan menunggu Lengkapi Data Pelanggan. */
+async function invoiceCustomerIncomplete(tx: any, customerInvoiceId: string | null | undefined): Promise<boolean> {
+  if (!customerInvoiceId) return false;
+  const inv = await tx.customerInvoice.findUnique({ where: { id: customerInvoiceId }, select: { customer: { select: { dataComplete: true } } } });
+  return inv?.customer?.dataComplete === false;
+}
+
+/**
+ * Data pelanggan sudah dilengkapi Staf Unit: catatan harian yang menunggu pelanggan ini dilepas
+ * dan yang sudah dikirim langsung masuk antrean Bendahara.
+ */
+export async function releaseCustomerPendingRevenues(tx: any, customerId: string, actorName: string) {
+  const pending = await tx.payment.findMany({
+    where: { customerDataPending: true, customerInvoice: { is: { customerId } } },
+    include: { businessUnit: true },
+  });
+  if (pending.length === 0) return 0;
+  await tx.payment.updateMany({ where: { id: { in: pending.map((p: any) => p.id) } }, data: { customerDataPending: false } });
+  for (const p of pending) {
+    if (p.approvalStatus === SUBMITTED && p.status !== 'VOID') await notifyTreasurer(tx, p, actorName);
+  }
+  return pending.length;
 }
 
 async function notifyTreasurer(tx: any, payment: any, actorName: string) {
@@ -247,7 +271,7 @@ async function loadLinkableInvoice(tx: any, unitId: string, invoiceId: string, o
 async function loadDailyRevenue(req: Request, id: string) {
   const payment = await prisma.payment.findUnique({
     where: { id },
-    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } }, productService: { select: { sku: true, name: true } } },
+    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, productService: { select: { sku: true, name: true } } },
   });
   if (!payment || !payment.revenueType) throw NOT_FOUND();
   if (isUnitScopedRole(req.user?.roleCode) && payment.businessUnitId !== req.user?.businessUnitId) throw NOT_FOUND();
@@ -418,6 +442,8 @@ function serialize(payment: any, proofs: Map<string, any>, docs?: Map<string, Su
     customerId: payment.customerId,
     customerInvoiceId: payment.customerInvoiceId ?? null,
     invoiceDocNumber: payment.customerInvoice?.docNumber ?? null,
+    customerDataPending: Boolean(payment.customerDataPending),
+    invoiceCustomerId: payment.customerInvoice?.customerId ?? null,
     externalInvoiceNo: payment.externalInvoiceNo,
     referenceNo: payment.referenceNo,
     notes: payment.notes,
@@ -560,7 +586,7 @@ dailyRevenueRouter.get('/', requirePermission('revenue:view'), async (req, res, 
       prisma.payment.count({ where }),
       prisma.payment.findMany({
         where,
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } }, productService: { select: { sku: true, name: true } } },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, productService: { select: { sku: true, name: true } } },
         orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
         skip: (q.page - 1) * q.pageSize,
         take: q.pageSize,
@@ -746,7 +772,7 @@ dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, 
 
       const after = await tx.payment.findUniqueOrThrow({
         where: { id },
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } }, productService: { select: { sku: true, name: true } } },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, productService: { select: { sku: true, name: true } } },
       });
       await recordAuditLog(
         {
@@ -954,13 +980,18 @@ export async function linkInvoiceToDailyRevenue(req: Request, id: string, custom
         lines: before.sourceLines.map((l) => ({ source: l.source as RevenueSource, amount: fromCents(toCents(l.amount)) })),
       };
       const derived = await buildDerivedFields(tx, before.businessUnit!, input, { allowPendingInvoice: true });
-      const changed = await tx.payment.updateMany({ where: { id, approvalStatus: before.approvalStatus }, data: { ...derived, paymentStage } });
+      // Pelanggan Bisnis baru yang datanya belum lengkap: tahan dulu di Staf Unit (Lengkapi Data Pelanggan).
+      const customerDataPending = !opts.byTreasurer && (await invoiceCustomerIncomplete(tx, body.customerInvoiceId));
+      const changed = await tx.payment.updateMany({
+        where: { id, approvalStatus: before.approvalStatus },
+        data: { ...derived, paymentStage, customerDataPending },
+      });
       if (changed.count !== 1) {
         throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
       }
       const after = await reloadDailyRevenue(tx, id);
       // Sudah dikirim Staf Unit: setelah invoice lengkap langsung masuk antrean Bendahara.
-      if (after.approvalStatus === SUBMITTED && !opts.byTreasurer) await notifyTreasurer(tx, after, req.user!.fullName);
+      if (after.approvalStatus === SUBMITTED && !opts.byTreasurer && !after.customerDataPending) await notifyTreasurer(tx, after, req.user!.fullName);
       await recordAuditLog(
         {
           ...auditBase(req),
@@ -1105,9 +1136,11 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
     }
 
     const submitted = await prisma.$transaction(async (tx) => {
+      const customerDataPending = await invoiceCustomerIncomplete(tx, payment.customerInvoiceId);
       const changed = await tx.payment.updateMany({
         where: { id, approvalStatus: DRAFT },
         data: {
+          customerDataPending,
           status: SUBMITTED,
           approvalStatus: SUBMITTED,
           rejectedById: null,
@@ -1121,7 +1154,7 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
       }
 
       // Tanpa invoice, catatan menunggu Lengkapi Invoice oleh Staf Unit. Dengan invoice, langsung ke Bendahara.
-      if (payment.customerInvoiceId) await notifyTreasurer(tx, payment, req.user!.fullName);
+      if (payment.customerInvoiceId && !customerDataPending) await notifyTreasurer(tx, payment, req.user!.fullName);
 
       await recordAuditLog(
         {
@@ -1138,7 +1171,7 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
 
       return tx.payment.findUniqueOrThrow({
         where: { id },
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } }, productService: { select: { sku: true, name: true } } },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, productService: { select: { sku: true, name: true } } },
       });
     });
 
@@ -1154,7 +1187,7 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
 async function reloadDailyRevenue(tx: any, id: string) {
   return tx.payment.findUniqueOrThrow({
     where: { id },
-    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true } }, productService: { select: { sku: true, name: true } } },
+    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, productService: { select: { sku: true, name: true } } },
   });
 }
 

@@ -503,7 +503,7 @@ function audit(req: Request, data: { action: string; entityType: string; entityI
 async function loadEditableSourceLine(db: Prisma.TransactionClient | typeof prisma, id: string) {
   const line = await db.paymentSourceLine.findUnique({
     where: { id },
-    include: { payment: { select: { id: true, receiptNumber: true, approvalStatus: true, customerInvoiceId: true, revenueType: true, status: true, paymentDate: true } } },
+    include: { payment: { select: { id: true, receiptNumber: true, approvalStatus: true, customerInvoiceId: true, customerDataPending: true, revenueType: true, status: true, paymentDate: true } } },
   });
   if (!line || !line.payment.revenueType || line.payment.status === 'VOID') {
     throw new AppError(404, 'SOURCE_LINE_NOT_FOUND', 'Sumber bayar pendapatan tidak ditemukan.');
@@ -815,7 +815,7 @@ threeWayRouter.put('/payments/:id/invoice', requirePermission('revenue:reconcile
   try {
     const id = z.string().uuid().parse(req.params.id);
     const body = z.object({ customerInvoiceId: z.string().uuid() }).strict().parse(req.body);
-    const payment = await prisma.payment.findUnique({ where: { id }, select: { approvalStatus: true, customerInvoiceId: true, receiptNumber: true } });
+    const payment = await prisma.payment.findUnique({ where: { id }, select: { approvalStatus: true, customerInvoiceId: true, customerDataPending: true, receiptNumber: true } });
     if (!payment) throw new AppError(404, 'DAILY_REVENUE_NOT_FOUND', 'Catatan pendapatan harian tidak ditemukan.');
     if (!isReadyForTreasurerPayment(payment)) {
       throw new AppError(409, 'NOT_READY_FOR_RECONCILIATION', `Pendapatan ${payment.receiptNumber} belum sampai di Bendahara atau sudah Final.`);

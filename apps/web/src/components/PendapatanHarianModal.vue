@@ -559,6 +559,7 @@ async function onSubmit() {
         <h4 class="ph-card-title">
           <span class="ph-step">2</span>Sumber Pembayaran
           <span class="ph-card-hint">Bukti wajib tiap sumber · JPG, PNG, PDF maks 4 MB</span>
+          <button v-if="canEdit && rows.length < SOURCES.length" type="button" class="ph-add ph-add-right" @click="addRow">+ Tambah sumber</button>
         </h4>
         <div v-for="r in rows" :key="r.key" class="ph-src" :data-proof="r.source ? proofState(r) : ''">
           <span class="ph-src-ico" aria-hidden="true">
@@ -605,8 +606,7 @@ async function onSubmit() {
           </div>
         </div>
         <div class="ph-total">
-          <button v-if="canEdit && rows.length < SOURCES.length" type="button" class="ph-add" @click="addRow">+ Tambah sumber</button>
-          <span v-else></span>
+          <span></span>
           <span class="ph-total-value"><span>Total diterima</span><strong>{{ formatIdr(total) }}</strong></span>
         </div>
       </section>
@@ -710,8 +710,6 @@ async function onSubmit() {
 .ph-total-value > span { font-size: 0.8rem; color: rgba(255, 255, 255, 0.85); }
 .ph-total-value strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 .ph-add { border: none; background: transparent; color: #034693; font-size: 0.82rem; font-weight: 600; cursor: pointer; padding: 4px 0; }
-.ph-total .ph-add { color: #fff; opacity: 0.92; }
-.ph-total .ph-add:hover { opacity: 1; text-decoration: underline; }
 .ph-add-right { margin-left: auto; }
 
 .ph-doc { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: #f9fafb; color: #034693; }

@@ -572,6 +572,11 @@ model Customer {
   code                String   @unique
   name                String
   organizationType    String   @default("CORPORATE")
+  /// Kategori pelanggan: BISNIS atau PERORANGAN.
+  category            String   @default("BISNIS")
+  /// Pelanggan Bisnis yang diketik manual saat membuat invoice belum lengkap datanya (PIC, kontak, alamat).
+  /// Selama belum lengkap, Buku Harian yang invoicenya ke pelanggan ini belum terkirim ke Bendahara.
+  dataComplete        Boolean  @default(true)
   taxCollectorProfile String   @default("FP_040_UMUM")
   taxIdNpwp           String?
   contactPerson       String
@@ -768,6 +773,9 @@ model Payment {
   id                  String           @id @default(uuid())
   receiptNumber       String           @unique
   receiptType         String           @default("KUITANSI")
+  /// Invoice tertaut ke pelanggan Bisnis yang datanya belum lengkap: status Lengkapi Data Pelanggan,
+  /// belum terkirim ke Bendahara sampai Staf Unit melengkapi data pelanggan.
+  customerDataPending Boolean          @default(false)
   /// Pendapatan harian (FIN-30): Kwitansi terbit otomatis saat Final dengan nomor sendiri, nomor BH tetap.
   kwitansiNumber      String?          @unique
   kwitansiType        String?
