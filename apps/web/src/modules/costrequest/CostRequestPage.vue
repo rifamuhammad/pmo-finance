@@ -297,6 +297,15 @@ const overLines = computed(() => {
     .filter(([id, amt]) => id && amt > (lineById(id)?.available ?? 0))
     .map(([id, amt]) => ({ id, description: lineById(id)?.description ?? '', shortfall: amt - (lineById(id)?.available ?? 0) }));
 });
+/** Total pengajuan ini per pos DRAUK (kegiatan). */
+const usedByLine = computed(() => {
+  const per = new Map<string, number>();
+  for (const i of form.value.items) if (i.budgetLineId) per.set(i.budgetLineId, (per.get(i.budgetLineId) ?? 0) + itemTotal(i));
+  return per;
+});
+/** Sisa pagu kegiatan yang dipilih di pengajuan ini, sebelum dikurangi pengajuan ini. */
+const chosenLinesAvailable = computed(() => [...usedByLine.value.keys()].reduce((s, id) => s + (lineById(id)?.available ?? 0), 0));
+const lineAfter = (id: string) => (lineById(id)?.available ?? 0) - (usedByLine.value.get(id) ?? 0);
 // Pos yang bisa jadi sumber geseran: tidak dipakai item di pengajuan ini.
 const sourceLines = computed(() => (drauk.value?.lines ?? []).filter((l) => !form.value.items.some((i) => i.budgetLineId === l.id)));
 const shiftsCovered = computed(() => {
@@ -726,6 +735,10 @@ onMounted(async () => {
                     {{ l.description }} · sisa {{ formatRupiah(l.available) }}
                   </option>
                 </select>
+                <p v-if="lineById(i.budgetLineId)" class="pagu-hint" :class="{ over: lineAfter(i.budgetLineId) < 0 }">
+                  Pagu kegiatan {{ formatRupiah(lineById(i.budgetLineId)?.pagu ?? 0) }} · sisa {{ formatRupiah(lineById(i.budgetLineId)?.available ?? 0) }} ·
+                  sisa setelah pengajuan ini {{ formatRupiah(lineAfter(i.budgetLineId)) }}
+                </p>
               </div>
               <div class="field c-1">
                 <label class="form-label" :for="`pg-qty-${idx}`">Jumlah</label>
@@ -784,8 +797,9 @@ onMounted(async () => {
 
         <div v-if="drauk" class="funds-row" :class="{ over: overBudget }">
           <div><span class="cell-sub">Dana unit tersedia</span><strong>{{ formatRupiah(drauk.funds.available) }}</strong></div>
+          <div v-if="usedByLine.size"><span class="cell-sub">Sisa pagu kegiatan</span><strong>{{ formatRupiah(chosenLinesAvailable) }}</strong></div>
           <div><span class="cell-sub">Total pengajuan</span><strong>{{ formatRupiah(formTotal) }}</strong></div>
-          <div><span class="cell-sub">Sisa setelah ini</span><strong>{{ formatRupiah(availableAfter) }}</strong></div>
+          <div><span class="cell-sub">Sisa dana unit setelah ini</span><strong>{{ formatRupiah(availableAfter) }}</strong></div>
         </div>
         <p v-if="overBudget" class="note-box warn">
           <template v-if="availableAfter < 0">Total melebihi dana unit yang sudah diterima dari block grant.</template>
@@ -853,6 +867,8 @@ onMounted(async () => {
 .summary-row > div, .funds-row > div { display: flex; flex-direction: column; gap: 3px; }
 .summary-row strong, .funds-row strong { font-size: 14px; font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; }
 .funds-row.over { background: #fffbeb; }
+.pagu-hint { margin: 6px 0 0; font-size: 12px; color: #6b7280; font-variant-numeric: tabular-nums; }
+.pagu-hint.over { color: #b45309; }
 .note-box { margin: 0; padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 1.5; }
 .note-box ul { margin: 4px 0 0; padding-left: 18px; }
 .note-box.info { background: #eef4fc; color: #1e3a5f; }
