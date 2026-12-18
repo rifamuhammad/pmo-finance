@@ -269,6 +269,13 @@ const selectedInvoiceCand = computed(() => invoiceCands.value.find((c) => c.id =
 const installmentSel = ref('');
 const instKey = (it: { id: string | null; seq: number }) => it.id || `seq-${it.seq}`;
 const installmentOptions = computed(() => (selectedInvoiceCand.value?.schedule || []).filter((it) => it.state === 'BELUM' || it.mine));
+const installmentSelectOptions = computed(() =>
+  installmentOptions.value.map((it) => ({
+    ...it,
+    key: instKey(it),
+    optionLabel: `${it.label} · ${idr(it.amount)} · jatuh tempo ${it.dueDate}${it.mine ? ' · dibayar catatan ini' : ''}`,
+  }))
+);
 watch(invoiceSel, () => {
   const opts = installmentOptions.value;
   const mine = opts.find((it) => it.mine);
@@ -288,6 +295,51 @@ const currentInstallmentKey = computed(() => {
 const invoicePickChanged = computed(
   () => Boolean(invoiceSel.value) && (invoiceSel.value !== detail.value?.invoice.id || (installmentSel.value && installmentSel.value !== currentInstallmentKey.value))
 );
+/**
+ * Angka invoice di Periksa. Saat Bendahara memilih invoice atau tahap lain, angka langsung mengikuti pilihan itu
+ * (pratinjau sebelum Simpan). Sisa sebelum catatan ini = total invoice dikurangi Buku Harian Final yang sudah masuk.
+ */
+const invoiceView = computed(() => {
+  const d = detail.value;
+  if (!d) return null;
+  const gross = Number(d.grossAmount || 0);
+  const cand = canEditDetail.value ? selectedInvoiceCand.value : null;
+  const item = cand ? installmentOptions.value.find((it) => instKey(it) === installmentSel.value) || null : null;
+  const changed = Boolean(cand && (cand.id !== d.invoice.id || (item && instKey(item) !== currentInstallmentKey.value)));
+  if (cand && changed) {
+    const before = Number(cand.balanceDue);
+    const tagihan = item ? Number(item.amount) : before;
+    return {
+      id: cand.id,
+      docNumber: cand.docNumber,
+      customerName: cand.customerName,
+      total: Number(cand.totalAmount),
+      stage: item?.label || 'Pelunasan',
+      dueDate: item?.dueDate || null,
+      tagihan,
+      before,
+      gross,
+      diff: gross - tagihan,
+      preview: true,
+    };
+  }
+  if (!d.invoice.id) return null;
+  const before = Number(d.invoice.balanceBefore ?? d.invoice.totalAmount ?? 0);
+  return {
+    id: d.invoice.id,
+    docNumber: d.invoice.docNumber || '',
+    customerName: d.invoice.customerName || null,
+    total: Number(d.invoice.totalAmount || 0),
+    stage: stageText(d.invoice),
+    dueDate: d.invoice.installmentDueDate || null,
+    tagihan: invoiceAmount(d.invoice),
+    before,
+    gross,
+    diff: Number(d.invoice.difference || 0),
+    preview: false,
+  };
+});
+
 async function loadDetailOptions(row: Row) {
   const tasks: Promise<unknown>[] = row.sources.filter((s) => s.kind === 'BANK' && !s.bank).map((s) => loadBankCandidates(s));
   tasks.push(
@@ -353,11 +405,25 @@ const checklist = computed(() => {
 
 // Detail invoice untuk pengecekan sebelum mencocokkan.
 const invDetail = ref<any | null>(null);
+const SCHEDULE_STATE: Record<string, { label: string; cls: string }> = {
+  LUNAS: { label: 'Lunas', cls: 'is-paid' },
+  DIPROSES: { label: 'Diproses', cls: 'is-process' },
+  BELUM: { label: 'Belum dibayar', cls: 'is-open' },
+};
+const invDetailSchedule = computed<any[]>(() => invDetail.value?.schedule || []);
+const invDetailPaid = computed(() => invDetailSchedule.value.filter((it) => it.state === 'LUNAS').reduce((sum, it) => sum + Number(it.amount), 0));
+const invDetailScheme = computed(() => {
+  const s = invDetailSchedule.value;
+  if (s.length <= 1) return 'Pelunasan sekali bayar';
+  const dp = s.some((it) => it.stage === 'UANG_MUKA') ? ['DP'] : [];
+  const termin = s.filter((it) => it.stage === 'TERMIN').length;
+  return [...dp, ...(termin ? [`${termin} Termin`] : []), 'Pelunasan'].join(' + ');
+});
 async function openInvoiceDetail() {
-  if (!detail.value?.invoice.docNumber) return;
-  const docNumber = detail.value.invoice.docNumber;
-  const res = await run(() => apiFetch<any[]>(`/revenue/customer-invoices?search=${encodeURIComponent(docNumber)}`));
-  if (res) invDetail.value = res.data.find((x) => x.id === detail.value?.invoice.id) || res.data[0] || null;
+  const view = invoiceView.value;
+  if (!view?.docNumber) return;
+  const res = await run(() => apiFetch<any[]>(`/revenue/customer-invoices?search=${encodeURIComponent(view.docNumber)}`));
+  if (res) invDetail.value = res.data.find((x) => x.id === view.id) || res.data[0] || null;
 }
 async function openInvoiceFile() {
   if (!invDetail.value) return;
@@ -375,7 +441,6 @@ async function matchBank(s: SourceRow, c: Candidate) {
   );
   if (res) {
     applyRow(res.data);
-    candidates.value = { ...candidates.value, [s.id]: [] };
     await load();
   }
 }
@@ -384,7 +449,11 @@ async function unmatchBank(s: SourceRow) {
   const res = await run(() => apiFetch<Row>(`/reconciliation/three-way/source-lines/${s.id}/bank-match`, { method: 'DELETE' }));
   if (res) {
     applyRow(res.data);
-    await load();
+    // Daftar mutasi dimuat ulang supaya mutasi yang baru dilepas (dan mutasi lain) bisa dipilih lagi.
+    const { [s.id]: _old, ...rest } = candidates.value;
+    candidates.value = rest;
+    bankSel.value = { ...bankSel.value, [s.id]: '' };
+    await Promise.all([load(), loadBankCandidates(s)]);
   }
 }
 
@@ -784,25 +853,64 @@ onMounted(async () => {
               </button>
             </div>
             <div v-if="canEditDetail && installmentOptions.length" class="tw-pick-row">
-              <select v-model="installmentSel" class="tw-inst-select" aria-label="Tahap yang dibayar">
-                <option v-for="it in installmentOptions" :key="instKey(it)" :value="instKey(it)">
-                  {{ it.label }} · {{ idr(it.amount) }} · jatuh tempo {{ it.dueDate }}{{ it.mine ? ' · dibayar catatan ini' : '' }}
-                </option>
-              </select>
+              <Select
+                v-model="installmentSel"
+                :options="installmentSelectOptions"
+                optionLabel="optionLabel"
+                optionValue="key"
+                placeholder="Pilih tahap yang dibayar..."
+                aria-label="Tahap yang dibayar"
+                class="poital-pv-select"
+              >
+                <template #option="{ option }">
+                  <div class="tw-opt">
+                    <div class="tw-opt-top">
+                      <span class="tw-inst-label">
+                        {{ option.label }}
+                        <span v-if="option.mine" class="tw-inst-mine">Dibayar catatan ini</span>
+                      </span>
+                      <strong>{{ idr(option.amount) }}</strong>
+                    </div>
+                    <div class="tw-opt-sub">Jatuh tempo {{ option.dueDate }}</div>
+                  </div>
+                </template>
+              </Select>
             </div>
-            <template v-if="detail.invoice.id">
-              <div class="tw-picked">
-                <div><span>No. Invoice</span><strong class="mono">{{ detail.invoice.docNumber }}</strong></div>
-                <div><span>Pelanggan</span><strong>{{ detail.invoice.customerName || '-' }}</strong></div>
-                <div><span>Total invoice</span><strong>{{ idr(detail.invoice.totalAmount) }}</strong></div>
-                <div>
-                  <span>{{ isStaged(detail.invoice) ? `Tagihan tahap ini (${stageText(detail.invoice)})` : 'Tagihan' }}</span>
-                  <strong>{{ idr(invoiceAmount(detail.invoice)) }}</strong>
+            <template v-if="invoiceView">
+              <p v-if="invoiceView.preview" class="tw-preview-note">Pratinjau pilihan, klik Simpan untuk menautkan invoice dan tahap ini.</p>
+              <div class="tw-inv-grid">
+                <div class="tw-picked tw-inv-info">
+                  <div><span>No. Invoice</span><strong class="mono">{{ invoiceView.docNumber }}</strong></div>
+                  <div><span>Pelanggan</span><strong>{{ invoiceView.customerName || '-' }}</strong></div>
+                  <div><span>Total invoice</span><strong>{{ idr(invoiceView.total) }}</strong></div>
+                  <div><span>Sudah masuk (Buku Harian Final)</span><strong>{{ idr(invoiceView.total - invoiceView.before) }}</strong></div>
                 </div>
-                <div><span>Sisa sebelum catatan ini</span><strong>{{ idr(detail.invoice.balanceBefore ?? detail.invoice.totalAmount) }}</strong></div>
-                <div>
-                  <span>Selisih (Buku Harian − tagihan)</span>
-                  <strong :class="Number(detail.invoice.difference || 0) === 0 ? 'ok' : 'bad'">{{ idr(detail.invoice.difference) }}</strong>
+                <div class="tw-calc">
+                  <div class="tw-calc-row">
+                    <span>Tagihan tahap ini ({{ invoiceView.stage }})<small v-if="invoiceView.dueDate">jatuh tempo {{ invoiceView.dueDate }}</small></span>
+                    <strong>{{ idr(invoiceView.tagihan) }}</strong>
+                  </div>
+                  <div class="tw-calc-row">
+                    <span>Nominal Buku Harian</span>
+                    <strong>{{ idr(invoiceView.gross) }}</strong>
+                  </div>
+                  <div class="tw-calc-row tw-calc-total">
+                    <span>Selisih (Buku Harian − tagihan)</span>
+                    <strong :class="invoiceView.diff === 0 ? 'ok' : 'bad'">{{ idr(invoiceView.diff) }}</strong>
+                  </div>
+                  <div class="tw-calc-sep" />
+                  <div class="tw-calc-row">
+                    <span>Sisa tagihan sebelum catatan ini</span>
+                    <strong>{{ idr(invoiceView.before) }}</strong>
+                  </div>
+                  <div class="tw-calc-row">
+                    <span>Dibayar catatan ini</span>
+                    <strong>− {{ idr(invoiceView.gross) }}</strong>
+                  </div>
+                  <div class="tw-calc-row tw-calc-total">
+                    <span>Sisa tagihan setelah catatan ini</span>
+                    <strong :class="{ bad: invoiceView.before - invoiceView.gross < 0 }">{{ idr(invoiceView.before - invoiceView.gross) }}</strong>
+                  </div>
                 </div>
               </div>
               <div class="tw-picker-actions">
@@ -885,7 +993,7 @@ onMounted(async () => {
           <div><span>Unit</span><strong>{{ invDetail.businessUnit?.name || '-' }}</strong></div>
           <div><span>Tanggal</span><strong>{{ String(invDetail.issueDate || '').slice(0, 10) }}</strong></div>
           <div><span>Jatuh tempo</span><strong>{{ String(invDetail.dueDate || '').slice(0, 10) }}</strong></div>
-          <div><span>Jenis tagihan</span><strong>{{ invDetail.invoiceType === 'UANG_MUKA' ? 'Uang Muka' : invDetail.invoiceType === 'TERMIN' ? 'Termin' : 'Pelunasan' }}</strong></div>
+          <div><span>Skema pembayaran</span><strong>{{ invDetailScheme }}</strong></div>
           <div><span>Skema pajak</span><strong>{{ invDetail.taxScheme || '-' }}</strong></div>
           <div class="wide"><span>Uraian kegiatan</span><strong>{{ invDetail.activityTitle || '-' }}</strong></div>
         </div>
@@ -908,6 +1016,29 @@ onMounted(async () => {
             <tr><td colspan="4" class="num"><strong>Total</strong></td><td class="num"><strong>{{ idr(invDetail.totalAmount) }}</strong></td></tr>
           </tfoot>
         </table>
+        <div v-if="invDetailSchedule.length" class="tw-sched">
+          <h4>Jadwal Pembayaran</h4>
+          <table class="tw-table">
+            <thead>
+              <tr><th>Tahap</th><th>Jatuh tempo</th><th class="num">Nominal</th><th>Status</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="it in invDetailSchedule" :key="it.id || it.seq">
+                <td><strong>{{ it.label }}</strong></td>
+                <td>{{ it.dueDate }}</td>
+                <td class="num">{{ idr(it.amount) }}</td>
+                <td>
+                  <span class="tw-sched-state" :class="SCHEDULE_STATE[it.state]?.cls">{{ SCHEDULE_STATE[it.state]?.label || it.state }}</span>
+                  <span v-if="it.receiptNumber" class="tw-sched-receipt mono">{{ it.receiptNumber }}</span>
+                </td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr><td colspan="2" class="num">Sudah dibayar</td><td class="num">{{ idr(invDetailPaid) }}</td><td></td></tr>
+              <tr><td colspan="2" class="num"><strong>Sisa tagihan</strong></td><td class="num"><strong>{{ idr(Number(invDetail.totalAmount) - invDetailPaid) }}</strong></td><td></td></tr>
+            </tfoot>
+          </table>
+        </div>
         <div class="tw-picker-actions">
           <button v-if="invDetail.invoiceProof || invDetail.proofFileName" type="button" class="btn btn-sm" @click="openInvoiceFile">Lihat file invoice</button>
           <button type="button" class="btn btn-sm btn-ghost" @click="invDetail = null">Tutup</button>
@@ -1049,6 +1180,25 @@ onMounted(async () => {
 .tw-picked strong.ok { color: #047857; }
 .tw-picked strong.bad { color: #b91c1c; }
 .tw-picker-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.tw-preview-note { margin: 0; padding: 6px 10px; border-radius: 8px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 0.78rem; }
+.tw-inv-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 10px; }
+.tw-inv-info { grid-template-columns: 1fr; align-content: start; }
+.tw-calc { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 10px; border: 1px solid #e2e8f0; background: #fff; }
+.tw-calc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 0.82rem; color: #475569; }
+.tw-calc-row span { display: flex; flex-direction: column; }
+.tw-calc-row small { font-size: 0.7rem; color: #94a3b8; }
+.tw-calc-row strong { font-size: 0.86rem; color: #0f172a; white-space: nowrap; }
+.tw-calc-row strong.ok { color: #047857; }
+.tw-calc-row strong.bad { color: #b91c1c; }
+.tw-calc-total { padding-top: 6px; border-top: 1px dashed #e2e8f0; color: #0f172a; font-weight: 600; }
+.tw-calc-sep { height: 4px; }
+.tw-sched h4 { margin: 4px 0 6px; }
+.tw-sched-state { display: inline-block; padding: 2px 8px; border-radius: 9999px; font-size: 0.72rem; font-weight: 650; }
+.tw-sched-state.is-paid { background: #dcfce7; color: #166534; }
+.tw-sched-state.is-process { background: #dbeafe; color: #1d4ed8; }
+.tw-sched-state.is-open { background: #fef3c7; color: #92400e; }
+.tw-sched-receipt { margin-left: 6px; font-size: 0.72rem; color: #64748b; }
+@media (max-width: 720px) { .tw-inv-grid { grid-template-columns: 1fr; } }
 .tw-section { display: flex; flex-direction: column; gap: 8px; }
 .tw-section h4 { margin: 4px 0 0; font-size: 13.5px; font-weight: 600; color: #0f172a; }
 .tw-status-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
@@ -1069,7 +1219,8 @@ onMounted(async () => {
 .ok-btn { color: #047857; border-color: #a7f3d0; }
 .bad-btn { color: #b91c1c; border-color: #fecaca; }
 .muted { color: #64748b; }
-.tw-inst-select { flex: 1; height: 40px; padding: 0 10px; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; font-size: 0.86rem; }
+.tw-inst-label { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.tw-inst-mine { padding: 1px 8px; border-radius: 9999px; background: #dcfce7; color: #166534; font-size: 11px; font-weight: 650; }
 .poital-pv-select { width: 100%; min-width: 0; height: 40px; display: flex; align-items: center; border-radius: 10px !important; border: 1px solid #cbd5e1 !important; background: #fff !important; font-size: 0.88rem; }
 :deep(.poital-pv-select .p-select-label) { padding: 0 4px 0 12px; font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :deep(.poital-pv-select .p-select-label.p-placeholder) { color: #6b7280; }

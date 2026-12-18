@@ -835,7 +835,7 @@ onMounted(async () => {
                 <div class="cell-sub">{{ c.address && c.address !== '-' ? c.address : '-' }}</div>
               </td>
               <td>
-                <span class="tag-pill" :class="c.category === 'PERORANGAN' ? 'muted' : 'info'">{{ formatCategoryLabel(c.category) }}</span>
+                <span class="tag-pill" :class="c.category === 'PERORANGAN' ? 'person' : 'info'">{{ formatCategoryLabel(c.category) }}</span>
                 <div v-if="c.dataComplete === false" class="cell-warn-red">Data belum lengkap</div>
               </td>
               <td>
@@ -1502,6 +1502,7 @@ onMounted(async () => {
 .tag-pill.ok { background: rgba(16, 185, 129, 0.12); color: #059669; }
 .tag-pill.info { background: rgba(59, 130, 246, 0.12); color: #2563eb; }
 .tag-pill.muted { background: #f3f4f6; color: #6b7280; }
+.tag-pill.person { background: rgba(245, 158, 11, 0.14); color: #b45309; }
 .cell-warn-red { margin-top: 3px; font-size: 11.5px; font-weight: 600; color: #dc2626; }
 
 .inline-actions {

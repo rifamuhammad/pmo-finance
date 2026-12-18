@@ -192,13 +192,37 @@ watch(selectedAccountId, () => {
 });
 function viewImportFromHistory(imp: any) {
   selectedImport.value = imp;
+  showAllImports.value = false;
   lineStatusFilter.value = "ALL";
   lineSearch.value = "";
   historyModalOpen.value = false;
 }
 
+// Menu Mutasi Bank: tampilkan semua file upload rekening ini sekaligus, atau satu file saja.
+const showAllImports = ref(true);
+const viewAllImports = computed(() => mutasiOnly.value && showAllImports.value && accountImports.value.length > 0);
+const fileFilter = computed<string>({
+  get: () => (viewAllImports.value ? "ALL" : selectedImport.value?.id || "ALL"),
+  set: (v) => {
+    if (v === "ALL") {
+      showAllImports.value = true;
+      return;
+    }
+    showAllImports.value = false;
+    selectedImport.value = accountImports.value.find((x) => x.id === v) || selectedImport.value;
+  },
+});
+/** Baris mutasi yang ditampilkan: gabungan semua file (terbaru dulu) atau baris file terpilih. */
+const tableLines = computed<any[]>(() => {
+  if (!viewAllImports.value) return selectedImport.value?.lines || [];
+  return accountImports.value
+    .flatMap((imp) => (imp.lines || []).map((l: any) => ({ ...l, _fileName: imp.fileName, _importStatus: imp.status })))
+    .sort((a, b) => String(b.transactionDate).localeCompare(String(a.transactionDate)));
+});
+const lineLocked = (line: any) => (line._importStatus ?? selectedImport.value?.status) === "FINALIZED";
+
 const selectedImportStats = computed(() => {
-  const lines = selectedImport.value?.lines || [];
+  const lines = tableLines.value;
   let matched = 0;
   let unmatched = 0;
   let exception = 0;
@@ -229,7 +253,7 @@ const previewTotals = computed(() => {
 });
 
 const filteredStatementLines = computed(() => {
-  const lines = selectedImport.value?.lines || [];
+  const lines = tableLines.value;
   const q = lineSearch.value.trim().toLowerCase();
   return lines.filter((l: any) => {
     if (
@@ -249,7 +273,7 @@ const paginatedStatementLines = computed(() => {
   return filteredStatementLines.value.slice(start, start + reconPageSize.value);
 });
 
-watch([lineStatusFilter, lineSearch, () => selectedImport.value?.id], () => {
+watch([lineStatusFilter, lineSearch, () => selectedImport.value?.id, viewAllImports], () => {
   reconPage.value = 1;
 });
 
@@ -1153,7 +1177,10 @@ onMounted(loadReconciliation);
       <div class="recon-card-head">
         <div class="card-head-row">
           <div class="batch-meta-col">
-            <div class="batch-title-row">
+            <div v-if="viewAllImports" class="batch-title-row">
+              <span class="tag-pill info">{{ accountImports.length }} file</span>
+            </div>
+            <div v-else class="batch-title-row">
               <span class="mono-pill">{{ selectedImport.importNumber }}</span>
               <span
                 class="tag-pill"
@@ -1168,7 +1195,7 @@ onMounted(loadReconciliation);
               <span class="batch-period">{{ selectedImport.periodLabel }}</span>
             </div>
             <h2 class="card-title">
-              Mutasi Rekening Koran: {{ selectedImport.fileName }}
+              Mutasi Rekening Koran: {{ viewAllImports ? "Semua file" : selectedImport.fileName }}
             </h2>
             <span class="card-sub">
               Total {{ selectedImportStats.total }} baris &middot; Cocok:
@@ -1177,7 +1204,7 @@ onMounted(loadReconciliation);
               <strong>{{ selectedImportStats.unmatched }}</strong> &middot;
               Catatan Khusus:
               <strong>{{ selectedImportStats.exception }}</strong>
-              <template v-if="selectedImport.duplicateCount > 0">
+              <template v-if="!viewAllImports && selectedImport.duplicateCount > 0">
                 &middot; Duplikat dilewati:
                 <strong>{{ selectedImport.duplicateCount }}</strong>
               </template>
@@ -1185,6 +1212,17 @@ onMounted(loadReconciliation);
           </div>
 
           <div class="batch-actions">
+            <select
+              v-if="mutasiOnly"
+              v-model="fileFilter"
+              class="pill-select batch-select"
+              aria-label="Tampilkan mutasi dari file"
+            >
+              <option value="ALL">Semua file ({{ accountImports.length }})</option>
+              <option v-for="imp in accountImports" :key="imp.id" :value="imp.id">
+                {{ imp.fileName }} · {{ imp.periodLabel }}
+              </option>
+            </select>
             <button
               v-if="mutasiOnly"
               type="button"
@@ -1198,7 +1236,6 @@ onMounted(loadReconciliation);
                 <polyline points="12 7 12 12 15 14" />
               </svg>
               Riwayat Upload
-              <span class="history-count">{{ accountImports.length }}</span>
             </button>
             <select
               v-if="!mutasiOnly && accountImports.length > 1"
@@ -1230,6 +1267,7 @@ onMounted(loadReconciliation);
 
             <button
               v-if="
+                !viewAllImports &&
                 selectedImport.status !== 'FINALIZED' &&
                 auth.hasPermission('reconciliation:manage')
               "
@@ -1328,6 +1366,9 @@ onMounted(loadReconciliation);
                 <div class="cell-sub">
                   {{ formatDate(line.transactionDate) }}
                 </div>
+                <div v-if="viewAllImports" class="cell-sub file-sub" :title="line._fileName">
+                  {{ line._fileName }}
+                </div>
               </td>
               <td>
                 <div
@@ -1390,7 +1431,7 @@ onMounted(loadReconciliation);
                 <button
                   v-else-if="
                     mutasiOnly &&
-                    selectedImport.status !== 'FINALIZED' &&
+                    !lineLocked(line) &&
                     auth.hasPermission('reconciliation:manage')
                   "
                   type="button"
@@ -1607,7 +1648,7 @@ onMounted(loadReconciliation);
             <tr
               v-for="imp in paginatedImportHistory"
               :key="imp.id"
-              :class="{ 'history-active': imp.id === selectedImport?.id }"
+              :class="{ 'history-active': !viewAllImports && imp.id === selectedImport?.id }"
             >
               <td><span class="mono-code">{{ imp.importNumber }}</span></td>
               <td>{{ imp.fileName }}</td>
@@ -1631,7 +1672,7 @@ onMounted(loadReconciliation);
                 </span>
               </td>
               <td class="col-num">
-                <span v-if="imp.id === selectedImport?.id" class="history-shown">
+                <span v-if="!viewAllImports && imp.id === selectedImport?.id" class="history-shown">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
                   Ditampilkan
                 </span>
@@ -2620,20 +2661,22 @@ onMounted(loadReconciliation);
     0 1px 2px -1px rgba(0, 0, 0, 0.05);
 }
 
+.file-sub {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .history-active td {
   background: #eff6ff;
 }
 .history-btn {
-  display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 12px;
-  border: 1px solid #bfdbfe; border-radius: 9999px; background: #eff6ff; color: #034693;
+  display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 14px;
+  border: 1px solid #034693; border-radius: 8px; background: #034693; color: #ffffff;
   font-size: 0.8rem; font-weight: 650; cursor: pointer; white-space: nowrap;
   transition: background 140ms ease, border-color 140ms ease;
 }
-.history-btn:hover { background: #dbeafe; border-color: #93c5fd; }
-.history-count {
-  min-width: 20px; height: 20px; padding: 0 6px; border-radius: 9999px; background: #034693; color: #fff;
-  display: inline-flex; align-items: center; justify-content: center; font-size: 0.7rem; font-weight: 700;
-}
+.history-btn:hover { background: #02386f; border-color: #02386f; }
 .history-intro {
   display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding: 12px 14px;
   border-radius: 12px; background: linear-gradient(135deg, #eff6ff, #f8fafc); border: 1px solid #dbeafe;

@@ -208,15 +208,10 @@ function printDocument() {
             <div class="meta-row"><span>Tanggal Terbit</span><span>{{ formatDate(data.issueDate) }}</span></div>
             <div class="meta-row"><span>Jatuh Tempo</span><span>{{ formatDate(data.dueDate) }}</span></div>
             <div class="meta-row"><span>Jenis / Unit</span><span>{{ currentScheduleItem ? currentScheduleItem.label : data.invoiceType || 'PELUNASAN' }} · {{ data.businessUnit?.code }}</span></div>
-            <div class="meta-row"><span>Faktur Pajak</span><span>Kode {{ data.fakturPajakCode || '040' }}</span></div>
           </div>
         </div>
 
-        <div v-if="data.activityTitle" class="activity-box">
-          <strong>Kegiatan:</strong> {{ data.activityTitle }}
-          <span v-if="data.activityDate"> · Tanggal {{ activityDateLabel }}</span>
-        </div>
-
+        <div class="box-title section-title">Kegiatan</div>
         <table class="doc-table">
           <thead>
             <tr>
@@ -239,6 +234,30 @@ function printDocument() {
           </tbody>
         </table>
 
+        <!-- Jadwal pembayaran: DP / Termin / Pelunasan beserta tanggal dan statusnya -->
+        <div v-if="showSchedule" class="schedule-box">
+          <div class="box-title">Jadwal Pembayaran</div>
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Tahap</th>
+                <th>Tanggal Pembayaran</th>
+                <th class="num">Nominal (Rp)</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="it in invoiceSchedule" :key="it.id || it.seq" :class="{ 'row-current': currentScheduleItem && it.seq === currentScheduleItem.seq }">
+                <td>{{ it.label }}</td>
+                <td>{{ formatDate(it.dueDate) }}</td>
+                <td class="num money">{{ formatRupiah(it.amount) }}</td>
+                <td>{{ SCHEDULE_STATE[it.state] || it.state }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Rincian total dan pajak setelah jadwal pembayaran -->
         <div class="tax-calc-box">
           <div class="calc-row"><span>Sub Total</span><strong class="money">{{ formatRupiah(data.subtotal) }}</strong></div>
           <div v-if="Number(data.discountAmount) > 0" class="calc-row">
@@ -286,37 +305,6 @@ function printDocument() {
           </div>
         </div>
 
-        <div class="terbilang-box">
-          Terbilang: <em>{{ terbilang(Number(data.totalAmount)) }}</em>
-        </div>
-
-        <!-- Jadwal pembayaran: DP / Termin / Pelunasan beserta tanggal dan statusnya -->
-        <div v-if="showSchedule" class="schedule-box">
-          <div class="box-title">Jadwal Pembayaran</div>
-          <table class="doc-table">
-            <thead>
-              <tr>
-                <th>Tahap</th>
-                <th>Tanggal Pembayaran</th>
-                <th class="num">Nominal (Rp)</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="it in invoiceSchedule" :key="it.id || it.seq" :class="{ 'row-current': currentScheduleItem && it.seq === currentScheduleItem.seq }">
-                <td>{{ it.label }}</td>
-                <td>{{ formatDate(it.dueDate) }}</td>
-                <td class="num money">{{ formatRupiah(it.amount) }}</td>
-                <td>{{ SCHEDULE_STATE[it.state] || it.state }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <div v-if="currentScheduleItem" class="calc-row grand">
-            <span>Tagihan {{ currentScheduleItem.label }} (jatuh tempo {{ formatDate(currentScheduleItem.dueDate) }})</span>
-            <strong class="money">{{ formatRupiah(currentScheduleItem.amount) }}</strong>
-          </div>
-        </div>
-
         <div v-if="data.notes" class="notes-box">
           <strong>Catatan:</strong>
           <p>{{ data.notes }}</p>
@@ -356,7 +344,10 @@ function printDocument() {
         </div>
 
         <div class="doc-head-center">
-          <h2>{{ isKuitansiUm ? 'K U I T A N S I   U A N G   M U K A' : 'K U I T A N S I' }}</h2>
+          <h2>
+            K U I T A N S I
+            <span v-if="isKuitansiUm" class="doc-title-line2">U A N G &nbsp; M U K A</span>
+          </h2>
           <div class="doc-num">{{ data.receiptNumber }}</div>
         </div>
 
@@ -656,6 +647,7 @@ function printDocument() {
 }
 .doc-head-center { text-align: center; margin: 16px 0 14px; }
 .doc-head-center h2 { margin: 0; font-size: 1.18rem; font-weight: 800; letter-spacing: 0.08em; color: #0b2144; }
+.doc-title-line2 { display: block; margin-top: 2px; }
 .doc-num {
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
@@ -688,7 +680,7 @@ function printDocument() {
 .doc-table .total-line td { background: #eff6ff; border-top: 2px solid #0b2144; }
 
 .tax-calc-box {
-  margin-left: auto; max-width: 400px; display: flex; flex-direction: column; gap: 4px;
+  margin-left: auto; margin-top: 12px; max-width: 400px; display: flex; flex-direction: column; gap: 4px;
   padding: 12px 14px; border-radius: 12px; background: #f8fafc;
 }
 .calc-row { display: flex; justify-content: space-between; gap: 12px; font-size: 0.8rem; }
@@ -738,6 +730,7 @@ function printDocument() {
 .tt-foot-note { margin-top: 14px; font-size: 0.76rem; color: #475569; font-style: italic; }
 .bank-box { font-size: 0.78rem; display: flex; flex-direction: column; gap: 3px; }
 .box-title { font-weight: 700; color: #0b2144; margin-bottom: 2px; }
+.box-title.section-title { margin: 12px 0 6px; }
 .sign-box { text-align: center; font-size: 0.8rem; }
 .sign-space { height: 54px; }
 .sign-nip { font-size: 0.74rem; color: #475569; margin-top: 2px; }
