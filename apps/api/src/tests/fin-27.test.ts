@@ -191,27 +191,40 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
   });
 
   afterAll(async () => {
+    // Setiap langkah tetap dijalankan walau langkah sebelumnya gagal, supaya data tes (bank, user, role, COA)
+    // tidak tertinggal di DB dev. Error dikumpulkan lalu dilempar di akhir agar tetap terlihat.
+    const errors: unknown[] = [];
+    const step = async (fn: () => Promise<unknown>) => {
+      try {
+        await fn();
+      } catch (e) {
+        errors.push(e);
+      }
+    };
     // Tutup periode tes lebih dulu supaya tidak ada jurnal lain yang masuk lagi.
-    await prisma.fiscalPeriod.updateMany({ where: { id: { in: periodIds } }, data: { status: 'CLOSED', isClosed: true } });
-    const crs = await prisma.costRequest.findMany({ where: { budgetId }, select: { id: true } });
-    const ids = crs.map((c) => c.id);
-    await prisma.journalEntry.deleteMany({ where: { sourceId: { in: ids } } });
-    await prisma.notification.deleteMany({ where: { entityType: 'CostRequest', entityId: { in: ids } } });
-    await prisma.auditLog.deleteMany({ where: { entityId: { in: ids } } });
-    await prisma.costRequest.deleteMany({ where: { id: { in: ids } } });
-    await prisma.budgetAllocation.deleteMany({ where: { blockGrantId: bgId } });
-    await prisma.blockGrant.deleteMany({ where: { id: bgId } });
-    await prisma.budget.deleteMany({ where: { id: budgetId } });
-    await prisma.bankAccount.deleteMany({ where: { id: { in: Object.values(bank) } } });
+    await step(() => prisma.fiscalPeriod.updateMany({ where: { id: { in: periodIds } }, data: { status: 'CLOSED', isClosed: true } }));
+    const ids = budgetId ? (await prisma.costRequest.findMany({ where: { budgetId }, select: { id: true } })).map((c) => c.id) : [];
+    await step(() => prisma.journalEntry.deleteMany({ where: { sourceId: { in: ids } } }));
+    await step(() => prisma.notification.deleteMany({ where: { entityType: 'CostRequest', entityId: { in: ids } } }));
+    await step(() => prisma.auditLog.deleteMany({ where: { entityId: { in: ids } } }));
+    await step(() => prisma.costRequest.deleteMany({ where: { id: { in: ids } } }));
+    if (bgId) await step(() => prisma.budgetAllocation.deleteMany({ where: { blockGrantId: bgId } }));
+    if (bgId) await step(() => prisma.blockGrant.deleteMany({ where: { id: bgId } }));
+    if (budgetId) await step(() => prisma.budget.deleteMany({ where: { id: budgetId } }));
+    // Hapus menurut kode bertag, bukan hanya id: tetap kena walau beforeAll berhenti sebelum id tersimpan.
+    await step(() => prisma.bankAccount.deleteMany({ where: { code: { startsWith: `TST-${tag}-` } } }));
     // Periode bayar harus OPEN selama tes. Kalau saat itu tidak ada periode OPEN lain (erp.test.ts mengunci FP-2026-12),
     // jurnal tes lain bisa masuk ke sini. Jurnal itu bukan milik tes ini, jadi periodenya dibiarkan tertutup, tidak dihapus.
     for (const pid of periodIds) {
-      if (!(await prisma.journalEntry.count({ where: { fiscalPeriodId: pid } }))) await prisma.fiscalPeriod.delete({ where: { id: pid } });
+      await step(async () => {
+        if (!(await prisma.journalEntry.count({ where: { fiscalPeriodId: pid } }))) await prisma.fiscalPeriod.delete({ where: { id: pid } });
+      });
     }
-    await prisma.chartOfAccount.deleteMany({ where: { code: { in: createdCoa } } });
-    await prisma.user.deleteMany({ where: { email: { startsWith: 'fin27.', endsWith: `.${tag.toLowerCase()}@test.local` } } });
-    await prisma.role.deleteMany({ where: { code: { in: Object.values(roles).map((r) => r.code) } } });
-  });
+    await step(() => prisma.chartOfAccount.deleteMany({ where: { code: { in: createdCoa } } }));
+    await step(() => prisma.user.deleteMany({ where: { email: { startsWith: 'fin27.', endsWith: `.${tag.toLowerCase()}@test.local` } } }));
+    await step(() => prisma.role.deleteMany({ where: { code: { in: Object.values(roles).map((r) => r.code) } } }));
+    if (errors.length) throw new AggregateError(errors, `Pembersihan tes FIN-27 gagal di ${errors.length} langkah`);
+  }, 60_000);
 
   it('1. Tanpa login ditolak (401)', async () => {
     expect((await request(app).get(`${base(cr.main)}/pembayaran`)).status).toBe(401);
