@@ -309,6 +309,10 @@ export interface DiscrepancyInfo {
   docNumber: string;
   status: string;
   resolvedAt: string | null;
+  amount: string;
+  cause: string;
+  createdByName: string | null;
+  createdAt: string;
 }
 
 /** Menghitung hasil rekonsiliasi untuk pembayaran yang dicari dengan filter. */
@@ -340,13 +344,22 @@ export async function computeThreeWay(db: Prisma.TransactionClient | typeof pris
     ? await db.revenueDiscrepancy.findMany({
         where: { paymentId: { in: payments.map((p) => p.id) } },
         orderBy: { createdAt: 'desc' },
-        select: { id: true, docNumber: true, status: true, paymentId: true, resolvedAt: true },
+        select: { id: true, docNumber: true, status: true, paymentId: true, resolvedAt: true, amount: true, cause: true, createdByName: true, createdAt: true },
       })
     : [];
   const latest = new Map<string, DiscrepancyInfo>();
   for (const d of discrepancies) {
     if (!latest.has(d.paymentId)) {
-      latest.set(d.paymentId, { id: d.id, docNumber: d.docNumber, status: d.status, resolvedAt: d.resolvedAt ? d.resolvedAt.toISOString() : null });
+      latest.set(d.paymentId, {
+        id: d.id,
+        docNumber: d.docNumber,
+        status: d.status,
+        resolvedAt: d.resolvedAt ? d.resolvedAt.toISOString() : null,
+        amount: fromCents(toCents(d.amount)),
+        cause: d.cause,
+        createdByName: d.createdByName,
+        createdAt: d.createdAt.toISOString(),
+      });
     }
   }
   return payments.map((p) => evaluate(p, bankBySourceLine, proofIds, latest.get(p.id) ?? null));

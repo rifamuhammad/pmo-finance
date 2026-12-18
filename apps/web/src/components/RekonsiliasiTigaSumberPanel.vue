@@ -62,7 +62,15 @@ interface Row {
   invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; dppPpn?: string; ppnAmount?: string; balanceBefore?: string; expectedAmount?: string; paymentStage?: string; installmentId?: string | null; installmentLabel?: string | null; installmentDueDate?: string | null; difference?: string };
   faktur: { status: Status; invoiceId?: string; nomorFaktur?: string; tanggalFaktur?: string; dpp?: string; ppn?: string };
   sources: SourceRow[];
-  discrepancy: { id: string; docNumber: string; status: string } | null;
+  discrepancy: {
+    id: string;
+    docNumber: string;
+    status: string;
+    amount?: string;
+    cause?: string;
+    createdByName?: string | null;
+    createdAt?: string;
+  } | null;
   // Nominal selisih resmi otomatis dari server: selisih invoice, total selisih mutasi, dan yang dipakai.
   discrepancyAmount?: { invoice: string; bank: string; total: string };
 }
@@ -501,6 +509,14 @@ function formatMoneyInput(raw: string): string {
   return `${grouped || '0'},${rest.join('').slice(0, 2)}`;
 }
 
+// Bantuan isian faktur: jumlah digit nomor faktur dan beda DPP/PPN terhadap invoice.
+const fakturDigits = computed(() => fakturForm.value.nomorFaktur.replace(/\D/g, '').length);
+const fakturCompare = computed(() => {
+  const inv = detail.value?.invoice;
+  const diff = (form: string, ref?: string) => Math.round((Number(moneyString(form || '0')) - Number(ref || 0)) * 100) / 100;
+  return { dpp: diff(fakturForm.value.dpp, inv?.dppPpn), ppn: diff(fakturForm.value.ppn, inv?.ppnAmount) };
+});
+
 async function saveFaktur() {
   if (!detail.value?.invoice.id) return;
   const res = await run(
@@ -558,6 +574,13 @@ async function createDiscrepancy() {
 
 // Nominal selisih resmi terisi otomatis dari selisih invoice atau mutasi; isi manual hanya kalau selisihnya tanpa angka.
 const autoDiscAmount = computed(() => Number(detail.value?.discrepancyAmount?.total || 0));
+
+// Status kartu Catat Selisih Resmi: selesai kalau sudah dikoreksi, selain itu masih perlu perhatian.
+const discState = computed(() => (detail.value?.discrepancy?.status === 'DIKOREKSI' ? 'ok' : 'bad'));
+function discDate(iso?: string): string {
+  if (!iso) return '';
+  return new Date(iso).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+}
 
 const canRecordDiscrepancy = computed(
   () => canEditDetail.value && detail.value?.result === 'SELISIH' && detail.value?.discrepancy?.status !== 'SELISIH'
@@ -933,62 +956,141 @@ onMounted(async () => {
         <!-- 4. Faktur pajak -->
         <section class="tw-section">
           <h4 class="tw-sec-title"><span class="tw-state" :data-state="stateOf('faktur')" aria-hidden="true">{{ stateIcon('faktur') }}</span>Faktur Pajak</h4>
-          <div class="tw-block">
-            <p v-if="!detail.invoice.id" class="tw-muted">Pilih invoice dulu. Faktur pajak diisi per invoice.</p>
+          <div class="tw-fp">
+            <div v-if="!detail.invoice.id" class="tw-fp-empty">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /></svg>
+              <span>Pilih invoice dulu. Faktur pajak diisi per invoice.</span>
+            </div>
             <template v-else>
-              <p v-if="canEditDetail" class="tw-muted">
-                Salin dari faktur pajak keluaran yang terbit di Coretax untuk invoice ini. Nomor faktur 17 digit, contoh 04002600000012345.
-                DPP dan PPN sudah terisi dari invoice ({{ idr(detail.invoice.dppPpn) }} dan {{ idr(detail.invoice.ppnAmount) }}), ubah kalau di faktur berbeda.
-              </p>
-              <form v-if="canEditDetail" class="tw-faktur" @submit.prevent="saveFaktur">
-                <label>Nomor faktur <input v-model="fakturForm.nomorFaktur" type="text" class="input" maxlength="30" placeholder="04002600000012345" required /></label>
-                <label>Tanggal faktur <input v-model="fakturForm.tanggalFaktur" type="date" class="input" required /></label>
-                <label>DPP
-                  <span class="tw-money"><span>Rp</span><input :value="fakturForm.dpp" type="text" inputmode="decimal" class="input" placeholder="2.477.477,48" required @input="fakturForm.dpp = formatMoneyInput(($event.target as HTMLInputElement).value); ($event.target as HTMLInputElement).value = fakturForm.dpp" /></span>
-                </label>
-                <label>PPN
-                  <span class="tw-money"><span>Rp</span><input :value="fakturForm.ppn" type="text" inputmode="decimal" class="input" placeholder="272.522,52" required @input="fakturForm.ppn = formatMoneyInput(($event.target as HTMLInputElement).value); ($event.target as HTMLInputElement).value = fakturForm.ppn" /></span>
-                </label>
-                <button type="submit" class="pill-btn-navy" :disabled="busy">Simpan</button>
+              <div v-if="canEditDetail" class="tw-disc-note">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" /><line x1="12" y1="16" x2="12" y2="12" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
+                <p>
+                  Salin dari faktur pajak keluaran yang terbit di <strong>Coretax</strong> untuk invoice ini. DPP dan PPN sudah terisi dari invoice, ubah kalau di faktur berbeda.
+                </p>
+              </div>
+
+              <form v-if="canEditDetail" class="tw-fp-card" @submit.prevent="saveFaktur">
+                <div class="tw-fp-grid">
+                  <label class="tw-fp-field">
+                    <span class="tw-fp-label">Nomor faktur</span>
+                    <input v-model="fakturForm.nomorFaktur" type="text" class="input mono" maxlength="30" placeholder="04002600000012345" required />
+                    <small class="tw-fp-hint" :class="{ ok: fakturDigits === 17, warn: fakturDigits > 0 && fakturDigits !== 17 }">
+                      {{ fakturDigits }}/17 digit<template v-if="fakturDigits === 17"> · format sesuai</template>
+                    </small>
+                  </label>
+                  <label class="tw-fp-field">
+                    <span class="tw-fp-label">Tanggal faktur</span>
+                    <input v-model="fakturForm.tanggalFaktur" type="date" class="input" required />
+                  </label>
+                  <label class="tw-fp-field">
+                    <span class="tw-fp-label">DPP</span>
+                    <span class="tw-money"><span>Rp</span><input :value="fakturForm.dpp" type="text" inputmode="decimal" class="input" placeholder="2.477.477,48" required @input="fakturForm.dpp = formatMoneyInput(($event.target as HTMLInputElement).value); ($event.target as HTMLInputElement).value = fakturForm.dpp" /></span>
+                    <small class="tw-fp-hint" :class="fakturCompare.dpp === 0 ? 'ok' : 'warn'">
+                      Invoice {{ idr(detail.invoice.dppPpn) }}<template v-if="fakturCompare.dpp === 0"> · sesuai</template><template v-else> · beda {{ idr(fakturCompare.dpp) }}</template>
+                    </small>
+                  </label>
+                  <label class="tw-fp-field">
+                    <span class="tw-fp-label">PPN</span>
+                    <span class="tw-money"><span>Rp</span><input :value="fakturForm.ppn" type="text" inputmode="decimal" class="input" placeholder="272.522,52" required @input="fakturForm.ppn = formatMoneyInput(($event.target as HTMLInputElement).value); ($event.target as HTMLInputElement).value = fakturForm.ppn" /></span>
+                    <small class="tw-fp-hint" :class="fakturCompare.ppn === 0 ? 'ok' : 'warn'">
+                      Invoice {{ idr(detail.invoice.ppnAmount) }}<template v-if="fakturCompare.ppn === 0"> · sesuai</template><template v-else> · beda {{ idr(fakturCompare.ppn) }}</template>
+                    </small>
+                  </label>
+                </div>
+                <div class="tw-fp-foot">
+                  <span v-if="detail.faktur.nomorFaktur" class="tw-fp-saved">
+                    Tersimpan: <span class="mono">{{ detail.faktur.nomorFaktur }}</span>
+                  </span>
+                  <button type="submit" class="pill-btn-navy" :disabled="busy">Simpan faktur</button>
+                </div>
               </form>
-              <p v-else-if="detail.faktur.nomorFaktur" class="tw-line">
-                <span class="mono">{{ detail.faktur.nomorFaktur }}</span> · {{ detail.faktur.tanggalFaktur }} · DPP {{ idr(detail.faktur.dpp) }} · PPN {{ idr(detail.faktur.ppn) }}
-              </p>
-              <LampiranPanel
-                module="FAKTUR_PAJAK"
-                :entity-id="detail.invoice.id"
-                :document-types="[{ value: 'FAKTUR_PAJAK', label: 'File faktur pajak' }]"
-                :can-upload="canEditDetail"
-              />
+
+              <div v-else-if="detail.faktur.nomorFaktur" class="tw-fp-card tw-fp-view">
+                <div><span>Nomor faktur</span><strong class="mono">{{ detail.faktur.nomorFaktur }}</strong></div>
+                <div><span>Tanggal</span><strong>{{ detail.faktur.tanggalFaktur }}</strong></div>
+                <div><span>DPP</span><strong>{{ idr(detail.faktur.dpp) }}</strong></div>
+                <div><span>PPN</span><strong>{{ idr(detail.faktur.ppn) }}</strong></div>
+              </div>
+
+              <div class="tw-fp-files">
+                <div class="tw-fp-files-head">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg>
+                  <strong>File faktur pajak</strong>
+                  <span class="tw-muted">PDF dari Coretax</span>
+                </div>
+                <LampiranPanel
+                  module="FAKTUR_PAJAK"
+                  :entity-id="detail.invoice.id"
+                  :document-types="[{ value: 'FAKTUR_PAJAK', label: 'File faktur pajak' }]"
+                  :can-upload="canEditDetail"
+                />
+              </div>
             </template>
           </div>
         </section>
 
         <!-- 5. Catat Selisih Resmi: hanya kalau memang ada beda angka -->
         <section v-if="detail.result === 'SELISIH' || detail.discrepancy" class="tw-section">
-          <h4>Catat Selisih Resmi</h4>
-          <div class="tw-block">
-            <p class="tw-muted">
-              DP dan termin tidak dihitung selisih selama nominalnya tidak melebihi sisa tagihan. Selisih di sini berarti angka memang tidak sama,
-              misalnya mutasi lebih kecil dari Buku Harian atau pelunasan tidak sama dengan sisa tagihan.
-            </p>
-            <div v-if="detail.discrepancy" class="tw-line">
-              <span class="mono">{{ detail.discrepancy.docNumber }}</span>
-              <span>{{ DISC_LABEL[detail.discrepancy.status] || detail.discrepancy.status }}</span>
-              <RouterLink :to="`/penerimaan/selisih?id=${detail.discrepancy.id}`" class="pill-btn-soft tw-link-btn">Buka</RouterLink>
+          <h4 class="tw-sec-title"><span class="tw-state" :data-state="discState" aria-hidden="true">{{ discState === 'ok' ? '✓' : '!' }}</span>Catat Selisih Resmi</h4>
+          <div class="tw-disc">
+            <div class="tw-disc-note danger">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" /><line x1="12" y1="16" x2="12" y2="12" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
+              <p>
+                DP dan termin tidak dihitung selisih selama nominalnya tidak melebihi sisa tagihan. Selisih di sini berarti angka memang tidak sama,
+                misalnya mutasi lebih kecil dari Buku Harian atau pelunasan tidak sama dengan sisa tagihan.
+              </p>
             </div>
-            <form v-if="canRecordDiscrepancy" class="tw-faktur" @submit.prevent="createDiscrepancy">
-              <label v-if="autoDiscAmount > 0">Nominal selisih
-                <span class="tw-money"><span>Rp</span><input :value="toIdNumber(detail.discrepancyAmount!.total)" type="text" class="input" readonly aria-readonly="true" /></span>
-                <small class="tw-muted">
-                  Otomatis: selisih invoice {{ idr(detail.discrepancyAmount!.invoice) }}, selisih mutasi {{ idr(detail.discrepancyAmount!.bank) }}, diambil yang terbesar.
-                </small>
-              </label>
-              <label v-else>Nominal selisih
+
+            <div v-if="detail.discrepancy" class="tw-disc-card" :data-s="detail.discrepancy.status">
+              <div class="tw-disc-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="9" y1="13" x2="15" y2="13" /><line x1="9" y1="17" x2="13" y2="17" /></svg>
+              </div>
+              <div class="tw-disc-main">
+                <div class="tw-disc-top">
+                  <span class="mono tw-disc-no">{{ detail.discrepancy.docNumber }}</span>
+                  <span class="tw-disc-badge" :data-s="detail.discrepancy.status">{{ DISC_LABEL[detail.discrepancy.status] || detail.discrepancy.status }}</span>
+                </div>
+                <p v-if="detail.discrepancy.cause" class="tw-disc-cause">{{ detail.discrepancy.cause }}</p>
+                <span v-if="detail.discrepancy.createdByName" class="tw-disc-meta">
+                  Dicatat {{ detail.discrepancy.createdByName }}<template v-if="detail.discrepancy.createdAt"> · {{ discDate(detail.discrepancy.createdAt) }}</template>
+                </span>
+              </div>
+              <div v-if="detail.discrepancy.amount" class="tw-disc-amount">
+                <span>Nominal selisih</span>
+                <strong>{{ idr(detail.discrepancy.amount) }}</strong>
+              </div>
+              <RouterLink :to="`/penerimaan/selisih?id=${detail.discrepancy.id}`" class="pill-btn-soft tw-link-btn tw-disc-open">
+                Buka
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12" /><polyline points="12 5 19 12 12 19" /></svg>
+              </RouterLink>
+            </div>
+
+            <form v-if="canRecordDiscrepancy" class="tw-disc-form" @submit.prevent="createDiscrepancy">
+              <div v-if="autoDiscAmount > 0" class="tw-disc-calc">
+                <div class="tw-disc-tile" :class="{ 'has-diff': Number(detail.discrepancyAmount!.invoice) > 0 }">
+                  <span>Selisih invoice</span>
+                  <strong>{{ idr(detail.discrepancyAmount!.invoice) }}</strong>
+                </div>
+                <div class="tw-disc-tile" :class="{ 'has-diff': Number(detail.discrepancyAmount!.bank) > 0 }">
+                  <span>Selisih mutasi</span>
+                  <strong>{{ idr(detail.discrepancyAmount!.bank) }}</strong>
+                </div>
+                <div class="tw-disc-tile tw-disc-tile-total">
+                  <span>Nominal selisih resmi</span>
+                  <strong>{{ idr(detail.discrepancyAmount!.total) }}</strong>
+                  <small>Otomatis, diambil yang terbesar</small>
+                </div>
+              </div>
+              <label v-else class="tw-disc-field">Nominal selisih
                 <span class="tw-money"><span>Rp</span><input :value="discForm.amount" type="text" inputmode="decimal" class="input" placeholder="0" required @input="discForm.amount = formatMoneyInput(($event.target as HTMLInputElement).value); ($event.target as HTMLInputElement).value = discForm.amount" /></span>
+                <small class="tw-muted">Selisih ini tidak punya angka pembanding (Tunai atau faktur), isi nominalnya manual.</small>
               </label>
-              <label class="tw-grow">Penyebab <input v-model="discForm.cause" type="text" class="input" maxlength="1000" required /></label>
-              <button type="submit" class="pill-btn-navy" :disabled="busy || discForm.cause.trim().length < 5">Kirim ke Manajer Unit</button>
+              <div class="tw-disc-send">
+                <label class="tw-disc-field tw-grow">Penyebab
+                  <input v-model="discForm.cause" type="text" class="input" maxlength="1000" placeholder="Contoh: transfer masuk 600.000, tercatat 650.000" required />
+                </label>
+                <button type="submit" class="pill-btn-danger" :disabled="busy || discForm.cause.trim().length < 5">Kirim ke Manajer Unit</button>
+              </div>
             </form>
           </div>
         </section>
@@ -1156,8 +1258,6 @@ onMounted(async () => {
 .tw-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 0.84rem; }
 .tw-cands { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; }
 .tw-cands li { display: flex; gap: 8px; align-items: center; }
-.tw-faktur { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
-.tw-faktur label { display: flex; flex-direction: column; font-size: 0.78rem; gap: 3px; }
 .tw-grow { flex: 1; min-width: 220px; }
 .tw-inline { display: inline-flex; align-items: center; gap: 8px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
@@ -1248,4 +1348,84 @@ onMounted(async () => {
 .tw-state { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #f1f5f9; color: #94a3b8; }
 .tw-state[data-state='ok'] { background: #d1fae5; color: #047857; }
 .tw-state[data-state='bad'] { background: #fee2e2; color: #b91c1c; }
+
+/* Catat Selisih Resmi */
+.tw-disc { display: flex; flex-direction: column; gap: 10px; }
+.tw-disc-note { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: #f0f6ff; border: 1px solid #dbe7fb; color: #034693; }
+.tw-disc-note svg { flex: none; margin-top: 2px; }
+.tw-disc-note p { margin: 0; font-size: 0.8rem; line-height: 1.5; color: #334155; }
+.tw-disc-note.danger { background: #fef2f2; border-color: #fecaca; color: #dc2626; }
+.tw-disc-note.danger p { color: #7f1d1d; }
+.tw-disc-card {
+  --disc-accent: #d97706;
+  --disc-soft: #fffbeb;
+  display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 12px;
+  background: linear-gradient(90deg, var(--disc-soft) 0%, #ffffff 55%);
+  border: 1px solid #e5e7eb; border-left: 4px solid var(--disc-accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.04);
+}
+.tw-disc-card[data-s='DIKONFIRMASI_MU'] { --disc-accent: #034693; --disc-soft: #eff6ff; }
+.tw-disc-card[data-s='DIKOREKSI'] { --disc-accent: #059669; --disc-soft: #ecfdf5; }
+.tw-disc-card[data-s='BELUM_TERVERIFIKASI'] { --disc-accent: #dc2626; --disc-soft: #fef2f2; }
+.tw-disc-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 10px; background: #fff; color: var(--disc-accent); border: 1px solid #e5e7eb; }
+.tw-disc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.tw-disc-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tw-disc-no { font-size: 0.84rem; font-weight: 500; color: #111827; }
+.tw-disc-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 0.72rem; font-weight: 500; background: #fef3c7; color: #92400e; }
+.tw-disc-badge::before { content: ''; width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
+.tw-disc-badge[data-s='DIKONFIRMASI_MU'] { background: #dbeafe; color: #1e40af; }
+.tw-disc-badge[data-s='DIKOREKSI'] { background: #d1fae5; color: #065f46; }
+.tw-disc-badge[data-s='BELUM_TERVERIFIKASI'] { background: #fee2e2; color: #991b1b; }
+.tw-disc-cause { margin: 0; font-size: 0.82rem; color: #374151; overflow-wrap: anywhere; }
+.tw-disc-meta { font-size: 0.74rem; color: #6b7280; }
+.tw-disc-amount { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; padding: 0 6px; }
+.tw-disc-amount span { font-size: 0.72rem; color: #6b7280; }
+.tw-disc-amount strong { font-size: 1.05rem; font-weight: 700; letter-spacing: -0.02em; color: var(--disc-accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tw-disc-open { flex: none; gap: 6px; }
+.tw-disc-form { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 12px; border: 1px solid #fecaca; border-left: 4px solid #dc2626; background: linear-gradient(90deg, #fef2f2 0%, #ffffff 45%); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
+.tw-disc-calc { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 10px; }
+.tw-disc-tile { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 10px; background: #fff; border: 1px solid #fee2e2; }
+.tw-disc-tile.has-diff strong { color: #b91c1c; }
+.tw-disc-tile span { font-size: 0.74rem; color: #6b7280; }
+.tw-disc-tile strong { font-size: 0.95rem; font-weight: 600; color: #111827; font-variant-numeric: tabular-nums; }
+.tw-disc-tile small { font-size: 0.7rem; color: rgba(255, 255, 255, 0.75); }
+.tw-disc-tile-total { background: linear-gradient(135deg, #991b1b 0%, #dc2626 100%); border-color: transparent; box-shadow: 0 6px 16px rgba(220, 38, 38, 0.25); }
+.tw-disc-tile-total span { color: rgba(255, 255, 255, 0.8); }
+.tw-disc-tile-total strong { color: #fff; font-size: 1.1rem; font-weight: 700; letter-spacing: -0.02em; }
+.tw-disc-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; color: #374151; }
+.tw-disc-send { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+@media (max-width: 680px) {
+  .tw-disc-card { flex-wrap: wrap; }
+  .tw-disc-amount { align-items: flex-start; padding: 0; }
+  .tw-disc-calc { grid-template-columns: 1fr; }
+}
+
+/* Faktur Pajak */
+.tw-fp { display: flex; flex-direction: column; gap: 10px; }
+.tw-fp-empty { display: flex; align-items: center; gap: 10px; padding: 14px; border-radius: 12px; border: 1px dashed #cbd5e1; background: #f8fafc; color: #64748b; font-size: 0.82rem; }
+.tw-fp-card { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: 12px; border: 1px solid #e5e7eb; background: #fff; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03); }
+.tw-fp-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px 16px; }
+.tw-fp-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.tw-fp-field .input { width: 100%; }
+.tw-fp-label { font-size: 0.78rem; font-weight: 500; color: #374151; }
+.tw-fp-hint { display: inline-flex; align-items: center; gap: 4px; font-size: 0.72rem; color: #94a3b8; }
+.tw-fp-hint.ok { color: #047857; }
+.tw-fp-hint.ok::before { content: '✓'; font-weight: 700; }
+.tw-fp-hint.warn { color: #b45309; }
+.tw-fp-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid #f1f5f9; }
+.tw-fp-foot .pill-btn-navy { margin-left: auto; }
+.tw-fp-saved { font-size: 0.76rem; color: #047857; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 3px 10px; border-radius: 999px; }
+.tw-fp-view { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 16px; }
+.tw-fp-view > div { display: flex; flex-direction: column; gap: 2px; }
+.tw-fp-view span { font-size: 0.74rem; color: #64748b; }
+.tw-fp-view strong { font-size: 0.86rem; color: #0f172a; }
+.tw-fp-files { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 12px; border: 1px dashed #cbd5e1; background: #fafbfc; }
+.tw-fp-files-head { display: flex; align-items: center; gap: 8px; color: #034693; }
+.tw-fp-files-head strong { font-size: 0.82rem; color: #111827; font-weight: 600; }
+.pill-btn-danger { height: 36px; padding: 0 14px; border: none; border-radius: 8px; background: #dc2626; color: #fff; font-size: 13.5px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.pill-btn-danger:hover:not(:disabled) { background: #b91c1c; }
+.pill-btn-danger:disabled { opacity: 0.55; cursor: not-allowed; }
+@media (max-width: 680px) {
+  .tw-fp-grid, .tw-fp-view { grid-template-columns: 1fr; }
+}
 </style>
