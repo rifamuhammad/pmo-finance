@@ -42,7 +42,8 @@ const moneySchema = z
 const createSchema = z
   .object({
     paymentId: idSchema,
-    amount: moneySchema,
+    // Diisi otomatis dari hasil rekonsiliasi; hanya dipakai kalau selisihnya tidak punya angka (Tunai atau faktur).
+    amount: moneySchema.optional(),
     cause: z.string().trim().min(5, 'Penyebab selisih minimal 5 karakter.').max(1000),
   })
   .strict();
@@ -193,6 +194,11 @@ discrepancyRouter.post('/', requirePermission('revenue:reconcile'), async (req, 
       if (!recon || recon.result !== 'SELISIH') {
         throw new AppError(409, 'NO_DIFFERENCE', 'Hasil rekonsiliasi pendapatan ini Cocok; tidak ada selisih untuk dicatat.');
       }
+      const autoCents = toCents(recon.discrepancyAmount.total);
+      const amountCents = autoCents > 0n ? autoCents : body.amount ? toCents(body.amount) : 0n;
+      if (amountCents <= 0n) {
+        throw new AppError(400, 'AMOUNT_REQUIRED', 'Nominal selisih wajib diisi karena selisih ini tidak punya angka pembanding.');
+      }
       const open = await tx.revenueDiscrepancy.count({ where: { paymentId: payment.id, status: DISCREPANCY_STATUS.OPEN } });
       if (open > 0) throw new AppError(409, 'DISCREPANCY_OPEN', 'Masih ada selisih yang menunggu jawaban Manager Unit.');
       const seq = (await tx.revenueDiscrepancy.count({ where: { paymentId: payment.id } })) + 1;
@@ -203,7 +209,7 @@ discrepancyRouter.post('/', requirePermission('revenue:reconcile'), async (req, 
           paymentId: payment.id,
           businessUnitId: payment.businessUnitId!,
           status: DISCREPANCY_STATUS.OPEN,
-          amount: fromCents(toCents(body.amount)),
+          amount: fromCents(amountCents),
           cause: body.cause,
           reasonsSnapshot: recon.reasons,
           createdById: req.user!.userId,
@@ -226,7 +232,7 @@ discrepancyRouter.post('/', requirePermission('revenue:reconcile'), async (req, 
           entityId: d.id,
           entityCode: d.docNumber,
           summary: `Selisih ${d.docNumber} dicatat untuk ${payment.receiptNumber} dan dikirim ke Manager Unit`,
-          afterData: { amount: fromCents(toCents(body.amount)), cause: body.cause, reasons: recon.reasons },
+          afterData: { amount: fromCents(amountCents), cause: body.cause, reasons: recon.reasons },
         }),
         tx as typeof prisma
       );
@@ -412,4 +418,16 @@ registerAttachmentTarget({
   uploadPermission: 'discrepancy:create',
   viewPermission: 'discrepancy:create',
   loadOwner: async (id) => prisma.revenueDiscrepancy.findUnique({ where: { id }, select: { businessUnitId: true, docNumber: true } }),
+  // Bukti Bendahara hanya dikelola Bendahara, bukti unit hanya oleh Manager Unit, dan hanya selama selisih menunggu jawaban.
+  canModify: async ({ roleCode, documentType, entityId }) => {
+    const owners: Record<string, { role: string; label: string }> = {
+      BUKTI_BENDAHARA: { role: 'BENDAHARA', label: 'Bukti Bendahara' },
+      BUKTI_UNIT: { role: 'UNIT_MANAGER', label: 'Bukti Manajer Unit' },
+    };
+    const rule = owners[documentType];
+    if (!rule || rule.role !== roleCode) return `${rule?.label ?? 'Lampiran ini'} hanya bisa diunggah atau dihapus oleh pemiliknya.`;
+    const d = await prisma.revenueDiscrepancy.findUnique({ where: { id: entityId }, select: { status: true } });
+    if (d?.status !== DISCREPANCY_STATUS.OPEN) return 'Lampiran hanya bisa diubah selama selisih menunggu jawaban Manajer Unit.';
+    return null;
+  },
 });

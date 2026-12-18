@@ -365,6 +365,7 @@ onMounted(async () => {
               module="REVENUE_DISCREPANCY"
               :entity-id="detail.id"
               :document-types="[{ value: 'BUKTI_BENDAHARA', label: 'Bukti Bendahara' }]"
+              only-listed-types
               :can-upload="isTreasurer && detail.status === 'SELISIH'"
             />
           </div>
@@ -407,6 +408,7 @@ onMounted(async () => {
               module="REVENUE_DISCREPANCY"
               :entity-id="detail.id"
               :document-types="[{ value: 'BUKTI_UNIT', label: 'Bukti Manajer Unit' }]"
+              only-listed-types
               :can-upload="isUnitManager && detail.status === 'SELISIH'"
             />
           </div>

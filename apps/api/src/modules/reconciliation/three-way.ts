@@ -259,6 +259,19 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
     sources.some((s) => s.status === 'SELISIH');
   const result: ThreeWayResult = allCocok ? 'COCOK' : anySelisih ? 'SELISIH' : 'BELUM_LENGKAP';
 
+  // Nominal selisih resmi otomatis: selisih invoice dibanding total selisih mutasi (sudah dikurangi MDR),
+  // diambil yang terbesar supaya satu salah catat Buku Harian tidak terhitung dua kali di invoice dan mutasi.
+  const invoiceDiffCents = (invoice.status as ComponentStatus) === 'SELISIH' && invoice.difference ? abs(toCents(invoice.difference as string)) : 0n;
+  const bankDiffCents = sources.reduce((sum, s) => {
+    if (s.kind !== 'BANK' || !s.bank || s.status !== 'SELISIH') return sum;
+    return sum + abs(toCents(s.bank.difference) + (s.mdrFee ? toCents(s.mdrFee) : 0n));
+  }, 0n);
+  const discrepancyAmount = {
+    invoice: fromCents(invoiceDiffCents),
+    bank: fromCents(bankDiffCents),
+    total: fromCents(invoiceDiffCents > bankDiffCents ? invoiceDiffCents : bankDiffCents),
+  };
+
   return {
     paymentId: p.id,
     receiptNumber: p.receiptNumber,
@@ -280,7 +293,12 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
     faktur,
     sources,
     discrepancy,
+    discrepancyAmount,
   };
+}
+
+function abs(v: bigint) {
+  return v < 0n ? -v : v;
 }
 
 export type ThreeWayRow = ReturnType<typeof evaluate>;

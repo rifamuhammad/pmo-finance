@@ -12,8 +12,11 @@ const props = withDefaults(
     entityId: string;
     documentTypes?: Array<{ value: string; label: string }>;
     canUpload?: boolean;
+    // Hanya tampilkan lampiran yang jenisnya ada di documentTypes (satu dokumen dengan beberapa panel per pihak).
+    onlyListedTypes?: boolean;
   }>(),
   {
+    onlyListedTypes: false,
     documentTypes: () => [{ value: 'SUPPORTING_DOC', label: 'Dokumen pendukung' }],
     canUpload: false,
   }
@@ -47,7 +50,9 @@ async function load() {
   errorMsg.value = '';
   try {
     const qs = new URLSearchParams({ module: props.module, entityId: props.entityId });
-    items.value = (await apiFetch<Attachment[]>(`/reports/attachments?${qs.toString()}`)).data;
+    const all = (await apiFetch<Attachment[]>(`/reports/attachments?${qs.toString()}`)).data;
+    const listed = new Set(props.documentTypes.map((t) => t.value));
+    items.value = props.onlyListedTypes ? all.filter((a) => listed.has(a.documentType)) : all;
   } catch (err: any) {
     items.value = [];
     errorMsg.value = err.message || 'Gagal memuat lampiran.';

@@ -63,6 +63,8 @@ interface Row {
   faktur: { status: Status; invoiceId?: string; nomorFaktur?: string; tanggalFaktur?: string; dpp?: string; ppn?: string };
   sources: SourceRow[];
   discrepancy: { id: string; docNumber: string; status: string } | null;
+  // Nominal selisih resmi otomatis dari server: selisih invoice, total selisih mutasi, dan yang dipakai.
+  discrepancyAmount?: { invoice: string; bank: string; total: string };
 }
 interface Candidate {
   id: string;
@@ -543,12 +545,19 @@ async function createDiscrepancy() {
     () =>
       apiFetch('/revenue/discrepancies', {
         method: 'POST',
-        body: JSON.stringify({ paymentId: detail.value!.paymentId, amount: moneyString(discForm.value.amount), cause: discForm.value.cause.trim() }),
+        body: JSON.stringify({
+          paymentId: detail.value!.paymentId,
+          ...(autoDiscAmount.value > 0 ? {} : { amount: moneyString(discForm.value.amount) }),
+          cause: discForm.value.cause.trim(),
+        }),
       }),
     'Selisih dicatat dan dikirim ke Manajer Unit. Lampirkan bukti di menu Selisih Rekonsiliasi.'
   );
   if (res) await load();
 }
+
+// Nominal selisih resmi terisi otomatis dari selisih invoice atau mutasi; isi manual hanya kalau selisihnya tanpa angka.
+const autoDiscAmount = computed(() => Number(detail.value?.discrepancyAmount?.total || 0));
 
 const canRecordDiscrepancy = computed(
   () => canEditDetail.value && detail.value?.result === 'SELISIH' && detail.value?.discrepancy?.status !== 'SELISIH'
@@ -969,7 +978,13 @@ onMounted(async () => {
               <RouterLink :to="`/penerimaan/selisih?id=${detail.discrepancy.id}`" class="pill-btn-soft tw-link-btn">Buka</RouterLink>
             </div>
             <form v-if="canRecordDiscrepancy" class="tw-faktur" @submit.prevent="createDiscrepancy">
-              <label>Nominal selisih
+              <label v-if="autoDiscAmount > 0">Nominal selisih
+                <span class="tw-money"><span>Rp</span><input :value="toIdNumber(detail.discrepancyAmount!.total)" type="text" class="input" readonly aria-readonly="true" /></span>
+                <small class="tw-muted">
+                  Otomatis: selisih invoice {{ idr(detail.discrepancyAmount!.invoice) }}, selisih mutasi {{ idr(detail.discrepancyAmount!.bank) }}, diambil yang terbesar.
+                </small>
+              </label>
+              <label v-else>Nominal selisih
                 <span class="tw-money"><span>Rp</span><input :value="discForm.amount" type="text" inputmode="decimal" class="input" placeholder="0" required @input="discForm.amount = formatMoneyInput(($event.target as HTMLInputElement).value); ($event.target as HTMLInputElement).value = discForm.amount" /></span>
               </label>
               <label class="tw-grow">Penyebab <input v-model="discForm.cause" type="text" class="input" maxlength="1000" required /></label>
