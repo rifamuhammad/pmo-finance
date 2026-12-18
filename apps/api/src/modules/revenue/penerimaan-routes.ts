@@ -129,14 +129,21 @@ export async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM
 /**
  * FIN-30: Kwitansi pendapatan harian. Terbit otomatis saat Final dengan nomor sendiri (nomor BH tetap).
  * Jenisnya mengikuti tahap bayar: DP dan Termin = Kwitansi Uang Muka (KU-UM), Pelunasan = Kwitansi (KU).
+ * Pembayaran yang membuat invoice lunas (misalnya termin terakhir) terbit sebagai Kwitansi (KU).
+ * Dipanggil setelah jurnal pelunasan diposting, jadi sisa tagihan invoice sudah dikurangi catatan ini.
  * Tidak menerbitkan ulang kalau sudah ada.
  */
 export async function issueDailyKwitansi(
   tx: any,
-  payment: { id: string; paymentStage: string | null; paymentDate: Date | null; kwitansiNumber?: string | null }
+  payment: { id: string; paymentStage: string | null; paymentDate: Date | null; kwitansiNumber?: string | null; customerInvoiceId?: string | null }
 ) {
   if (payment.kwitansiNumber) return tx.payment.findUniqueOrThrow({ where: { id: payment.id } });
-  const kwitansiType = payment.paymentStage === 'UANG_MUKA' || payment.paymentStage === 'TERMIN' ? 'KUITANSI_UM' : 'KUITANSI';
+  const inv = payment.customerInvoiceId
+    ? await tx.customerInvoice.findUnique({ where: { id: payment.customerInvoiceId }, select: { balanceDue: true } })
+    : null;
+  const settlesInvoice = Boolean(inv) && toCents(inv.balanceDue) <= 0n;
+  const partial = payment.paymentStage === 'UANG_MUKA' || payment.paymentStage === 'TERMIN';
+  const kwitansiType = partial && !settlesInvoice ? 'KUITANSI_UM' : 'KUITANSI';
   const kwitansiNumber = await generateOfficialDocNo(tx, kwitansiType === 'KUITANSI_UM' ? 'KU-UM' : 'KU', payment.paymentDate || new Date());
   return tx.payment.update({ where: { id: payment.id }, data: { kwitansiNumber, kwitansiType } });
 }
@@ -2855,8 +2862,18 @@ async function loadMonthlyBukuHarianData(params: {
             lines: true,
             payments: {
               where: { status: 'CONFIRMED' },
-              select: { id: true, grossAmount: true, createdAt: true },
-              orderBy: { createdAt: 'asc' },
+              select: {
+                id: true,
+                grossAmount: true,
+                createdAt: true,
+                paymentDate: true,
+                paymentStage: true,
+                approvalStatus: true,
+                receiptNumber: true,
+                kwitansiNumber: true,
+                invoiceInstallment: { select: { stage: true, terminNo: true } },
+              },
+              orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }],
             },
           },
         },
@@ -3006,13 +3023,33 @@ async function loadMonthlyBukuHarianData(params: {
     const pph21Amount = Number(p.pph21Amount || 0) > 0 ? Number(p.pph21Amount) : computed.pph21Amount;
     const pb1Amount = Number(p.pb1Amount) > 0 ? Number(p.pb1Amount) : computed.pb1Amount;
 
-    // Prior payments on the same invoice before this receipt (for KU-001 DP/Pelunasan print block)
+    // Keterangan kwitansi: riwayat pembayaran invoice (DP, Termin, Pelunasan) yang sudah Final sampai kwitansi ini,
+    // dan sisa tagihan setelah kwitansi ini. Bukan sisa tagihan invoice sekarang, supaya kwitansi DP yang dicetak
+    // ulang setelah invoice lunas tetap menunjukkan sisa saat DP dibayar.
+    const invoicePaymentHistory: Array<{ id: string; label: string; date: string; amount: number; documentNo: string; current: boolean }> = [];
     let invoicePreviousPaidAmount = 0;
-    if (inv?.payments?.length) {
-      for (const prev of inv.payments) {
-        if (prev.id === p.id) break;
-        invoicePreviousPaidAmount += Number(prev.grossAmount || 0);
+    let invoiceBalanceAfter = 0;
+    if (inv) {
+      const finals = (inv.payments || []).filter((o) => o.approvalStatus === 'APPROVED' || o.id === p.id);
+      const upTo = finals.findIndex((o) => o.id === p.id);
+      const chain = upTo >= 0 ? finals.slice(0, upTo + 1) : finals;
+      let terminSeq = 0;
+      for (const o of chain) {
+        const stage = o.invoiceInstallment?.stage || o.paymentStage || 'PELUNASAN';
+        if (stage === 'TERMIN') terminSeq++;
+        const label = stageLabel(stage, o.invoiceInstallment?.terminNo ?? (stage === 'TERMIN' ? terminSeq : null));
+        invoicePaymentHistory.push({
+          id: o.id,
+          label,
+          date: o.paymentDate.toISOString().slice(0, 10),
+          amount: Number(o.grossAmount || 0),
+          documentNo: o.kwitansiNumber || o.receiptNumber,
+          current: o.id === p.id,
+        });
+        if (o.id !== p.id) invoicePreviousPaidAmount += Number(o.grossAmount || 0);
       }
+      const paidThroughHere = invoicePaymentHistory.reduce((sum, h) => sum + h.amount, 0);
+      invoiceBalanceAfter = Math.max(0, Math.round((Number(inv.totalAmount) - paidThroughHere) * 100) / 100);
     }
     const resolvedBankObj = p.bankAccount || bankByCode.get(effectiveBankCode);
 
@@ -3029,6 +3066,8 @@ async function loadMonthlyBukuHarianData(params: {
       invoiceTotalAmount: number;
       invoicePaidAmount: number;
       invoicePreviousPaidAmount: number;
+      invoicePaymentHistory: typeof invoicePaymentHistory;
+      invoiceBalanceAfter: number;
       refundBankName: string;
       refundAccountNumber: string;
       refundAccountHolder: string;
@@ -3125,6 +3164,8 @@ async function loadMonthlyBukuHarianData(params: {
       invoiceTotalAmount: inv ? Number(inv.totalAmount) : bankReceivedAmount,
       invoicePaidAmount: inv ? Number(inv.paidAmount) : bankReceivedAmount,
       invoicePreviousPaidAmount,
+      invoicePaymentHistory,
+      invoiceBalanceAfter,
       invoiceBalanceDue: inv ? Number(inv.balanceDue) : 0,
       isReconciled,
       reconciliationStatus: isReconciled ? 'RECONCILED' : 'UNRECONCILED',

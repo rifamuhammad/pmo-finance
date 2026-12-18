@@ -580,6 +580,22 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(again.status).toBe(409);
     });
 
+    it('Termin yang melunasi invoice terbit sebagai Kwitansi biasa (KU), bukan Kwitansi Uang Muka', async () => {
+      const draft = await createDraft(staffTciToken);
+      const auth = { Authorization: `Bearer ${staffTciToken}` };
+      const inv = await makeInvoice(unitTciId, { status: 'ISSUED', approvalStatus: 'APPROVED' });
+      await request(app).post(`${BASE}/${draft.id}/link-invoice`).set(auth).send({ customerInvoiceId: inv.id });
+      // Termin terakhir sudah dijurnal: sisa tagihan invoice 0.
+      await prisma.customerInvoice.update({ where: { id: inv.id }, data: { balanceDue: '0', paidAmount: inv.totalAmount, status: 'PAID' } });
+      await prisma.payment.update({ where: { id: draft.id }, data: { approvalStatus: 'APPROVED', status: 'CONFIRMED', paymentStage: 'TERMIN' } });
+      const ok = await request(app).post(`/api/v1/revenue/payments/${draft.id}/issue-receipt`).set(auth).send({});
+      expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+      const after = await prisma.payment.findUniqueOrThrow({ where: { id: draft.id } });
+      expect(after.kwitansiType).toBe('KUITANSI');
+      expect(after.kwitansiNumber).toMatch(/\/KU\/PMO\//);
+      expect(after.paymentStage).toBe('TERMIN');
+    });
+
     it('invoice bisa dibuat dengan pelanggan baru yang diketik manual, nama sama tidak dobel', async () => {
       const product = await prisma.productService.findFirstOrThrow({ where: { businessUnitId: unitTciId, isActive: true } });
       const name = `Pelanggan Manual ${tag}`;

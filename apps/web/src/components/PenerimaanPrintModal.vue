@@ -98,7 +98,7 @@ const modalTitle = computed(() => {
   if (props.mode === 'INVOICE') return `Pratinjau Invoice KU-003 (${props.data?.docNumber || ''})`;
   if (props.mode === 'TANDA_TERIMA') return `Pratinjau Tanda Terima KU-002 (${props.data?.receiptNumber || ''})`;
   if (props.mode === 'SURAT_PAJAK') return `Draft Surat Penarikan Dana Pajak (${props.data?.periodLabel || ''})`;
-  return `Pratinjau Kuitansi KU-001 (${props.data?.receiptNumber || ''})`;
+  return `Pratinjau Kuitansi KU-001 (${props.data?.kwitansiNumber || props.data?.receiptNumber || ''})`;
 });
 
 const invoiceBruto = computed(() => {
@@ -121,6 +121,24 @@ const currentScheduleItem = computed<any | null>(() => {
 });
 const showSchedule = computed(() => invoiceSchedule.value.length > 1 || (currentScheduleItem.value && currentScheduleItem.value.stage !== 'PELUNASAN'));
 const SCHEDULE_STATE: Record<string, string> = { LUNAS: 'Lunas', DIPROSES: 'Diproses', BELUM: 'Belum dibayar' };
+
+// Riwayat pembayaran invoice sampai kwitansi ini (dari server), dan sisa tagihan setelah kwitansi ini.
+const paymentHistory = computed<any[]>(() => (props.mode === 'KUITANSI' ? props.data?.invoicePaymentHistory || [] : []));
+const balanceAfter = computed(() => Number(props.data?.invoiceBalanceAfter ?? props.data?.invoiceBalanceDue ?? 0));
+
+// Baris kedua judul kuitansi mengikuti tahap: Uang Muka (DP), Termin n, atau kosong kalau pembayaran ini melunasi invoice.
+const kuitansiStage = computed(() => {
+  const current = paymentHistory.value.find((h) => h.current);
+  if (current) {
+    if (balanceAfter.value <= 0) return '';
+    if (current.label === 'DP') return 'Uang Muka';
+    return current.label.startsWith('Termin') ? current.label : '';
+  }
+  return isKuitansiUm.value ? 'Uang Muka' : '';
+});
+function spaced(text: string): string {
+  return text.toUpperCase().split(' ').map((w) => w.split('').join(' ')).join('\u00a0\u00a0\u00a0');
+}
 
 const isKuitansiUm = computed(() => props.data?.receiptType === 'KUITANSI_UM' || props.data?.paymentStage === 'UANG_MUKA');
 
@@ -346,9 +364,10 @@ function printDocument() {
         <div class="doc-head-center">
           <h2>
             K U I T A N S I
-            <span v-if="isKuitansiUm" class="doc-title-line2">U A N G &nbsp; M U K A</span>
+            <span v-if="kuitansiStage" class="doc-title-line2">{{ spaced(kuitansiStage) }}</span>
           </h2>
-          <div class="doc-num">{{ data.receiptNumber }}</div>
+          <div class="doc-num">{{ data.kwitansiNumber || data.receiptNumber }}</div>
+          <div v-if="data.kwitansiNumber" class="doc-ref">Buku Harian {{ data.receiptNumber }}</div>
         </div>
 
         <div class="kuitansi-rows">
@@ -370,7 +389,26 @@ function printDocument() {
         <!-- Official Keterangan Block: DP / Pelunasan / Sisa -->
         <div class="kuitansi-summary">
           <div class="ks-title">Keterangan:</div>
-          <template v-if="isKuitansiUm">
+          <!-- Kwitansi dari invoice: riwayat DP / Termin / Pelunasan sampai kwitansi ini, lalu sisa atau LUNAS. -->
+          <template v-if="paymentHistory.length">
+            <div class="ks-row">
+              <span>Total Tagihan Invoice</span>
+              <span class="money">{{ formatRupiah(data.invoiceTotalAmount) }}</span>
+            </div>
+            <div v-for="h in paymentHistory" :key="h.id" class="ks-row" :class="{ 'ks-current': h.current }">
+              <span>
+                {{ h.label }} tanggal {{ formatDate(h.date) }}
+                <small class="ks-doc">{{ h.documentNo }}<template v-if="h.current"> · kuitansi ini</template></small>
+              </span>
+              <component :is="h.current ? 'strong' : 'span'" class="money">{{ formatRupiah(h.amount) }}</component>
+            </div>
+            <div class="ks-row ks-total">
+              <span>Sisa Pembayaran</span>
+              <strong v-if="balanceAfter <= 0" class="ks-lunas">LUNAS</strong>
+              <strong v-else class="money">{{ formatRupiah(balanceAfter) }}</strong>
+            </div>
+          </template>
+          <template v-else-if="isKuitansiUm">
             <div class="ks-row">
               <span>Rincian Awal</span>
               <span class="money">{{ formatRupiah(data.invoiceTotalAmount || data.brutoDocumentAmount || data.bankReceivedAmount) }}</span>
@@ -713,9 +751,15 @@ function printDocument() {
   margin: 14px 0; padding: 12px 14px; border-radius: 12px; background: #f8fafc;
   display: flex; flex-direction: column; gap: 5px;
 }
+.doc-ref { margin-top: 2px; font-size: 0.72rem; color: #64748b; }
 .ks-title { font-size: 0.76rem; font-weight: 700; color: #475569; margin-bottom: 2px; }
 .ks-row { display: flex; justify-content: space-between; font-size: 0.82rem; }
 .ks-row.warn { color: #b45309; }
+.ks-row > span:first-child { display: flex; flex-direction: column; }
+.ks-doc { font-size: 0.68rem; color: #94a3b8; font-family: 'Geist Mono', ui-monospace, monospace; }
+.ks-current { color: #0f172a; }
+.ks-total { margin-top: 4px; padding-top: 6px; border-top: 1px dashed #cbd5e1; font-weight: 600; }
+.ks-lunas { padding: 1px 10px; border: 1.5px solid #047857; border-radius: 4px; color: #047857; letter-spacing: 0.12em; font-size: 0.8rem; }
 
 .letter-body { margin: 12px 0; font-size: 0.83rem; }
 

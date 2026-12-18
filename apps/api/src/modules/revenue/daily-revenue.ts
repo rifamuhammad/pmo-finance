@@ -1366,7 +1366,7 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
       await tx.payment.update({ where: { id }, data: { journalEntryId: journal.id } });
       // FIN-33: potongan MDR dan selisih yang diterima dijurnal terpisah.
       const adjustment = await postReconAdjustmentJournal(tx, payment, reconAdjustmentCents(recon, Boolean(accepted)), actor);
-      // Kwitansi terbit otomatis dengan nomor sendiri (DP dan Termin = KU-UM, Pelunasan = KU). Nomor BH tetap.
+      // Kwitansi terbit otomatis dengan nomor sendiri (DP dan Termin = KU-UM, Pelunasan atau yang melunasi invoice = KU). Nomor BH tetap.
       const kwitansi = await issueDailyKwitansi(tx, payment);
 
       await resolveEntityNotifications(tx, 'Payment', id);
