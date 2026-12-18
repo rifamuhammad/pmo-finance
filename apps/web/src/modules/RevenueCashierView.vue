@@ -1,6 +1,18 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import CustomerKindSelect from '../components/CustomerKindSelect.vue';
+import ScheduleTable from '../components/ScheduleTable.vue';
+import ScheduleEditor from '../components/ScheduleEditor.vue';
+import {
+  emptyScheduleForm,
+  scheduleError,
+  scheduleFormFromItems,
+  scheduleFormFromStage,
+  schedulePayload,
+  type ScheduleForm,
+} from '../utils/invoiceSchedule';
+import { customerKindPayload, customerKindProfile, type CustomerKind } from '../utils/customerKind';
 import Select from 'primevue/select';
 import { useAuthStore } from '../stores/auth';
 import { apiFetch, downloadApiBlob, fetchApiBlob } from '../services/api';
@@ -162,9 +174,15 @@ const agingData = ref<any>(null);
 const printOpen = ref(false);
 const printMode = ref<PrintDocMode>('INVOICE');
 // FIN-34 Verifikasi Pendapatan: Manager Unit verifikasi, Bendahara finalisasi.
+/** Nomor bukti yang gagal difinalisasi karena rekonsiliasi belum Cocok: alert menampilkan tautan ke menu rekon. */
+const reconLinkReceipt = ref('');
+watch(errorMsg, (v) => {
+  if (!v) reconLinkReceipt.value = '';
+});
 async function advanceDailyRevenue(row: any, action: 'verify' | 'finalize') {
   approvalBusyId.value = row.id;
   errorMsg.value = '';
+  reconLinkReceipt.value = '';
   feedbackMsg.value = '';
   try {
     const res = await apiFetch<{ kwitansiNumber?: string | null }>(`/revenue/daily-revenues/${row.id}/${action}`, { method: 'POST', body: JSON.stringify({}) });
@@ -174,9 +192,10 @@ async function advanceDailyRevenue(row: any, action: 'verify' | 'finalize') {
         : `${row.receiptNumber} Final. Kwitansi ${res.data.kwitansiNumber || ''} terbit di menu Kwitansi.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
-    // FIN-32: tampilkan alasan rekonsiliasi belum Cocok.
+    // FIN-32: tampilkan alasan rekonsiliasi belum Cocok, dengan tautan ke menu Rekonsiliasi Pendapatan.
     const reasons: string[] = err?.details?.reasons ?? [];
     errorMsg.value = (err.message || 'Gagal memproses verifikasi.') + (reasons.length ? ` ${reasons.join(' ')}` : '');
+    if (err?.code === 'RECONCILIATION_NOT_MATCHED') reconLinkReceipt.value = row.receiptNumber || '';
   } finally {
     approvalBusyId.value = '';
   }
@@ -234,13 +253,23 @@ function openLengkapiPelanggan(raw: any) {
 const linkDailyRevenueId = ref<string | null>(null);
 // Lengkapi Invoice punya dua jalan: tautkan ke invoice yang sudah ada (DP, termin, pelunasan piutang)
 // atau buat invoice baru (pembayaran langsung lunas). Satu invoice boleh dibayar beberapa kali.
-const lengkapi = ref<{ raw: any; selectedId: string; busyId: string; error: string } | null>(null);
+const lengkapi = ref<{ raw: any; selectedId: string; installmentKey: string; busyId: string; error: string } | null>(null);
 /** Nominal catatan harian: baris Buku Harian membawa bankReceivedAmount, bukan grossAmount. */
 function dailyAmount(raw: any): number {
   return Number(raw?.grossAmount ?? raw?.bankReceivedAmount ?? 0);
 }
 function openLengkapiInvoice(raw: any) {
-  lengkapi.value = { raw, selectedId: '', busyId: '', error: '' };
+  lengkapi.value = { raw, selectedId: '', installmentKey: '', busyId: '', error: '' };
+}
+/** Jenis pembayaran Buku Harian (dipilih saat input): DP, Termin, atau Pelunasan. */
+function bhStage(raw: any): string {
+  return raw?.paymentStage || 'PELUNASAN';
+}
+/** Kunci item jadwal: id item, atau urutannya untuk jadwal virtual invoice lama (dibuat server saat ditautkan). */
+const installmentKey = (it: any) => it.id || `seq-${it.seq}`;
+/** Item jadwal invoice yang belum dibayar dan jenisnya sama dengan jenis pembayaran Buku Harian. */
+function openItemsFor(inv: any, stage: string): any[] {
+  return (inv?.schedule || []).filter((it: any) => it.state === 'BELUM' && it.stage === stage);
 }
 function lengkapiCreateNew() {
   const raw = lengkapi.value?.raw;
@@ -262,19 +291,16 @@ const linkableInvoices = computed(() => {
         ['APPROVED', 'PENDING_APPROVAL'].includes(inv.approvalStatus) &&
         LINKABLE_INVOICE_STATUSES.includes(inv.status) &&
         Number(inv.balanceDue) > 0 &&
-        !pendingDailyFor(inv)
+        // Masih ada item jadwal yang belum dibayar dengan jenis yang sama (DP / Termin / Pelunasan).
+        openItemsFor(inv, bhStage(st.raw)).length > 0
     )
     .map((inv) => ({
       inv,
-      samePayer: Boolean(payer) && String(inv.customer?.name || '').trim().toLowerCase() === payer,
+      openItems: openItemsFor(inv, bhStage(st.raw)),
+      samePayer:
+        (Boolean(st.raw.customerId) && inv.customerId === st.raw.customerId) ||
+        (Boolean(payer) && String(inv.customer?.name || '').trim().toLowerCase() === payer),
       overBalance: dailyAmount(st.raw) > Number(inv.balanceDue || 0),
-      // Sama seperti backend: sama dengan sisa tagihan = pelunasan, kurang = DP (pertama kali) atau termin.
-      stage:
-        dailyAmount(st.raw) >= Number(inv.balanceDue || 0)
-          ? 'Pelunasan'
-          : Number(inv.paidAmount || 0) === 0
-            ? 'DP'
-            : 'Termin',
       remainingAfter: Math.max(0, Number(inv.balanceDue || 0) - dailyAmount(st.raw)),
       id: inv.id,
       optionLabel: `${inv.docNumber} · ${inv.customer?.name || '-'}`,
@@ -283,6 +309,18 @@ const linkableInvoices = computed(() => {
     .sort((a, b) => Number(b.samePayer) - Number(a.samePayer) || String(b.inv.issueDate).localeCompare(String(a.inv.issueDate)));
 });
 const lengkapiSelected = computed(() => linkableInvoices.value.find((r) => r.id === lengkapi.value?.selectedId) || null);
+const lengkapiItem = computed(() => {
+  const sel = lengkapiSelected.value;
+  if (!sel) return null;
+  return sel.openItems.find((it: any) => installmentKey(it) === lengkapi.value?.installmentKey) || sel.openItems[0] || null;
+});
+// Ganti invoice: item jadwal default = item pertama yang belum dibayar dengan jenis yang sama.
+watch(
+  () => lengkapi.value?.selectedId,
+  () => {
+    if (lengkapi.value) lengkapi.value.installmentKey = lengkapiSelected.value?.openItems[0] ? installmentKey(lengkapiSelected.value.openItems[0]) : '';
+  }
+);
 async function lengkapiLink(inv: any) {
   const st = lengkapi.value;
   if (!st || st.busyId || !inv) return;
@@ -291,7 +329,7 @@ async function lengkapiLink(inv: any) {
   try {
     const linked = await apiFetch<any>(`/revenue/daily-revenues/${encodeURIComponent(st.raw.id)}/link-invoice`, {
       method: 'POST',
-      body: JSON.stringify({ customerInvoiceId: inv.id }),
+      body: JSON.stringify({ customerInvoiceId: inv.id, ...(lengkapiItem.value?.id ? { invoiceInstallmentId: lengkapiItem.value.id } : {}) }),
     });
     lengkapi.value = null;
     feedbackMsg.value = linked.data.customerDataPending
@@ -304,6 +342,45 @@ async function lengkapiLink(inv: any) {
     if (lengkapi.value) {
       lengkapi.value.error = err.message || 'Gagal menautkan invoice.';
       lengkapi.value.busyId = '';
+    }
+  }
+}
+
+// Jadwal pembayaran invoice: lihat status tiap item, ubah item yang belum dibayar.
+const scheduleModal = ref<{ inv: any; form: ScheduleForm; editing: boolean; busy: boolean; error: string } | null>(null);
+const scheduleEditable = computed(() => {
+  const inv = scheduleModal.value?.inv;
+  return Boolean(
+    inv && auth.hasPermission('revenue:create') && !['VOID', 'PAID', 'REJECTED'].includes(inv.status) && Number(inv.balanceDue) > 0
+  );
+});
+function openScheduleModal(inv: any) {
+  scheduleModal.value = {
+    inv,
+    form: scheduleFormFromItems(inv.schedule || [], toIsoDateOrEmpty(inv.dueDate) || addDaysIso(14)),
+    editing: false,
+    busy: false,
+    error: '',
+  };
+}
+async function saveSchedule() {
+  const st = scheduleModal.value;
+  if (!st || st.busy) return;
+  st.error = scheduleError(st.form, Number(st.inv.totalAmount));
+  if (st.error) return;
+  st.busy = true;
+  try {
+    await apiFetch(`/revenue/customer-invoices/${encodeURIComponent(st.inv.id)}/installments`, {
+      method: 'PUT',
+      body: JSON.stringify({ installments: schedulePayload(st.form) }),
+    });
+    feedbackMsg.value = `Jadwal pembayaran ${st.inv.docNumber} diperbarui.`;
+    scheduleModal.value = null;
+    await loadAll();
+  } catch (err: any) {
+    if (scheduleModal.value) {
+      scheduleModal.value.error = err.message || 'Gagal menyimpan jadwal.';
+      scheduleModal.value.busy = false;
     }
   }
 }
@@ -517,6 +594,17 @@ function defaultCollectorForOrgType(orgType?: string): string {
   return 'FP_040_UMUM';
 }
 
+/** Tanggal ISO (lokal) beberapa hari dari hari ini. */
+function addDaysIso(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+// Jadwal pembayaran invoice baru. Jenisnya mengikuti Buku Harian kalau dibuat dari Lengkapi Invoice.
+const invoiceSchedule = ref<ScheduleForm>(emptyScheduleForm(''));
+const invoiceScheduleStage = ref('');
+const invoiceScheduleBhAmount = ref(0);
+
 const INVOICE_TYPES = [
   { value: 'PELUNASAN', label: 'Pelunasan' },
   { value: 'UANG_MUKA', label: 'Uang Muka (DP / UM)' },
@@ -525,6 +613,8 @@ const INVOICE_TYPES = [
   { value: 'SERVICE_CHARGE', label: 'Service Charge' },
   { value: 'BERKALA', label: 'Tagihan Berkala (Sewa/Hosting/Kapitasi)' },
 ];
+// DP dan Termin sekarang diatur lewat Jadwal Pembayaran; invoice selalu bernilai total.
+const INVOICE_TYPE_CHOICES = INVOICE_TYPES.filter((t) => t.value !== 'UANG_MUKA' && t.value !== 'TERMIN');
 
 const UNIT_MEASURE_OPTIONS = [
   { value: 'Paket', label: 'Paket (borongan proyek / acara)' },
@@ -954,9 +1044,8 @@ const invoiceForm = ref({
   // Pelanggan yang belum tercatat bisa diketik manual.
   customerMode: 'MASTER' as 'MASTER' | 'MANUAL',
   newCustomerName: '',
-  // Kategori pelanggan manual wajib dipilih: Bisnis atau Perorangan.
-  newCustomerCategory: '' as '' | 'BISNIS' | 'PERORANGAN',
-  newCustomerType: 'CORPORATE',
+  // Kategori pelanggan manual wajib dipilih: Perorangan atau Bisnis (beserta jenisnya), satu dropdown.
+  newCustomerKind: '' as CustomerKind | '',
   invoiceType: 'PELUNASAN',
   activityTitle: '',
   activityDate: '',
@@ -1325,6 +1414,8 @@ const cashInRows = computed(() =>
     primaryDocNo: r.receiptNumber,
     invoiceDocNo: r.invoiceDocNumber || '',
     stageLabel: r.paymentStage || 'PELUNASAN',
+    // Item jadwal invoice yang dibayar (mis. "Termin 2"); kosong sebelum invoice dilengkapi.
+    installmentLabel: r.installmentLabel || '',
     payerName: r.payerName,
     unitCode: r.businessUnitCode,
     activityTitle: r.activityTitle,
@@ -1853,9 +1944,8 @@ function resetInvoiceForm(fromOrder?: any) {
     customerId: defaultCustId,
     customerMode: 'MASTER',
     newCustomerName: '',
-    newCustomerCategory: '',
-    newCustomerType: 'CORPORATE',
-    invoiceType: fromOrder ? 'TERMIN' : 'PELUNASAN',
+    newCustomerKind: '',
+    invoiceType: 'PELUNASAN',
     activityTitle: fromOrder?.activityTitle || fromOrder?.notes || '',
     activityDate: toIsoDateOrEmpty(fromOrder?.activityDate),
     rincianLabel: '',
@@ -1872,6 +1962,9 @@ function resetInvoiceForm(fromOrder?: any) {
     notes: '',
     lines: [emptyInvoiceLine()],
   };
+  invoiceSchedule.value = emptyScheduleForm(addDaysIso(14));
+  invoiceScheduleStage.value = '';
+  invoiceScheduleBhAmount.value = 0;
 }
 
 function resetDirectForm(
@@ -1963,10 +2056,17 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
   const matchedCust =
     (bhRaw.customerId && customers.value.find((c) => c.id === bhRaw.customerId)) ||
     customers.value.find((c) => String(c.name || '').trim().toLowerCase() === String(bhRaw.payerName || '').trim().toLowerCase());
+  // Pelanggan invoice mengikuti nama pembayar di Buku Harian (pembayar tersimpan di Master Pelanggan).
   if (matchedCust) {
+    invoiceForm.value.customerMode = 'MASTER';
     invoiceForm.value.customerId = matchedCust.id;
     invoiceForm.value.taxCollectorProfile = matchedCust.taxCollectorProfile || 'FP_040_UMUM';
     invoiceForm.value.subCategory = matchedCust.taxCollectorProfile === 'INTERNAL_UT' ? 'Internal UT' : 'Umum';
+  } else if (String(bhRaw.payerName || '').trim()) {
+    // Catatan lama yang pembayarnya belum ada di master: nama terisi, kategori dipilih Staf Unit.
+    invoiceForm.value.customerMode = 'MANUAL';
+    invoiceForm.value.customerId = '';
+    invoiceForm.value.newCustomerName = String(bhRaw.payerName).trim();
   }
 
   invoiceForm.value.activityTitle = bhRaw.activityTitle || bhRaw.rincianLabel || '';
@@ -1975,7 +2075,17 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
   invoiceForm.value.rincianLabel = bhRaw.rincianLabel || '';
   if (bhRaw.revenueAccountCode) invoiceForm.value.revenueAccountCode = bhRaw.revenueAccountCode;
   if (bhRaw.taxScheme) invoiceForm.value.taxScheme = bhRaw.taxScheme;
-  invoiceForm.value.invoiceType = bhRaw.paymentStage === 'UANG_MUKA' ? 'UANG_MUKA' : 'PELUNASAN';
+  // Invoice selalu bernilai total; DP/Termin Buku Harian menjadi item jadwal pembayaran.
+  invoiceForm.value.invoiceType = 'PELUNASAN';
+  const stage = bhStage(bhRaw);
+  invoiceScheduleStage.value = stage;
+  invoiceScheduleBhAmount.value = dailyAmount(bhRaw);
+  invoiceSchedule.value = scheduleFormFromStage(
+    stage,
+    dailyAmount(bhRaw),
+    toIsoDateOrEmpty(bhRaw.paymentDate) || getLocalTodayIso(),
+    addDaysIso(invoiceForm.value.dueInDays || 14)
+  );
 
   // Best-match Master Service for Line 1
   const unitProds = products.value.filter((p) => p.isActive !== false && p.businessUnitId === unitId);
@@ -1993,8 +2103,12 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
       quantity: 1,
       duration: 1,
       durationUnit: toSatuanCode(matchedProd?.unit),
-      // Nominal invoice mengikuti nominal Buku Harian.
-      unitPrice: dailyAmount(bhRaw) || Number(matchedProd?.unitPrice || 0),
+      // Pelunasan: nominal invoice = nominal Buku Harian. DP/Termin: invoice bernilai total kontrak,
+      // diisi dari tarif layanan dan disesuaikan Staf Unit.
+      unitPrice:
+        stage === 'PELUNASAN'
+          ? dailyAmount(bhRaw) || Number(matchedProd?.unitPrice || 0)
+          : Number(matchedProd?.unitPrice || 0) || dailyAmount(bhRaw),
     },
   ];
   if (matchedProd) {
@@ -2068,24 +2182,10 @@ async function submitIssueReceiptFromBh() {
   }
 }
 
-const MANUAL_CUSTOMER_CATEGORIES = [
-  { value: 'BISNIS', label: 'Bisnis' },
-  { value: 'PERORANGAN', label: 'Perorangan' },
-] as const;
-// Jenis pelanggan Bisnis. Perorangan selalu bertipe INDIVIDUAL.
-const MANUAL_CUSTOMER_TYPES = [
-  { value: 'CORPORATE', label: 'Perusahaan', profile: 'FP_040_UMUM' },
-  { value: 'GOVERNMENT', label: 'Instansi Pemerintah', profile: 'FP_020_INSTANSI' },
-  { value: 'SOE_BUMN', label: 'BUMN', profile: 'FP_030_BUMN' },
-  { value: 'INTERNAL_UT', label: 'Internal UT', profile: 'INTERNAL_UT' },
-];
 function handleManualCustomerTypeChange() {
-  const t =
-    invoiceForm.value.newCustomerCategory === 'PERORANGAN'
-      ? null
-      : MANUAL_CUSTOMER_TYPES.find((x) => x.value === invoiceForm.value.newCustomerType);
-  invoiceForm.value.taxCollectorProfile = t?.profile || 'FP_040_UMUM';
-  invoiceForm.value.subCategory = t?.profile === 'INTERNAL_UT' ? 'Internal UT' : 'Umum';
+  const profile = customerKindProfile(invoiceForm.value.newCustomerKind);
+  invoiceForm.value.taxCollectorProfile = profile;
+  invoiceForm.value.subCategory = profile === 'INTERNAL_UT' ? 'Internal UT' : 'Umum';
 }
 function setInvoiceCustomerMode(mode: 'MASTER' | 'MANUAL') {
   invoiceForm.value.customerMode = mode;
@@ -2151,7 +2251,7 @@ async function submitCreateInvoice() {
     modalErrorMsg.value = 'Isi nama pelanggan baru minimal 3 huruf.';
     return;
   }
-  if (manualCustomer && !invoiceForm.value.newCustomerCategory) {
+  if (manualCustomer && !invoiceForm.value.newCustomerKind) {
     modalErrorMsg.value = 'Pilih kategori pelanggan baru: Bisnis atau Perorangan.';
     return;
   }
@@ -2175,6 +2275,11 @@ async function submitCreateInvoice() {
     modalErrorMsg.value = 'Unggah bukti invoice dulu. File ini tersimpan sebagai dokumen invoice di menu Invoice.';
     return;
   }
+  const schedErr = invoiceScheduleStage.value === 'PELUNASAN' ? '' : scheduleError(invoiceSchedule.value, invoiceTaxPreview.value.netReceivable);
+  if (schedErr) {
+    modalErrorMsg.value = schedErr;
+    return;
+  }
   try {
     const res = await apiFetch('/revenue/invoices', {
       method: 'POST',
@@ -2182,18 +2287,18 @@ async function submitCreateInvoice() {
         ...invoiceForm.value,
         customerMode: undefined,
         newCustomerName: undefined,
-        newCustomerCategory: undefined,
-        newCustomerType: undefined,
+        newCustomerKind: undefined,
         customerId: manualCustomer ? null : invoiceForm.value.customerId,
         newCustomer: manualCustomer
           ? {
               name: invoiceForm.value.newCustomerName.trim(),
-              category: invoiceForm.value.newCustomerCategory,
-              organizationType: invoiceForm.value.newCustomerCategory === 'PERORANGAN' ? 'INDIVIDUAL' : invoiceForm.value.newCustomerType,
+              ...customerKindPayload(invoiceForm.value.newCustomerKind as CustomerKind),
             }
           : null,
         autoFitTax: true,
-        dpPercent: invoiceForm.value.invoiceType === 'UANG_MUKA' ? Number(invoiceForm.value.dpPercent || 0) : 0,
+        dpPercent: 0,
+        // Jadwal pembayaran: DP, Termin, Pelunasan (sisa dihitung server). Pelunasan langsung: satu item.
+        installments: invoiceScheduleStage.value === 'PELUNASAN' ? null : schedulePayload(invoiceSchedule.value),
         salesOrderId: invoiceForm.value.salesOrderId || null,
         bankAccountId: invoiceForm.value.bankAccountId || null,
         lines: invoiceForm.value.lines.map((l) => ({
@@ -3012,7 +3117,8 @@ function openPrintReceipt(row: any) {
 
 function openPrintInvoiceFromBukuHarian(row: any) {
   const found = customerInvoices.value.find((x) => x.id === row.customerInvoiceId);
-  if (found) openPrintInvoice(found);
+  // Tahap yang dicetak (DP / Termin / Pelunasan) mengikuti item jadwal yang dibayar Buku Harian ini.
+  if (found) openPrintInvoice({ ...found, printInstallmentId: row.invoiceInstallmentId || null });
 }
 
 function openPrintSuratPajak() {
@@ -3076,7 +3182,7 @@ function pendingDailyFor(inv: any): any | null {
 }
 
 function formatStageLabel(stage?: string): string {
-  if (stage === 'UANG_MUKA') return 'Uang Muka';
+  if (stage === 'UANG_MUKA') return 'DP';
   if (stage === 'TERMIN') return 'Termin';
   return 'Pelunasan';
 }
@@ -3178,7 +3284,14 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
     </div>
 
     <AlertBanner v-if="feedbackMsg" variant="success" title="Berhasil" :message="feedbackMsg" @dismiss="feedbackMsg = ''" />
-    <AlertBanner v-if="errorMsg" variant="danger" title="Perhatian" :message="errorMsg" @dismiss="errorMsg = ''" />
+    <AlertBanner v-if="errorMsg" variant="danger" title="Perhatian" :message="errorMsg" @dismiss="errorMsg = ''">
+      {{ errorMsg }}
+      <router-link
+        v-if="reconLinkReceipt && auth.hasPermission('revenue:reconcile')"
+        :to="{ path: '/penerimaan/rekonsiliasi', query: { no: reconLinkReceipt } }"
+        class="alert-inline-link"
+      >Buka Rekonsiliasi Pendapatan &rarr;</router-link>
+    </AlertBanner>
 
     <!-- Context-Specific 3-Card KPI Strip: BUKU HARIAN ONLY -->
     <section v-if="activeTab === 'buku_harian' && !isStaffUnit" class="kpi-metric-row cols-3">
@@ -3473,7 +3586,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                   {{ item.primaryDocNo }}
                 </button>
                 <div class="cell-sub">
-                  {{ formatDate(item.dateDisplay) }} · {{ item.receiptType === 'LANGSUNG' ? 'Catatan Harian' : formatStageLabel(item.stageLabel) }} · {{ formatMethodLabel(item.method) }}
+                  {{ formatDate(item.dateDisplay) }} · {{ item.installmentLabel || formatStageLabel(item.stageLabel) }} · {{ formatMethodLabel(item.method) }}
                 </div>
               </td>
               <td>
@@ -3955,6 +4068,17 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                       </button>
                     </template>
 
+                    <!-- Jadwal pembayaran (DP / Termin / Pelunasan) -->
+                    <button
+                      v-if="inv.status !== 'VOID' && (inv.schedule || []).length"
+                      type="button"
+                      class="mini-action-btn soft"
+                      title="Lihat atau ubah jadwal pembayaran"
+                      @click="openScheduleModal(inv)"
+                    >
+                      Jadwal
+                    </button>
+
                     <!-- Cetak Invoice -->
                     <button
                       v-if="inv.approvalStatus === 'APPROVED' && inv.status !== 'VOID'"
@@ -4154,7 +4278,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                   {{ item.primaryDocNo }}
                 </button>
                 <div class="cell-sub">
-                  {{ formatDate(item.dateDisplay) }} · {{ item.bhNumber ? formatStageLabel(item.stageLabel) : item.receiptType === 'KUITANSI_UM' || item.stageLabel === 'UANG_MUKA' ? 'Uang Muka (DP)' : 'Pelunasan' }} · {{ formatMethodLabel(item.method) }}
+                  {{ formatDate(item.dateDisplay) }} · {{ item.bhNumber ? item.installmentLabel || formatStageLabel(item.stageLabel) : item.receiptType === 'KUITANSI_UM' || item.stageLabel === 'UANG_MUKA' ? 'Uang Muka (DP)' : 'Pelunasan' }} · {{ formatMethodLabel(item.method) }}
                 </div>
                 <div v-if="item.bhNumber" class="cell-sub">Dari {{ item.bhNumber }}<template v-if="item.invoiceDocNo"> · {{ item.invoiceDocNo }}</template></div>
               </td>
@@ -4331,30 +4455,12 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                 maxlength="200"
                 placeholder="Nama pelanggan yang belum tercatat"
               />
-              <select
-                v-model="invoiceForm.newCustomerCategory"
-                class="input"
-                aria-label="Kategori pelanggan"
+              <CustomerKindSelect
+                v-model="invoiceForm.newCustomerKind"
+                placeholder="Kategori"
+                class="poital-pv-select"
                 @change="handleManualCustomerTypeChange"
-              >
-                <option value="" disabled>Pilih kategori</option>
-                <option v-for="c in MANUAL_CUSTOMER_CATEGORIES" :key="c.value" :value="c.value">{{ c.label }}</option>
-              </select>
-              <select
-                v-if="invoiceForm.newCustomerCategory === 'BISNIS'"
-                v-model="invoiceForm.newCustomerType"
-                class="input"
-                aria-label="Jenis pelanggan bisnis"
-                @change="handleManualCustomerTypeChange"
-              >
-                <option v-for="t in MANUAL_CUSTOMER_TYPES" :key="t.value" :value="t.value">{{ t.label }}</option>
-              </select>
-              <div class="cell-sub">
-                Tersimpan ke Master Pelanggan.
-                <template v-if="invoiceForm.newCustomerCategory === 'BISNIS'">
-                  Pelanggan Bisnis baru perlu dilengkapi datanya (NPWP, PIC, kontak, alamat) sebelum Buku Harian terkirim ke Bendahara.
-                </template>
-              </div>
+              />
             </div>
             <Select
               v-else
@@ -4373,7 +4479,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           <div class="field">
             <label>Jenis Tagihan <span class="req-star">*</span></label>
             <select v-model="invoiceForm.invoiceType" class="input">
-              <option v-for="t in INVOICE_TYPES" :key="t.value" :value="t.value">{{ t.label }}</option>
+              <option v-for="t in INVOICE_TYPE_CHOICES" :key="t.value" :value="t.value">{{ t.label }}</option>
             </select>
           </div>
         </div>
@@ -4533,7 +4639,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               </svg>
               <span>{{ showInvoiceExtraDetails ? 'Tutup detail opsional' : 'Tambah detail opsional (PIC kegiatan, catatan khusus)' }}</span>
             </button>
-            <div v-if="showInvoiceExtraDetails" class="extra-accordion-panel">
+            <div v-if="showInvoiceExtraDetails" class="extra-accordion-panel extra-2col">
               <div class="field">
                 <label>Nama PIC Kegiatan <span class="opt-tag">Opsional</span></label>
                 <input v-model="invoiceForm.picName" type="text" class="input" placeholder="Contoh: Rina / Tim MICE" />
@@ -4601,6 +4707,17 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               <span>Bank Mandiri</span>
             </div>
           </aside>
+        </div>
+
+        <ScheduleEditor
+          v-if="invoiceScheduleStage !== 'PELUNASAN'"
+          v-model="invoiceSchedule"
+          :total="invoiceTaxPreview.netReceivable"
+          :required-stage="invoiceScheduleStage"
+          :bh-amount="invoiceScheduleBhAmount"
+        />
+        <div v-else class="cell-sub">
+          Buku Harian ini berjenis Pelunasan: invoice dibayar lunas sekali sebesar total tagihan.
         </div>
 
         <div class="modal-foot">
@@ -5764,6 +5881,35 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
       </div>
     </ModalDialog>
 
+    <!-- Jadwal pembayaran invoice -->
+    <ModalDialog
+      :open="Boolean(scheduleModal)"
+      :title="scheduleModal ? `Jadwal Pembayaran ${scheduleModal.inv.docNumber}` : 'Jadwal Pembayaran'"
+      maxWidth="640px"
+      @close="scheduleModal = null"
+    >
+      <div v-if="scheduleModal" class="clean-form">
+        <div class="lk-summary">
+          <div><span>Pelanggan</span><strong>{{ scheduleModal.inv.customer?.name || '-' }}</strong></div>
+          <div><span>Total</span><strong>{{ formatRupiah(scheduleModal.inv.totalAmount) }}</strong></div>
+          <div><span>Sisa tagihan</span><strong>{{ formatRupiah(scheduleModal.inv.balanceDue) }}</strong></div>
+        </div>
+        <AlertBanner v-if="scheduleModal.error" variant="danger" title="Perhatian" :message="scheduleModal.error" @dismiss="scheduleModal && (scheduleModal.error = '')" />
+        <ScheduleTable v-if="!scheduleModal.editing" :items="scheduleModal.inv.schedule" />
+        <template v-else>
+          <ScheduleEditor v-model="scheduleModal.form" :total="Number(scheduleModal.inv.totalAmount)" />
+          <div class="cell-sub">Item yang sudah dibayar atau sedang diproses Buku Harian terkunci. Total jadwal harus sama dengan total invoice.</div>
+        </template>
+        <div class="modal-foot">
+          <button type="button" class="pill-btn-soft" @click="scheduleModal = null">Tutup</button>
+          <button v-if="scheduleEditable && !scheduleModal.editing" type="button" class="pill-btn-outline" @click="scheduleModal.editing = true">Ubah Jadwal</button>
+          <button v-if="scheduleModal.editing" type="button" class="pill-btn-navy" :disabled="scheduleModal.busy" @click="saveSchedule">
+            {{ scheduleModal.busy ? 'Menyimpan...' : 'Simpan Jadwal' }}
+          </button>
+        </div>
+      </div>
+    </ModalDialog>
+
     <!-- Lengkapi Invoice: tautkan ke invoice yang ada atau buat invoice baru -->
     <ModalDialog
       :open="Boolean(lengkapi)"
@@ -5775,6 +5921,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
         <div class="lk-summary">
           <div><span>Pembayar</span><strong>{{ lengkapi.raw.payerName || '-' }}</strong></div>
           <div><span>Tanggal</span><strong>{{ formatDate(lengkapi.raw.paymentDate) }}</strong></div>
+          <div><span>Jenis pembayaran</span><strong>{{ formatStageLabel(bhStage(lengkapi.raw)) }}</strong></div>
           <div><span>Nominal masuk</span><strong>{{ formatRupiah(dailyAmount(lengkapi.raw)) }}</strong></div>
         </div>
         <AlertBanner v-if="lengkapi.error" variant="danger" title="Perhatian" :message="lengkapi.error" @dismiss="lengkapi && (lengkapi.error = '')" />
@@ -5792,15 +5939,15 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               filter
               filterPlaceholder="Cari nomor invoice, pelanggan, atau kegiatan..."
               emptyFilterMessage="Invoice tidak ditemukan"
-              emptyMessage="Belum ada invoice unit ini yang masih punya sisa tagihan"
-              placeholder="Pilih invoice untuk DP, termin, atau pelunasan..."
+              :emptyMessage="`Belum ada invoice unit ini dengan ${formatStageLabel(bhStage(lengkapi.raw))} yang belum dibayar`"
+              :placeholder="`Pilih invoice untuk ${formatStageLabel(bhStage(lengkapi.raw))}...`"
               class="poital-pv-select"
             >
               <template #option="{ option }">
                 <div class="lk-opt">
                   <div class="lk-opt-top">
                     <span class="mono-code">{{ option.inv.docNumber }}</span>
-                    <span class="lk-opt-amt">Sisa {{ formatRupiah(option.inv.balanceDue) }}</span>
+                    <span class="lk-opt-amt">{{ option.openItems[0].label }} {{ formatRupiah(option.openItems[0].amount) }}</span>
                   </div>
                   <div class="lk-opt-sub">
                     {{ option.inv.customer?.name || '-' }}<template v-if="option.inv.activityTitle"> · {{ option.inv.activityTitle }}</template>
@@ -5821,16 +5968,30 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="12" x2="12" y2="18"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
             </button>
           </div>
-          <div class="cell-sub">Satu invoice bisa dibayar beberapa kali sampai sisa tagihannya habis. Tidak ada invoicenya? Klik ikon di samping untuk membuat invoice baru.</div>
+          <div class="cell-sub">Yang tampil hanya invoice yang masih punya {{ formatStageLabel(bhStage(lengkapi.raw)) }} belum dibayar sesuai jadwalnya. Tidak ada invoicenya? Klik ikon di samping untuk membuat invoice baru.</div>
         </div>
 
         <div v-if="lengkapiSelected" class="lk-detail">
-          <div><span>Jenis Tagihan</span><strong>{{ formatStageLabel(lengkapiSelected.inv.invoiceType) }}</strong></div>
           <div><span>Total</span><strong>{{ formatRupiah(lengkapiSelected.inv.totalAmount) }}</strong></div>
           <div><span>Sudah dibayar</span><strong>{{ formatRupiah(lengkapiSelected.inv.paidAmount) }}</strong></div>
           <div><span>Sisa tagihan</span><strong>{{ formatRupiah(lengkapiSelected.inv.balanceDue) }}</strong></div>
-          <div class="lk-detail-wide lk-stage">
-            Catatan ini dicatat sebagai <strong>{{ lengkapiSelected.stage }}</strong><template v-if="lengkapiSelected.remainingAfter > 0">, sisa setelah ini {{ formatRupiah(lengkapiSelected.remainingAfter) }}</template><template v-else>, invoice jadi lunas</template>.
+          <div class="lk-detail-wide">
+            <span>Jadwal pembayaran</span>
+            <ScheduleTable :items="lengkapiSelected.inv.schedule" :highlight-key="lengkapiItem ? installmentKey(lengkapiItem) : ''" />
+          </div>
+          <div v-if="lengkapiSelected.openItems.length > 1" class="lk-detail-wide">
+            <span>Dibayar untuk</span>
+            <select v-model="lengkapi.installmentKey" class="input">
+              <option v-for="it in lengkapiSelected.openItems" :key="installmentKey(it)" :value="installmentKey(it)">
+                {{ it.label }} · {{ formatRupiah(it.amount) }} · jatuh tempo {{ formatDate(it.dueDate) }}
+              </option>
+            </select>
+          </div>
+          <div v-if="lengkapiItem" class="lk-detail-wide lk-stage">
+            Catatan ini membayar <strong>{{ lengkapiItem.label }}</strong> sebesar {{ formatRupiah(lengkapiItem.amount) }}.
+            <span v-if="Number(lengkapiItem.amount) !== dailyAmount(lengkapi.raw)" class="lk-warn">
+              Nominal masuk {{ formatRupiah(dailyAmount(lengkapi.raw)) }} berbeda dengan {{ lengkapiItem.label }}: rekon akan Selisih. Periksa nominal atau ubah jadwal invoice.
+            </span>
           </div>
         </div>
 
@@ -7013,9 +7174,8 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
 .doc-preview-img { display: block; max-width: 100%; max-height: 420px; margin: 0 auto; border-radius: 8px; object-fit: contain; }
 .doc-preview-frame { display: block; width: 100%; height: 420px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; }
 .link-mini-btn { margin-left: 8px; border: 0; background: none; padding: 0; color: #1d4ed8; font-size: 0.78rem; font-weight: 600; cursor: pointer; text-decoration: underline; }
-.manual-customer { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
-.manual-customer > input[type='text'] { grid-column: 1 / -1; }
-.manual-customer > .cell-sub { grid-column: 1 / -1; }
+.alert-inline-link { margin-left: 6px; font-weight: 600; color: inherit; text-decoration: underline; white-space: nowrap; }
+.manual-customer { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 8px; }
 .unit-mini-tag {
   display: inline-block; padding: 1px 7px; border-radius: 9999px;
   background: #f3f4f6; color: #4b5563; font-size: 11px; font-weight: 500;
@@ -7157,6 +7317,8 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
   display: flex; flex-direction: column; gap: 10px;
   padding: 12px 14px; border-radius: 14px; background: #f8fafc; border: 1px solid #e2e8f0;
 }
+/* Detail opsional invoice dalam satu baris: Nama PIC | Catatan khusus. */
+.extra-accordion-panel.extra-2col { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
 
 .entry-mode-grid.cols-2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -7528,11 +7690,13 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
 
 .modal-foot {
   position: sticky;
-  bottom: -20px;
+  /* Menempel ke tepi bawah modal: modal-body punya padding bawah 24px, sticky mengikuti padding itu. */
+  bottom: -24px;
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding: 10px 0 6px;
+  padding: 12px 0 18px;
+  margin-bottom: -24px;
   margin-top: 2px;
   background: var(--bg-surface, #ffffff);
   border-top: 1px solid var(--border-subtle, #e2e8f0);
@@ -7589,7 +7753,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
   .bh-toolbar-selects .pill-select { flex: 1 1 calc(50% - 4px); min-width: 140px; }
   .poital-card { padding: 14px; }
 }
-.lk-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 10px 12px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; }
+.lk-summary { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding: 10px 12px; border-radius: 10px; background: #f8fafc; border: 1px solid #e2e8f0; }
 .lk-summary span { display: block; font-size: 12px; color: #64748b; }
 .lk-summary strong { font-size: 14px; color: #0f172a; }
 .lk-pick-row { display: flex; gap: 8px; align-items: center; }

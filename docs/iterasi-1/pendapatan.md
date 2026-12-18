@@ -117,8 +117,19 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
   - Staf Unit boleh menambah dan mengubah pelanggan di Master Pelanggan (menu Master Data > Pelanggan), tetapi tidak mengubah Tarif Layanan.
   - Pelanggan yang diketik manual di invoice wajib memilih kategori dan langsung tersimpan ke Master Pelanggan.
   - Pelanggan Bisnis baru dari ketik manual belum lengkap datanya. Buku Harian yang invoicenya ke pelanggan ini berstatus Lengkapi Data Pelanggan dan belum terkirim ke Bendahara. Setelah Staf Unit melengkapi NPWP, PIC, email, telepon, dan alamat, catatan langsung terkirim ke Bendahara.
-  - Lengkapi Invoice: pilihan invoice adalah invoice unit yang sudah ada dan belum lunas (DP, termin, pelunasan), termasuk yang belum disetujui. Nominal invoice baru mengikuti nominal Buku Harian.
+  - Lengkapi Invoice: pilihan invoice adalah invoice unit yang sudah ada dan belum lunas, termasuk yang belum disetujui, dan masih punya item jadwal yang belum dibayar dengan jenis yang sama dengan Buku Harian (lihat keputusan 18 Desember).
   - Form invoice: Tanggal Kegiatan berupa tanggal, Jumlah bilangan bulat, Satuan maksimal 3 huruf kapital (mis. PAX). Staf Unit tidak memilih unit.
+  - Nama pembayar di input pendapatan harian dipilih dari Master Pelanggan atau diketik manual dengan kategori (tersimpan ke master), sama seperti pelanggan di invoice. Saat Lengkapi Invoice, pelanggan invoice terisi dari nama pembayar Buku Harian.
+- **Keputusan (18 Desember 2026), DP, Termin, dan Pelunasan lewat jadwal invoice:**
+  - Invoice selalu bernilai total kegiatan atau kontrak. Pembayarannya diatur lewat jadwal: DP (opsional), Termin 1..n, lalu Pelunasan. Nominal Pelunasan adalah sisa total dan dihitung otomatis. Kalau termin sudah menutup total, tidak ada item Pelunasan.
+  - Setiap item jadwal wajib punya tanggal pembayaran. Tanggal ini dicetak di invoice.
+  - Jenis pembayaran (Pelunasan, DP, atau Termin) dipilih Staf Unit saat input pendapatan harian. Saat Lengkapi Invoice, catatan membayar item pertama yang belum dibayar dengan jenis yang sama. Kalau ada lebih dari satu, Staf Unit bisa memilih itemnya.
+  - Buat invoice baru dari Buku Harian: jadwal terisi otomatis. DP atau Termin 1 diisi sebesar nominal Buku Harian, lalu Staf Unit mengisi total invoice serta DP, termin, dan tanggalnya. Buku Harian berjenis Pelunasan langsung menjadi satu item Pelunasan sebesar total.
+  - Satu item jadwal hanya dibayar satu Buku Harian. Beberapa Buku Harian boleh berjalan bersamaan di invoice yang sama, asal itemnya berbeda. Item yang sudah dibayar atau sedang diproses tidak bisa dipilih lagi.
+  - Rekon: nominal Buku Harian harus sama persis dengan nominal item yang dibayar. Kalau berbeda, hasilnya Selisih. Bendahara boleh mengganti item, termasuk ke jenis lain, saat Periksa.
+  - Jadwal boleh diubah lewat tombol Jadwal di daftar invoice selama total tetap sama. Item yang sudah dibayar atau sedang diproses dikunci.
+  - Cetak invoice menampilkan tabel Jadwal Pembayaran (tahap, tanggal, nominal, status). Tahap yang ditagih mengikuti Buku Harian: dari Buku Harian, item yang dibayar catatan itu; dari daftar invoice, item yang sedang diproses atau item berikutnya yang belum dibayar.
+  - Invoice lama tanpa jadwal dianggap punya satu item untuk tiap pembayaran yang sudah ada, ditambah Pelunasan untuk sisanya. Jadwal ini disimpan saat invoice pertama kali ditautkan atau diubah.
 
 ### FIN-31 Pemeriksaan Rekening dan Rekap Pembayaran
 

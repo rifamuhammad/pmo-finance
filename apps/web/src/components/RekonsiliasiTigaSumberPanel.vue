@@ -4,7 +4,8 @@
  * Hasil per baris Cocok atau Selisih. Baris Selisih menjadi bahan pencatatan selisih (FIN-33).
  * Server tetap memeriksa permission dan status; tampilan ini hanya memudahkan.
  */
-import { computed, ref, onMounted } from 'vue';
+import { computed, ref, onMounted, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { apiFetch, fetchApiBlob } from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import Select from 'primevue/select';
@@ -26,6 +27,8 @@ interface InvoiceCandidate {
   paidAmount: string;
   balanceDue: string;
   current: boolean;
+  // Jadwal pembayaran invoice; `mine` = item yang dibayar catatan ini.
+  schedule?: Array<{ id: string | null; seq: number; stage: string; label: string; amount: string; dueDate: string; state: string; mine?: boolean }>;
 }
 interface SourceRow {
   id: string;
@@ -57,7 +60,7 @@ interface Row {
   receivedByName?: string | null;
   paymentStage?: string;
   businessUnitName?: string | null;
-  invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; dppPpn?: string; ppnAmount?: string; balanceBefore?: string; expectedAmount?: string; paymentStage?: string; difference?: string };
+  invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; dppPpn?: string; ppnAmount?: string; balanceBefore?: string; expectedAmount?: string; paymentStage?: string; installmentId?: string | null; installmentLabel?: string | null; installmentDueDate?: string | null; difference?: string };
   faktur: { status: Status; invoiceId?: string; nomorFaktur?: string; tanggalFaktur?: string; dpp?: string; ppn?: string };
   sources: SourceRow[];
   discrepancy: { id: string; docNumber: string; status: string } | null;
@@ -106,7 +109,11 @@ const MDR_SOURCES = ['QRIS', 'DEBIT', 'KREDIT'];
 const STAGE_LABEL: Record<string, string> = { UANG_MUKA: 'DP', TERMIN: 'Termin', PELUNASAN: 'Pelunasan' };
 /** Pembayaran bertahap: nominal pembanding adalah tagihan tahap ini, bukan total invoice. */
 const isStaged = (inv: Row['invoice']) =>
-  Boolean(inv.paymentStage && inv.paymentStage !== 'PELUNASAN') || (inv.balanceBefore !== undefined && inv.balanceBefore !== inv.totalAmount);
+  Boolean(inv.installmentLabel && inv.installmentLabel !== 'Pelunasan') ||
+  Boolean(inv.paymentStage && inv.paymentStage !== 'PELUNASAN') ||
+  (inv.balanceBefore !== undefined && inv.balanceBefore !== inv.totalAmount);
+/** Tahap yang dibayar catatan ini: item jadwal invoice (mis. "Termin 2"), atau jenis pembayarannya. */
+const stageText = (inv: Row['invoice']) => inv.installmentLabel || STAGE_LABEL[inv.paymentStage || 'PELUNASAN'];
 const invoiceAmount = (inv: Row['invoice']) => Number(inv.expectedAmount ?? inv.totalAmount ?? 0);
 // Tab status ala Buku Harian. Final dipisah dari Cocok supaya yang tersisa jelas: Cocok = siap difinalisasi.
 type StatusTab = '' | 'BELUM_LENGKAP' | 'SELISIH' | 'COCOK' | 'FINAL';
@@ -272,6 +279,29 @@ const invoiceOptions = computed(() =>
   }))
 );
 const selectedInvoiceCand = computed(() => invoiceCands.value.find((c) => c.id === invoiceSel.value) || null);
+// Item jadwal yang dibayar: DP, Termin ke-n, atau Pelunasan (sisa). Bendahara boleh memilih jenis lain.
+const installmentSel = ref('');
+const instKey = (it: { id: string | null; seq: number }) => it.id || `seq-${it.seq}`;
+const installmentOptions = computed(() => (selectedInvoiceCand.value?.schedule || []).filter((it) => it.state === 'BELUM' || it.mine));
+watch(invoiceSel, () => {
+  const opts = installmentOptions.value;
+  const mine = opts.find((it) => it.mine);
+  const stage = detail.value?.invoice.paymentStage || 'PELUNASAN';
+  const pick = mine || opts.find((it) => it.stage === stage) || opts[0];
+  installmentSel.value = pick ? instKey(pick) : '';
+});
+watch(invoiceCands, () => {
+  // Daftar kandidat termuat setelah Periksa dibuka: pilih item yang sedang dibayar catatan ini.
+  const mine = installmentOptions.value.find((it) => it.mine);
+  if (mine) installmentSel.value = instKey(mine);
+});
+const currentInstallmentKey = computed(() => {
+  const mine = (selectedInvoiceCand.value?.schedule || []).find((it) => it.mine);
+  return mine ? instKey(mine) : '';
+});
+const invoicePickChanged = computed(
+  () => Boolean(invoiceSel.value) && (invoiceSel.value !== detail.value?.invoice.id || (installmentSel.value && installmentSel.value !== currentInstallmentKey.value))
+);
 async function loadDetailOptions(row: Row) {
   const tasks: Promise<unknown>[] = row.sources.filter((s) => s.kind === 'BANK' && !s.bank).map((s) => loadBankCandidates(s));
   tasks.push(
@@ -282,16 +312,18 @@ async function loadDetailOptions(row: Row) {
   await Promise.all(tasks);
 }
 async function saveInvoice() {
-  if (!detail.value || !invoiceSel.value || invoiceSel.value === detail.value.invoice.id) return;
+  if (!detail.value || !invoicePickChanged.value) return;
+  const item = installmentOptions.value.find((it) => instKey(it) === installmentSel.value);
   const res = await run(() =>
     apiFetch<Row>(`/reconciliation/three-way/payments/${detail.value!.paymentId}/invoice`, {
       method: 'PUT',
-      body: JSON.stringify({ customerInvoiceId: invoiceSel.value }),
+      body: JSON.stringify({ customerInvoiceId: invoiceSel.value, ...(item?.id ? { invoiceInstallmentId: item.id } : {}) }),
     })
   );
   if (res) {
     applyRow(res.data);
     await load();
+    void loadDetailOptions(res.data);
   }
 }
 
@@ -470,7 +502,16 @@ const canRecordDiscrepancy = computed(
 const canFinalize = computed(() => Boolean(canEditDetail.value && detail.value?.result === 'COCOK' && auth.hasPermission('revenue:finalize')));
 const canEditDetail = computed(() => Boolean(detail.value && !detail.value.locked && ['UNIT_VERIFIED', 'PENDING_APPROVAL'].includes(detail.value.status)));
 
-onMounted(load);
+const route = useRoute();
+// Dibuka dari alert finalisasi Buku Harian (?no=<nomor bukti>): saring tabel dan langsung buka detailnya.
+onMounted(async () => {
+  await load();
+  const no = typeof route.query.no === 'string' ? route.query.no : '';
+  if (!no) return;
+  searchQuery.value = no;
+  const row = rows.value.find((r) => r.receiptNumber === no);
+  if (row) openDetail(row);
+});
 </script>
 
 <template>
@@ -532,17 +573,15 @@ onMounted(load);
             <th>No. Bukti</th>
             <th>Pembayar</th>
             <th class="col-num">Nominal</th>
-            <th>Mutasi</th>
-            <th>Invoice</th>
-            <th>Faktur</th>
+            <th>Dokumen</th>
             <th>Status</th>
             <th class="col-num">Aksi</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-if="loading"><td colspan="8" class="empty-cell">Memuat...</td></tr>
+          <tr v-if="loading"><td colspan="6" class="empty-cell">Memuat...</td></tr>
           <tr v-else-if="!visibleRows.length">
-            <td colspan="8" class="empty-cell">
+            <td colspan="6" class="empty-cell">
               {{ rows.length ? 'Tidak ada pendapatan yang cocok dengan filter saat ini.' : 'Belum ada pendapatan di Bendahara pada rentang ini.' }}
             </td>
           </tr>
@@ -560,23 +599,32 @@ onMounted(load);
             </td>
             <td class="col-num">
               <strong class="money" :class="{ 'text-pos': r.locked }">{{ idr(r.grossAmount) }}</strong>
-            </td>
-            <td>
-              <div v-for="s in r.sources" :key="s.id" class="src-line">
-                <span v-if="s.kind === 'BANK' && s.bank" class="mono-code">{{ s.bank.referenceNo }}</span>
-                <span v-else-if="s.kind === 'MANUAL' && s.status !== 'BELUM_ADA'">Tunai <span class="cell-sub">diperiksa</span></span>
+              <div v-if="r.invoice.docNumber && isStaged(r.invoice)" class="cell-sub">
+                {{ stageText(r.invoice) }} dari {{ idr(r.invoice.totalAmount) }}
               </div>
             </td>
             <td>
-              <template v-if="r.invoice.docNumber">
-                <div class="mono-code">{{ r.invoice.docNumber }}</div>
-                <div v-if="isStaged(r.invoice)" class="cell-sub">{{ STAGE_LABEL[r.invoice.paymentStage || 'PELUNASAN'] }} dari {{ idr(r.invoice.totalAmount) }}</div>
-              </template>
+              <!-- Mutasi, invoice, dan faktur dalam satu kolom supaya tabel tidak bergulir ke samping. -->
+              <div class="doc-stack">
+                <div v-for="s in r.sources" :key="s.id" class="doc-row">
+                  <template v-if="s.kind === 'BANK' && s.bank">
+                    <span class="doc-key">Mutasi</span><span class="mono-code doc-val" :title="s.bank.referenceNo">{{ s.bank.referenceNo }}</span>
+                  </template>
+                  <template v-else-if="s.kind === 'MANUAL' && s.status !== 'BELUM_ADA'">
+                    <span class="doc-key">Mutasi</span><span class="doc-val">Tunai diperiksa</span>
+                  </template>
+                </div>
+                <div v-if="r.invoice.docNumber" class="doc-row">
+                  <span class="doc-key">Invoice</span><span class="mono-code doc-val" :title="r.invoice.docNumber">{{ r.invoice.docNumber }}</span>
+                </div>
+                <div v-if="r.faktur.nomorFaktur" class="doc-row">
+                  <span class="doc-key">Faktur</span><span class="mono-code doc-val" :title="r.faktur.nomorFaktur">{{ r.faktur.nomorFaktur }}</span>
+                </div>
+              </div>
             </td>
-            <td><span v-if="r.faktur.nomorFaktur" class="mono-code">{{ r.faktur.nomorFaktur }}</span></td>
-            <td class="nowrap">
+            <td>
               <span class="tag-pill" :class="STATUS_PILL[tabOf(r) as Exclude<StatusTab, ''>].cls">{{ STATUS_PILL[tabOf(r) as Exclude<StatusTab, ''>].label }}</span>
-              <div class="cell-sub">{{ statusSub(r) }}</div>
+              <div class="cell-sub status-sub" :title="statusSub(r)">{{ statusSub(r) }}</div>
             </td>
             <td class="col-num">
               <button type="button" class="mini-action-btn" :class="r.locked ? '' : 'navy'" @click="openDetail(r)">{{ r.locked ? 'Lihat' : 'Periksa' }}</button>
@@ -753,11 +801,18 @@ onMounted(load);
               <button
                 type="button"
                 class="pill-btn-navy"
-                :disabled="busy || !invoiceSel || invoiceSel === detail.invoice.id"
+                :disabled="busy || !invoicePickChanged"
                 @click="saveInvoice"
               >
                 Simpan
               </button>
+            </div>
+            <div v-if="canEditDetail && installmentOptions.length" class="tw-pick-row">
+              <select v-model="installmentSel" class="tw-inst-select" aria-label="Tahap yang dibayar">
+                <option v-for="it in installmentOptions" :key="instKey(it)" :value="instKey(it)">
+                  {{ it.label }} · {{ idr(it.amount) }} · jatuh tempo {{ it.dueDate }}{{ it.mine ? ' · dibayar catatan ini' : '' }}
+                </option>
+              </select>
             </div>
             <template v-if="detail.invoice.id">
               <div class="tw-picked">
@@ -765,7 +820,7 @@ onMounted(load);
                 <div><span>Pelanggan</span><strong>{{ detail.invoice.customerName || '-' }}</strong></div>
                 <div><span>Total invoice</span><strong>{{ idr(detail.invoice.totalAmount) }}</strong></div>
                 <div>
-                  <span>{{ isStaged(detail.invoice) ? `Tagihan tahap ini (${STAGE_LABEL[detail.invoice.paymentStage || 'PELUNASAN']})` : 'Tagihan' }}</span>
+                  <span>{{ isStaged(detail.invoice) ? `Tagihan tahap ini (${stageText(detail.invoice)})` : 'Tagihan' }}</span>
                   <strong>{{ idr(invoiceAmount(detail.invoice)) }}</strong>
                 </div>
                 <div><span>Sisa sebelum catatan ini</span><strong>{{ idr(detail.invoice.balanceBefore ?? detail.invoice.totalAmount) }}</strong></div>
@@ -890,11 +945,17 @@ onMounted(load);
 .tw-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05); }
 .tw-pad { margin: 0 20px 12px; }
 .clean-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-.clean-table th { text-align: left; padding: 11px 14px; color: #6b7280; background: #fafafa; font-size: 12px; font-weight: 500; border-top: 1px solid #e5e7eb; border-bottom: 1px solid #e5e7eb; white-space: nowrap; }
-.clean-table td { padding: 12px 14px; color: #111827; border-bottom: 1px solid #f3f4f6; vertical-align: middle; }
+.clean-table th { text-align: left; padding: 10px 12px; color: #6b7280; background: #fafafa; font-size: 12px; font-weight: 500; border-top: 1px solid #e5e7eb; border-bottom: 1px solid #e5e7eb; white-space: nowrap; }
+.clean-table td { padding: 10px 12px; color: #111827; border-bottom: 1px solid #f3f4f6; vertical-align: middle; }
 .clean-table tbody tr:hover td { background: rgba(249, 250, 251, 0.85); }
 .col-num { text-align: right !important; white-space: nowrap; }
 .nowrap { white-space: nowrap; }
+.doc-stack { display: flex; flex-direction: column; gap: 2px; }
+.doc-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 12.5px; }
+.doc-row:empty { display: none; }
+.doc-key { flex: 0 0 44px; font-size: 11px; color: #94a3b8; }
+.doc-val { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-sub { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .empty-cell { text-align: center; padding: 32px !important; color: #6b7280; }
 .cell-sub { font-size: 12px; color: #6b7280; margin-top: 2px; }
 .cell-main { font-size: 13px; margin-bottom: 4px; }
@@ -940,8 +1001,8 @@ onMounted(load);
 .doc-link-btn:hover { color: #023470; text-decoration: underline; text-decoration-color: rgba(3, 70, 147, 0.38); }
 .payer-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .payer-line strong { font-weight: 500; color: #111827; }
-.payer-name-trim { max-width: 160px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.desc-single { max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.payer-name-trim { max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.desc-single { max-width: 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .unit-mini-tag { display: inline-block; padding: 1px 7px; border-radius: 9999px; background: #f3f4f6; color: #4b5563; font-size: 11px; font-weight: 500; }
 .money { font-variant-numeric: tabular-nums; font-weight: 600; }
 .text-pos { color: #059669; }
@@ -1032,6 +1093,7 @@ onMounted(load);
 .ok-btn { color: #047857; border-color: #a7f3d0; }
 .bad-btn { color: #b91c1c; border-color: #fecaca; }
 .muted { color: #64748b; }
+.tw-inst-select { flex: 1; height: 40px; padding: 0 10px; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; font-size: 0.86rem; }
 .poital-pv-select { width: 100%; min-width: 0; height: 40px; display: flex; align-items: center; border-radius: 10px !important; border: 1px solid #cbd5e1 !important; background: #fff !important; font-size: 0.88rem; }
 :deep(.poital-pv-select .p-select-label) { padding: 0 4px 0 12px; font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 :deep(.poital-pv-select .p-select-label.p-placeholder) { color: #6b7280; }

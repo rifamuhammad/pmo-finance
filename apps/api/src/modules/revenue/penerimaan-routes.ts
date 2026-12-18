@@ -1,5 +1,5 @@
 import { notYetForReviewerWhere } from './review-visibility.js';
-import { resolveCustomerCategory } from './customer-category.js';
+import { findOrCreateManualCustomer, newCustomerSchema } from './customer-manual.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -16,6 +16,7 @@ import {
   compactParts,
 } from '../../shared/notifications.js';
 import { AppError, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
+import { createSchedule, ensureInstallments, replaceSchedule, scheduleInputSchema, scheduleView, stageLabel } from './installments.js';
 import { isUnitScopedRole } from '../master/syncRoles.js';
 
 /** FIN-37: persetujuan dan finalisasi pendapatan dipegang Bendahara (sebelumnya Manager Keuangan). */
@@ -780,64 +781,6 @@ penerimaanRouter.post('/tax-preview', requirePermission('revenue:view'), async (
   }
 });
 
-/**
- * Pelanggan yang belum tercatat bisa diketik manual saat membuat invoice dan langsung tersimpan di master.
- * Kalau namanya sudah ada di master (tanpa beda huruf besar kecil), pelanggan itu yang dipakai supaya tidak dobel.
- * Pelanggan Bisnis baru belum lengkap datanya: Staf Unit melengkapinya dulu sebelum Buku Harian terkirim ke Bendahara.
- */
-async function findOrCreateManualCustomer(req: any, raw: { name: string; category: 'BISNIS' | 'PERORANGAN'; organizationType: string }) {
-  const name = raw.name.trim().replace(/\s+/g, ' ');
-  const existing = await prisma.customer.findFirst({ where: { name: { equals: name, mode: 'insensitive' } } });
-  if (existing) return existing;
-  const input = resolveCustomerCategory(raw.category, raw.organizationType);
-  const profile =
-    input.organizationType === 'GOVERNMENT'
-      ? 'FP_020_INSTANSI'
-      : input.organizationType === 'SOE_BUMN'
-        ? 'FP_030_BUMN'
-        : input.organizationType === 'INTERNAL_UT'
-          ? 'INTERNAL_UT'
-          : 'FP_040_UMUM';
-  for (let attempt = 0; ; attempt += 1) {
-    const codes = await prisma.customer.findMany({ select: { code: true } });
-    const maxSeq = codes.reduce((m, c) => Math.max(m, Number(String(c.code).match(/(\d+)$/)?.[1] ?? 0)), 0);
-    const code = `CUST-${String(maxSeq + 1 + attempt).padStart(4, '0')}`;
-    try {
-      const created = await prisma.customer.create({
-        data: {
-          code,
-          name,
-          category: input.category,
-          dataComplete: input.category === 'PERORANGAN',
-          organizationType: input.organizationType,
-          taxCollectorProfile: profile,
-          contactPerson: name,
-          email: '',
-          phone: '',
-          address: '-',
-          isDemoData: false,
-        },
-      });
-      await recordAuditLog({
-        actorId: req.user!.userId,
-        actorName: req.user!.fullName,
-        actorRole: req.user!.roleCode,
-        action: 'CUSTOMER_CREATED',
-        module: 'REVENUE',
-        entityType: 'Customer',
-        entityId: created.id,
-        entityCode: created.code,
-        summary: `Pelanggan baru ${created.code} (${created.name}) diinput manual saat membuat invoice`,
-        afterData: { code: created.code, name: created.name, category: created.category, organizationType: created.organizationType },
-        requestId: req.requestId,
-      });
-      return created;
-    } catch (err: any) {
-      if (err?.code !== 'P2002' || attempt >= 3) throw err;
-    }
-  }
-}
-
 // ============================================================================
 // 3. CREATE QUICK INVOICE OR MULTI-INVOICE UNDER CONTRACT/ACTIVITY (PTNBH)
 // ============================================================================
@@ -845,15 +788,7 @@ const createOfficialInvoiceSchema = z.object({
   salesOrderId: z.string().optional().nullable(),
   // Pelanggan dari master, atau pelanggan baru yang diketik manual (newCustomer).
   customerId: z.string().min(1).optional().nullable(),
-  newCustomer: z
-    .object({
-      name: z.string().trim().min(3, 'Nama pelanggan baru minimal 3 huruf.').max(200),
-      category: z.enum(['BISNIS', 'PERORANGAN'], { required_error: 'Pilih kategori pelanggan: Bisnis atau Perorangan.' }),
-      organizationType: z.enum(['CORPORATE', 'GOVERNMENT', 'SOE_BUMN', 'INDIVIDUAL', 'INTERNAL_UT']).default('INDIVIDUAL'),
-    })
-    .strict()
-    .optional()
-    .nullable(),
+  newCustomer: newCustomerSchema.optional().nullable(),
   businessUnitId: z.string().min(1),
   invoiceType: z
     .enum(['UANG_MUKA', 'TERMIN', 'PELUNASAN', 'SEWA_TAMBAHAN', 'SERVICE_CHARGE', 'BERKALA'])
@@ -879,6 +814,8 @@ const createOfficialInvoiceSchema = z.object({
   proofImageDataUrl: z.string().optional().nullable(),
   proofFileName: z.string().optional().nullable(),
   notes: z.string().optional(),
+  // Jadwal pembayaran (DP opsional, Termin 1..n, Pelunasan sisa). Kosong: satu item Pelunasan sebesar total.
+  installments: scheduleInputSchema.optional().nullable(),
   lines: z
     .array(
       z.object({
@@ -1051,6 +988,7 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
         },
         include: { customer: true, businessUnit: true, salesOrder: true, lines: true, payments: true },
       });
+      await createSchedule(tx, inv, parsed.installments);
 
       await pushNotification(tx, {
         roleCode: REVENUE_APPROVER_ROLE,
@@ -1212,6 +1150,60 @@ penerimaanRouter.post('/customer-invoices/:id/void', requirePermission('revenue:
     });
 
     res.json({ success: true, data: updated, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Ubah jadwal pembayaran invoice. Item yang sudah dibayar atau sedang diproses Buku Harian dikunci;
+ * item lain boleh diubah selama totalnya tetap sama dengan total invoice.
+ */
+penerimaanRouter.put('/customer-invoices/:id/installments', requirePermission('revenue:create'), async (req, res, next) => {
+  try {
+    const id = z.string().uuid().parse(req.params.id);
+    const body = z.object({ installments: scheduleInputSchema }).strict().parse(req.body);
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "CustomerInvoice" WHERE id = ${id} FOR UPDATE`;
+      const inv = await tx.customerInvoice.findUnique({ where: { id } });
+      if (!inv) throw new AppError(404, 'INVOICE_NOT_FOUND', 'Invoice tidak ditemukan.');
+      enforceUnitScope(req.user, inv.businessUnitId);
+      if (['VOID', 'PAID', 'REJECTED'].includes(inv.status) || toCents(inv.balanceDue) <= 0n) {
+        throw new AppError(409, 'INVOICE_NOT_EDITABLE', `Invoice ${inv.docNumber} sudah lunas atau batal; jadwalnya tidak bisa diubah.`);
+      }
+      const before = scheduleView({ ...inv, installments: await ensureInstallments(tx, id) });
+      await replaceSchedule(tx, inv, body.installments);
+      const after = await tx.customerInvoice.findUniqueOrThrow({
+        where: { id },
+        include: {
+          installments: true,
+          payments: {
+            where: { status: { not: 'VOID' } },
+            select: { id: true, receiptNumber: true, status: true, approvalStatus: true, invoiceInstallmentId: true, grossAmount: true, paymentStage: true, paymentDate: true, createdAt: true },
+          },
+        },
+      });
+      const schedule = scheduleView(after);
+      await recordAuditLog(
+        {
+          actorId: req.user!.userId,
+          actorName: req.user!.fullName,
+          actorRole: req.user!.roleCode,
+          action: 'INVOICE_SCHEDULE_UPDATED',
+          module: 'REVENUE',
+          entityType: 'CustomerInvoice',
+          entityId: inv.id,
+          entityCode: inv.docNumber,
+          summary: `Mengubah jadwal pembayaran Invoice ${inv.docNumber}`,
+          beforeData: { schedule: before.map((r) => ({ label: r.label, amount: r.amount, dueDate: r.dueDate })) },
+          afterData: { schedule: schedule.map((r) => ({ label: r.label, amount: r.amount, dueDate: r.dueDate })) },
+          requestId: req.requestId,
+        },
+        tx as any
+      );
+      return schedule;
+    });
+    res.json({ success: true, data: { schedule: result }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
@@ -2855,6 +2847,7 @@ async function loadMonthlyBukuHarianData(params: {
         businessUnit: true,
         customer: true,
         bankAccount: true,
+        invoiceInstallment: true,
         customerInvoice: {
           include: {
             customer: true,
@@ -3028,6 +3021,7 @@ async function loadMonthlyBukuHarianData(params: {
       id: string;
       createdAt: string;
       customerInvoiceId: string | null;
+      customerId: string | null;
       businessUnitId: string | null;
       bankAccountId: string | null;
       bankAccountNumber: string;
@@ -3062,10 +3056,14 @@ async function loadMonthlyBukuHarianData(params: {
       kwitansiType: string | null;
       customerDataPending: boolean;
       invoiceCustomerId: string | null;
+      invoiceInstallmentId: string | null;
+      installmentLabel: string | null;
+      installmentAmount: number | null;
     } = {
       id: p.id,
       createdAt: p.createdAt.toISOString(),
       customerInvoiceId: p.customerInvoiceId,
+      customerId: p.customerId || null,
       businessUnitId: bu?.id || null,
       bankAccountId: p.bankAccountId || resolvedBankObj?.id || null,
       bankAccountCode: effectiveBankCode,
@@ -3138,6 +3136,10 @@ async function loadMonthlyBukuHarianData(params: {
       // Lengkapi Data Pelanggan: pelanggan Bisnis baru di invoice belum dilengkapi Staf Unit.
       customerDataPending: Boolean(p.customerDataPending),
       invoiceCustomerId: inv?.customerId || null,
+      // Item jadwal invoice yang dibayar catatan ini (DP / Termin ke-n / Pelunasan).
+      invoiceInstallmentId: p.invoiceInstallmentId || null,
+      installmentLabel: p.invoiceInstallment ? stageLabel(p.invoiceInstallment.stage, p.invoiceInstallment.terminNo) : null,
+      installmentAmount: p.invoiceInstallment ? Number(p.invoiceInstallment.amount) : null,
       approvalStatus: p.approvalStatus || 'APPROVED',
       approvedByName: p.approvedByName || null,
       approvedAt: p.approvedAt ? p.approvedAt.toISOString() : null,

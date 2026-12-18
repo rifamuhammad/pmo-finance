@@ -1,4 +1,5 @@
 import { invoiceNotYetForReviewerWhere } from './review-visibility.js';
+import { scheduleView } from './installments.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -937,6 +938,7 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
         lines: true,
         payments: true,
         refunds: true,
+        installments: true,
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -947,6 +949,9 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
       success: true,
       data: invoices.map((inv) => ({
         ...inv,
+        installments: undefined,
+        // Jadwal pembayaran (DP / Termin / Pelunasan) beserta status tiap item.
+        schedule: scheduleView(inv),
         invoiceProof: invoiceProofMap.get(inv.id) || null,
         subtotal: Number(inv.subtotal),
         discountPercent: Number(inv.discountPercent),

@@ -3,6 +3,7 @@ import request from 'supertest';
 import { linkTestInvoice, cleanupTestInvoices } from './support/daily-invoice.js';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
+import { threeWayForPayment } from '../modules/reconciliation/three-way.js';
 
 /**
  * Penyesuaian Buku Harian untuk Staf Unit: dokumen pendukung (lebih dari satu, nama manual) dan
@@ -31,7 +32,7 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
     return res.body.data.token;
   }
 
-  async function createDraft(token: string) {
+  async function createDraft(token: string, paymentStage?: 'UANG_MUKA' | 'TERMIN' | 'PELUNASAN') {
     const res = await request(app)
       .post(BASE)
       .set('Authorization', `Bearer ${token}`)
@@ -41,6 +42,7 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
         payerName: 'Tamu Wisma',
         activityTitle: 'Menginap rombongan',
         rincianLabel: 'Kamar Wisma',
+        ...(paymentStage ? { paymentStage } : {}),
         lines: [{ source: 'TUNAI', amount: '550000.00' }],
       });
     expect(res.status).toBe(201);
@@ -399,7 +401,7 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(await prisma.auditLog.count({ where: { entityId: inv.id, action: 'OFFICIAL_INVOICE_APPROVED' } })).toBe(1);
     });
 
-    it('Satu invoice dibayar bertahap: DP lalu pelunasan lewat dua Buku Harian', async () => {
+    it('Satu invoice dibayar bertahap sesuai jadwal: DP lalu pelunasan lewat dua Buku Harian', async () => {
       const staff = { Authorization: `Bearer ${staffTciToken}` };
       const bend = { Authorization: `Bearer ${bendaharaToken}` };
       const inv = await makeInvoice(unitTciId, { approvalStatus: 'APPROVED', status: 'ISSUED' });
@@ -407,16 +409,42 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
         where: { id: inv.id },
         data: { subtotal: '1100000.00', totalAmount: '1100000.00', balanceDue: '1100000.00' },
       });
+      // Jadwal: DP 550.000, Pelunasan sisa (dihitung server).
+      const sched = await request(app)
+        .put(`/api/v1/revenue/customer-invoices/${inv.id}/installments`)
+        .set(staff)
+        .send({ installments: [{ stage: 'UANG_MUKA', amount: 550000, dueDate: today }, { stage: 'PELUNASAN', dueDate: today }] });
+      expect(sched.status, JSON.stringify(sched.body)).toBe(200);
+      expect(sched.body.data.schedule.map((r: any) => [r.label, r.amount])).toEqual([
+        ['DP', '550000.00'],
+        ['Pelunasan', '550000.00'],
+      ]);
 
-      // DP 550.000
-      const dp = await createDraft(staffTciToken);
-      expect((await request(app).post(`${BASE}/${dp.id}/link-invoice`).set(staff).send({ customerInvoiceId: inv.id })).status).toBe(200);
+      // DP 550.000: Buku Harian berjenis DP membayar item DP.
+      const dp = await createDraft(staffTciToken, 'UANG_MUKA');
+      const dpLink = await request(app).post(`${BASE}/${dp.id}/link-invoice`).set(staff).send({ customerInvoiceId: inv.id });
+      expect(dpLink.status, JSON.stringify(dpLink.body)).toBe(200);
+      expect(dpLink.body.data.installmentLabel).toBe('DP');
 
-      // Catatan kedua belum boleh ditautkan selama DP belum difinalisasi.
-      const lunas = await createDraft(staffTciToken);
-      const blocked = await request(app).post(`${BASE}/${lunas.id}/link-invoice`).set(staff).send({ customerInvoiceId: inv.id });
+      // DP kedua ditolak: item DP sudah dipakai catatan lain.
+      const dp2 = await createDraft(staffTciToken, 'UANG_MUKA');
+      const blocked = await request(app).post(`${BASE}/${dp2.id}/link-invoice`).set(staff).send({ customerInvoiceId: inv.id });
       expect(blocked.status).toBe(409);
-      expect(blocked.body.error.code).toBe('PAYMENT_ALREADY_PENDING');
+      expect(blocked.body.error.code).toBe('INSTALLMENT_NOT_AVAILABLE');
+
+      // Item yang sedang diproses dikunci: nominal DP tidak bisa diubah lewat jadwal.
+      const locked = await request(app)
+        .put(`/api/v1/revenue/customer-invoices/${inv.id}/installments`)
+        .set(staff)
+        .send({ installments: [{ id: dpLink.body.data.invoiceInstallmentId, stage: 'UANG_MUKA', amount: 500000, dueDate: today }, { stage: 'PELUNASAN', dueDate: today }] });
+      expect(locked.status).toBe(409);
+      expect(locked.body.error.code).toBe('INSTALLMENT_LOCKED');
+
+      // Pelunasan boleh ditautkan walau DP belum Final: itemnya berbeda.
+      const lunas = await createDraft(staffTciToken, 'PELUNASAN');
+      const linked = await request(app).post(`${BASE}/${lunas.id}/link-invoice`).set(staff).send({ customerInvoiceId: inv.id });
+      expect(linked.status, JSON.stringify(linked.body)).toBe(200);
+      expect(linked.body.data.installmentLabel).toBe('Pelunasan');
 
       await request(app).post(`${BASE}/${dp.id}/lines/TUNAI/proof`).set(staff).send({ dataUrl: PNG });
       expect((await request(app).post(`${BASE}/${dp.id}/submit`).set(staff).send({})).status).toBe(200);
@@ -433,9 +461,7 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(after.status).toBe('PARTIALLY_PAID');
       expect(after.balanceDue.toFixed(2)).toBe('550000.00');
 
-      // Pelunasan 550.000 ke invoice yang sama.
-      const linked = await request(app).post(`${BASE}/${lunas.id}/link-invoice`).set(staff).send({ customerInvoiceId: inv.id });
-      expect(linked.status, JSON.stringify(linked.body)).toBe(200);
+      // Pelunasan 550.000 (sudah tertaut sejak awal) diproses setelah DP Final.
       await request(app).post(`${BASE}/${lunas.id}/lines/TUNAI/proof`).set(staff).send({ dataUrl: PNG });
       expect((await request(app).post(`${BASE}/${lunas.id}/submit`).set(staff).send({})).status).toBe(200);
       const lunasLine = (await prisma.paymentSourceLine.findFirstOrThrow({ where: { paymentId: lunas.id } })).id;
@@ -608,6 +634,66 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(Number(line.quantity)).toBe(2);
     });
 
+    it('invoice dibuat dengan jadwal DP, Termin, Pelunasan; rekon membandingkan nominal dengan item jadwal', async () => {
+      const product = await prisma.productService.findFirstOrThrow({ where: { businessUnitId: unitTciId, isActive: true } });
+      const staff = { Authorization: `Bearer ${staffTciToken}` };
+      const body = (installments: unknown) => ({
+        customerId,
+        businessUnitId: unitTciId,
+        activityTitle: 'Kontrak pelatihan bertahap',
+        taxScheme: 'BEBAS_PAJAK',
+        taxInclusive: true,
+        installments,
+        lines: [{ productServiceId: product.id, description: product.name, quantity: 1, durationUnit: 'PKT', unitPrice: 1000000 }],
+      });
+      // DP + termin melebihi total ditolak.
+      const over = await request(app)
+        .post('/api/v1/revenue/invoices')
+        .set(staff)
+        .send(body([{ stage: 'UANG_MUKA', amount: 600000, dueDate: today }, { stage: 'TERMIN', amount: 600000, dueDate: today }, { stage: 'PELUNASAN', dueDate: today }]));
+      expect(over.status).toBe(400);
+      expect(over.body.error.code).toBe('SCHEDULE_EXCEEDS_TOTAL');
+      // Pelunasan harus item terakhir.
+      const order = await request(app)
+        .post('/api/v1/revenue/invoices')
+        .set(staff)
+        .send(body([{ stage: 'PELUNASAN', dueDate: today }, { stage: 'TERMIN', amount: 100000, dueDate: today }]));
+      expect(order.status).toBe(400);
+
+      const ok = await request(app)
+        .post('/api/v1/revenue/invoices')
+        .set(staff)
+        .send(body([{ stage: 'UANG_MUKA', amount: 200000, dueDate: today }, { stage: 'TERMIN', amount: 300000, dueDate: today }, { stage: 'PELUNASAN', dueDate: today }]));
+      expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+      createdInvoices.push(ok.body.data.id);
+      const items = await prisma.invoiceInstallment.findMany({ where: { customerInvoiceId: ok.body.data.id }, orderBy: { seq: 'asc' } });
+      expect(items.map((i) => [i.stage, i.terminNo, i.amount.toFixed(2)])).toEqual([
+        ['UANG_MUKA', null, '200000.00'],
+        ['TERMIN', 1, '300000.00'],
+        ['PELUNASAN', null, '500000.00'],
+      ]);
+
+      // Buku Harian Termin 550.000 membayar Termin 1 (300.000): rekon Selisih dengan alasan item jadwal.
+      const termin = await createDraft(staffTciToken, 'TERMIN');
+      const link = await request(app).post(`${BASE}/${termin.id}/link-invoice`).set(staff).send({ customerInvoiceId: ok.body.data.id });
+      expect(link.status, JSON.stringify(link.body)).toBe(200);
+      expect(link.body.data.installmentLabel).toBe('Termin 1');
+      expect(link.body.data.installmentAmount).toBe('300000.00');
+      const recon = await threeWayForPayment(prisma, termin.id);
+      expect(recon?.invoice.status).toBe('SELISIH');
+      expect(recon?.invoice.expectedAmount).toBe('300000.00');
+      expect(recon?.reasons.join(' ')).toContain('Termin 1');
+
+      // Jenis pembayaran tidak cocok dengan item yang dipilih: ditolak untuk Staf Unit.
+      const dp = await createDraft(staffTciToken, 'UANG_MUKA');
+      const wrong = await request(app)
+        .post(`${BASE}/${dp.id}/link-invoice`)
+        .set(staff)
+        .send({ customerInvoiceId: ok.body.data.id, invoiceInstallmentId: items[2].id });
+      expect(wrong.status).toBe(400);
+      expect(wrong.body.error.code).toBe('INSTALLMENT_STAGE_MISMATCH');
+    });
+
     it('pelanggan Bisnis baru: Buku Harian tertahan di Lengkapi Data Pelanggan sampai datanya dilengkapi', async () => {
       const product = await prisma.productService.findFirstOrThrow({ where: { businessUnitId: unitTciId, isActive: true } });
       const staff = { Authorization: `Bearer ${staffTciToken}` };
@@ -673,6 +759,43 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(done.body.data.releasedRevenueCount).toBe(1);
       expect((await prisma.payment.findUniqueOrThrow({ where: { id: draft.id } })).customerDataPending).toBe(false);
       expect(await prisma.notification.count({ where: { entityId: draft.id, roleCode: 'BENDAHARA' } })).toBeGreaterThan(0);
+    });
+
+    it('nama pembayar Buku Harian dari Master Pelanggan atau diketik manual dan tersimpan ke master', async () => {
+      const staff = { Authorization: `Bearer ${staffTciToken}` };
+      const base = {
+        revenueType: 'EKSTERNAL',
+        paymentDate: today,
+        activityTitle: 'Pelatihan staf',
+        rincianLabel: 'Pelatihan',
+        lines: [{ source: 'TUNAI', amount: '250000.00' }],
+      };
+      const name = `Pembayar Manual ${tag}`;
+      const manual = await request(app)
+        .post(BASE)
+        .set(staff)
+        .send({ ...base, payerName: name, newCustomer: { name, category: 'BISNIS', organizationType: 'CORPORATE' } });
+      expect(manual.status, JSON.stringify(manual.body)).toBe(201);
+      createdPayments.push(manual.body.data.id);
+      const cust = await prisma.customer.findFirstOrThrow({ where: { name } });
+      createdCustomers.push(cust.id);
+      expect(cust.category).toBe('BISNIS');
+      expect(cust.dataComplete).toBe(false);
+      expect(manual.body.data.customerId).toBe(cust.id);
+
+      // Dari master: nama pembayar mengikuti nama pelanggan di master.
+      const master = await prisma.customer.findUniqueOrThrow({ where: { id: customerId } });
+      const picked = await request(app).post(BASE).set(staff).send({ ...base, payerName: 'nama lain', customerId });
+      expect(picked.status).toBe(201);
+      createdPayments.push(picked.body.data.id);
+      expect(picked.body.data.payerName).toBe(master.name);
+
+      // Buku Harian membawa customerId supaya Lengkapi Invoice memakai pelanggan yang sama.
+      const bh = await request(app).get('/api/v1/revenue/buku-harian').query({ month: today.slice(0, 7) }).set(staff);
+      expect(bh.body.data.rows.find((r: any) => r.id === manual.body.data.id)?.customerId).toBe(cust.id);
+
+      const both = await request(app).post(BASE).set(staff).send({ ...base, payerName: name, customerId, newCustomer: { name, category: 'PERORANGAN' } });
+      expect(both.status).toBe(400);
     });
 
     it('Staf Unit bisa menambah pelanggan di master dengan kategori, Perorangan selalu bertipe INDIVIDUAL', async () => {

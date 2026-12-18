@@ -110,6 +110,18 @@ const invoiceBruto = computed(() => {
   return Number(props.data.totalAmount || 0);
 });
 
+// Jadwal pembayaran invoice. Tahap yang dicetak mengikuti Buku Harian: item yang dibayar Buku Harian
+// tempat cetak dibuka, item yang sedang diproses, atau item berikutnya yang belum dibayar.
+const invoiceSchedule = computed<any[]>(() => (props.mode === 'INVOICE' ? props.data?.schedule || [] : []));
+const currentScheduleItem = computed<any | null>(() => {
+  const s = invoiceSchedule.value;
+  if (!s.length) return null;
+  const pinned = props.data?.printInstallmentId && s.find((it) => it.id === props.data.printInstallmentId);
+  return pinned || s.find((it) => it.state === 'DIPROSES') || s.find((it) => it.state === 'BELUM') || s[s.length - 1];
+});
+const showSchedule = computed(() => invoiceSchedule.value.length > 1 || (currentScheduleItem.value && currentScheduleItem.value.stage !== 'PELUNASAN'));
+const SCHEDULE_STATE: Record<string, string> = { LUNAS: 'Lunas', DIPROSES: 'Diproses', BELUM: 'Belum dibayar' };
+
 const isKuitansiUm = computed(() => props.data?.receiptType === 'KUITANSI_UM' || props.data?.paymentStage === 'UANG_MUKA');
 
 const requiresApproval = computed(
@@ -182,6 +194,7 @@ function printDocument() {
         <div class="doc-head-center">
           <h2>INVOICE</h2>
           <div class="doc-num">{{ data.docNumber }}</div>
+          <div v-if="showSchedule && currentScheduleItem" class="doc-stage">Tagihan {{ currentScheduleItem.label }}</div>
           <div v-if="data.status === 'VOID'" class="stamp-void">HANGUS / DIBATALKAN</div>
         </div>
 
@@ -194,7 +207,7 @@ function printDocument() {
           <div>
             <div class="meta-row"><span>Tanggal Terbit</span><span>{{ formatDate(data.issueDate) }}</span></div>
             <div class="meta-row"><span>Jatuh Tempo</span><span>{{ formatDate(data.dueDate) }}</span></div>
-            <div class="meta-row"><span>Jenis / Unit</span><span>{{ data.invoiceType || 'PELUNASAN' }} · {{ data.businessUnit?.code }}</span></div>
+            <div class="meta-row"><span>Jenis / Unit</span><span>{{ currentScheduleItem ? currentScheduleItem.label : data.invoiceType || 'PELUNASAN' }} · {{ data.businessUnit?.code }}</span></div>
             <div class="meta-row"><span>Faktur Pajak</span><span>Kode {{ data.fakturPajakCode || '040' }}</span></div>
           </div>
         </div>
@@ -275,6 +288,33 @@ function printDocument() {
 
         <div class="terbilang-box">
           Terbilang: <em>{{ terbilang(Number(data.totalAmount)) }}</em>
+        </div>
+
+        <!-- Jadwal pembayaran: DP / Termin / Pelunasan beserta tanggal dan statusnya -->
+        <div v-if="showSchedule" class="schedule-box">
+          <div class="box-title">Jadwal Pembayaran</div>
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Tahap</th>
+                <th>Tanggal Pembayaran</th>
+                <th class="num">Nominal (Rp)</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="it in invoiceSchedule" :key="it.id || it.seq" :class="{ 'row-current': currentScheduleItem && it.seq === currentScheduleItem.seq }">
+                <td>{{ it.label }}</td>
+                <td>{{ formatDate(it.dueDate) }}</td>
+                <td class="num money">{{ formatRupiah(it.amount) }}</td>
+                <td>{{ SCHEDULE_STATE[it.state] || it.state }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="currentScheduleItem" class="calc-row grand">
+            <span>Tagihan {{ currentScheduleItem.label }} (jatuh tempo {{ formatDate(currentScheduleItem.dueDate) }})</span>
+            <strong class="money">{{ formatRupiah(currentScheduleItem.amount) }}</strong>
+          </div>
         </div>
 
         <div v-if="data.notes" class="notes-box">
@@ -657,6 +697,10 @@ function printDocument() {
 }
 .calc-row.muted { color: #64748b; font-size: 0.76rem; }
 
+.schedule-box { margin-top: 12px; }
+.schedule-box .doc-table { margin: 6px 0 8px; }
+.doc-table tr.row-current td { background: #eff6ff; font-weight: 700; }
+.doc-stage { margin-top: 4px; font-size: 0.86rem; font-weight: 700; letter-spacing: 0.04em; color: #034693; text-transform: uppercase; }
 .terbilang-box {
   margin-top: 12px; padding: 8px 12px; border-radius: 10px; background: #eff6ff; color: #034693; font-size: 0.82rem;
 }

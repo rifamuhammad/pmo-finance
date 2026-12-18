@@ -1,4 +1,6 @@
 import { notYetForReviewerWhere } from './review-visibility.js';
+import { findOrCreateManualCustomer, newCustomerSchema } from './customer-manual.js';
+import { paymentStageSchema, pickInstallment, stageLabel } from './installments.js';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -165,8 +167,12 @@ const dailyRevenueBodySchema = z
     rincianLabel: z.string().trim().min(2, 'Rincian wajib diisi.').max(120),
     productServiceId: idSchema.optional().nullable(),
     customerId: idSchema.optional().nullable(),
+    // Nama pembayar yang belum ada di Master Pelanggan: diketik manual dengan kategori, langsung tersimpan ke master.
+    newCustomer: newCustomerSchema.optional().nullable(),
     // FIN-32: invoice di sistem yang dibayar lewat pendapatan ini (dipilih Staf Unit).
     customerInvoiceId: idSchema.optional().nullable(),
+    // Jenis pembayaran dipilih Staf Unit saat input: DP, Termin, atau Pelunasan. Menentukan item jadwal invoice.
+    paymentStage: paymentStageSchema.default('PELUNASAN'),
     externalInvoiceNo: z.string().trim().max(100).optional(),
     referenceNo: z.string().trim().max(100).optional(),
     notes: z.string().trim().max(1000).optional(),
@@ -222,11 +228,32 @@ const supportingDocBodySchema = z
   })
   .strict();
 
-const linkInvoiceBodySchema = z.object({ customerInvoiceId: idSchema }).strict();
+const linkInvoiceBodySchema = z.object({ customerInvoiceId: idSchema, invoiceInstallmentId: idSchema.optional().nullable() }).strict();
 
 // ---------------------------------------------------------------------------
 // Helper
 // ---------------------------------------------------------------------------
+/**
+ * Nama pembayar mengikuti Master Pelanggan: dipilih dari master (customerId) atau diketik manual (newCustomer)
+ * lalu tersimpan ke master. Catatan lama tanpa pelanggan tetap memakai payerName teks.
+ */
+async function resolvePayerCustomer(req: Request, input: DailyRevenueInput): Promise<DailyRevenueInput> {
+  if (input.customerId && input.newCustomer) {
+    throw new AppError(400, 'CUSTOMER_AMBIGUOUS', 'Pilih salah satu: pelanggan dari master atau pelanggan baru.');
+  }
+  const { newCustomer, ...rest } = input;
+  if (newCustomer) {
+    const created = await findOrCreateManualCustomer(req, newCustomer);
+    return { ...rest, customerId: created.id, payerName: created.name };
+  }
+  if (rest.customerId) {
+    const customer = await prisma.customer.findUnique({ where: { id: rest.customerId }, select: { name: true } });
+    if (!customer) throw new AppError(400, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
+    return { ...rest, payerName: customer.name };
+  }
+  return rest;
+}
+
 function requireOwnUnitId(req: Request): string {
   const unitId = req.user?.businessUnitId;
   if (!unitId) {
@@ -236,16 +263,6 @@ function requireOwnUnitId(req: Request): string {
 }
 
 const NOT_FOUND = () => new AppError(404, 'DAILY_REVENUE_NOT_FOUND', 'Catatan pendapatan harian tidak ditemukan.');
-
-/**
- * Tahap pembayaran catatan terhadap invoice yang ditautkan: sama dengan sisa tagihan berarti pelunasan,
- * kurang dari itu DP (pembayaran pertama) atau termin. Satu invoice boleh dibayar beberapa kali.
- */
-type Money = Parameters<typeof toCents>[0];
-function paymentStageFor(grossAmount: Money, invoice: { balanceDue: Money; paidAmount: Money } | null) {
-  if (!invoice || toCents(grossAmount) >= toCents(invoice.balanceDue)) return 'PELUNASAN';
-  return toCents(invoice.paidAmount) === 0n ? 'UANG_MUKA' : 'TERMIN';
-}
 
 /** Status invoice yang masih bisa dibayar lewat pendapatan harian. */
 const LINKABLE_INVOICE_STATUSES = ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE', 'SENT'];
@@ -271,7 +288,7 @@ async function loadLinkableInvoice(tx: any, unitId: string, invoiceId: string, o
 async function loadDailyRevenue(req: Request, id: string) {
   const payment = await prisma.payment.findUnique({
     where: { id },
-    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, productService: { select: { sku: true, name: true } } },
+    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, invoiceInstallment: true, productService: { select: { sku: true, name: true } } },
   });
   if (!payment || !payment.revenueType) throw NOT_FOUND();
   if (isUnitScopedRole(req.user?.roleCode) && payment.businessUnitId !== req.user?.businessUnitId) throw NOT_FOUND();
@@ -442,6 +459,12 @@ function serialize(payment: any, proofs: Map<string, any>, docs?: Map<string, Su
     customerId: payment.customerId,
     customerInvoiceId: payment.customerInvoiceId ?? null,
     invoiceDocNumber: payment.customerInvoice?.docNumber ?? null,
+    paymentStage: payment.paymentStage ?? 'PELUNASAN',
+    paymentStageLabel: stageLabel(payment.paymentStage),
+    invoiceInstallmentId: payment.invoiceInstallmentId ?? null,
+    installmentLabel: payment.invoiceInstallment ? stageLabel(payment.invoiceInstallment.stage, payment.invoiceInstallment.terminNo) : null,
+    installmentAmount: payment.invoiceInstallment ? fromCents(toCents(payment.invoiceInstallment.amount)) : null,
+    installmentDueDate: payment.invoiceInstallment ? payment.invoiceInstallment.dueDate.toISOString().slice(0, 10) : null,
     customerDataPending: Boolean(payment.customerDataPending),
     invoiceCustomerId: payment.customerInvoice?.customerId ?? null,
     externalInvoiceNo: payment.externalInvoiceNo,
@@ -532,7 +555,7 @@ export async function createDailyRevenueDraft(
       ...derived,
       receiptNumber,
       receiptType: 'LANGSUNG',
-      paymentStage: 'PELUNASAN',
+      paymentStage: input.paymentStage ?? 'PELUNASAN',
       businessUnitId: unit.id,
       referenceNo: input.referenceNo || receiptNumber,
       idempotencyKey: `DAILY_${receiptNumber}_${Date.now()}`,
@@ -543,8 +566,16 @@ export async function createDailyRevenueDraft(
       isDemoData: false,
       sourceLines: { create: input.lines.map((l) => ({ source: l.source, amount: fromCents(toCents(l.amount)) })) },
     },
-    include: { sourceLines: true, businessUnit: true, productService: { select: { sku: true, name: true } } },
+    include: { sourceLines: true, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, invoiceInstallment: true, productService: { select: { sku: true, name: true } } },
   });
+  // Invoice dipilih langsung saat input: catatan membayar item jadwal pertama yang jenisnya sama.
+  if (created.customerInvoiceId && created.customerInvoice) {
+    await tx.$executeRaw`SELECT id FROM "CustomerInvoice" WHERE id = ${created.customerInvoiceId} FOR UPDATE`;
+    const it = await pickInstallment(tx, { id: created.customerInvoiceId, docNumber: created.customerInvoice.docNumber }, created.id, created.paymentStage);
+    created.invoiceInstallmentId = it.id;
+    created.invoiceInstallment = it;
+    await tx.payment.update({ where: { id: created.id }, data: { invoiceInstallmentId: it.id } });
+  }
 
   await recordAuditLog(
     {
@@ -586,7 +617,7 @@ dailyRevenueRouter.get('/', requirePermission('revenue:view'), async (req, res, 
       prisma.payment.count({ where }),
       prisma.payment.findMany({
         where,
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, productService: { select: { sku: true, name: true } } },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, invoiceInstallment: true, productService: { select: { sku: true, name: true } } },
         orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
         skip: (q.page - 1) * q.pageSize,
         take: q.pageSize,
@@ -698,7 +729,7 @@ dailyRevenueRouter.get('/:id', requirePermission('revenue:view'), async (req, re
 
 dailyRevenueRouter.post('/', requirePermission('revenue:create'), async (req, res, next) => {
   try {
-    const input = dailyRevenueBodySchema.parse(req.body);
+    const input = await resolvePayerCustomer(req, dailyRevenueBodySchema.parse(req.body));
     const created = await withDocNumberRetry(() => prisma.$transaction((tx) => createDailyRevenueDraft(tx, req, input)));
     res.status(201).json({ success: true, data: serialize(created, new Map()), meta: { requestId: req.requestId } });
   } catch (err) {
@@ -709,11 +740,12 @@ dailyRevenueRouter.post('/', requirePermission('revenue:create'), async (req, re
 dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, res, next) => {
   try {
     const id = idSchema.parse(req.params.id);
-    const input = dailyRevenueBodySchema.parse(req.body);
+    const parsed = dailyRevenueBodySchema.parse(req.body);
     const before = await loadDailyRevenue(req, id);
     if (before.approvalStatus !== DRAFT) {
       throw new AppError(409, 'NOT_DRAFT', 'Hanya catatan berstatus Draft yang bisa diubah.');
     }
+    const input = await resolvePayerCustomer(req, parsed);
 
     // FIN-41: file bukti sumber yang dibuang dihapus dari penyimpanan setelah transaksi berhasil.
     let orphanKeys: string[] = [];
@@ -725,18 +757,28 @@ dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, 
       const derived = await buildDerivedFields(tx, unit, effective, {
         allowPendingInvoice: Boolean(effective.customerInvoiceId && effective.customerInvoiceId === before.customerInvoiceId),
       });
-      // Nominal berubah setelah invoice ditautkan: tahap pembayaran dihitung ulang, tidak boleh melebihi sisa tagihan.
-      let paymentStage: string | undefined;
+      // Nominal tidak boleh melebihi sisa tagihan invoice yang tertaut. Jenis pembayaran berubah atau invoice
+      // berganti: item jadwal dipilih ulang (item pertama yang belum dibayar dengan jenis yang sama).
+      let invoiceInstallmentId: string | null = null;
       if (effective.customerInvoiceId) {
+        await tx.$executeRaw`SELECT id FROM "CustomerInvoice" WHERE id = ${effective.customerInvoiceId} FOR UPDATE`;
         const linkedInv = await tx.customerInvoice.findUnique({ where: { id: effective.customerInvoiceId } });
         if (linkedInv && toCents(derived.grossAmount) > toCents(linkedInv.balanceDue)) {
           throw new AppError(400, 'AMOUNT_EXCEEDS_BALANCE', `Nominal melebihi sisa tagihan invoice ${linkedInv.docNumber} (${fromCents(toCents(linkedInv.balanceDue))}).`);
         }
-        paymentStage = paymentStageFor(derived.grossAmount, linkedInv);
+        const sameSlot =
+          before.invoiceInstallmentId &&
+          before.customerInvoiceId === effective.customerInvoiceId &&
+          before.invoiceInstallment?.stage === input.paymentStage;
+        invoiceInstallmentId = sameSlot
+          ? before.invoiceInstallmentId
+          : linkedInv
+            ? (await pickInstallment(tx, linkedInv, id, input.paymentStage)).id
+            : null;
       }
       const changed = await tx.payment.updateMany({
         where: { id, approvalStatus: DRAFT },
-        data: { ...derived, ...(paymentStage ? { paymentStage } : {}), referenceNo: input.referenceNo || before.receiptNumber },
+        data: { ...derived, paymentStage: input.paymentStage, invoiceInstallmentId, referenceNo: input.referenceNo || before.receiptNumber },
       });
       if (changed.count !== 1) {
         throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
@@ -772,7 +814,7 @@ dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, 
 
       const after = await tx.payment.findUniqueOrThrow({
         where: { id },
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, productService: { select: { sku: true, name: true } } },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, invoiceInstallment: true, productService: { select: { sku: true, name: true } } },
       });
       await recordAuditLog(
         {
@@ -914,7 +956,7 @@ dailyRevenueRouter.post('/:id/link-invoice', requirePermission('revenue:create')
   try {
     const id = idSchema.parse(req.params.id);
     const body = linkInvoiceBodySchema.parse(req.body);
-    res.json({ success: true, data: await linkInvoiceToDailyRevenue(req, id, body.customerInvoiceId), meta: { requestId: req.requestId } });
+    res.json({ success: true, data: await linkInvoiceToDailyRevenue(req, id, body.customerInvoiceId, {}, body.invoiceInstallmentId), meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
@@ -924,7 +966,13 @@ dailyRevenueRouter.post('/:id/link-invoice', requirePermission('revenue:create')
  * Tautkan invoice ke catatan harian. Dipakai Staf Unit (Lengkapi Invoice) dan Bendahara saat Periksa
  * rekonsiliasi (`byTreasurer`: boleh mengganti invoice yang sudah tertaut, tanpa notifikasi ke Bendahara).
  */
-export async function linkInvoiceToDailyRevenue(req: Request, id: string, customerInvoiceId: string, opts: { byTreasurer?: boolean } = {}) {
+export async function linkInvoiceToDailyRevenue(
+  req: Request,
+  id: string,
+  customerInvoiceId: string,
+  opts: { byTreasurer?: boolean } = {},
+  invoiceInstallmentId?: string | null
+) {
   const body = { customerInvoiceId };
   {
     const before = await loadDailyRevenue(req, id);
@@ -939,23 +987,14 @@ export async function linkInvoiceToDailyRevenue(req: Request, id: string, custom
     }
 
     const updated = await prisma.$transaction(async (tx) => {
-      // Satu invoice bisa dibayar bertahap (DP lalu pelunasan): nominal catatan tidak boleh melebihi sisa tagihan,
-      // dan hanya satu catatan yang boleh berjalan per invoice supaya sisa tagihan tidak terpakai dobel.
+      // Satu invoice dibayar bertahap sesuai jadwalnya (DP, Termin ke-n, Pelunasan). Catatan ini membayar tepat
+      // satu item jadwal; item yang sudah dibayar atau sedang diproses catatan lain tidak bisa dipilih lagi,
+      // jadi beberapa Buku Harian boleh berjalan bersamaan di invoice yang sama tanpa memakai item yang sama.
       await tx.$executeRaw`SELECT id FROM "CustomerInvoice" WHERE id = ${body.customerInvoiceId} FOR UPDATE`;
       const target = await tx.customerInvoice.findUnique({ where: { id: body.customerInvoiceId } });
+      let installment: { id: string; stage: string } | null = null;
       if (target) {
-        const running = await tx.payment.findFirst({
-          where: {
-            customerInvoiceId: target.id,
-            id: { not: id },
-            status: { not: 'VOID' },
-            approvalStatus: { in: [DRAFT, SUBMITTED, UNIT_VERIFIED] },
-          },
-          select: { receiptNumber: true },
-        });
-        if (running) {
-          throw new AppError(409, 'PAYMENT_ALREADY_PENDING', `Invoice ${target.docNumber} sedang dibayar lewat ${running.receiptNumber}. Tunggu catatan itu difinalisasi dulu.`);
-        }
+        installment = await pickInstallment(tx, target, id, before.paymentStage, invoiceInstallmentId, { anyStage: opts.byTreasurer });
         if (toCents(before.grossAmount) > toCents(target.balanceDue)) {
           throw new AppError(
             400,
@@ -964,7 +1003,8 @@ export async function linkInvoiceToDailyRevenue(req: Request, id: string, custom
           );
         }
       }
-      const paymentStage = paymentStageFor(before.grossAmount, target);
+      // Bendahara boleh memilih item dengan jenis lain saat Periksa: jenis pembayaran catatan ikut item itu.
+      const paymentStage = installment?.stage ?? before.paymentStage;
       const input: DailyRevenueInput = {
         revenueType: before.revenueType as DailyRevenueInput['revenueType'],
         paymentDate: before.paymentDate.toISOString().slice(0, 10),
@@ -975,6 +1015,7 @@ export async function linkInvoiceToDailyRevenue(req: Request, id: string, custom
         // Pelanggan mengikuti invoice.
         customerId: null,
         customerInvoiceId: body.customerInvoiceId,
+        paymentStage: paymentStage as DailyRevenueInput['paymentStage'],
         externalInvoiceNo: before.externalInvoiceNo ?? undefined,
         notes: before.notes ?? undefined,
         lines: before.sourceLines.map((l) => ({ source: l.source as RevenueSource, amount: fromCents(toCents(l.amount)) })),
@@ -984,7 +1025,7 @@ export async function linkInvoiceToDailyRevenue(req: Request, id: string, custom
       const customerDataPending = !opts.byTreasurer && (await invoiceCustomerIncomplete(tx, body.customerInvoiceId));
       const changed = await tx.payment.updateMany({
         where: { id, approvalStatus: before.approvalStatus },
-        data: { ...derived, paymentStage, customerDataPending },
+        data: { ...derived, paymentStage, invoiceInstallmentId: installment?.id ?? null, customerDataPending },
       });
       if (changed.count !== 1) {
         throw new AppError(409, 'STATUS_CHANGED', 'Status catatan sudah berubah. Muat ulang halaman.');
@@ -999,8 +1040,8 @@ export async function linkInvoiceToDailyRevenue(req: Request, id: string, custom
           entityId: id,
           entityCode: after.receiptNumber,
           summary: `Invoice ${after.customerInvoice?.docNumber ?? ''} dilengkapi untuk ${after.receiptNumber}`,
-          beforeData: { customerInvoiceId: before.customerInvoiceId, revenueAccountCode: before.revenueAccountCode, taxScheme: before.taxScheme },
-          afterData: { customerInvoiceId: after.customerInvoiceId, revenueAccountCode: after.revenueAccountCode, taxScheme: after.taxScheme },
+          beforeData: { customerInvoiceId: before.customerInvoiceId, invoiceInstallmentId: before.invoiceInstallmentId, revenueAccountCode: before.revenueAccountCode, taxScheme: before.taxScheme },
+          afterData: { customerInvoiceId: after.customerInvoiceId, invoiceInstallmentId: after.invoiceInstallmentId, paymentStage: after.paymentStage, revenueAccountCode: after.revenueAccountCode, taxScheme: after.taxScheme },
         },
         tx as typeof prisma
       );
@@ -1171,7 +1212,7 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
 
       return tx.payment.findUniqueOrThrow({
         where: { id },
-        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, productService: { select: { sku: true, name: true } } },
+        include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, invoiceInstallment: true, productService: { select: { sku: true, name: true } } },
       });
     });
 
@@ -1187,7 +1228,7 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
 async function reloadDailyRevenue(tx: any, id: string) {
   return tx.payment.findUniqueOrThrow({
     where: { id },
-    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, productService: { select: { sku: true, name: true } } },
+    include: { sourceLines: { orderBy: { createdAt: 'asc' } }, businessUnit: true, customerInvoice: { select: { docNumber: true, customerId: true } }, invoiceInstallment: true, productService: { select: { sku: true, name: true } } },
   });
 }
 

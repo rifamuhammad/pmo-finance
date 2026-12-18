@@ -14,6 +14,8 @@ import CurrencyInput from './CurrencyInput.vue';
 import Select from 'primevue/select';
 import { apiFetch, fetchApiBlob } from '../services/api';
 import { useAuthStore } from '../stores/auth';
+import { customerKindPayload, type CustomerKind } from '../utils/customerKind';
+import CustomerKindSelect from './CustomerKindSelect.vue';
 
 type Source = 'TRANSFER' | 'QRIS' | 'DEBIT' | 'KREDIT' | 'TUNAI';
 type RevenueType = 'EKSTERNAL' | 'INTERNAL_UT';
@@ -38,6 +40,7 @@ interface DailyRevenue {
   businessUnitName: string | null;
   paymentDate: string;
   payerName: string;
+  customerId: string | null;
   activityTitle: string;
   rincianLabel: string;
   businessUnitId: string | null;
@@ -45,6 +48,9 @@ interface DailyRevenue {
   serviceSku: string | null;
   customerInvoiceId: string | null;
   invoiceDocNumber: string | null;
+  paymentStage?: PaymentStage;
+  installmentLabel?: string | null;
+  installmentAmount?: string | null;
   revenueAccountCode: string | null;
   notes: string | null;
   grossAmount: string;
@@ -106,16 +112,63 @@ function todayIso(): string {
 let keySeq = 0;
 const nextKey = () => ++keySeq;
 
+type PaymentStage = 'PELUNASAN' | 'UANG_MUKA' | 'TERMIN';
+// Jenis pembayaran dipilih saat input; saat Lengkapi Invoice catatan membayar item jadwal invoice dengan jenis ini.
+const PAYMENT_STAGE_OPTIONS: Array<{ value: PaymentStage; label: string }> = [
+  { value: 'PELUNASAN', label: 'Pelunasan' },
+  { value: 'UANG_MUKA', label: 'DP' },
+  { value: 'TERMIN', label: 'Termin' },
+];
+
 function emptyForm() {
   return {
     revenueType: 'EKSTERNAL' as RevenueType,
+    paymentStage: 'PELUNASAN' as PaymentStage,
     paymentDate: todayIso(),
     payerName: '',
+    // Nama pembayar mengikuti Master Pelanggan: pilih dari master atau ketik manual (tersimpan ke master).
+    payerMode: 'MASTER' as 'MASTER' | 'MANUAL',
+    customerId: '',
+    payerKind: '' as CustomerKind | '',
     activityTitle: '',
     rincianLabel: '',
     productServiceId: '',
     notes: '',
   };
+}
+
+interface CustomerOption {
+  id: string;
+  name: string;
+  organizationType: string;
+  category?: string;
+}
+const customers = ref<CustomerOption[]>([]);
+const customerSelectOptions = computed(() =>
+  customers.value.map((c) => ({ id: c.id, optionLabel: `${c.name} · ${c.category === 'PERORANGAN' ? 'Perorangan' : 'Bisnis'}` }))
+);
+async function loadCustomers() {
+  try {
+    customers.value = (await apiFetch<CustomerOption[]>('/revenue/customers')).data;
+  } catch {
+    customers.value = [];
+  }
+}
+/** Catatan lama tanpa pelanggan: nama yang sama persis dengan master langsung terpilih, selain itu jadi ketik manual. */
+function matchPayerToMaster() {
+  if (form.value.customerId || !form.value.payerName) return;
+  const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
+  const hit = customers.value.find((c) => norm(c.name) === norm(form.value.payerName));
+  if (hit) {
+    form.value.customerId = hit.id;
+    form.value.payerMode = 'MASTER';
+  } else {
+    form.value.payerMode = 'MANUAL';
+  }
+}
+function togglePayerMode() {
+  form.value.payerMode = form.value.payerMode === 'MANUAL' ? 'MASTER' : 'MANUAL';
+  if (form.value.payerMode === 'MANUAL') form.value.customerId = '';
 }
 
 /** Rincian dipilih dari master Tarif Layanan unit. Akun COA mengikuti layanan. */
@@ -242,8 +295,12 @@ function fillFrom(data: DailyRevenue) {
   entry.value = data;
   form.value = {
     revenueType: data.revenueType,
+    paymentStage: data.paymentStage || 'PELUNASAN',
     paymentDate: data.paymentDate,
     payerName: data.payerName || '',
+    payerMode: 'MASTER',
+    customerId: data.customerId || '',
+    payerKind: '',
     activityTitle: data.activityTitle || '',
     rincianLabel: data.rincianLabel || '',
     productServiceId: data.productServiceId || '',
@@ -266,7 +323,7 @@ watch(
     form.value = emptyForm();
     rows.value = [{ key: nextKey(), source: '', amount: 0 }];
     if (!id) {
-      if (auth.hasPermission('revenue:create')) await loadServiceOptions(auth.user?.businessUnitId);
+      if (auth.hasPermission('revenue:create')) await Promise.all([loadServiceOptions(auth.user?.businessUnitId), loadCustomers()]);
       return;
     }
     loading.value = true;
@@ -274,7 +331,8 @@ watch(
       const res = await apiFetch<DailyRevenue>(`/revenue/daily-revenues/${encodeURIComponent(id)}`);
       fillFrom(res.data);
       if (res.data.status === 'DRAFT' && auth.hasPermission('revenue:create')) {
-        await loadServiceOptions(res.data.businessUnitId);
+        await Promise.all([loadServiceOptions(res.data.businessUnitId), loadCustomers()]);
+        matchPayerToMaster();
         // Rincian lama yang namanya sama persis dengan layanan langsung terpilih.
         if (!form.value.productServiceId && res.data.rincianLabel) {
           const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -361,6 +419,11 @@ function validate(): string {
   if (rows.value.some((r) => (r.source && !(Number(r.amount) > 0)) || (!r.source && Number(r.amount) > 0))) {
     return 'Setiap baris sumber pembayaran wajib memilih sumber dan mengisi nominal.';
   }
+  if (form.value.payerMode === 'MASTER' && !form.value.customerId) {
+    return 'Pilih nama pembayar dari Master Pelanggan, atau klik Ketik manual untuk pembayar yang belum tercatat.';
+  }
+  if (form.value.payerMode === 'MANUAL' && form.value.payerName.trim().length < 3) return 'Isi nama pembayar minimal 3 huruf.';
+  if (form.value.payerMode === 'MANUAL' && !form.value.payerKind) return 'Pilih kategori pembayar: Perorangan atau Bisnis.';
   if (!form.value.productServiceId) return 'Pilih rincian layanan dari Tarif Layanan.';
   if (filledRows.value.length === 0) return 'Pilih sumber pembayaran dan isi nominalnya.';
   const bad = newDocs.value.find((d) => (d.name.trim() || d.file) && (d.name.trim().length < 2 || !d.file));
@@ -371,8 +434,17 @@ function validate(): string {
 function buildPayload() {
   return {
     revenueType: form.value.revenueType,
+    paymentStage: form.value.paymentStage,
     paymentDate: form.value.paymentDate,
-    payerName: form.value.payerName.trim(),
+    ...(form.value.payerMode === 'MASTER'
+      ? {
+          customerId: form.value.customerId,
+          payerName: customers.value.find((c) => c.id === form.value.customerId)?.name ?? form.value.payerName.trim(),
+        }
+      : {
+          payerName: form.value.payerName.trim(),
+          newCustomer: { name: form.value.payerName.trim(), ...customerKindPayload(form.value.payerKind as CustomerKind) },
+        }),
     activityTitle: form.value.activityTitle.trim(),
     productServiceId: form.value.productServiceId,
     rincianLabel: selectedService.value?.name ?? form.value.rincianLabel.trim(),
@@ -391,6 +463,13 @@ async function saveDraft(): Promise<DailyRevenue> {
     : await apiFetch<DailyRevenue>('/revenue/daily-revenues', { method: 'POST', body: JSON.stringify(payload) });
   entry.value = saved.data;
   const id = saved.data.id;
+  // Pembayar manual sudah tersimpan ke Master Pelanggan: form beralih ke pelanggan master itu.
+  if (form.value.payerMode === 'MANUAL' && saved.data.customerId) {
+    await loadCustomers();
+    form.value.payerMode = 'MASTER';
+    form.value.customerId = saved.data.customerId;
+    form.value.payerKind = '';
+  }
 
   for (const r of filledRows.value) {
     const file = pendingProofs.value[r.key];
@@ -492,7 +571,7 @@ async function onSubmit() {
       </ul>
       <div v-if="entry" class="ph-invoice" :class="{ missing: !entry.customerInvoiceId }">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-        <template v-if="entry.customerInvoiceId">Invoice <strong>{{ entry.invoiceDocNumber }}</strong> · COA {{ entry.revenueAccountCode }}</template>
+        <template v-if="entry.customerInvoiceId">Invoice <strong>{{ entry.invoiceDocNumber }}</strong><template v-if="entry.installmentLabel"> · {{ entry.installmentLabel }} {{ Number(entry.installmentAmount || 0).toLocaleString('id-ID') }}</template> · COA {{ entry.revenueAccountCode }}</template>
         <template v-else>Belum ada invoice. Setelah dikirim, klik <strong>Lengkapi Invoice</strong> di tabel.</template>
       </div>
 
@@ -500,6 +579,7 @@ async function onSubmit() {
       <section class="ph-card">
         <h4 class="ph-card-title"><span class="ph-step">1</span>Data Pembayaran</h4>
         <fieldset class="ph-fieldset" :disabled="!canEdit">
+          <div class="ph-type-row">
           <div class="ph-type" role="radiogroup" aria-label="Jenis pendapatan">
             <button type="button" class="ph-type-btn" :class="{ active: form.revenueType === 'EKSTERNAL' }" @click="form.revenueType = 'EKSTERNAL'">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
@@ -510,15 +590,55 @@ async function onSubmit() {
               Internal UT
             </button>
           </div>
+          <div class="ph-stage">
+            <span class="ph-stage-label">Jenis pembayaran</span>
+            <div class="ph-type" role="radiogroup" aria-label="Jenis pembayaran">
+              <button
+                v-for="o in PAYMENT_STAGE_OPTIONS"
+                :key="o.value"
+                type="button"
+                class="ph-type-btn"
+                :class="{ active: form.paymentStage === o.value }"
+                role="radio"
+                :aria-checked="form.paymentStage === o.value"
+                @click="form.paymentStage = o.value"
+              >
+                {{ o.label }}
+              </button>
+            </div>
+          </div>
+          </div>
           <div class="ph-grid">
             <label class="ph-field">
               <span>Tanggal <span class="ph-req">*</span></span>
               <input v-model="form.paymentDate" type="date" class="input" :max="todayIso()" required />
             </label>
-            <label class="ph-field ph-span-2">
-              <span>Nama pembayar <span class="ph-req">*</span></span>
-              <input v-model="form.payerName" type="text" class="input" maxlength="200" placeholder="Nama instansi atau perorangan" required />
-            </label>
+            <div class="ph-field ph-span-2">
+              <span class="ph-label-row">
+                <span>Nama pembayar <span class="ph-req">*</span></span>
+                <button v-if="canEdit" type="button" class="ph-link-btn" @click="togglePayerMode">
+                  {{ form.payerMode === 'MANUAL' ? 'Pilih dari master' : 'Ketik manual' }}
+                </button>
+              </span>
+              <input v-if="!canEdit" type="text" class="input" :value="form.payerName" disabled />
+              <div v-else-if="form.payerMode === 'MANUAL'" class="ph-manual-payer">
+                <input v-model="form.payerName" type="text" class="input" maxlength="200" placeholder="Nama pembayar yang belum tercatat" />
+                <CustomerKindSelect v-model="form.payerKind" placeholder="Kategori" class="ph-pv-select" />
+              </div>
+              <Select
+                v-else
+                v-model="form.customerId"
+                :options="customerSelectOptions"
+                optionLabel="optionLabel"
+                optionValue="id"
+                filter
+                filterPlaceholder="Cari nama pelanggan / instansi..."
+                emptyFilterMessage="Pelanggan tidak ditemukan"
+                placeholder="Pilih dari Master Pelanggan"
+                class="ph-pv-select"
+                aria-label="Nama pembayar"
+              />
+            </div>
             <div class="ph-span-full ph-pair">
               <div class="ph-field">
                 <span>Rincian layanan <span class="ph-req">*</span></span>
@@ -675,6 +795,9 @@ async function onSubmit() {
 .ph-card-hint { font-size: 0.76rem; font-weight: 400; color: #6b7280; }
 .ph-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 
+.ph-type-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.ph-stage { display: inline-flex; align-items: center; gap: 8px; }
+.ph-stage-label { font-size: 0.8rem; color: #6b7280; }
 .ph-type { display: inline-flex; gap: 6px; padding: 4px; background: #f3f4f6; border-radius: 10px; align-self: flex-start; }
 .ph-type-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border: none; border-radius: 7px; background: transparent; color: #6b7280; font-size: 0.84rem; font-weight: 500; cursor: pointer; }
 .ph-type-btn.active { background: #034693; color: #fff; box-shadow: 0 1px 3px rgba(3, 70, 147, 0.3); }
@@ -682,6 +805,10 @@ async function onSubmit() {
 
 .ph-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .ph-span-2 { grid-column: span 2; }
+.ph-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ph-link-btn { border: none; background: transparent; padding: 0; color: #034693; font-size: 0.76rem; font-weight: 600; cursor: pointer; }
+.ph-link-btn:hover { text-decoration: underline; }
+.ph-manual-payer { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 8px; }
 .ph-span-full { grid-column: 1 / -1; }
 .ph-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; font-weight: 500; color: #374151; }
 .ph-req { color: #dc2626; }

@@ -8,6 +8,7 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { AppError, requirePermission } from '../../middleware/auth.js';
 import { registerAttachmentTarget } from '../attachments/registry.js';
 import { linkInvoiceToDailyRevenue } from '../revenue/daily-revenue.js';
+import { scheduleView, stageLabel } from '../revenue/installments.js';
 
 /**
  * FIN-32 Rekonsiliasi Tiga Sumber Data (three way matching).
@@ -57,6 +58,7 @@ const rupiah = (cents: bigint) => {
 const paymentInclude = {
   businessUnit: { select: { id: true, code: true, name: true } },
   sourceLines: { orderBy: { createdAt: 'asc' as const } },
+  invoiceInstallment: true,
   customerInvoice: {
     select: {
       id: true,
@@ -106,13 +108,25 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
           .reduce((sum, o) => sum + toCents(o.grossAmount), 0n)
       : 0n;
     const balanceBeforeCents = toCents(inv.balanceDue) + paidFromHere;
-    const partial = p.paymentStage === 'UANG_MUKA' || p.paymentStage === 'TERMIN';
-    const expectedCents = partial ? (grossCents <= balanceBeforeCents ? grossCents : balanceBeforeCents) : balanceBeforeCents;
+    // Jadwal invoice: catatan membayar satu item (DP / Termin ke-n / Pelunasan) dan nominalnya harus sama persis.
+    const inst = p.invoiceInstallment;
+    const instLabel = inst ? stageLabel(inst.stage, inst.terminNo) : null;
+    const partial = !inst && (p.paymentStage === 'UANG_MUKA' || p.paymentStage === 'TERMIN');
+    const expectedCents = inst
+      ? toCents(inst.amount)
+      : partial
+        ? grossCents <= balanceBeforeCents
+          ? grossCents
+          : balanceBeforeCents
+        : balanceBeforeCents;
     const diff = grossCents - expectedCents;
     let status: ComponentStatus = 'COCOK';
     if (inv.status === 'VOID') {
       status = 'SELISIH';
       reasons.push(`Invoice ${inv.docNumber} sudah dibatalkan.`);
+    } else if (inst && diff !== 0n) {
+      status = 'SELISIH';
+      reasons.push(`Nominal pendapatan ${rupiah(grossCents)} berbeda dengan ${instLabel} invoice ${inv.docNumber} ${rupiah(expectedCents)}.`);
     } else if (diff !== 0n) {
       status = 'SELISIH';
       reasons.push(
@@ -135,6 +149,9 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
       // Nominal yang ditagih untuk catatan ini: seluruh sisa tagihan, atau nominal DP/termin.
       expectedAmount: fromCents(expectedCents),
       paymentStage: p.paymentStage,
+      installmentId: inst?.id ?? null,
+      installmentLabel: instLabel,
+      installmentDueDate: inst ? isoDate(inst.dueDate) : null,
       difference: fromCents(diff),
     };
   }
@@ -780,18 +797,31 @@ threeWayRouter.get('/payments/:id/invoice-candidates', requirePermission('revenu
       },
       include: {
         customer: { select: { name: true } },
+        installments: true,
         payments: {
-          where: { revenueType: { not: null }, status: { not: 'VOID' }, approvalStatus: { in: ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED'] } },
-          select: { id: true, receiptNumber: true },
+          where: { status: { not: 'VOID' } },
+          select: {
+            id: true,
+            receiptNumber: true,
+            status: true,
+            approvalStatus: true,
+            revenueType: true,
+            invoiceInstallmentId: true,
+            grossAmount: true,
+            paymentStage: true,
+            paymentDate: true,
+            createdAt: true,
+          },
         },
       },
       orderBy: { issueDate: 'desc' },
       take: 500,
     });
     const data = invoices
-      // Invoice yang sedang dibayar catatan lain tidak ditawarkan.
-      .filter((inv) => inv.id === payment.customerInvoiceId || inv.payments.every((p) => p.id === payment.id))
-      .map((inv) => ({
+      .map((inv) => ({ inv, schedule: scheduleView(inv) }))
+      // Invoice ditawarkan kalau masih punya item jadwal yang belum dibayar (atau item milik catatan ini).
+      .filter(({ inv, schedule }) => inv.id === payment.customerInvoiceId || schedule.some((it) => it.state === 'BELUM'))
+      .map(({ inv, schedule }) => ({
         id: inv.id,
         docNumber: inv.docNumber,
         customerName: inv.customer?.name ?? null,
@@ -804,6 +834,7 @@ threeWayRouter.get('/payments/:id/invoice-candidates', requirePermission('revenu
         paidAmount: fromCents(toCents(inv.paidAmount)),
         balanceDue: fromCents(toCents(inv.balanceDue)),
         current: inv.id === payment.customerInvoiceId,
+        schedule: schedule.map((it) => ({ ...it, mine: it.paymentId === payment.id })),
       }));
     res.json({ success: true, data, meta: { requestId: req.requestId } });
   } catch (err) {
@@ -814,13 +845,13 @@ threeWayRouter.get('/payments/:id/invoice-candidates', requirePermission('revenu
 threeWayRouter.put('/payments/:id/invoice', requirePermission('revenue:reconcile'), async (req, res, next) => {
   try {
     const id = z.string().uuid().parse(req.params.id);
-    const body = z.object({ customerInvoiceId: z.string().uuid() }).strict().parse(req.body);
+    const body = z.object({ customerInvoiceId: z.string().uuid(), invoiceInstallmentId: z.string().uuid().optional().nullable() }).strict().parse(req.body);
     const payment = await prisma.payment.findUnique({ where: { id }, select: { approvalStatus: true, customerInvoiceId: true, customerDataPending: true, receiptNumber: true } });
     if (!payment) throw new AppError(404, 'DAILY_REVENUE_NOT_FOUND', 'Catatan pendapatan harian tidak ditemukan.');
     if (!isReadyForTreasurerPayment(payment)) {
       throw new AppError(409, 'NOT_READY_FOR_RECONCILIATION', `Pendapatan ${payment.receiptNumber} belum sampai di Bendahara atau sudah Final.`);
     }
-    await linkInvoiceToDailyRevenue(req, id, body.customerInvoiceId, { byTreasurer: true });
+    await linkInvoiceToDailyRevenue(req, id, body.customerInvoiceId, { byTreasurer: true }, body.invoiceInstallmentId);
     res.json({ success: true, data: await threeWayForPayment(prisma, id), meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
