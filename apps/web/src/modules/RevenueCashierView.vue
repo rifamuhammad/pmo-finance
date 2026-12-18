@@ -614,7 +614,6 @@ const INVOICE_TYPES = [
   { value: 'BERKALA', label: 'Tagihan Berkala (Sewa/Hosting/Kapitasi)' },
 ];
 // DP dan Termin sekarang diatur lewat Jadwal Pembayaran; invoice selalu bernilai total.
-const INVOICE_TYPE_CHOICES = INVOICE_TYPES.filter((t) => t.value !== 'UANG_MUKA' && t.value !== 'TERMIN');
 
 const UNIT_MEASURE_OPTIONS = [
   { value: 'Paket', label: 'Paket (borongan proyek / acara)' },
@@ -3288,7 +3287,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
       {{ errorMsg }}
       <router-link
         v-if="reconLinkReceipt && auth.hasPermission('revenue:reconcile')"
-        :to="{ path: '/penerimaan/rekonsiliasi', query: { no: reconLinkReceipt } }"
+        :to="{ path: '/penerimaan/rekonsiliasi', state: { openReceipt: reconLinkReceipt } }"
         class="alert-inline-link"
       >Buka Rekonsiliasi Pendapatan &rarr;</router-link>
     </AlertBanner>
@@ -4478,9 +4477,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           </div>
           <div class="field">
             <label>Jenis Tagihan <span class="req-star">*</span></label>
-            <select v-model="invoiceForm.invoiceType" class="input">
-              <option v-for="t in INVOICE_TYPE_CHOICES" :key="t.value" :value="t.value">{{ t.label }}</option>
-            </select>
+            <input type="text" class="input" value="Pelunasan" readonly disabled title="Invoice selalu berjenis Pelunasan; DP dan termin diatur di Jadwal Pembayaran" />
           </div>
         </div>
 
@@ -4622,33 +4619,6 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               </div>
             </div>
 
-            <button type="button" class="bh-extra-link" @click="showInvoiceExtraDetails = !showInvoiceExtraDetails">
-              <svg
-                class="bh-chev"
-                :class="{ open: showInvoiceExtraDetails }"
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <polyline points="9 18 15 12 9 6" />
-              </svg>
-              <span>{{ showInvoiceExtraDetails ? 'Tutup detail opsional' : 'Tambah detail opsional (PIC kegiatan, catatan khusus)' }}</span>
-            </button>
-            <div v-if="showInvoiceExtraDetails" class="extra-accordion-panel extra-2col">
-              <div class="field">
-                <label>Nama PIC Kegiatan <span class="opt-tag">Opsional</span></label>
-                <input v-model="invoiceForm.picName" type="text" class="input" placeholder="Contoh: Rina / Tim MICE" />
-              </div>
-              <div class="field">
-                <label>Catatan Klausul Khusus <span class="opt-tag">Opsional</span></label>
-                <input v-model="invoiceForm.notes" type="text" class="input" placeholder="Otomatis terisi klausul pajak sesuai profil klien..." />
-              </div>
-            </div>
           </div>
 
           <aside class="bh-receipt-card" aria-label="Ringkasan Tagihan Otomatis">
@@ -4707,6 +4677,34 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               <span>Bank Mandiri</span>
             </div>
           </aside>
+        </div>
+
+        <button type="button" class="bh-extra-link" @click="showInvoiceExtraDetails = !showInvoiceExtraDetails">
+          <svg
+            class="bh-chev"
+            :class="{ open: showInvoiceExtraDetails }"
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <polyline points="9 18 15 12 9 6" />
+          </svg>
+          <span>{{ showInvoiceExtraDetails ? 'Tutup detail opsional' : 'Tambah detail opsional (PIC kegiatan, catatan khusus)' }}</span>
+        </button>
+        <div v-if="showInvoiceExtraDetails" class="extra-accordion-panel extra-2col">
+          <div class="field">
+            <label>Nama PIC Kegiatan <span class="opt-tag">Opsional</span></label>
+            <input v-model="invoiceForm.picName" type="text" class="input" placeholder="Contoh: Rina / Tim MICE" />
+          </div>
+          <div class="field">
+            <label>Catatan Klausul Khusus <span class="opt-tag">Opsional</span></label>
+            <input v-model="invoiceForm.notes" type="text" class="input" placeholder="Otomatis terisi klausul pajak sesuai profil klien..." />
+          </div>
         </div>
 
         <ScheduleEditor

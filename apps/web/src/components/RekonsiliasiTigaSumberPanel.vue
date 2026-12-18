@@ -5,7 +5,6 @@
  * Server tetap memeriksa permission dan status; tampilan ini hanya memudahkan.
  */
 import { computed, ref, onMounted, watch } from 'vue';
-import { useRoute } from 'vue-router';
 import { apiFetch, fetchApiBlob } from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import Select from 'primevue/select';
@@ -201,19 +200,6 @@ async function run<T>(fn: () => Promise<T>, okMsg?: string): Promise<T | null> {
     return null;
   } finally {
     busy.value = false;
-  }
-}
-
-async function autoMatch() {
-  const res = await run(() =>
-    apiFetch<{ matched: number }>('/reconciliation/three-way/auto-match', {
-      method: 'POST',
-      body: JSON.stringify({ from: filters.value.from, to: filters.value.to }),
-    })
-  );
-  if (res) {
-    infoMsg.value = `${res.data.matched} mutasi bank dicocokkan otomatis (nominal persis, tanggal H atau H+1).`;
-    await load();
   }
 }
 
@@ -502,13 +488,14 @@ const canRecordDiscrepancy = computed(
 const canFinalize = computed(() => Boolean(canEditDetail.value && detail.value?.result === 'COCOK' && auth.hasPermission('revenue:finalize')));
 const canEditDetail = computed(() => Boolean(detail.value && !detail.value.locked && ['UNIT_VERIFIED', 'PENDING_APPROVAL'].includes(detail.value.status)));
 
-const route = useRoute();
-// Dibuka dari alert finalisasi Buku Harian (?no=<nomor bukti>): saring tabel dan langsung buka detailnya.
+// Dibuka dari alert finalisasi Buku Harian: nomor bukti dikirim lewat history state (bukan query URL),
+// tabel tetap menampilkan semua baris dan detail bukti itu langsung dibuka.
 onMounted(async () => {
   await load();
-  const no = typeof route.query.no === 'string' ? route.query.no : '';
+  const no = typeof window.history.state?.openReceipt === 'string' ? window.history.state.openReceipt : '';
   if (!no) return;
-  searchQuery.value = no;
+  const { openReceipt: _omit, ...rest } = window.history.state;
+  window.history.replaceState(rest, '');
   const row = rows.value.find((r) => r.receiptNumber === no);
   if (row) openDetail(row);
 });
@@ -530,17 +517,6 @@ onMounted(async () => {
           <input v-model="filters.from" type="date" class="pill-select" aria-label="Dari tanggal" required @change="load" />
           <span class="tw-range-sep">s.d.</span>
           <input v-model="filters.to" type="date" class="pill-select" aria-label="Sampai tanggal" required @change="load" />
-        </div>
-        <div class="dropx-toolbar-right">
-          <button
-            type="button"
-            class="pill-btn-navy"
-            :disabled="busy"
-            title="Pasangkan Buku Harian non-tunai dengan mutasi yang nominalnya sama persis dan tanggalnya H atau H+1"
-            @click="autoMatch"
-          >
-            Cocokkan Mutasi Otomatis
-          </button>
         </div>
       </form>
 

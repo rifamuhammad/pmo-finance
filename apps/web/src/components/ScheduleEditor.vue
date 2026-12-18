@@ -6,6 +6,7 @@
  */
 import { computed } from 'vue';
 import { schedulePaidAmount, type ScheduleForm } from '../utils/invoiceSchedule';
+import CurrencyInput from './CurrencyInput.vue';
 
 const props = defineProps<{ modelValue: ScheduleForm; total: number; requiredStage?: string; bhAmount?: number }>();
 const emit = defineEmits<{ (e: 'update:modelValue', v: ScheduleForm): void }>();
@@ -30,7 +31,7 @@ function addTermin() {
 function removeTermin(i: number) {
   update((f) => f.termins.splice(i, 1));
 }
-function setRow(kind: 'dp' | 'termin' | 'pelunasan', i: number, key: 'amount' | 'dueDate', value: string) {
+function setRow(kind: 'dp' | 'termin' | 'pelunasan', i: number, key: 'amount' | 'dueDate', value: string | number) {
   update((f) => {
     const v = key === 'amount' ? Math.max(0, Math.round(Number(value || 0))) : value;
     if (kind === 'dp' && f.dp) (f.dp as any)[key] = v;
@@ -64,35 +65,15 @@ const bhMismatch = computed(() => {
     <div class="se-rows">
       <div v-if="form.dp" class="se-row">
         <span class="se-label">DP</span>
-        <input
-          type="number"
-          min="0"
-          step="1"
-          class="input"
-          :value="form.dp.amount || ''"
-          :disabled="form.dp.locked"
-          placeholder="Nominal DP"
-          @input="setRow('dp', 0, 'amount', ($event.target as HTMLInputElement).value)"
-        />
-        <input type="date" class="input" :value="form.dp.dueDate" :disabled="form.dp.locked" @input="setRow('dp', 0, 'dueDate', ($event.target as HTMLInputElement).value)" />
-        <span class="se-x" />
+        <CurrencyInput :model-value="form.dp.amount" :disabled="form.dp.locked" placeholder="Nominal DP" @update:model-value="setRow('dp', 0, 'amount', $event)" />
+        <input type="date" class="input se-date-wide" :value="form.dp.dueDate" :disabled="form.dp.locked" @input="setRow('dp', 0, 'dueDate', ($event.target as HTMLInputElement).value)" />
       </div>
 
       <div v-for="(t, i) in form.termins" :key="i" class="se-row">
         <span class="se-label">Termin {{ i + 1 }}</span>
-        <input
-          type="number"
-          min="0"
-          step="1"
-          class="input"
-          :value="t.amount || ''"
-          :disabled="t.locked"
-          placeholder="Nominal termin"
-          @input="setRow('termin', i, 'amount', ($event.target as HTMLInputElement).value)"
-        />
-        <input type="date" class="input" :value="t.dueDate" :disabled="t.locked" @input="setRow('termin', i, 'dueDate', ($event.target as HTMLInputElement).value)" />
+        <CurrencyInput :model-value="t.amount" :disabled="t.locked" placeholder="Nominal termin" @update:model-value="setRow('termin', i, 'amount', $event)" />
+        <input type="date" class="input" :class="{ 'se-date-wide': !canRemoveTermin(i) }" :value="t.dueDate" :disabled="t.locked" @input="setRow('termin', i, 'dueDate', ($event.target as HTMLInputElement).value)" />
         <button v-if="canRemoveTermin(i)" type="button" class="se-x se-del" title="Hapus termin" @click="removeTermin(i)">&times;</button>
-        <span v-else class="se-x" />
       </div>
 
       <div class="se-row se-pel">
@@ -103,12 +84,11 @@ const bhMismatch = computed(() => {
         </div>
         <input
           type="date"
-          class="input"
+          class="input se-date-wide"
           :value="form.pelunasan.dueDate"
           :disabled="remainder <= 0 || form.pelunasan.locked"
           @input="setRow('pelunasan', 0, 'dueDate', ($event.target as HTMLInputElement).value)"
         />
-        <span class="se-x" />
       </div>
     </div>
 
@@ -129,10 +109,12 @@ const bhMismatch = computed(() => {
 .se-rows { display: flex; flex-direction: column; gap: 6px; }
 .se-row { display: grid; grid-template-columns: 90px minmax(0, 1fr) 160px 28px; gap: 8px; align-items: center; }
 .se-label { font-size: 0.84rem; font-weight: 600; color: #334155; }
-.se-auto { height: 40px; display: flex; flex-direction: column; justify-content: center; padding: 0 12px; border-radius: 10px; background: #eef2f7; font-weight: 600; font-size: 0.88rem; color: #0f172a; }
+.se-auto { height: 44px; display: flex; flex-direction: column; justify-content: center; padding: 0 12px; border-radius: 10px; background: #eef2f7; font-weight: 600; font-size: 0.88rem; color: #0f172a; }
 .se-auto small { font-weight: 400; font-size: 0.7rem; color: #64748b; }
 .se-neg { background: #fee2e2; color: #991b1b; }
 .se-x { width: 28px; height: 28px; }
+/* Baris tanpa tombol hapus: kolom tanggal melebar sampai tepi kanan. */
+.se-date-wide { grid-column: 3 / -1; }
 .se-del { border: none; background: #fee2e2; color: #b91c1c; border-radius: 8px; cursor: pointer; font-size: 1rem; line-height: 1; }
 .se-add {
   align-self: flex-start; display: inline-flex; align-items: center; gap: 6px;
