@@ -386,6 +386,9 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       const lineId = (await prisma.paymentSourceLine.findFirstOrThrow({ where: { paymentId: draft.id } })).id;
       const cash = await request(app).post(`/api/v1/reconciliation/three-way/source-lines/${lineId}/cash-check`).set(bend).send({ result: 'COCOK' });
       expect(cash.status).toBe(200);
+      expect(
+        (await request(app).post('/api/v1/reports/attachments').set(bend).send({ module: 'FAKTUR_PAJAK', entityId: inv.id, documentType: 'FAKTUR_PAJAK', fileName: 'faktur.png', dataUrl: PNG })).status
+      ).toBe(201);
       const faktur = await request(app)
         .put(`/api/v1/reconciliation/three-way/invoices/${inv.id}/faktur`)
         .set(bend)
@@ -450,6 +453,9 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect((await request(app).post(`${BASE}/${dp.id}/submit`).set(staff).send({})).status).toBe(200);
       const dpLine = (await prisma.paymentSourceLine.findFirstOrThrow({ where: { paymentId: dp.id } })).id;
       expect((await request(app).post(`/api/v1/reconciliation/three-way/source-lines/${dpLine}/cash-check`).set(bend).send({ result: 'COCOK' })).status).toBe(200);
+      expect(
+        (await request(app).post('/api/v1/reports/attachments').set(bend).send({ module: 'FAKTUR_PAJAK', entityId: inv.id, documentType: 'FAKTUR_PAJAK', fileName: 'faktur.png', dataUrl: PNG })).status
+      ).toBe(201);
       const faktur = await request(app)
         .put(`/api/v1/reconciliation/three-way/invoices/${inv.id}/faktur`)
         .set(bend)

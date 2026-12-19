@@ -901,6 +901,9 @@ threeWayRouter.put('/invoices/:id/faktur', requirePermission('revenue:reconcile'
         where: { customerInvoiceId: inv.id, revenueType: { not: null }, approvalStatus: FINAL },
       });
       if (finalLinked > 0) throw new AppError(409, 'LOCKED_FINAL', `Pendapatan untuk invoice ${inv.docNumber} sudah Final; faktur tidak bisa diubah.`);
+      // File faktur pajak dari Coretax wajib diunggah sebelum data faktur disimpan.
+      const files = await tx.fileAttachment.count({ where: { module: 'FAKTUR_PAJAK', entityId: inv.id } });
+      if (files === 0) throw new AppError(400, 'FAKTUR_FILE_REQUIRED', 'Unggah file faktur pajak dulu sebelum menyimpan data faktur.');
 
       const duplicate = await tx.fakturPajak.findUnique({ where: { nomorFaktur: body.nomorFaktur } });
       if (duplicate && duplicate.customerInvoiceId !== inv.id) {

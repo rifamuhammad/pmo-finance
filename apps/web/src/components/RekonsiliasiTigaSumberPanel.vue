@@ -10,6 +10,7 @@ import { useAuthStore } from '../stores/auth';
 import Select from 'primevue/select';
 import ModalDialog from './ModalDialog.vue';
 import LampiranPanel from './LampiranPanel.vue';
+import SideAlert from './SideAlert.vue';
 
 type Status = 'COCOK' | 'SELISIH' | 'BELUM_ADA';
 // Belum Lengkap: masih ada bagian yang belum diisi. Selisih: ada beda angka.
@@ -517,8 +518,29 @@ const fakturCompare = computed(() => {
   return { dpp: diff(fakturForm.value.dpp, inv?.dppPpn), ppn: diff(fakturForm.value.ppn, inv?.ppnAmount) };
 });
 
+const fakturFileCount = ref(0);
+// Alert dari kanan: daftar isian yang perlu diperbaiki sebelum Simpan.
+const sideAlert = ref<{ open: boolean; title: string; items: string[] }>({ open: false, title: '', items: [] });
+function fakturProblems(): string[] {
+  const f = fakturForm.value;
+  const out: string[] = [];
+  if (!f.nomorFaktur.trim()) out.push('Nomor faktur belum diisi.');
+  else if (fakturDigits.value !== 17) out.push(`Nomor faktur harus 17 digit (sekarang ${fakturDigits.value} digit).`);
+  if (!f.tanggalFaktur) out.push('Tanggal faktur belum diisi.');
+  if (!f.dpp.trim()) out.push('DPP belum diisi.');
+  if (!f.ppn.trim()) out.push('PPN belum diisi.');
+  if (fakturFileCount.value === 0) out.push('File faktur pajak belum diunggah.');
+  return out;
+}
+
 async function saveFaktur() {
-  if (!detail.value?.invoice.id) return;
+  if (!detail.value?.invoice.id || busy.value) return;
+  const problems = fakturProblems();
+  if (problems.length) {
+    sideAlert.value = { open: true, title: 'Faktur pajak belum bisa disimpan', items: problems };
+    return;
+  }
+  sideAlert.value.open = false;
   const res = await run(
     () =>
       apiFetch(`/reconciliation/three-way/invoices/${detail.value!.invoice.id}/faktur`, {
@@ -875,12 +897,8 @@ onMounted(async () => {
                   </div>
                 </template>
               </Select>
-              <button
-                type="button"
-                class="pill-btn-navy"
-                :disabled="busy || !invoicePickChanged"
-                @click="saveInvoice"
-              >
+              <!-- Invoice yang sudah tertaut dari Buku Harian tidak perlu disimpan lagi; tombol muncul hanya saat pilihan diganti. -->
+              <button v-if="invoicePickChanged" type="button" class="pill-btn-navy" :disabled="busy" @click="saveInvoice">
                 Simpan
               </button>
             </div>
@@ -969,7 +987,7 @@ onMounted(async () => {
                 </p>
               </div>
 
-              <form v-if="canEditDetail" class="tw-fp-card" @submit.prevent="saveFaktur">
+              <form v-if="canEditDetail" class="tw-fp-card" novalidate @submit.prevent="saveFaktur">
                 <div class="tw-fp-grid">
                   <label class="tw-fp-field">
                     <span class="tw-fp-label">Nomor faktur</span>
@@ -996,34 +1014,44 @@ onMounted(async () => {
                       Invoice {{ idr(detail.invoice.ppnAmount) }}<template v-if="fakturCompare.ppn === 0"> · sesuai</template><template v-else> · beda {{ idr(fakturCompare.ppn) }}</template>
                     </small>
                   </label>
+                  <div class="tw-fp-field tw-fp-span">
+                    <span class="tw-fp-label">File faktur pajak <em class="tw-fp-req" :class="{ done: fakturFileCount > 0 }">wajib</em></span>
+                    <LampiranPanel
+                      module="FAKTUR_PAJAK"
+                      :entity-id="detail.invoice.id"
+                      :document-types="[{ value: 'FAKTUR_PAJAK', label: 'File faktur pajak' }]"
+                      :can-upload="true"
+                      compact
+                      @change="fakturFileCount = $event"
+                    />
+                  </div>
                 </div>
                 <div class="tw-fp-foot">
                   <span v-if="detail.faktur.nomorFaktur" class="tw-fp-saved">
                     Tersimpan: <span class="mono">{{ detail.faktur.nomorFaktur }}</span>
                   </span>
-                  <button type="submit" class="pill-btn-navy" :disabled="busy">Simpan faktur</button>
+                  <button type="submit" class="pill-btn-navy">Simpan faktur</button>
                 </div>
               </form>
 
-              <div v-else-if="detail.faktur.nomorFaktur" class="tw-fp-card tw-fp-view">
-                <div><span>Nomor faktur</span><strong class="mono">{{ detail.faktur.nomorFaktur }}</strong></div>
-                <div><span>Tanggal</span><strong>{{ detail.faktur.tanggalFaktur }}</strong></div>
-                <div><span>DPP</span><strong>{{ idr(detail.faktur.dpp) }}</strong></div>
-                <div><span>PPN</span><strong>{{ idr(detail.faktur.ppn) }}</strong></div>
-              </div>
-
-              <div class="tw-fp-files">
-                <div class="tw-fp-files-head">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg>
-                  <strong>File faktur pajak</strong>
-                  <span class="tw-muted">PDF dari Coretax</span>
+              <div v-else class="tw-fp-card">
+                <div v-if="detail.faktur.nomorFaktur" class="tw-fp-view">
+                  <div><span>Nomor faktur</span><strong class="mono">{{ detail.faktur.nomorFaktur }}</strong></div>
+                  <div><span>Tanggal</span><strong>{{ detail.faktur.tanggalFaktur }}</strong></div>
+                  <div><span>DPP</span><strong>{{ idr(detail.faktur.dpp) }}</strong></div>
+                  <div><span>PPN</span><strong>{{ idr(detail.faktur.ppn) }}</strong></div>
                 </div>
-                <LampiranPanel
-                  module="FAKTUR_PAJAK"
-                  :entity-id="detail.invoice.id"
-                  :document-types="[{ value: 'FAKTUR_PAJAK', label: 'File faktur pajak' }]"
-                  :can-upload="canEditDetail"
-                />
+                <p v-else class="tw-muted">Faktur pajak belum diisi.</p>
+                <div class="tw-fp-field">
+                  <span class="tw-fp-label">File faktur pajak</span>
+                  <LampiranPanel
+                    module="FAKTUR_PAJAK"
+                    :entity-id="detail.invoice.id"
+                    :document-types="[{ value: 'FAKTUR_PAJAK', label: 'File faktur pajak' }]"
+                    :can-upload="false"
+                    compact
+                  />
+                </div>
               </div>
             </template>
           </div>
@@ -1162,6 +1190,7 @@ onMounted(async () => {
         </div>
       </div>
     </ModalDialog>
+    <SideAlert :open="sideAlert.open" :title="sideAlert.title" :items="sideAlert.items" @close="sideAlert.open = false" />
   </section>
 </template>
 
@@ -1412,6 +1441,10 @@ onMounted(async () => {
 .tw-fp-hint.ok { color: #047857; }
 .tw-fp-hint.ok::before { content: '✓'; font-weight: 700; }
 .tw-fp-hint.warn { color: #b45309; }
+.tw-fp-req { font-style: normal; font-size: 0.68rem; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: #fee2e2; color: #b91c1c; }
+.tw-fp-req.done { background: #d1fae5; color: #047857; }
+.tw-fp-span { grid-column: 1 / -1; }
+.tw-fp-field > .tw-fp-label { display: flex; align-items: center; gap: 8px; }
 .tw-fp-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid #f1f5f9; }
 .tw-fp-foot .pill-btn-navy { margin-left: auto; }
 .tw-fp-saved { font-size: 0.76rem; color: #047857; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 3px 10px; border-radius: 999px; }
@@ -1419,9 +1452,6 @@ onMounted(async () => {
 .tw-fp-view > div { display: flex; flex-direction: column; gap: 2px; }
 .tw-fp-view span { font-size: 0.74rem; color: #64748b; }
 .tw-fp-view strong { font-size: 0.86rem; color: #0f172a; }
-.tw-fp-files { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 12px; border: 1px dashed #cbd5e1; background: #fafbfc; }
-.tw-fp-files-head { display: flex; align-items: center; gap: 8px; color: #034693; }
-.tw-fp-files-head strong { font-size: 0.82rem; color: #111827; font-weight: 600; }
 .pill-btn-danger { height: 36px; padding: 0 14px; border: none; border-radius: 8px; background: #dc2626; color: #fff; font-size: 13.5px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .pill-btn-danger:hover:not(:disabled) { background: #b91c1c; }
 .pill-btn-danger:disabled { opacity: 0.55; cursor: not-allowed; }
