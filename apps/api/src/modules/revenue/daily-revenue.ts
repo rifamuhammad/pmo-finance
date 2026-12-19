@@ -98,7 +98,7 @@ async function invoiceCustomerIncomplete(tx: any, customerInvoiceId: string | nu
  * Data pelanggan sudah dilengkapi Staf Unit: catatan harian yang menunggu pelanggan ini dilepas
  * dan yang sudah dikirim langsung masuk antrean Bendahara.
  */
-export async function releaseCustomerPendingRevenues(tx: any, customerId: string, actorName: string) {
+export async function releaseCustomerPendingRevenues(tx: any, customerId: string, actor: TreasurerActor) {
   const pending = await tx.payment.findMany({
     where: { customerDataPending: true, customerInvoice: { is: { customerId } } },
     include: { businessUnit: true },
@@ -106,18 +106,41 @@ export async function releaseCustomerPendingRevenues(tx: any, customerId: string
   if (pending.length === 0) return 0;
   await tx.payment.updateMany({ where: { id: { in: pending.map((p: any) => p.id) } }, data: { customerDataPending: false } });
   for (const p of pending) {
-    if (p.approvalStatus === SUBMITTED && p.status !== 'VOID') await notifyTreasurer(tx, p, actorName);
+    if (p.approvalStatus === SUBMITTED && p.status !== 'VOID') await notifyTreasurer(tx, p, actor);
   }
   return pending.length;
 }
 
-async function notifyTreasurer(tx: any, payment: any, actorName: string) {
+/**
+ * Catatan masuk antrean Bendahara. FIN-33: Manager Unit tidak lagi memverifikasi ulang, jadi selisih yang
+ * dikembalikan untuk koreksi menjadi Dikoreksi saat catatan hasil koreksi sampai lagi di Bendahara.
+ */
+type TreasurerActor = { userId?: string | null; fullName: string; roleCode?: string | null };
+
+async function notifyTreasurer(tx: any, payment: any, actor: TreasurerActor) {
+  const corrected = await markDiscrepancyCorrected(tx, payment.id);
+  if (corrected.length) {
+    await recordAuditLog(
+      {
+        actorId: actor.userId ?? null,
+        actorName: actor.fullName,
+        actorRole: actor.roleCode ?? 'STAFF_UNIT',
+        module: 'REVENUE',
+        action: 'DISCREPANCY_CORRECTED',
+        entityType: 'RevenueDiscrepancy',
+        entityId: corrected[0],
+        entityCode: payment.receiptNumber,
+        summary: `Pendapatan ${payment.receiptNumber} dikoreksi Staf Unit; selisih kembali ke rekonsiliasi Bendahara`,
+      },
+      tx as typeof prisma
+    );
+  }
   await pushNotification(tx, {
     roleCode: REVENUE_APPROVER_ROLE,
     category: 'APPROVAL_REQUIRED',
     title: `Pendapatan Harian ${payment.receiptNumber}`,
     message: compactParts([
-      `Dikirim ${shortActorName(actorName)}`,
+      `Dikirim ${shortActorName(actor.fullName)}`,
       shortUnitCode(payment.businessUnit?.code),
       payment.revenueType === 'INTERNAL_UT' ? 'Internal UT' : 'Eksternal',
       formatIdrCompact(payment.grossAmount),
@@ -1032,7 +1055,7 @@ export async function linkInvoiceToDailyRevenue(
       }
       const after = await reloadDailyRevenue(tx, id);
       // Sudah dikirim Staf Unit: setelah invoice lengkap langsung masuk antrean Bendahara.
-      if (after.approvalStatus === SUBMITTED && !opts.byTreasurer && !after.customerDataPending) await notifyTreasurer(tx, after, req.user!.fullName);
+      if (after.approvalStatus === SUBMITTED && !opts.byTreasurer && !after.customerDataPending) await notifyTreasurer(tx, after, req.user!);
       await recordAuditLog(
         {
           ...auditBase(req),
@@ -1195,7 +1218,7 @@ dailyRevenueRouter.post('/:id/submit', requirePermission('revenue:submit'), asyn
       }
 
       // Tanpa invoice, catatan menunggu Lengkapi Invoice oleh Staf Unit. Dengan invoice, langsung ke Bendahara.
-      if (payment.customerInvoiceId && !customerDataPending) await notifyTreasurer(tx, payment, req.user!.fullName);
+      if (payment.customerInvoiceId && !customerDataPending) await notifyTreasurer(tx, payment, req.user!);
 
       await recordAuditLog(
         {
@@ -1346,6 +1369,23 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
         throw new AppError(409, 'RECONCILIATION_NOT_MATCHED', 'Rekonsiliasi tiga sumber belum Cocok. Selesaikan dulu sebelum finalisasi.', {
           reasons: recon?.reasons ?? [],
         });
+      }
+      // FIN-33: selisih yang menunggu koreksi tidak boleh tertinggal terbuka setelah pendapatannya Final.
+      if (recon.result === 'COCOK') {
+        const corrected = await markDiscrepancyCorrected(tx, id);
+        if (corrected.length) {
+          await recordAuditLog(
+            {
+              ...auditBase(req),
+              action: 'DISCREPANCY_CORRECTED',
+              entityType: 'RevenueDiscrepancy',
+              entityId: corrected[0],
+              entityCode: payment.receiptNumber,
+              summary: `Pendapatan ${payment.receiptNumber} difinalisasi dengan rekonsiliasi Cocok; selisih ditutup sebagai Dikoreksi`,
+            },
+            tx as typeof prisma
+          );
+        }
       }
 
       const actor = { userId: req.user!.userId, fullName: req.user!.fullName };

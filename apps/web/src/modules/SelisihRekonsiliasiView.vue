@@ -146,6 +146,9 @@ const canAccept = computed(
     detail.value.currentResult !== 'COCOK'
 );
 
+/** Selesai: diterima Bendahara, atau sudah dikoreksi dan pendapatannya Final. */
+const isSettled = (d: Discrepancy) => d.status === 'BELUM_TERVERIFIKASI' || (d.status === 'DIKOREKSI' && d.payment.status === 'APPROVED');
+
 const unitShort = (code: string | null | undefined) => (code || '').replace(/^BU-/, '');
 const unitOptions = computed(() => [...new Set(items.value.map((d) => d.payment.businessUnitCode).filter(Boolean) as string[])].sort());
 const scopedItems = computed(() => {
@@ -166,12 +169,12 @@ const tabCounts = computed(() => {
 const visibleItems = computed(() => (statusTab.value ? scopedItems.value.filter((d) => d.status === statusTab.value) : scopedItems.value));
 const pickTab = (t: StatusTab) => (statusTab.value = statusTab.value === t ? '' : t);
 const kpi = computed(() => {
-  const open = items.value.filter((d) => d.status !== 'BELUM_TERVERIFIKASI');
+  const open = items.value.filter((d) => !isSettled(d));
   return {
     openCount: open.length,
     openAmount: open.reduce((sum, d) => sum + Math.abs(Number(d.amount || 0)), 0),
     waitingUnit: items.value.filter((d) => d.status === 'SELISIH').length,
-    waitingTreasurer: items.value.filter((d) => ['DIKONFIRMASI_MU', 'DIKOREKSI'].includes(d.status)).length,
+    waitingTreasurer: open.filter((d) => ['DIKONFIRMASI_MU', 'DIKOREKSI'].includes(d.status)).length,
     accepted: items.value.filter((d) => d.status === 'BELUM_TERVERIFIKASI').length,
   };
 });
@@ -181,7 +184,7 @@ const steps = computed(() => {
   if (!d) return { unit: 'todo', resolve: 'todo' };
   return {
     unit: d.unitExplanation ? 'done' : 'current',
-    resolve: d.resolvedAt ? 'done' : d.unitExplanation ? 'current' : 'todo',
+    resolve: d.resolvedAt || isSettled(d) ? 'done' : d.unitExplanation ? 'current' : 'todo',
   };
 });
 onMounted(async () => {
@@ -429,6 +432,10 @@ onMounted(async () => {
             <template v-if="detail.resolvedAt">
               <div class="sl-quote">{{ detail.resolutionNote }}</div>
               <div class="sl-by">Diterima {{ detail.resolvedByName }} · {{ when(detail.resolvedAt) }}</div>
+            </template>
+            <template v-else-if="isSettled(detail)">
+              <div class="sl-quote">Dikoreksi Staf Unit. Rekonsiliasi ulang Cocok dan pendapatan {{ detail.payment.receiptNumber }} sudah Final.</div>
+              <div v-if="detail.correctedAt" class="sl-by">Dikoreksi · {{ when(detail.correctedAt) }}</div>
             </template>
             <form v-else-if="canAccept" class="sl-form" @submit.prevent="accept">
               <label class="sl-label">Alasan menerima selisih</label>

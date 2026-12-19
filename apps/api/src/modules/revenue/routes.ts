@@ -356,7 +356,7 @@ revenueRouter.put('/customers/:id', requirePermission('revenue:create'), async (
       // Pelanggan Bisnis baru yang sekarang sudah lengkap: Buku Harian yang menunggunya terkirim ke Bendahara.
       if (!updatedRow.dataComplete && isCustomerDataComplete(updatedRow)) {
         const row = await tx.customer.update({ where: { id: updatedRow.id }, data: { dataComplete: true } });
-        const count = await releaseCustomerPendingRevenues(tx, row.id, req.user!.fullName);
+        const count = await releaseCustomerPendingRevenues(tx, row.id, req.user!);
         return { updated: row, released: count };
       }
       return { updated: updatedRow, released: 0 };
