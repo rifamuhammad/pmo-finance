@@ -225,6 +225,13 @@ describe('FIN-32 Rekonsiliasi Tiga Sumber Data', () => {
       // Faktur dengan DPP salah: Selisih. Diperbaiki: Cocok.
       const fakturPath = `${TW}/invoices/${inv.id}/faktur`;
       const nomor = `010.000-26.${tag.slice(0, 8).replace(/[a-f]/g, '7')}`;
+      // File faktur wajib diunggah dulu.
+      const noFile = await request(app).put(fakturPath).set(auth('bendahara')).send({ nomorFaktur: nomor, tanggalFaktur: DAY, dpp: '1351351.35', ppn: '148648.65' });
+      expect(noFile.status).toBe(400);
+      expect(noFile.body.error.code).toBe('FAKTUR_FILE_REQUIRED');
+      expect(
+        (await request(app).post('/api/v1/reports/attachments').set(auth('bendahara')).send({ module: 'FAKTUR_PAJAK', entityId: inv.id, documentType: 'FAKTUR_PAJAK', fileName: 'faktur.png', dataUrl: PNG })).status
+      ).toBe(201);
       expect((await request(app).put(fakturPath).set(auth('bendahara')).send({ nomorFaktur: nomor, tanggalFaktur: DAY, dpp: '1350000', ppn: '148648.65' })).status).toBe(200);
       row = await rowOf(rev.id);
       expect(row.faktur.status).toBe('SELISIH');

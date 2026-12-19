@@ -8,6 +8,7 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { AppError, requirePermission } from '../../middleware/auth.js';
 import { registerAttachmentTarget } from '../attachments/registry.js';
 import { linkInvoiceToDailyRevenue } from '../revenue/daily-revenue.js';
+import { scheduleView, stageLabel } from '../revenue/installments.js';
 
 /**
  * FIN-32 Rekonsiliasi Tiga Sumber Data (three way matching).
@@ -57,6 +58,7 @@ const rupiah = (cents: bigint) => {
 const paymentInclude = {
   businessUnit: { select: { id: true, code: true, name: true } },
   sourceLines: { orderBy: { createdAt: 'asc' as const } },
+  invoiceInstallment: true,
   customerInvoice: {
     select: {
       id: true,
@@ -106,13 +108,25 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
           .reduce((sum, o) => sum + toCents(o.grossAmount), 0n)
       : 0n;
     const balanceBeforeCents = toCents(inv.balanceDue) + paidFromHere;
-    const partial = p.paymentStage === 'UANG_MUKA' || p.paymentStage === 'TERMIN';
-    const expectedCents = partial ? (grossCents <= balanceBeforeCents ? grossCents : balanceBeforeCents) : balanceBeforeCents;
+    // Jadwal invoice: catatan membayar satu item (DP / Termin ke-n / Pelunasan) dan nominalnya harus sama persis.
+    const inst = p.invoiceInstallment;
+    const instLabel = inst ? stageLabel(inst.stage, inst.terminNo) : null;
+    const partial = !inst && (p.paymentStage === 'UANG_MUKA' || p.paymentStage === 'TERMIN');
+    const expectedCents = inst
+      ? toCents(inst.amount)
+      : partial
+        ? grossCents <= balanceBeforeCents
+          ? grossCents
+          : balanceBeforeCents
+        : balanceBeforeCents;
     const diff = grossCents - expectedCents;
     let status: ComponentStatus = 'COCOK';
     if (inv.status === 'VOID') {
       status = 'SELISIH';
       reasons.push(`Invoice ${inv.docNumber} sudah dibatalkan.`);
+    } else if (inst && diff !== 0n) {
+      status = 'SELISIH';
+      reasons.push(`Nominal pendapatan ${rupiah(grossCents)} berbeda dengan ${instLabel} invoice ${inv.docNumber} ${rupiah(expectedCents)}.`);
     } else if (diff !== 0n) {
       status = 'SELISIH';
       reasons.push(
@@ -135,6 +149,9 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
       // Nominal yang ditagih untuk catatan ini: seluruh sisa tagihan, atau nominal DP/termin.
       expectedAmount: fromCents(expectedCents),
       paymentStage: p.paymentStage,
+      installmentId: inst?.id ?? null,
+      installmentLabel: instLabel,
+      installmentDueDate: inst ? isoDate(inst.dueDate) : null,
       difference: fromCents(diff),
     };
   }
@@ -242,6 +259,19 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
     sources.some((s) => s.status === 'SELISIH');
   const result: ThreeWayResult = allCocok ? 'COCOK' : anySelisih ? 'SELISIH' : 'BELUM_LENGKAP';
 
+  // Nominal selisih resmi otomatis: selisih invoice dibanding total selisih mutasi (sudah dikurangi MDR),
+  // diambil yang terbesar supaya satu salah catat Buku Harian tidak terhitung dua kali di invoice dan mutasi.
+  const invoiceDiffCents = (invoice.status as ComponentStatus) === 'SELISIH' && invoice.difference ? abs(toCents(invoice.difference as string)) : 0n;
+  const bankDiffCents = sources.reduce((sum, s) => {
+    if (s.kind !== 'BANK' || !s.bank || s.status !== 'SELISIH') return sum;
+    return sum + abs(toCents(s.bank.difference) + (s.mdrFee ? toCents(s.mdrFee) : 0n));
+  }, 0n);
+  const discrepancyAmount = {
+    invoice: fromCents(invoiceDiffCents),
+    bank: fromCents(bankDiffCents),
+    total: fromCents(invoiceDiffCents > bankDiffCents ? invoiceDiffCents : bankDiffCents),
+  };
+
   return {
     paymentId: p.id,
     receiptNumber: p.receiptNumber,
@@ -263,7 +293,12 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
     faktur,
     sources,
     discrepancy,
+    discrepancyAmount,
   };
+}
+
+function abs(v: bigint) {
+  return v < 0n ? -v : v;
 }
 
 export type ThreeWayRow = ReturnType<typeof evaluate>;
@@ -274,6 +309,10 @@ export interface DiscrepancyInfo {
   docNumber: string;
   status: string;
   resolvedAt: string | null;
+  amount: string;
+  cause: string;
+  createdByName: string | null;
+  createdAt: string;
 }
 
 /** Menghitung hasil rekonsiliasi untuk pembayaran yang dicari dengan filter. */
@@ -305,13 +344,22 @@ export async function computeThreeWay(db: Prisma.TransactionClient | typeof pris
     ? await db.revenueDiscrepancy.findMany({
         where: { paymentId: { in: payments.map((p) => p.id) } },
         orderBy: { createdAt: 'desc' },
-        select: { id: true, docNumber: true, status: true, paymentId: true, resolvedAt: true },
+        select: { id: true, docNumber: true, status: true, paymentId: true, resolvedAt: true, amount: true, cause: true, createdByName: true, createdAt: true },
       })
     : [];
   const latest = new Map<string, DiscrepancyInfo>();
   for (const d of discrepancies) {
     if (!latest.has(d.paymentId)) {
-      latest.set(d.paymentId, { id: d.id, docNumber: d.docNumber, status: d.status, resolvedAt: d.resolvedAt ? d.resolvedAt.toISOString() : null });
+      latest.set(d.paymentId, {
+        id: d.id,
+        docNumber: d.docNumber,
+        status: d.status,
+        resolvedAt: d.resolvedAt ? d.resolvedAt.toISOString() : null,
+        amount: fromCents(toCents(d.amount)),
+        cause: d.cause,
+        createdByName: d.createdByName,
+        createdAt: d.createdAt.toISOString(),
+      });
     }
   }
   return payments.map((p) => evaluate(p, bankBySourceLine, proofIds, latest.get(p.id) ?? null));
@@ -503,7 +551,7 @@ function audit(req: Request, data: { action: string; entityType: string; entityI
 async function loadEditableSourceLine(db: Prisma.TransactionClient | typeof prisma, id: string) {
   const line = await db.paymentSourceLine.findUnique({
     where: { id },
-    include: { payment: { select: { id: true, receiptNumber: true, approvalStatus: true, customerInvoiceId: true, revenueType: true, status: true, paymentDate: true } } },
+    include: { payment: { select: { id: true, receiptNumber: true, approvalStatus: true, customerInvoiceId: true, customerDataPending: true, revenueType: true, status: true, paymentDate: true } } },
   });
   if (!line || !line.payment.revenueType || line.payment.status === 'VOID') {
     throw new AppError(404, 'SOURCE_LINE_NOT_FOUND', 'Sumber bayar pendapatan tidak ditemukan.');
@@ -780,18 +828,31 @@ threeWayRouter.get('/payments/:id/invoice-candidates', requirePermission('revenu
       },
       include: {
         customer: { select: { name: true } },
+        installments: true,
         payments: {
-          where: { revenueType: { not: null }, status: { not: 'VOID' }, approvalStatus: { in: ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED'] } },
-          select: { id: true, receiptNumber: true },
+          where: { status: { not: 'VOID' } },
+          select: {
+            id: true,
+            receiptNumber: true,
+            status: true,
+            approvalStatus: true,
+            revenueType: true,
+            invoiceInstallmentId: true,
+            grossAmount: true,
+            paymentStage: true,
+            paymentDate: true,
+            createdAt: true,
+          },
         },
       },
       orderBy: { issueDate: 'desc' },
       take: 500,
     });
     const data = invoices
-      // Invoice yang sedang dibayar catatan lain tidak ditawarkan.
-      .filter((inv) => inv.id === payment.customerInvoiceId || inv.payments.every((p) => p.id === payment.id))
-      .map((inv) => ({
+      .map((inv) => ({ inv, schedule: scheduleView(inv) }))
+      // Invoice ditawarkan kalau masih punya item jadwal yang belum dibayar (atau item milik catatan ini).
+      .filter(({ inv, schedule }) => inv.id === payment.customerInvoiceId || schedule.some((it) => it.state === 'BELUM'))
+      .map(({ inv, schedule }) => ({
         id: inv.id,
         docNumber: inv.docNumber,
         customerName: inv.customer?.name ?? null,
@@ -804,6 +865,7 @@ threeWayRouter.get('/payments/:id/invoice-candidates', requirePermission('revenu
         paidAmount: fromCents(toCents(inv.paidAmount)),
         balanceDue: fromCents(toCents(inv.balanceDue)),
         current: inv.id === payment.customerInvoiceId,
+        schedule: schedule.map((it) => ({ ...it, mine: it.paymentId === payment.id })),
       }));
     res.json({ success: true, data, meta: { requestId: req.requestId } });
   } catch (err) {
@@ -814,13 +876,13 @@ threeWayRouter.get('/payments/:id/invoice-candidates', requirePermission('revenu
 threeWayRouter.put('/payments/:id/invoice', requirePermission('revenue:reconcile'), async (req, res, next) => {
   try {
     const id = z.string().uuid().parse(req.params.id);
-    const body = z.object({ customerInvoiceId: z.string().uuid() }).strict().parse(req.body);
-    const payment = await prisma.payment.findUnique({ where: { id }, select: { approvalStatus: true, customerInvoiceId: true, receiptNumber: true } });
+    const body = z.object({ customerInvoiceId: z.string().uuid(), invoiceInstallmentId: z.string().uuid().optional().nullable() }).strict().parse(req.body);
+    const payment = await prisma.payment.findUnique({ where: { id }, select: { approvalStatus: true, customerInvoiceId: true, customerDataPending: true, receiptNumber: true } });
     if (!payment) throw new AppError(404, 'DAILY_REVENUE_NOT_FOUND', 'Catatan pendapatan harian tidak ditemukan.');
     if (!isReadyForTreasurerPayment(payment)) {
       throw new AppError(409, 'NOT_READY_FOR_RECONCILIATION', `Pendapatan ${payment.receiptNumber} belum sampai di Bendahara atau sudah Final.`);
     }
-    await linkInvoiceToDailyRevenue(req, id, body.customerInvoiceId, { byTreasurer: true });
+    await linkInvoiceToDailyRevenue(req, id, body.customerInvoiceId, { byTreasurer: true }, body.invoiceInstallmentId);
     res.json({ success: true, data: await threeWayForPayment(prisma, id), meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
@@ -839,6 +901,9 @@ threeWayRouter.put('/invoices/:id/faktur', requirePermission('revenue:reconcile'
         where: { customerInvoiceId: inv.id, revenueType: { not: null }, approvalStatus: FINAL },
       });
       if (finalLinked > 0) throw new AppError(409, 'LOCKED_FINAL', `Pendapatan untuk invoice ${inv.docNumber} sudah Final; faktur tidak bisa diubah.`);
+      // File faktur pajak dari Coretax wajib diunggah sebelum data faktur disimpan.
+      const files = await tx.fileAttachment.count({ where: { module: 'FAKTUR_PAJAK', entityId: inv.id } });
+      if (files === 0) throw new AppError(400, 'FAKTUR_FILE_REQUIRED', 'Unggah file faktur pajak dulu sebelum menyimpan data faktur.');
 
       const duplicate = await tx.fakturPajak.findUnique({ where: { nomorFaktur: body.nomorFaktur } });
       if (duplicate && duplicate.customerInvoiceId !== inv.id) {

@@ -200,6 +200,7 @@ describe('FIN-33 Pencatatan Selisih', () => {
   describe('Alur selisih dan koreksi', () => {
     let rev: { id: string; receiptNumber: string };
     let discId = '';
+    let bendaharaAttId = '';
 
     it('Bendahara mencatat selisih (nominal, penyebab, bukti) dan dikirim ke Manager Unit', async () => {
       const inv = await makeInvoice('600000.00', '540540.54', '59459.46');
@@ -211,11 +212,16 @@ describe('FIN-33 Pencatatan Selisih', () => {
       await submitAndVerify(rev.id, ['TRANSFER']);
       const bank = await bankLine('600000.00', `TRF-${tag}`);
       await matchFirstBank(rev.id, bank.id);
-      expect((await rowOf(rev.id)).result).toBe('SELISIH');
+      const recon = await rowOf(rev.id);
+      expect(recon.result).toBe('SELISIH');
+      // BH 650.000 vs invoice 600.000 (+50.000) dan mutasi 600.000 (-50.000): satu salah catat, tidak dobel.
+      expect(recon.discrepancyAmount).toEqual({ invoice: '50000.00', bank: '50000.00', total: '50000.00' });
 
       expect((await request(app).post(SLS).set(auth('bendahara')).send({ paymentId: rev.id, amount: '50000', cause: 'Nominal kurang', hack: 1 })).status).toBe(400);
-      const c = await request(app).post(SLS).set(auth('bendahara')).send({ paymentId: rev.id, amount: '50000', cause: 'Transfer masuk 600.000, tercatat 650.000' });
+      // Nominal dari klien diabaikan; server memakai nominal selisih otomatis.
+      const c = await request(app).post(SLS).set(auth('bendahara')).send({ paymentId: rev.id, amount: '1', cause: 'Transfer masuk 600.000, tercatat 650.000' });
       expect(c.status, JSON.stringify(c.body)).toBe(201);
+      expect(Number(c.body.data.amount)).toBe(50000);
       expect(c.body.data.status).toBe('SELISIH');
       expect(c.body.data.reasons.length).toBeGreaterThan(0);
       discId = c.body.data.id;
@@ -226,6 +232,7 @@ describe('FIN-33 Pencatatan Selisih', () => {
         .set(auth('bendahara'))
         .send({ module: 'REVENUE_DISCREPANCY', entityId: discId, documentType: 'BUKTI_BENDAHARA', fileName: 'mutasi.png', dataUrl: PNG });
       expect(up.status).toBe(201);
+      bendaharaAttId = up.body.data.id;
 
       const tciManagerId = (await prisma.user.findUniqueOrThrow({ where: { email: 'unit.manager@pmoutama.demo.id' } })).id;
       expect(await prisma.notification.count({ where: { entityId: discId, userId: tciManagerId } })).toBeGreaterThan(0);
@@ -248,25 +255,44 @@ describe('FIN-33 Pencatatan Selisih', () => {
       expect(r.status).toBe(409);
     });
 
-    it('selisih yang dikoreksi Manager Unit muncul lagi di rekonsiliasi Bendahara', async () => {
+    it('lampiran selisih hanya dikelola pemiliknya: Bendahara untuk Bukti Bendahara, Manager Unit untuk Bukti Unit', async () => {
+      const ATT = '/api/v1/reports/attachments';
+      const upload = (who: string, documentType: string) =>
+        request(app).post(ATT).set(auth(who)).send({ module: 'REVENUE_DISCREPANCY', entityId: discId, documentType, fileName: 'bukti.png', dataUrl: PNG });
+      expect((await upload('unitManager', 'BUKTI_BENDAHARA')).status).toBe(403);
+      expect((await upload('bendahara', 'BUKTI_UNIT')).status).toBe(403);
+      const unitUp = await upload('unitManager', 'BUKTI_UNIT');
+      expect(unitUp.status, JSON.stringify(unitUp.body)).toBe(201);
+
+      // Tidak bisa saling hapus.
+      expect((await request(app).delete(`${ATT}/${bendaharaAttId}`).set(auth('unitManager'))).status).toBe(403);
+      expect((await request(app).delete(`${ATT}/${unitUp.body.data.id}`).set(auth('bendahara'))).status).toBe(403);
+
+      // Tetap bisa saling melihat.
+      const seen = await request(app).get(`${ATT}?module=REVENUE_DISCREPANCY&entityId=${discId}`).set(auth('bendahara'));
+      expect(seen.body.data.map((a: any) => a.documentType).sort()).toEqual(['BUKTI_BENDAHARA', 'BUKTI_UNIT']);
+    });
+
+    it('selisih yang dikembalikan untuk koreksi jadi Dikoreksi saat Staf Unit kirim ulang, lalu muncul lagi di rekonsiliasi Bendahara', async () => {
       const r = await request(app)
         .post(`${SLS}/${discId}/respond`)
         .set(auth('unitManager'))
         .send({ explanation: 'Staf salah ketik nominal, seharusnya 600.000', returnForCorrection: true });
       expect(r.status, JSON.stringify(r.body)).toBe(200);
       expect(r.body.data.status).toBe('DIKONFIRMASI_MU');
+      // Setelah dijawab, lampiran selisih tidak bisa diubah lagi.
+      expect((await request(app).delete(`/api/v1/reports/attachments/${bendaharaAttId}`).set(auth('bendahara'))).status).toBe(403);
       const draft = await request(app).get(`${DAILY}/${rev.id}`).set(auth('staff'));
       expect(draft.body.data.status).toBe('DRAFT');
       expect(draft.body.data.returnReason).toContain('Koreksi selisih');
       // Pendapatan tidak tampil di rekonsiliasi selama Draft.
       expect(await rowOf(rev.id)).toBeUndefined();
 
-      // Staf Unit memperbaiki, kirim ulang; Manager Unit verifikasi ulang.
+      // Staf Unit memperbaiki dan kirim ulang; catatan berinvoice langsung sampai di Bendahara tanpa verifikasi Manager Unit.
       const inv = (await prisma.payment.findUniqueOrThrow({ where: { id: rev.id } })).customerInvoiceId!;
       const put = await request(app).put(`${DAILY}/${rev.id}`).set(auth('staff')).send(linesBody([{ source: 'TRANSFER', amount: '600000' }], inv));
       expect(put.status).toBe(200);
       expect((await request(app).post(`${DAILY}/${rev.id}/submit`).set(auth('staff')).send({})).status).toBe(200);
-      expect((await request(app).post(`${DAILY}/${rev.id}/verify`).set(auth('unitManager')).send({})).status).toBe(200);
 
       const d = await request(app).get(`${SLS}/${discId}`).set(auth('bendahara'));
       expect(d.body.data.status).toBe('DIKOREKSI');

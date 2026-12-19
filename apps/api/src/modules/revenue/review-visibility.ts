@@ -9,6 +9,8 @@ export function notYetForReviewerWhere(roleCode: string | null | undefined): Rec
     NOT: [
       { approvalStatus: 'DRAFT' },
       { revenueType: { not: null }, approvalStatus: 'PENDING_APPROVAL', customerInvoiceId: null },
+      // Lengkapi Data Pelanggan: pelanggan Bisnis baru belum dilengkapi Staf Unit.
+      { revenueType: { not: null }, approvalStatus: 'PENDING_APPROVAL', customerDataPending: true },
     ],
   };
 }
@@ -20,16 +22,16 @@ export function invoiceNotYetForReviewerWhere(roleCode: string | null | undefine
 
 /**
  * Catatan harian yang sudah sampai di Bendahara: invoice sudah dilengkapi (alur sekarang)
- * atau sudah Terverifikasi Manajer Unit (catatan lama). Hanya catatan ini yang bisa direkonsiliasi,
+ * dan data pelanggannya lengkap, atau sudah Terverifikasi Manajer Unit (catatan lama). Hanya catatan ini yang bisa direkonsiliasi,
  * dicatat selisihnya, dan difinalisasi.
  */
 export const READY_FOR_TREASURER_WHERE = {
   OR: [
     { approvalStatus: 'UNIT_VERIFIED' },
-    { approvalStatus: 'PENDING_APPROVAL', customerInvoiceId: { not: null } },
+    { approvalStatus: 'PENDING_APPROVAL', customerInvoiceId: { not: null }, customerDataPending: false },
   ],
 };
 
-export function isReadyForTreasurerPayment(p: { approvalStatus: string; customerInvoiceId?: string | null }): boolean {
-  return p.approvalStatus === 'UNIT_VERIFIED' || (p.approvalStatus === 'PENDING_APPROVAL' && Boolean(p.customerInvoiceId));
+export function isReadyForTreasurerPayment(p: { approvalStatus: string; customerInvoiceId?: string | null; customerDataPending?: boolean }): boolean {
+  return p.approvalStatus === 'UNIT_VERIFIED' || (p.approvalStatus === 'PENDING_APPROVAL' && Boolean(p.customerInvoiceId) && !p.customerDataPending);
 }

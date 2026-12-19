@@ -1,4 +1,5 @@
 import { invoiceNotYetForReviewerWhere } from './review-visibility.js';
+import { scheduleView } from './installments.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -17,7 +18,8 @@ import { computeWebhookSignature } from '../../shared/security.js';
 import { AppError, requireAuth, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
 import { isUnitScopedRole } from '../master/syncRoles.js';
 import { penerimaanRouter } from './penerimaan-routes.js';
-import { dailyRevenueRouter } from './daily-revenue.js';
+import { dailyRevenueRouter, releaseCustomerPendingRevenues } from './daily-revenue.js';
+import { customerCategorySchema, resolveCustomerCategory, isCustomerDataComplete, isValidNpwp } from './customer-category.js';
 import { discrepancyRouter } from './discrepancy.js';
 import { receivablesRouter } from './receivables.js';
 import { revenueRecapRouter } from './revenue-recap.js';
@@ -221,6 +223,7 @@ revenueRouter.get('/customers', requirePermission('revenue:view'), async (req, r
 
 const createCustomerSchema = z.object({
   name: z.string().min(3),
+  category: customerCategorySchema.optional(),
   organizationType: z.enum(['CORPORATE', 'GOVERNMENT', 'SOE_BUMN', 'INDIVIDUAL', 'INTERNAL_UT']).default('CORPORATE'),
   taxCollectorProfile: z
     .enum(['FP_040_UMUM', 'FP_020_INSTANSI', 'FP_030_BUMN', 'BADAN_POTONG_PPH', 'INTERNAL_UT'])
@@ -236,6 +239,11 @@ const createCustomerSchema = z.object({
 revenueRouter.post('/customers', requirePermission('revenue:create'), async (req, res, next) => {
   try {
     const parsed = createCustomerSchema.parse(req.body);
+    Object.assign(parsed, resolveCustomerCategory(parsed.category, parsed.organizationType));
+    // NPWP wajib untuk pelanggan Bisnis.
+    if (parsed.category === 'BISNIS' && !isValidNpwp(parsed.taxIdNpwp)) {
+      throw new AppError(400, 'NPWP_REQUIRED', 'NPWP wajib diisi untuk pelanggan Bisnis (15 atau 16 digit).');
+    }
     const existingCusts = await prisma.customer.findMany({ select: { code: true } });
     let maxCustSeq = existingCusts.length;
     for (const c of existingCusts) {
@@ -265,6 +273,7 @@ revenueRouter.post('/customers', requirePermission('revenue:create'), async (req
       data: {
         code,
         name: parsed.name.trim(),
+        category: parsed.category,
         organizationType: parsed.organizationType,
         taxCollectorProfile: inferredProfile,
         taxIdNpwp: parsed.taxIdNpwp?.trim() ?? null,
@@ -298,6 +307,7 @@ revenueRouter.post('/customers', requirePermission('revenue:create'), async (req
 
 const updateCustomerSchema = z.object({
   name: z.string().min(3).optional(),
+  category: customerCategorySchema.optional(),
   organizationType: z.enum(['CORPORATE', 'GOVERNMENT', 'SOE_BUMN', 'INDIVIDUAL', 'INTERNAL_UT']).optional(),
   taxCollectorProfile: z
     .enum(['FP_040_UMUM', 'FP_020_INSTANSI', 'FP_030_BUMN', 'BADAN_POTONG_PPH', 'INTERNAL_UT'])
@@ -315,20 +325,41 @@ revenueRouter.put('/customers/:id', requirePermission('revenue:create'), async (
     const parsed = updateCustomerSchema.parse(req.body);
     const existing = await prisma.customer.findUnique({ where: { id: req.params.id } });
     if (!existing) throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
+    const cat =
+      parsed.category !== undefined || parsed.organizationType !== undefined
+        ? resolveCustomerCategory(parsed.category ?? existing.category, parsed.organizationType ?? existing.organizationType)
+        : null;
 
-    const updated = await prisma.customer.update({
-      where: { id: existing.id },
-      data: {
-        ...(parsed.name !== undefined ? { name: parsed.name.trim() } : {}),
-        ...(parsed.organizationType !== undefined ? { organizationType: parsed.organizationType } : {}),
-        ...(parsed.taxCollectorProfile !== undefined ? { taxCollectorProfile: parsed.taxCollectorProfile } : {}),
-        ...(parsed.taxIdNpwp !== undefined ? { taxIdNpwp: parsed.taxIdNpwp?.trim() || null } : {}),
-        ...(parsed.contactPerson !== undefined ? { contactPerson: parsed.contactPerson.trim() } : {}),
-        ...(parsed.email !== undefined ? { email: parsed.email.toLowerCase().trim() } : {}),
-        ...(parsed.phone !== undefined ? { phone: parsed.phone.trim() } : {}),
-        ...(parsed.address !== undefined ? { address: parsed.address.trim() } : {}),
-        ...(parsed.creditLimit !== undefined ? { creditLimit: fromCents(toCents(parsed.creditLimit)) } : {}),
-      },
+    const { updated, released } = await prisma.$transaction(async (tx) => {
+      const updatedRow = await tx.customer.update({
+        where: { id: existing.id },
+        data: {
+          ...(parsed.name !== undefined ? { name: parsed.name.trim() } : {}),
+          ...(cat ? { category: cat.category, organizationType: cat.organizationType } : {}),
+          ...(parsed.taxCollectorProfile !== undefined ? { taxCollectorProfile: parsed.taxCollectorProfile } : {}),
+          ...(parsed.taxIdNpwp !== undefined ? { taxIdNpwp: parsed.taxIdNpwp?.trim() || null } : {}),
+          ...(parsed.contactPerson !== undefined ? { contactPerson: parsed.contactPerson.trim() } : {}),
+          ...(parsed.email !== undefined ? { email: parsed.email.toLowerCase().trim() } : {}),
+          ...(parsed.phone !== undefined ? { phone: parsed.phone.trim() } : {}),
+          ...(parsed.address !== undefined ? { address: parsed.address.trim() } : {}),
+          ...(parsed.creditLimit !== undefined ? { creditLimit: fromCents(toCents(parsed.creditLimit)) } : {}),
+        },
+      });
+      // NPWP wajib untuk pelanggan Bisnis. Pelanggan Bisnis yang diketik manual boleh dilengkapi bertahap.
+      if (
+        updatedRow.category === 'BISNIS' &&
+        (updatedRow.dataComplete || parsed.taxIdNpwp !== undefined) &&
+        !isValidNpwp(updatedRow.taxIdNpwp)
+      ) {
+        throw new AppError(400, 'NPWP_REQUIRED', 'NPWP wajib diisi untuk pelanggan Bisnis (15 atau 16 digit).');
+      }
+      // Pelanggan Bisnis baru yang sekarang sudah lengkap: Buku Harian yang menunggunya terkirim ke Bendahara.
+      if (!updatedRow.dataComplete && isCustomerDataComplete(updatedRow)) {
+        const row = await tx.customer.update({ where: { id: updatedRow.id }, data: { dataComplete: true } });
+        const count = await releaseCustomerPendingRevenues(tx, row.id, req.user!);
+        return { updated: row, released: count };
+      }
+      return { updated: updatedRow, released: 0 };
     });
 
     await recordAuditLog({
@@ -348,7 +379,7 @@ revenueRouter.put('/customers/:id', requirePermission('revenue:create'), async (
 
     res.json({
       success: true,
-      data: { ...updated, creditLimit: Number(updated.creditLimit) },
+      data: { ...updated, creditLimit: Number(updated.creditLimit), releasedRevenueCount: released },
       meta: { requestId: req.requestId },
     });
   } catch (err) {
@@ -907,6 +938,7 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
         lines: true,
         payments: true,
         refunds: true,
+        installments: true,
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -917,6 +949,9 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
       success: true,
       data: invoices.map((inv) => ({
         ...inv,
+        installments: undefined,
+        // Jadwal pembayaran (DP / Termin / Pelunasan) beserta status tiap item.
+        schedule: scheduleView(inv),
         invoiceProof: invoiceProofMap.get(inv.id) || null,
         subtotal: Number(inv.subtotal),
         discountPercent: Number(inv.discountPercent),
