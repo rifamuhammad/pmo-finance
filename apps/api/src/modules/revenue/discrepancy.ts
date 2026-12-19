@@ -222,7 +222,7 @@ discrepancyRouter.post('/', requirePermission('revenue:reconcile'), async (req, 
         title: `Selisih ${payment.receiptNumber}`,
         message: compactParts([`Dicatat ${shortActorName(req.user!.fullName)}`, body.cause.slice(0, 80), 'Mohon penjelasan dan bukti.']),
         severity: 'WARNING',
-        targetUrl: `/penerimaan/selisih?id=${d.id}`,
+        targetUrl: `/penerimaan/selisih?no=${encodeURIComponent(d.docNumber)}`,
         entityType: 'RevenueDiscrepancy',
         entityId: d.id,
       });
@@ -314,7 +314,7 @@ discrepancyRouter.post('/:id/respond', requirePermission('revenue:verify'), asyn
           body.returnForCorrection ? 'Dikembalikan ke Staf Unit untuk koreksi.' : 'Tanpa koreksi data.',
         ]),
         severity: 'INFO',
-        targetUrl: `/penerimaan/selisih?id=${d.id}`,
+        targetUrl: `/penerimaan/selisih?no=${encodeURIComponent(d.docNumber)}`,
         entityType: 'RevenueDiscrepancy',
         entityId: d.id,
       });

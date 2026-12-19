@@ -5,7 +5,7 @@
  * Manajer Unit: melihat selisih unitnya, memberi penjelasan dan bukti, mengembalikan pendapatan ke Staf Unit
  * untuk dikoreksi. Selisih baru dicatat Bendahara dari panel Rekonsiliasi Tiga Sumber.
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { apiFetch } from '../services/api';
 import { useAuthStore } from '../stores/auth';
@@ -187,9 +187,19 @@ const steps = computed(() => {
     resolve: d.resolvedAt || isSettled(d) ? 'done' : d.unitExplanation ? 'current' : 'todo',
   };
 });
+// Klik notifikasi selisih lain saat sudah di halaman ini.
+watch(
+  () => route.query.no,
+  (no) => {
+    if (typeof no === 'string') searchQuery.value = no;
+  }
+);
 onMounted(async () => {
   await load();
-  if (typeof route.query.id === 'string') await openDetail(route.query.id);
+  // Link dari rekonsiliasi dan notifikasi: tabel disaring ke selisih itu (?no=SLS-...). ?id= dari notifikasi lama ikut didukung.
+  const no = typeof route.query.no === 'string' ? route.query.no : null;
+  const byId = typeof route.query.id === 'string' ? items.value.find((d) => d.id === route.query.id) : null;
+  if (no || byId) searchQuery.value = no ?? byId!.docNumber;
 });
 </script>
 
