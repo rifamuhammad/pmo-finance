@@ -1370,6 +1370,10 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
           reasons: recon?.reasons ?? [],
         });
       }
+      // FIN-70: pajak yang dipotong pelanggan wajib dilampiri bukti potong, juga saat Final dengan selisih diterima.
+      if (recon.buktiPotong.required && recon.buktiPotong.fileCount === 0) {
+        throw new AppError(409, 'BUKTI_POTONG_REQUIRED', 'Unggah bukti potong pajak dari pelanggan sebelum finalisasi.');
+      }
       // FIN-33: selisih yang menunggu koreksi tidak boleh tertinggal terbuka setelah pendapatannya Final.
       if (recon.result === 'COCOK') {
         const corrected = await markDiscrepancyCorrected(tx, id);

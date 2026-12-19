@@ -247,6 +247,88 @@ export function computePtnbhRevenueTax(params: {
   };
 }
 
+/**
+ * FIN-70: pajak invoice yang dipotong/dipungut pelanggan sendiri (bukan disetor UT). Pelanggan wajib memberi
+ * bukti potong (PPh) atau bukti pungut (PPN WAPU 020/030) sebesar ini.
+ */
+export function customerWithheldTax(inv: {
+  taxScheme?: string | null;
+  taxCollectorProfile?: string | null;
+  ppnAmount?: unknown;
+  pph42Amount?: unknown;
+  pph23Amount?: unknown;
+  pph23Rate15Amount?: unknown;
+}): { ppn: number; pph: number; total: number } {
+  const scheme = normalizeTaxScheme(inv.taxScheme);
+  const collector = normalizeCollectorProfile(inv.taxCollectorProfile);
+  if (scheme === 'BEBAS_PAJAK' || scheme === 'PB1_10' || scheme === 'PPH21_5') return { ppn: 0, pph: 0, total: 0 };
+  const ppnWithheld = collector === 'FP_020_INSTANSI' || collector === 'FP_030_BUMN';
+  const pphWithheld = ppnWithheld || collector === 'BADAN_POTONG_PPH';
+  const num = (v: unknown) => Number(v || 0);
+  const ppn = ppnWithheld ? num(inv.ppnAmount) : 0;
+  const pph = pphWithheld ? num(inv.pph42Amount) + num(inv.pph23Amount) + num(inv.pph23Rate15Amount) : 0;
+  return { ppn, pph, total: ppn + pph };
+}
+
+/**
+ * FIN-70 Hitung mundur dari nominal diterima. Buku Harian mencatat uang bersih yang masuk (sesudah pajak yang
+ * dipotong pelanggan), jadi harga (nilai sebelum pajak sesuai skema include/exclude) dicari supaya tagihan neto
+ * invoice sama dengan nominal itu.
+ *
+ * Mesin pajak membulatkan setiap langkah ke rupiah, jadi tidak setiap nominal bisa dicapai persis (contoh: PPN
+ * exclude menaikkan neto Rp1 atau Rp2 per kenaikan harga Rp1). Kalau tidak ada harga yang pas, dipilih harga
+ * dengan neto terdekat dan sisanya (biasanya Rp1) menjadi pembulatan: tagihan tetap sama dengan nominal diterima,
+ * pembulatan ikut ke pendapatan saat jurnal.
+ */
+export interface PtnbhReverseResult {
+  amountAfterDiscount: number;
+  tax: PtnbhTaxResult;
+  /** Nominal diterima dikurangi neto hasil mesin pajak. 0 kalau pas. */
+  roundingAmount: number;
+}
+
+export function solvePtnbhAmountForNet(params: {
+  targetNet: number;
+  taxScheme?: string | null;
+  taxInclusive?: boolean;
+  taxCollectorProfile?: string | null;
+}): PtnbhReverseResult {
+  const target = Math.max(0, Math.round(Number(params.targetNet) || 0));
+  const netOf = (amount: number) =>
+    computePtnbhRevenueTax({
+      amountAfterDiscount: amount,
+      taxScheme: params.taxScheme,
+      taxInclusive: params.taxInclusive,
+      taxCollectorProfile: params.taxCollectorProfile,
+    });
+  if (target === 0) return { amountAfterDiscount: 0, tax: netOf(0), roundingAmount: 0 };
+
+  // Neto naik seiring harga. Cari harga terkecil dengan neto >= target, lalu periksa tetangganya.
+  let lo = 0;
+  let hi = Math.max(1, target);
+  while (netOf(hi).netReceivableAmount < target) hi *= 2;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (netOf(mid).netReceivableAmount >= target) hi = mid;
+    else lo = mid + 1;
+  }
+  let best: PtnbhReverseResult | null = null;
+  for (let amount = Math.max(0, lo - 3); amount <= lo + 3; amount += 1) {
+    const tax = netOf(amount);
+    const rounding = target - tax.netReceivableAmount;
+    if (
+      !best ||
+      Math.abs(rounding) < Math.abs(best.roundingAmount) ||
+      // Sama dekat: utamakan neto di bawah nominal (pembulatan positif ke pendapatan).
+      (Math.abs(rounding) === Math.abs(best.roundingAmount) && rounding > best.roundingAmount)
+    ) {
+      best = { amountAfterDiscount: amount, tax, roundingAmount: rounding };
+    }
+    if (rounding === 0) break;
+  }
+  return best!;
+}
+
 export function terbilangRupiah(angka: number): string {
   const n = Math.floor(Math.abs(Number(angka) || 0));
   if (n === 0) return 'Nol rupiah';

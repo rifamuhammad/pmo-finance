@@ -987,7 +987,7 @@ function previewTax(
   } else if (taxScheme === 'PB1_10') {
     if (taxInclusive) {
       dppPb1 = Math.round((10 / 11) * base);
-      pb1 = Math.max(0, base - dppPb1);
+      pb1 = Math.round(0.1 * dppPb1);
     } else {
       dppPb1 = base;
       pb1 = Math.round(0.1 * dppPb1);
@@ -998,7 +998,7 @@ function previewTax(
     if (taxInclusive) {
       nilaiJual = Math.round((100 / 111) * base);
       dppPpn = Math.round((11 / 12) * nilaiJual);
-      ppn = Math.max(0, base - nilaiJual);
+      ppn = Math.round(0.12 * dppPpn);
     } else {
       nilaiJual = base;
       dppPpn = Math.round((11 / 12) * nilaiJual);
@@ -1021,6 +1021,33 @@ function previewTax(
     ['FP_020_INSTANSI', 'FP_030_BUMN', 'BADAN_POTONG_PPH'].includes(collector);
   const netReceivable = Math.max(0, bruto - (ppnWithheld ? ppn : 0) - (pphWithheld ? pph42 + pph23 + pph23Rate15 : 0));
   return { disc, bruto, nilaiJual, dppPb1, dppPpn, ppn, pph42, pph23, pph23Rate15, pph21, pb1, netReceivable, ppnWithheld, pphWithheld };
+}
+
+/**
+ * FIN-70 cermin solvePtnbhAmountForNet di server: cari harga supaya tagihan neto sama dengan nominal diterima.
+ * Kalau tidak bisa persis (pembulatan per langkah), harga dengan neto terdekat dipakai dan sisanya jadi pembulatan.
+ */
+function solveReceived(target: number, taxScheme: string, taxInclusive: boolean, collector: string) {
+  const goal = Math.max(0, Math.round(Number(target) || 0));
+  const netOf = (amount: number) => previewTax(amount, 0, taxScheme, taxInclusive, collector).netReceivable;
+  if (goal === 0) return { amount: 0, rounding: 0 };
+  let lo = 0;
+  let hi = Math.max(1, goal);
+  while (netOf(hi) < goal) hi *= 2;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (netOf(mid) >= goal) hi = mid;
+    else lo = mid + 1;
+  }
+  let best = { amount: lo, rounding: goal - netOf(lo) };
+  for (let amount = Math.max(0, lo - 3); amount <= lo + 3; amount += 1) {
+    const rounding = goal - netOf(amount);
+    if (Math.abs(rounding) < Math.abs(best.rounding) || (Math.abs(rounding) === Math.abs(best.rounding) && rounding > best.rounding)) {
+      best = { amount, rounding };
+    }
+    if (rounding === 0) break;
+  }
+  return best;
 }
 
 // ==================== FORMS ====================
@@ -1060,24 +1087,63 @@ const invoiceForm = ref({
   dueInDays: 14,
   bankAccountId: '',
   notes: '',
+  // FIN-70: HARGA = angka baris adalah harga; DITERIMA = harga dihitung mundur dari uang bersih yang diterima.
+  amountBasis: 'HARGA' as 'HARGA' | 'DITERIMA',
+  receivedAmount: 0,
   lines: [emptyInvoiceLine()] as InvoiceLineForm[],
 });
 
+// FIN-70: hasil hitung mundur untuk dasar Nominal Diterima.
+const invoiceReceivedSolve = computed(() =>
+  invoiceForm.value.amountBasis === 'DITERIMA'
+    ? solveReceived(invoiceForm.value.receivedAmount, invoiceForm.value.taxScheme, invoiceForm.value.taxInclusive, invoiceForm.value.taxCollectorProfile)
+    : null
+);
+// Lengkapi Invoice dari Buku Harian berjenis Pelunasan: nominal diterima terkunci ke nominal Buku Harian.
+const invoiceReceivedLocked = computed(() => Boolean(linkDailyRevenueId.value) && invoiceScheduleStage.value === 'PELUNASAN');
+// Dasar Nominal Diterima: satu baris, jumlah 1, harga satuan = harga hasil hitung mundur, tanpa diskon.
+watch(
+  () => [invoiceForm.value.amountBasis, invoiceReceivedSolve.value?.amount] as const,
+  ([basis, amount]) => {
+    if (basis !== 'DITERIMA') return;
+    const f = invoiceForm.value;
+    if (f.lines.length > 1) f.lines.splice(1);
+    f.lines[0].quantity = 1;
+    f.lines[0].duration = 1;
+    f.lines[0].unitPrice = amount ?? 0;
+    f.discountPercent = 0;
+  }
+);
 const invoiceTaxPreview = computed(() => {
+  const solved = invoiceReceivedSolve.value;
+  if (solved) {
+    const r = previewTax(solved.amount, 0, invoiceForm.value.taxScheme, invoiceForm.value.taxInclusive, invoiceForm.value.taxCollectorProfile);
+    return { ...r, bruto: r.bruto + solved.rounding, netReceivable: r.netReceivable + solved.rounding, rounding: solved.rounding };
+  }
   const sub = invoiceForm.value.lines.reduce(
     (s, l) => s + Number(l.quantity || 0) * Number(l.duration || 1) * Number(l.unitPrice || 0),
     0
   );
   const dpPct = invoiceForm.value.invoiceType === 'UANG_MUKA' ? Number(invoiceForm.value.dpPercent || 0) : 0;
-  return previewTax(
-    sub,
-    Number(invoiceForm.value.discountPercent || 0),
-    invoiceForm.value.taxScheme,
-    invoiceForm.value.taxInclusive,
-    invoiceForm.value.taxCollectorProfile,
-    dpPct
-  );
+  return {
+    ...previewTax(
+      sub,
+      Number(invoiceForm.value.discountPercent || 0),
+      invoiceForm.value.taxScheme,
+      invoiceForm.value.taxInclusive,
+      invoiceForm.value.taxCollectorProfile,
+      dpPct
+    ),
+    rounding: 0,
+  };
 });
+// Lengkapi Invoice Pelunasan: tagihan neto harus sama dengan nominal Buku Harian supaya rekonsiliasi Cocok.
+const invoiceBhMismatch = computed(
+  () =>
+    invoiceReceivedLocked.value &&
+    invoiceScheduleBhAmount.value > 0 &&
+    Math.round(invoiceTaxPreview.value.netReceivable) !== Math.round(invoiceScheduleBhAmount.value)
+);
 
 const directForm = ref({
   businessUnitId: '',
@@ -1959,6 +2025,8 @@ function resetInvoiceForm(fromOrder?: any) {
     dueInDays: 14,
     bankAccountId: pickAutoBankAccountId(defaultUnitId, fromOrder?.activityTitle || ''),
     notes: '',
+    amountBasis: 'HARGA',
+    receivedAmount: 0,
     lines: [emptyInvoiceLine()],
   };
   invoiceSchedule.value = emptyScheduleForm(addDaysIso(14));
@@ -2115,6 +2183,11 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
     invoiceForm.value.taxScheme = matchedProd.taxScheme || invoiceForm.value.taxScheme;
     invoiceForm.value.taxInclusive = matchedProd.taxInclusive !== false;
   }
+  // FIN-70: nominal Buku Harian adalah uang bersih. Pelunasan dihitung mundur dari nominal itu.
+  if (stage === 'PELUNASAN') {
+    invoiceForm.value.amountBasis = 'DITERIMA';
+    invoiceForm.value.receivedAmount = dailyAmount(bhRaw);
+  }
   invoiceForm.value.bankAccountId = pickAutoBankAccountId(unitId, invoiceForm.value.activityTitle);
   entryModalOpen.value = true;
 }
@@ -2270,6 +2343,10 @@ async function submitCreateInvoice() {
     modalErrorMsg.value = 'Setiap baris tagihan wajib memilih Layanan dari Master Tarif.';
     return;
   }
+  if (invoiceForm.value.amountBasis === 'DITERIMA' && !(Number(invoiceForm.value.receivedAmount) > 0)) {
+    modalErrorMsg.value = 'Isi nominal diterima (uang bersih yang masuk rekening).';
+    return;
+  }
   if (linkDailyRevenueId.value && !invoiceProofDataUrl.value) {
     modalErrorMsg.value = 'Unggah bukti invoice dulu. File ini tersimpan sebagai dokumen invoice di menu Invoice.';
     return;
@@ -2296,6 +2373,7 @@ async function submitCreateInvoice() {
           : null,
         autoFitTax: true,
         dpPercent: 0,
+        receivedAmount: invoiceForm.value.amountBasis === 'DITERIMA' ? Number(invoiceForm.value.receivedAmount) : null,
         // Jadwal pembayaran: DP, Termin, Pelunasan (sisa dihitung server). Pelunasan langsung: satu item.
         installments: invoiceScheduleStage.value === 'PELUNASAN' ? null : schedulePayload(invoiceSchedule.value),
         salesOrderId: invoiceForm.value.salesOrderId || null,
@@ -4492,11 +4570,54 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           </div>
         </div>
 
+        <!-- FIN-70: dasar nominal invoice. Buku Harian mencatat uang bersih, jadi invoice bisa dihitung mundur dari nominal itu. -->
+        <div class="basis-box">
+          <div class="basis-head">
+            <strong>Dasar Nominal</strong>
+            <div class="basis-seg" role="radiogroup" aria-label="Dasar nominal invoice">
+              <button
+                type="button"
+                role="radio"
+                :aria-checked="invoiceForm.amountBasis === 'HARGA'"
+                :class="{ active: invoiceForm.amountBasis === 'HARGA' }"
+                :disabled="invoiceReceivedLocked"
+                @click="invoiceForm.amountBasis = 'HARGA'"
+              >
+                Harga / Tarif
+              </button>
+              <button
+                type="button"
+                role="radio"
+                :aria-checked="invoiceForm.amountBasis === 'DITERIMA'"
+                :class="{ active: invoiceForm.amountBasis === 'DITERIMA' }"
+                :disabled="invoiceReceivedLocked"
+                @click="invoiceForm.amountBasis = 'DITERIMA'"
+              >
+                Nominal Diterima
+              </button>
+            </div>
+          </div>
+          <p class="basis-hint">
+            {{
+              invoiceForm.amountBasis === 'HARGA'
+                ? 'Isi harga layanan. Pajak dihitung dari harga ini sesuai skema (include/exclude) dan profil pajak pelanggan.'
+                : 'Isi uang bersih yang masuk rekening (setelah pajak yang dipotong pelanggan). Harga dan pajak dihitung mundur dari nominal ini.'
+            }}
+          </p>
+          <div v-if="invoiceForm.amountBasis === 'DITERIMA'" class="field basis-field">
+            <label>
+              Nominal Diterima (IDR) <span class="req-star">*</span>
+              <span v-if="invoiceReceivedLocked" class="opt-tag">Sesuai Buku Harian</span>
+            </label>
+            <CurrencyInput v-model="invoiceForm.receivedAmount" :min="0" placeholder="0" :disabled="invoiceReceivedLocked" required />
+          </div>
+        </div>
+
         <!-- Line Items (Compact 2-row card per item: Jumlah x Harga, Satuan 3 huruf) -->
         <div class="lines-box">
           <div class="lines-head">
             <strong>Rincian Item Tagihan (Jumlah &times; Harga)</strong>
-            <button type="button" class="pill-btn-outline" @click="addInvoiceLine">+ Tambah Baris</button>
+            <button v-if="invoiceForm.amountBasis === 'HARGA'" type="button" class="pill-btn-outline" @click="addInvoiceLine">+ Tambah Baris</button>
           </div>
           <div v-for="(line, idx) in invoiceForm.lines" :key="idx" class="line-item-card">
             <div class="line-card-top" :class="{ 'has-del': invoiceForm.lines.length > 1 }">
@@ -4533,7 +4654,17 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             <div class="line-card-bottom">
               <div class="field">
                 <label>Jumlah <span class="req-star">*</span></label>
-                <input v-model.number="line.quantity" type="number" step="1" min="1" inputmode="numeric" class="input" placeholder="1" required />
+                <input
+                  v-model.number="line.quantity"
+                  type="number"
+                  step="1"
+                  min="1"
+                  inputmode="numeric"
+                  class="input"
+                  placeholder="1"
+                  :disabled="invoiceForm.amountBasis === 'DITERIMA'"
+                  required
+                />
               </div>
               <div class="field">
                 <label>Satuan <span class="req-star">*</span></label>
@@ -4549,8 +4680,11 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                 />
               </div>
               <div class="field">
-                <label>Harga Satuan (IDR) <span class="req-star">*</span></label>
-                <CurrencyInput v-model="line.unitPrice" :min="0" placeholder="0" required />
+                <label>
+                  Harga Satuan (IDR) <span class="req-star">*</span>
+                  <span v-if="invoiceForm.amountBasis === 'DITERIMA'" class="opt-tag">Hitung mundur</span>
+                </label>
+                <CurrencyInput v-model="line.unitPrice" :min="0" placeholder="0" :disabled="invoiceForm.amountBasis === 'DITERIMA'" required />
               </div>
               <div class="field line-sub-col">
                 <label>Subtotal Baris</label>
@@ -4611,7 +4745,16 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               </div>
               <div class="field">
                 <label>Diskon (%) <span class="opt-tag">Opsional</span></label>
-                <input v-model.number="invoiceForm.discountPercent" type="number" min="0" max="100" class="input" placeholder="0" />
+                <input
+                  v-model.number="invoiceForm.discountPercent"
+                  type="number"
+                  min="0"
+                  max="100"
+                  class="input"
+                  placeholder="0"
+                  :disabled="invoiceForm.amountBasis === 'DITERIMA'"
+                  :title="invoiceForm.amountBasis === 'DITERIMA' ? 'Nominal diterima sudah bersih; diskon tidak dipakai.' : undefined"
+                />
               </div>
               <div class="field">
                 <label>Jatuh Tempo (Hari) <span class="req-star">*</span></label>
@@ -4662,12 +4805,24 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                 <span>Pajak</span>
                 <strong class="money">Bebas Pajak (Rp 0)</strong>
               </div>
+              <div v-if="invoiceTaxPreview.rounding !== 0" class="bh-r-row" title="Hitung mundur tidak bisa pas karena pembulatan pajak per rupiah; selisihnya ikut ke pendapatan.">
+                <span>Pembulatan</span>
+                <strong class="money">{{ formatRupiah(invoiceTaxPreview.rounding) }}</strong>
+              </div>
             </div>
 
             <div class="bh-receipt-total">
-              <span>Tagihan Neto Klien</span>
+              <span>{{ invoiceTaxPreview.ppnWithheld || invoiceTaxPreview.pphWithheld ? 'Pelanggan Transfer (Neto)' : 'Tagihan Neto Klien' }}</span>
               <strong class="money">{{ formatRupiah(invoiceTaxPreview.netReceivable) }}</strong>
             </div>
+            <div v-if="invoiceReceivedLocked && invoiceScheduleBhAmount > 0" class="bh-r-row bh-compare" :class="{ bad: invoiceBhMismatch }">
+              <span>Nominal Buku Harian</span>
+              <strong class="money">{{ formatRupiah(invoiceScheduleBhAmount) }}</strong>
+            </div>
+            <p v-if="invoiceBhMismatch" class="bh-compare-warn" role="alert">
+              Tagihan neto berbeda {{ formatRupiah(Math.abs(invoiceTaxPreview.netReceivable - invoiceScheduleBhAmount)) }} dari Buku Harian dan akan
+              menjadi selisih saat rekonsiliasi. Pakai dasar Nominal Diterima.
+            </p>
 
             <div class="bh-receipt-foot">
               <span>{{ invoiceHasCatalogProduct ? formatTaxFootNote(invoiceForm.taxScheme, invoiceForm.taxCollectorProfile) : 'Profil pajak otomatis' }}</span>
@@ -7774,4 +7929,19 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
   .lk-summary { grid-template-columns: 1fr; }
   .lk-detail { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* FIN-70: dasar nominal invoice */
+.basis-box { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid #e5e7eb; border-radius: 10px; background: #f8fafc; margin-bottom: 12px; }
+.basis-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.basis-seg { display: inline-flex; padding: 3px; border-radius: 8px; background: #e2e8f0; gap: 2px; }
+.basis-seg button { border: none; background: transparent; padding: 6px 12px; border-radius: 6px; font-size: 0.82rem; font-weight: 500; color: #475569; cursor: pointer; }
+.basis-seg button.active { background: #fff; color: #0b2144; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12); }
+.basis-seg button:disabled { cursor: not-allowed; }
+.basis-seg button:disabled:not(.active) { opacity: 0.5; }
+.basis-seg button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 1px; }
+.basis-hint { margin: 0; font-size: 0.8rem; color: #64748b; }
+.basis-field { max-width: 320px; }
+.bh-compare { margin-top: 6px; }
+.bh-compare.bad strong { color: #b91c1c; }
+.bh-compare-warn { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 0.78rem; line-height: 1.4; }
 </style>

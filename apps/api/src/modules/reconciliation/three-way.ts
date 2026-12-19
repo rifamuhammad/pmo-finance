@@ -9,6 +9,7 @@ import { AppError, requirePermission } from '../../middleware/auth.js';
 import { registerAttachmentTarget } from '../attachments/registry.js';
 import { linkInvoiceToDailyRevenue } from '../revenue/daily-revenue.js';
 import { scheduleView, stageLabel } from '../revenue/installments.js';
+import { customerWithheldTax } from '../revenue/tax-engine.js';
 
 /**
  * FIN-32 Rekonsiliasi Tiga Sumber Data (three way matching).
@@ -74,6 +75,12 @@ const paymentInclude = {
       },
       dppPpn: true,
       ppnAmount: true,
+      // FIN-70: pajak yang dipotong pelanggan menentukan wajib tidaknya bukti potong.
+      taxScheme: true,
+      taxCollectorProfile: true,
+      pph42Amount: true,
+      pph23Amount: true,
+      pph23Rate15Amount: true,
       businessUnitId: true,
       customer: { select: { name: true } },
       fakturPajak: true,
@@ -84,7 +91,13 @@ const paymentInclude = {
 type ReconPayment = Prisma.PaymentGetPayload<{ include: typeof paymentInclude }>;
 type BankLine = Prisma.BankStatementLineGetPayload<{ include: { bankAccount: { select: { code: true } } } }>;
 
-function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tunaiProofIds: Set<string>, discrepancy: DiscrepancyInfo | null) {
+function evaluate(
+  p: ReconPayment,
+  bankBySourceLine: Map<string, BankLine>,
+  tunaiProofIds: Set<string>,
+  discrepancy: DiscrepancyInfo | null,
+  buktiPotongFiles: number
+) {
   const reasons: string[] = [];
   const grossCents = toCents(p.grossAmount);
 
@@ -183,6 +196,21 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
     };
   }
 
+  // FIN-70: invoice dengan PPN/PPh yang dipotong pelanggan wajib dilampiri bukti potong per pendapatan harian.
+  const withheld = inv ? customerWithheldTax(inv) : { ppn: 0, pph: 0, total: 0 };
+  const buktiPotongRequired = withheld.total > 0;
+  const buktiPotong = {
+    status: (!buktiPotongRequired || buktiPotongFiles > 0 ? 'COCOK' : 'BELUM_ADA') as ComponentStatus,
+    required: buktiPotongRequired,
+    withheldPpn: fromCents(toCents(withheld.ppn)),
+    withheldPph: fromCents(toCents(withheld.pph)),
+    withheldTotal: fromCents(toCents(withheld.total)),
+    fileCount: buktiPotongFiles,
+  };
+  if (buktiPotong.status === 'BELUM_ADA') {
+    reasons.push(`Bukti potong pajak ${rupiah(toCents(withheld.total))} dari pelanggan belum diunggah.`);
+  }
+
   // 3. Mutasi bank per sumber bayar; Tunai diperiksa manual.
   const sources = p.sourceLines.map((l) => {
     const label = SOURCE_LABEL[l.source] ?? l.source;
@@ -251,6 +279,7 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
   const allCocok =
     (invoice.status as ComponentStatus) === 'COCOK' &&
     (faktur.status as ComponentStatus) === 'COCOK' &&
+    buktiPotong.status === 'COCOK' &&
     sources.length > 0 &&
     sources.every((s) => s.status === 'COCOK');
   const anySelisih =
@@ -291,6 +320,7 @@ function evaluate(p: ReconPayment, bankBySourceLine: Map<string, BankLine>, tuna
     reasons,
     invoice,
     faktur,
+    buktiPotong,
     sources,
     discrepancy,
     discrepancyAmount,
@@ -339,6 +369,14 @@ export async function computeThreeWay(db: Prisma.TransactionClient | typeof pris
       : Promise.resolve([] as Array<{ entityId: string }>),
   ]);
   const bankBySourceLine = new Map(bankLines.map((b) => [b.matchedEntityId!, b]));
+  const buktiPotong = payments.length
+    ? await db.fileAttachment.groupBy({
+        by: ['entityId'],
+        where: { module: BUKTI_POTONG_MODULE, entityId: { in: payments.map((p) => p.id) } },
+        _count: { _all: true },
+      })
+    : [];
+  const buktiPotongCount = new Map(buktiPotong.map((b) => [b.entityId, b._count._all]));
   const proofIds = new Set(proofs.map((a) => a.entityId));
   const discrepancies = payments.length
     ? await db.revenueDiscrepancy.findMany({
@@ -362,7 +400,7 @@ export async function computeThreeWay(db: Prisma.TransactionClient | typeof pris
       });
     }
   }
-  return payments.map((p) => evaluate(p, bankBySourceLine, proofIds, latest.get(p.id) ?? null));
+  return payments.map((p) => evaluate(p, bankBySourceLine, proofIds, latest.get(p.id) ?? null, buktiPotongCount.get(p.id) ?? 0));
 }
 
 /** Hasil rekonsiliasi satu pendapatan harian. Dipakai finalisasi FIN-34. */
@@ -1072,4 +1110,23 @@ registerAttachmentTarget({
   viewPermission: 'revenue:reconcile',
   loadOwner: async (invoiceId) =>
     prisma.customerInvoice.findUnique({ where: { id: invoiceId }, select: { businessUnitId: true, docNumber: true } }),
+});
+
+// FIN-70: bukti potong/pungut pajak dari pelanggan, per pendapatan harian. Diunggah Bendahara di Periksa
+// Rekonsiliasi; tidak bisa diubah setelah pendapatan Final.
+export const BUKTI_POTONG_MODULE = 'BUKTI_POTONG';
+registerAttachmentTarget({
+  module: BUKTI_POTONG_MODULE,
+  label: 'Pendapatan: Bukti Potong Pajak',
+  documentTypes: ['BUKTI_POTONG'],
+  uploadPermission: 'revenue:reconcile',
+  viewPermission: 'revenue:reconcile',
+  loadOwner: async (paymentId) => {
+    const p = await prisma.payment.findUnique({ where: { id: paymentId }, select: { businessUnitId: true, receiptNumber: true } });
+    return p ? { businessUnitId: p.businessUnitId, docNumber: p.receiptNumber } : null;
+  },
+  canModify: async ({ entityId }) => {
+    const p = await prisma.payment.findUnique({ where: { id: entityId }, select: { approvalStatus: true } });
+    return p?.approvalStatus === FINAL ? 'Pendapatan sudah Final; bukti potong tidak bisa diubah.' : null;
+  },
 });

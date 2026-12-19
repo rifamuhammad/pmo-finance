@@ -722,6 +722,10 @@ model CustomerInvoice {
   totalAmount           Decimal      @db.Decimal(18, 2)
   netReceivableAmount   Decimal      @default(0) @db.Decimal(18, 2)
   taxWithheldByCustomer Boolean      @default(false)
+  // FIN-70: HARGA = angka input adalah harga; DITERIMA = hitung mundur dari nominal diterima (uang bersih).
+  amountBasis           String       @default("HARGA")
+  // FIN-70: selisih pembulatan hitung mundur (nominal diterima - neto mesin pajak), ikut ke pendapatan.
+  roundingAmount        Decimal      @default(0) @db.Decimal(18, 2)
   paidAmount            Decimal      @default(0) @db.Decimal(18, 2)
   balanceDue            Decimal      @db.Decimal(18, 2)
   status                String       @default("ISSUED")

@@ -62,6 +62,8 @@ interface Row {
   businessUnitName?: string | null;
   invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; dppPpn?: string; ppnAmount?: string; balanceBefore?: string; expectedAmount?: string; paymentStage?: string; installmentId?: string | null; installmentLabel?: string | null; installmentDueDate?: string | null; difference?: string };
   faktur: { status: Status; invoiceId?: string; nomorFaktur?: string; tanggalFaktur?: string; dpp?: string; ppn?: string };
+  // FIN-70: bukti potong/pungut pajak dari pelanggan, wajib kalau invoice punya PPN/PPh yang dipotong pelanggan.
+  buktiPotong?: { status: Status; required: boolean; withheldPpn: string; withheldPph: string; withheldTotal: string; fileCount: number };
   sources: SourceRow[];
   discrepancy: {
     id: string;
@@ -411,8 +413,16 @@ const checklist = computed(() => {
     { key: 'mutasi', label: 'Mutasi/Tunai', state: sourcesOk ? 'ok' : sourcesDone ? 'bad' : 'todo' },
     { key: 'invoice', label: 'Invoice', state: d.invoice.status === 'COCOK' ? 'ok' : d.invoice.status === 'SELISIH' ? 'bad' : 'todo' },
     { key: 'faktur', label: 'Faktur', state: d.faktur.status === 'COCOK' ? 'ok' : d.faktur.status === 'SELISIH' ? 'bad' : 'todo' },
+    ...(d.buktiPotong?.required
+      ? [{ key: 'bupot', label: 'Bukti Potong', state: d.buktiPotong.status === 'COCOK' ? 'ok' : 'todo' }]
+      : []),
   ];
 });
+
+// FIN-70: unggah/hapus bukti potong mengubah hasil rekonsiliasi; muat ulang kalau jumlah file berubah.
+function onBuktiPotongChange(count: number) {
+  if (detail.value?.buktiPotong && count !== detail.value.buktiPotong.fileCount) void load();
+}
 
 // Detail invoice untuk pengecekan sebelum mencocokkan.
 const invDetail = ref<any | null>(null);
@@ -1057,6 +1067,31 @@ onMounted(async () => {
           </div>
         </section>
 
+        <!-- FIN-70: bukti potong pajak, hanya kalau pelanggan memotong/memungut pajak invoice ini -->
+        <section v-if="detail.buktiPotong?.required" class="tw-section">
+          <h4 class="tw-sec-title"><span class="tw-state" :data-state="stateOf('bupot')" aria-hidden="true">{{ stateIcon('bupot') }}</span>Bukti Potong Pajak</h4>
+          <div class="tw-fp-card">
+            <p class="tw-bp-note">
+              Pelanggan memotong
+              <template v-if="Number(detail.buktiPotong.withheldPph) > 0">PPh {{ idr(detail.buktiPotong.withheldPph) }}</template>
+              <template v-if="Number(detail.buktiPotong.withheldPph) > 0 && Number(detail.buktiPotong.withheldPpn) > 0"> dan </template>
+              <template v-if="Number(detail.buktiPotong.withheldPpn) > 0">memungut PPN {{ idr(detail.buktiPotong.withheldPpn) }}</template>
+              dari invoice ini, jadi uang yang masuk lebih kecil dari nilai bruto. Unggah bukti potong/pungut dari pelanggan sebelum finalisasi.
+            </p>
+            <div class="tw-fp-field">
+              <span class="tw-fp-label">File bukti potong <em class="tw-fp-req" :class="{ done: detail.buktiPotong.fileCount > 0 }">wajib</em></span>
+              <LampiranPanel
+                module="BUKTI_POTONG"
+                :entity-id="detail.paymentId"
+                :document-types="[{ value: 'BUKTI_POTONG', label: 'Bukti potong pajak' }]"
+                :can-upload="canEditDetail"
+                compact
+                @change="onBuktiPotongChange"
+              />
+            </div>
+          </div>
+        </section>
+
         <!-- 5. Catat Selisih Resmi: hanya kalau memang ada beda angka -->
         <section v-if="detail.result === 'SELISIH' || detail.discrepancy" class="tw-section">
           <h4 class="tw-sec-title"><span class="tw-state" :data-state="discState" aria-hidden="true">{{ discState === 'ok' ? '✓' : '!' }}</span>Catat Selisih Resmi</h4>
@@ -1458,4 +1493,5 @@ onMounted(async () => {
 @media (max-width: 680px) {
   .tw-fp-grid, .tw-fp-view { grid-template-columns: 1fr; }
 }
+.tw-bp-note { margin: 0; font-size: 0.82rem; line-height: 1.5; color: #334155; }
 </style>

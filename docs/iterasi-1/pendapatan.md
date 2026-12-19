@@ -227,6 +227,18 @@ Tujuan: data pendapatan cepat selesai sampai Final.
 - **TODO:** redaksi final kalimat dan kode yang dipakai (nomor invoice, kode unit, atau kode khusus); auto match di FIN-32 membaca kode dari berita transfer atau tidak.
 - **Catatan cakupan:** Invoice tercatat di luar cakupan Iterasi 1 (bagian 7). Perlu `[CR]`.
 
+### 6.5 Invoice dari nominal diterima dan bukti potong (FIN-70, CR-12)
+
+Keputusan Nafis, 19 Desember 2026:
+
+- Nominal Buku Harian adalah uang bersih yang masuk rekening, sesudah PPN/PPh yang dipotong pelanggan.
+- Form invoice punya dasar nominal: **Harga / Tarif** (pajak dihitung dari harga) atau **Nominal Diterima** (harga dan pajak dihitung mundur supaya tagihan neto sama dengan uang bersih). Contoh: diterima Rp1.090.000, PPN exclude + PPh 23 dipotong Badan, harga Rp1.000.000.
+- Lengkapi Invoice dari Buku Harian Pelunasan: otomatis Nominal Diterima, terkunci ke nominal Buku Harian. DP/Termin tetap Harga karena invoice bernilai total kontrak. Buat Invoice biasa: Harga, Nominal Diterima bisa dipilih.
+- Nominal Diterima: satu baris layanan, jumlah 1, tanpa diskon.
+- Pembulatan: pajak dibulatkan per rupiah, jadi sekitar 10% nominal tidak bisa dicapai persis (skema exclude dan PB1). Selisih Rp1 dicatat sebagai Pembulatan di invoice dan ikut ke pendapatan saat jurnal, bukan selisih rekonsiliasi.
+- Bukti potong wajib: invoice dengan PPN/PPh dipotong/dipungut pelanggan (020 Instansi, 030 BUMN, Badan Potong PPh) wajib dilampiri bukti potong per Buku Harian sebelum Final. Diunggah Bendahara di Periksa Rekonsiliasi, terkunci setelah Final. Tanpa file, hasil rekonsiliasi Belum Lengkap.
+- Belum diputuskan: gross-up (UT menanggung PPh milik pelanggan).
+
 ## 7. Di luar cakupan Iterasi 1
 
 Modul lain yang ada di kode (Tagihan, Invoice, Kwitansi, sesi kasir, petty cash, aset, HRIS, AI assistant) tidak masuk use case Iterasi 1. Jangan diubah kecuali terdampak perubahan role di FIN-37. Kalau terdampak, pastikan tetap jalan dan catat di PR.

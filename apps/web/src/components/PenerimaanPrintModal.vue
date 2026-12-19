@@ -106,7 +106,8 @@ const invoiceBruto = computed(() => {
   const nj = Number(props.data.nilaiJual || 0);
   const ppn = Number(props.data.ppnAmount || 0);
   const pb1 = Number(props.data.pb1Amount || 0);
-  if (nj > 0 || ppn > 0 || pb1 > 0) return nj + ppn + pb1;
+  // FIN-70: pembulatan hitung mundur dari nominal diterima ikut dalam nilai bruto.
+  if (nj > 0 || ppn > 0 || pb1 > 0) return nj + ppn + pb1 + Number(props.data.roundingAmount || 0);
   return Number(props.data.totalAmount || 0);
 });
 
@@ -312,6 +313,9 @@ function printDocument() {
           </div>
           <div v-if="Number(data.pph21Amount) > 0" class="calc-row">
             <span>PPh Pasal 21 (5%)</span><span class="money">{{ formatRupiah(data.pph21Amount) }}</span>
+          </div>
+          <div v-if="Number(data.roundingAmount || 0) !== 0" class="calc-row">
+            <span>Pembulatan</span><span class="money">{{ formatRupiah(data.roundingAmount) }}</span>
           </div>
           <div class="calc-row grand">
             <span>{{ data.taxWithheldByCustomer ? 'Total Transfer Neto (Setelah Potong Pajak Klien)' : 'Grand Total' }}</span>
