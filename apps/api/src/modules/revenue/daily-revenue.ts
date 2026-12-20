@@ -307,6 +307,19 @@ async function loadLinkableInvoice(tx: any, unitId: string, invoiceId: string, o
   return inv;
 }
 
+export function assertRevenueTypeMatchesInvoice(revenueType: string | null | undefined, inv: { docNumber: string; taxCollectorProfile: string | null }) {
+  const bhInternal = revenueType === 'INTERNAL_UT';
+  const invInternal = inv.taxCollectorProfile === 'INTERNAL_UT';
+  if (bhInternal === invInternal) return;
+  throw new AppError(
+    400,
+    'REVENUE_TYPE_MISMATCH',
+    bhInternal
+      ? `Pendapatan Internal UT hanya bisa ditautkan ke invoice Satker Internal UT. ${inv.docNumber} adalah invoice Eksternal.`
+      : `Pendapatan Eksternal tidak bisa ditautkan ke invoice Satker Internal UT ${inv.docNumber}. Ubah jenis pendapatan menjadi Internal UT.`
+  );
+}
+
 /** Ambil catatan pendapatan harian. Data unit lain dibalas 404 supaya tidak memberi petunjuk bahwa datanya ada. */
 async function loadDailyRevenue(req: Request, id: string) {
   const payment = await prisma.payment.findUnique({
@@ -413,6 +426,8 @@ async function buildDerivedFields(
   const invoice = input.customerInvoiceId
     ? await loadLinkableInvoice(tx, unit.id, input.customerInvoiceId, { allowPending: overrides?.allowPendingInvoice })
     : null;
+  // Jenis pendapatan harus sama dengan jenis invoice: Internal UT hanya ke invoice Satker UT, Eksternal ke invoice Eksternal.
+  if (invoice) assertRevenueTypeMatchesInvoice(input.revenueType, invoice);
 
   const grossStr = addMoney(...input.lines.map((l) => l.amount));
   // Kalau sudah ada invoice, COA dan skema pajak mengikuti invoice (Lengkapi Invoice).

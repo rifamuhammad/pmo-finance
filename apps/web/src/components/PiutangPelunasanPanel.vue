@@ -3,11 +3,13 @@
  * FIN-35 Piutang (Manajer Keuangan): status pelunasan invoice dan pengingat penagihan.
  * Pelunasan tercatat otomatis saat pendapatan harian yang ditautkan ke invoice difinalisasi Bendahara.
  */
-import { ref, watch, onMounted } from 'vue';
+import { computed, ref, watch, onMounted } from 'vue';
 import { apiFetch } from '../services/api';
 import { useAuthStore } from '../stores/auth';
 
-const props = defineProps<{ businessUnitId?: string }>();
+const props = defineProps<{ businessUnitId?: string; jenis?: 'EKSTERNAL' | 'INTERNAL_UT' }>();
+// Piutang Internal UT tidak ditagih: tanpa tombol pengingat.
+const isInternal = computed(() => props.jenis === 'INTERNAL_UT');
 const auth = useAuthStore();
 
 interface Receivable {
@@ -43,7 +45,7 @@ async function load() {
   loading.value = true;
   errorMsg.value = '';
   try {
-    const qs = new URLSearchParams({ status: status.value });
+    const qs = new URLSearchParams({ status: status.value, jenis: props.jenis || 'EKSTERNAL' });
     if (props.businessUnitId) qs.set('businessUnitId', props.businessUnitId);
     rows.value = (await apiFetch<Receivable[]>(`/revenue/receivables?${qs.toString()}`)).data;
   } catch (err: any) {
@@ -74,7 +76,7 @@ async function remind(r: Receivable) {
   }
 }
 
-watch([status, () => props.businessUnitId], load);
+watch([status, () => props.businessUnitId, () => props.jenis], load);
 onMounted(load);
 </script>
 
@@ -82,7 +84,7 @@ onMounted(load);
   <section class="poital-card pp">
     <div class="pp-head">
       <div>
-        <h2 class="card-title">Status Pelunasan Piutang</h2>
+        <h2 class="card-title">{{ isInternal ? 'Status Pelunasan Piutang Internal UT' : 'Status Pelunasan Piutang' }}</h2>
         <span class="card-sub">Lunas tercatat saat pendapatan harian yang ditautkan ke invoice difinalisasi Bendahara.</span>
       </div>
       <div class="pp-tabs" role="tablist">
@@ -124,7 +126,8 @@ onMounted(load);
               <span v-if="!r.settlements.length" class="pp-muted">-</span>
             </td>
             <td>
-              <template v-if="r.status !== 'PAID'">
+              <span v-if="isInternal" class="pp-muted">Tidak ditagih</span>
+              <template v-else-if="r.status !== 'PAID'">
                 <button v-if="auth.hasPermission('receivable:remind')" type="button" class="btn btn-sm" :disabled="busyId === r.id" @click="remind(r)">Ingatkan unit</button>
                 <div v-if="r.collectionReminderCount" class="pp-muted">{{ r.collectionReminderCount }}x · terakhir {{ day(r.lastCollectionRemindedAt) }}</div>
               </template>

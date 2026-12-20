@@ -24,6 +24,16 @@ export const RECEIVABLE_INVOICE_WHERE = {
   taxCollectorProfile: { not: INTERNAL_UT_PROFILE },
 } satisfies Prisma.CustomerInvoiceWhereInput;
 
+/**
+ * Jenis piutang: Eksternal (ditagih, ada pengingat) atau Internal UT (invoice Satker UT yang belum dibayar,
+ * hanya dilihat dan tidak ditagih). Keputusan 20 Desember 2026.
+ */
+export const RECEIVABLE_KINDS = ['EKSTERNAL', 'INTERNAL_UT'] as const;
+export type ReceivableKind = (typeof RECEIVABLE_KINDS)[number];
+export function receivableKindWhere(kind: ReceivableKind | undefined): Prisma.CustomerInvoiceWhereInput {
+  return kind === 'INTERNAL_UT' ? { taxCollectorProfile: INTERNAL_UT_PROFILE } : RECEIVABLE_INVOICE_WHERE;
+}
+
 export function isInternalUtInvoice(inv: { taxCollectorProfile?: string | null }): boolean {
   return inv.taxCollectorProfile === INTERNAL_UT_PROFILE;
 }
@@ -37,6 +47,7 @@ const idSchema = z.string().trim().min(1).max(64);
 const listQuerySchema = z
   .object({
     status: z.enum(['OPEN', 'PAID', 'ALL']).default('OPEN'),
+    jenis: z.enum(RECEIVABLE_KINDS).default('EKSTERNAL'),
     businessUnitId: idSchema.optional(),
     search: z.string().trim().max(80).optional(),
   })
@@ -56,7 +67,7 @@ receivablesRouter.get('/', requirePermission('receivable:view'), async (req, res
     const q = listQuerySchema.parse(req.query);
     const statuses = q.status === 'OPEN' ? OPEN_STATUSES : q.status === 'PAID' ? [PAID] : [...OPEN_STATUSES, PAID];
     const where: Prisma.CustomerInvoiceWhereInput = {
-      ...RECEIVABLE_INVOICE_WHERE,
+      ...receivableKindWhere(q.jenis),
       approvalStatus: 'APPROVED',
       status: { in: statuses },
       ...(q.businessUnitId ? { businessUnitId: q.businessUnitId } : {}),

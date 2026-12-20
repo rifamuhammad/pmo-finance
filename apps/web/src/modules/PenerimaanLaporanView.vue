@@ -56,6 +56,8 @@ const selectedUnitId = ref('');
 const selectedBankCode = ref<'' | 'BNK-MDR-01' | 'BNK-MDR-02'>('');
 const selectedMonth = ref(getLocalMonthIso());
 const reconciledOnly = ref(false);
+// Jenis piutang: Eksternal (ditagih) atau Internal UT (invoice Satker UT yang belum dibayar, tidak ditagih).
+const agingKind = ref<'EKSTERNAL' | 'INTERNAL_UT'>('EKSTERNAL');
 const selectedAgingBucket = ref<'' | 'current' | 'days31to60' | 'days61to90' | 'over90'>('');
 const agingSearch = ref('');
 
@@ -101,7 +103,9 @@ async function loadData() {
     if (selectedBankCode.value) monthlyParams.set('bankAccountCode', selectedBankCode.value);
     if (reconciledOnly.value) monthlyParams.set('reconciledOnly', 'true');
 
-    const agingQs = selectedUnitId.value ? `?businessUnitId=${encodeURIComponent(selectedUnitId.value)}` : '';
+    const agingParams = new URLSearchParams({ jenis: agingKind.value });
+    if (selectedUnitId.value) agingParams.set('businessUnitId', selectedUnitId.value);
+    const agingQs = `?${agingParams.toString()}`;
 
     const [masterRes, recapRes, agingRes] = await Promise.all([
       businessUnits.value.length === 0 ? apiFetch('/master/overview') : Promise.resolve(null),
@@ -121,7 +125,7 @@ async function loadData() {
   }
 }
 
-watch([selectedUnitId, selectedBankCode, selectedMonth, reconciledOnly], () => {
+watch([selectedUnitId, selectedBankCode, selectedMonth, reconciledOnly, agingKind], () => {
   loadData();
 });
 
@@ -150,9 +154,11 @@ async function exportAgingExcel() {
   exportingAging.value = true;
   errorMsg.value = '';
   try {
-    const qs = selectedUnitId.value ? `?businessUnitId=${encodeURIComponent(selectedUnitId.value)}` : '';
+    const params = new URLSearchParams({ jenis: agingKind.value });
+    if (selectedUnitId.value) params.set('businessUnitId', selectedUnitId.value);
     const asOf = agingData.value?.asOfDate || new Date().toISOString().slice(0, 10);
-    await downloadApiBlob(`/revenue/aging/export.xlsx${qs}`, `Aging-Pendapatan-${asOf}.xlsx`);
+    const tag = agingKind.value === 'INTERNAL_UT' ? 'Internal-UT' : 'Eksternal';
+    await downloadApiBlob(`/revenue/aging/export.xlsx?${params.toString()}`, `Aging-Piutang-${tag}-${asOf}.xlsx`);
     feedbackMsg.value = `Laporan Aging Pendapatan (${asOf}) berhasil diunduh.`;
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal mengekspor Excel Aging Pendapatan.';
@@ -398,6 +404,19 @@ onMounted(() => {
 
     <!-- ==================== TAB 2: AGING PENERIMAAN (UMUR PIUTANG) ==================== -->
     <div v-else class="rev-stack">
+      <div class="aging-kind-bar">
+        <div class="aging-kind-seg" role="group" aria-label="Jenis piutang">
+          <button type="button" :class="{ on: agingKind === 'EKSTERNAL' }" @click="agingKind = 'EKSTERNAL'">Eksternal</button>
+          <button type="button" :class="{ on: agingKind === 'INTERNAL_UT' }" @click="agingKind = 'INTERNAL_UT'">Internal UT</button>
+        </div>
+        <p class="aging-kind-note">
+          <template v-if="agingKind === 'EKSTERNAL'">Invoice pelanggan Eksternal yang belum lunas. Bisa diberi pengingat penagihan.</template>
+          <template v-else>
+            Invoice Satker Internal UT yang belum dibayar. Hanya dicatat, tidak ditagih, dan tidak masuk total piutang Dashboard.
+            Lunas otomatis saat uangnya masuk lewat Buku Harian Internal UT; yang tidak akan dibayar bisa di-Hangus-kan di menu Invoice.
+          </template>
+        </p>
+      </div>
       <section class="aging-kpi-grid">
         <button
           type="button"
@@ -405,7 +424,7 @@ onMounted(() => {
           :class="{ 'is-selected': selectedAgingBucket === '' }"
           @click="toggleAgingBucket('')"
         >
-          <span class="aging-kpi-label">Total Piutang Terbuka</span>
+          <span class="aging-kpi-label">{{ agingKind === 'INTERNAL_UT' ? 'Total Piutang Internal' : 'Total Piutang Terbuka' }}</span>
           <strong class="aging-kpi-value money">{{ formatRupiah(agingData?.buckets?.totalOutstanding || 0) }}</strong>
           <span class="aging-kpi-meta">{{ agingData?.buckets?.openCount || 0 }} faktur per {{ agingData?.asOfDate || '-' }}</span>
         </button>
@@ -588,12 +607,17 @@ onMounted(() => {
       </section>
 
       <!-- FIN-35: status pelunasan dan pengingat penagihan -->
-      <PiutangPelunasanPanel :business-unit-id="selectedUnitId || undefined" />
+      <PiutangPelunasanPanel :business-unit-id="selectedUnitId || undefined" :jenis="agingKind" />
     </div>
   </div>
 </template>
 
 <style scoped>
+.aging-kind-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.aging-kind-seg { display: inline-flex; gap: 4px; padding: 4px; background: #eef1f6; border-radius: 10px; }
+.aging-kind-seg button { height: 34px; padding: 0 16px; border: none; border-radius: 7px; background: transparent; color: #4b5563; font-size: 13px; font-weight: 600; cursor: pointer; }
+.aging-kind-seg button.on { background: #034693; color: #fff; }
+.aging-kind-note { margin: 0; flex: 1; min-width: 260px; font-size: 12.5px; color: #64748b; }
 .poital-penerimaan {
   width: 100%;
   max-width: 1440px;

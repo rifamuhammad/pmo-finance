@@ -278,7 +278,10 @@ function lengkapiCreateNew() {
   if (!raw) return;
   openCreateInvoiceFromBukuHarian(raw);
   linkDailyRevenueId.value = raw.id;
+  linkRevenueType.value = raw.revenueType === 'INTERNAL_UT' ? 'INTERNAL_UT' : 'EKSTERNAL';
 }
+/** Jenis pendapatan Buku Harian yang sedang dilengkapi invoicenya: invoice baru harus berjenis sama. */
+const linkRevenueType = ref<'EKSTERNAL' | 'INTERNAL_UT' | null>(null);
 // Invoice yang sudah ada dan belum lunas (untuk DP, termin, pelunasan), termasuk yang belum disetujui Bendahara.
 const LINKABLE_INVOICE_STATUSES = ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE', 'SENT', 'PENDING_APPROVAL'];
 const linkableInvoices = computed(() => {
@@ -289,6 +292,8 @@ const linkableInvoices = computed(() => {
     .filter(
       (inv) =>
         inv.businessUnitId === st.raw.businessUnitId &&
+        // Jenis sama: Buku Harian Internal UT hanya ke invoice Satker Internal UT, Eksternal ke invoice Eksternal.
+        (inv.taxCollectorProfile === 'INTERNAL_UT') === (st.raw.revenueType === 'INTERNAL_UT') &&
         ['APPROVED', 'PENDING_APPROVAL'].includes(inv.approvalStatus) &&
         LINKABLE_INVOICE_STATUSES.includes(inv.status) &&
         Number(inv.balanceDue) > 0 &&
@@ -2108,6 +2113,7 @@ function openCreateInvoice(fromOrder?: any) {
   invoiceProofDataUrl.value = '';
   invoiceProofFileName.value = '';
   linkDailyRevenueId.value = null;
+  linkRevenueType.value = null;
   openBukuHarianModal('INVOICE', { fromOrder });
 }
 
@@ -2115,6 +2121,7 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
   invoiceProofDataUrl.value = '';
   invoiceProofFileName.value = '';
   linkDailyRevenueId.value = null;
+  linkRevenueType.value = null;
   modalErrorMsg.value = '';
   entryMode.value = 'INVOICE';
   resetInvoiceForm();
@@ -2345,6 +2352,11 @@ function invoiceFormProblems(): string[] {
     if (!/^[A-Z]{1,3}$/.test(toSatuanCode(l.durationUnit))) out.push(`${at}Satuan diisi 1 sampai 3 huruf, mis. PAX atau JAM.`);
     if (!(Number(l.unitPrice) > 0)) out.push(`${at}Harga Satuan belum diisi.`);
   });
+  if (linkDailyRevenueId.value && linkRevenueType.value) {
+    const invInternal = f.taxCollectorProfile === 'INTERNAL_UT';
+    if (linkRevenueType.value === 'INTERNAL_UT' && !invInternal) out.push('Buku Harian ini Internal UT: pilih pelanggan Satker Internal UT.');
+    if (linkRevenueType.value === 'EKSTERNAL' && invInternal) out.push('Buku Harian ini Eksternal: pelanggan Satker Internal UT tidak bisa dipakai.');
+  }
   if (linkDailyRevenueId.value && !invoiceProofDataUrl.value) {
     out.push('Unggah Bukti Invoice.');
   }
@@ -2414,6 +2426,7 @@ async function submitCreateInvoice() {
     }
     const linkId = linkDailyRevenueId.value;
     linkDailyRevenueId.value = null;
+    linkRevenueType.value = null;
     if (linkId) {
       // Lengkapi Invoice: tautkan invoice ke catatan harian, COA catatan ikut invoice.
       try {

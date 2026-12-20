@@ -79,7 +79,7 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
     bendaharaToken = await loginAs('bendahara@pmoutama.demo.id');
     unitTciId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'BU-TCI' } })).id;
     unitItsId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'BU-ITS' } })).id;
-    customerId = (await prisma.customer.findFirstOrThrow({ where: { dataComplete: true }, select: { id: true } })).id;
+    customerId = (await prisma.customer.findFirstOrThrow({ where: { dataComplete: true, taxCollectorProfile: { not: 'INTERNAL_UT' } }, select: { id: true } })).id;
   });
 
   afterAll(cleanupTestInvoices);

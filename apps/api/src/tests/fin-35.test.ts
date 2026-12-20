@@ -141,6 +141,50 @@ describe('FIN-35 Piutang', () => {
     });
   });
 
+  describe('Piutang Internal UT (keputusan 20 Desember 2026)', () => {
+    it('pilihan jenis Internal UT menampilkan invoice Satker UT di aging dan daftar piutang, tanpa invoice Eksternal', async () => {
+      const internal = await makeInvoice('250000.00', '2026-10-01', 'INTERNAL_UT');
+      const external = await makeInvoice('125000.00');
+      const aging = await request(app).get('/api/v1/revenue/aging').query({ jenis: 'INTERNAL_UT' }).set(auth('finance'));
+      expect(aging.status).toBe(200);
+      expect(JSON.stringify(aging.body)).toContain(internal.docNumber);
+      expect(JSON.stringify(aging.body)).not.toContain(external.docNumber);
+      const list = (await request(app).get(API).query({ status: 'OPEN', jenis: 'INTERNAL_UT' }).set(auth('finance'))).body.data.map((d: any) => d.id);
+      expect(list).toContain(internal.id);
+      expect(list).not.toContain(external.id);
+      const xlsx = await request(app).get('/api/v1/revenue/aging/export.xlsx').query({ jenis: 'INTERNAL_UT' }).set(auth('finance'));
+      expect(xlsx.status).toBe(200);
+      expect(xlsx.headers['content-disposition']).toContain('Internal-UT');
+    });
+
+    it('invoice Internal yang tidak akan dibayar bisa di-HANGUS-kan Staf Unit unitnya dan hilang dari piutang internal', async () => {
+      const internal = await makeInvoice('180000.00', '2026-10-01', 'INTERNAL_UT');
+      const its = await loginAs('staf.its@pmoutama.demo.id');
+      const other = await request(app).post(`/api/v1/revenue/customer-invoices/${internal.id}/void`).set({ Authorization: `Bearer ${its}` }).send({ reason: 'Tidak dibayar Satker' });
+      expect(other.status).toBe(404);
+      const res = await request(app).post(`/api/v1/revenue/customer-invoices/${internal.id}/void`).set(auth('staff')).send({ reason: 'Tidak dibayar Satker' });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const list = (await request(app).get(API).query({ status: 'ALL', jenis: 'INTERNAL_UT' }).set(auth('finance'))).body.data.map((d: any) => d.id);
+      expect(list).not.toContain(internal.id);
+    });
+
+    it('jenis Buku Harian harus sama dengan jenis invoice', async () => {
+      const internal = await makeInvoice('90000.00', '2026-10-01', 'INTERNAL_UT');
+      const external = await makeInvoice('90000.00');
+      const day = new Date().toISOString().slice(0, 10);
+      const base = { paymentDate: day, payerName: 'Uji Jenis FIN-35', activityTitle: 'Cek jenis', rincianLabel: 'Uji', lines: [{ source: 'TRANSFER', amount: '90000' }] };
+      const a = await request(app).post(DAILY).set(auth('staff')).send({ ...base, revenueType: 'EKSTERNAL', customerInvoiceId: internal.id });
+      expect(a.status).toBe(400);
+      expect(a.body.error.code).toBe('REVENUE_TYPE_MISMATCH');
+      const b = await request(app).post(DAILY).set(auth('staff')).send({ ...base, revenueType: 'INTERNAL_UT', customerInvoiceId: external.id });
+      expect(b.status).toBe(400);
+      expect(b.body.error.code).toBe('REVENUE_TYPE_MISMATCH');
+      const ok = await request(app).post(DAILY).set(auth('staff')).send({ ...base, revenueType: 'INTERNAL_UT', customerInvoiceId: internal.id });
+      expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+      created.payments.push(ok.body.data.id);
+    });
+  });
+
   describe('Pelunasan lewat pendapatan harian', () => {
     it('piutang yang dilunasi berpindah ke status Lunas', async () => {
       const inv = await makeInvoice('300000.00');
