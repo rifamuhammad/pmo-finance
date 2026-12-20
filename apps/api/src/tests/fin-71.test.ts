@@ -14,7 +14,9 @@ describe('FIN-71 City Ledger Internal UT', () => {
   const PASSWORD = 'DemoErp!2026';
   const CL = '/api/v1/revenue/city-ledger';
   const REPORT = '/api/v1/revenue/reports/periodic';
-  const today = new Date().toISOString().slice(0, 10);
+  // Tanggal sendiri (bukan hari ini) supaya laporan tidak tercampur pendapatan uji suite lain yang berjalan paralel.
+  const today = '2025-03-10';
+  const settleDay = '2025-03-17';
   const tag = crypto.randomBytes(4).toString('hex');
   const satkerName = `Satker Uji FIN-71 ${tag}`;
 
@@ -66,7 +68,7 @@ describe('FIN-71 City Ledger Internal UT', () => {
       data: {
         importId,
         bankAccountId,
-        transactionDate: new Date(`${today}T00:00:00.000Z`),
+        transactionDate: new Date(`${settleDay}T00:00:00.000Z`),
         description: `Transfer Satker ${ref}`,
         referenceNo: ref,
         direction: 'CREDIT',
@@ -79,7 +81,7 @@ describe('FIN-71 City Ledger Internal UT', () => {
   }
 
   const report = () =>
-    request(app).get(REPORT).query({ period: 'DAILY', date: today, businessUnitId: unitTciId, revenueType: 'INTERNAL_UT' }).set(tok.finance);
+    request(app).get(REPORT).query({ period: 'DAILY', date: settleDay, businessUnitId: unitTciId, revenueType: 'INTERNAL_UT' }).set(tok.finance);
 
   beforeAll(async () => {
     tok.staff = await loginAs('staf.tci@pmoutama.demo.id');
@@ -108,7 +110,8 @@ describe('FIN-71 City Ledger Internal UT', () => {
     await prisma.internalLedgerSettlement.deleteMany({ where: { id: { in: ids } } });
     await prisma.bankStatementLine.deleteMany({ where: { importId } });
     await prisma.bankStatementImport.deleteMany({ where: { id: importId } });
-    await prisma.customer.deleteMany({ where: { name: satkerName } });
+    // Suite lain bisa memakai Satker uji ini sebagai pelanggan lengkap; hapus hanya kalau tidak dipakai.
+    await prisma.customer.deleteMany({ where: { name: satkerName, customerInvoices: { none: {} }, payments: { none: {} } } });
   });
 
   it('Staf Unit mencatat pemakaian tanpa uang masuk; Satker baru tersimpan sebagai Internal UT dan pajak memakai mesin yang sama', async () => {
@@ -184,7 +187,7 @@ describe('FIN-71 City Ledger Internal UT', () => {
     const bad = await request(app)
       .post(`${CL}/settlements`)
       .set(tok.bend)
-      .send({ entryIds: [id1, id2], method: 'TRANSFER', settlementDate: today, bankStatementLineId: wrong.id });
+      .send({ entryIds: [id1, id2], method: 'TRANSFER', settlementDate: settleDay, bankStatementLineId: wrong.id });
     expect(bad.status).toBe(409);
     expect(bad.body.error.code).toBe('AMOUNT_MISMATCH');
 
@@ -192,7 +195,7 @@ describe('FIN-71 City Ledger Internal UT', () => {
     const res = await request(app)
       .post(`${CL}/settlements`)
       .set(tok.bend)
-      .send({ entryIds: [id1, id2], method: 'TRANSFER', settlementDate: today, bankStatementLineId: ok.id });
+      .send({ entryIds: [id1, id2], method: 'TRANSFER', settlementDate: settleDay, bankStatementLineId: ok.id });
     expect(res.status, JSON.stringify(res.body)).toBe(201);
     settlementIds.push(res.body.data.id);
     expect(res.body.data.docNumber).toMatch(/\/CL-PL\/PMO\//);
@@ -207,7 +210,7 @@ describe('FIN-71 City Ledger Internal UT', () => {
     const again = await request(app)
       .post(`${CL}/settlements`)
       .set(tok.bend)
-      .send({ entryIds: [id1], method: 'POTONG_ANGGARAN', settlementDate: today, referenceNo: 'SPM-1' });
+      .send({ entryIds: [id1], method: 'POTONG_ANGGARAN', settlementDate: settleDay, referenceNo: 'SPM-1' });
     expect(again.status).toBe(409);
 
     const rep = (await report()).body.data;
@@ -223,7 +226,7 @@ describe('FIN-71 City Ledger Internal UT', () => {
     const res = await request(app)
       .post(`${CL}/settlements`)
       .set(tok.bend)
-      .send({ entryIds: [e3.id], method: 'POTONG_ANGGARAN', settlementDate: today, referenceNo: `SPM/${tag}` });
+      .send({ entryIds: [e3.id], method: 'POTONG_ANGGARAN', settlementDate: settleDay, referenceNo: `SPM/${tag}` });
     expect(res.status, JSON.stringify(res.body)).toBe(201);
     settlementIds.push(res.body.data.id);
     const j = await prisma.journalEntry.findFirstOrThrow({ where: { sourceId: res.body.data.id }, include: { lines: true } });
@@ -232,13 +235,21 @@ describe('FIN-71 City Ledger Internal UT', () => {
     expect(Number(after.amount) - Number(before?.amount ?? 0)).toBe(e3.totalAmount);
   });
 
+  it('tanggal penyelesaian tidak boleh di masa depan atau sebelum tanggal pemakaian', async () => {
+    const e = await recordedEntry({ quantity: 1, unitPrice: 120000 });
+    const future = await request(app).post(`${CL}/settlements`).set(tok.bend).send({ entryIds: [e.id], method: 'POTONG_ANGGARAN', settlementDate: '2099-01-01', referenceNo: 'SPM-F' });
+    expect(future.body.error.code).toBe('SETTLEMENT_DATE_FUTURE');
+    const early = await request(app).post(`${CL}/settlements`).set(tok.bend).send({ entryIds: [e.id], method: 'POTONG_ANGGARAN', settlementDate: '2025-03-01', referenceNo: 'SPM-E' });
+    expect(early.body.error.code).toBe('SETTLEMENT_BEFORE_USAGE');
+  });
+
   it('Satker berbeda tidak bisa diselesaikan dalam satu penyelesaian', async () => {
     const other = await recordedEntry({ newSatkerName: undefined, customerId: (await prisma.customer.findFirstOrThrow({ where: { taxCollectorProfile: 'INTERNAL_UT', name: { not: satkerName } } })).id });
     const mine = await recordedEntry({ quantity: 1, unitPrice: 100000 });
     const res = await request(app)
       .post(`${CL}/settlements`)
       .set(tok.bend)
-      .send({ entryIds: [other.id, mine.id], method: 'POTONG_ANGGARAN', settlementDate: today, referenceNo: 'SPM-X' });
+      .send({ entryIds: [other.id, mine.id], method: 'POTONG_ANGGARAN', settlementDate: settleDay, referenceNo: 'SPM-X' });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('MIXED_SATKER');
   });

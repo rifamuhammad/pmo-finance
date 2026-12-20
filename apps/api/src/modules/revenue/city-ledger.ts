@@ -786,6 +786,12 @@ cityLedgerRouter.post('/settlements', requirePermission('revenue:finalize'), asy
       const blocked = entries.find((e) => e.status !== CL_STATUS.TERCATAT || e.settlementStatus === CL_SETTLEMENT.DISELESAIKAN);
       if (blocked) throw new AppError(409, 'NOT_SETTLEABLE', `${blocked.docNumber} belum dicatat Bendahara atau sudah diselesaikan.`);
       const totalCents = entries.reduce((s, e) => s + toCents(e.totalAmount), 0n);
+      const todayJkt = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+      if (input.settlementDate > todayJkt) throw new AppError(400, 'SETTLEMENT_DATE_FUTURE', 'Tanggal penyelesaian tidak boleh melewati hari ini.');
+      const lastUsage = entries.reduce((m, e) => (e.usageDate.toISOString().slice(0, 10) > m ? e.usageDate.toISOString().slice(0, 10) : m), '');
+      if (input.settlementDate < lastUsage) {
+        throw new AppError(400, 'SETTLEMENT_BEFORE_USAGE', `Tanggal penyelesaian tidak boleh sebelum tanggal pemakaian (${lastUsage}).`);
+      }
 
       let bankLine: any = null;
       if (input.method === 'TRANSFER') {
