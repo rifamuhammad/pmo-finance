@@ -491,6 +491,16 @@ async function unmatchBank(s: SourceRow) {
 }
 
 async function cashCheck(s: SourceRow, result: 'COCOK' | 'SELISIH') {
+  if (busy.value) return;
+  if (result === 'SELISIH' && cashNote.value.trim().length < 5) {
+    sideAlert.value = {
+      open: true,
+      title: 'Tunai Selisih belum bisa disimpan',
+      items: ['Isi catatan selisih tunai minimal 5 huruf, mis. uang kurang Rp50.000 saat dihitung ulang.'],
+    };
+    return;
+  }
+  sideAlert.value.open = false;
   const body = result === 'SELISIH' ? { result, note: cashNote.value.trim() } : { result };
   const res = await run(() =>
     apiFetch<Row>(`/reconciliation/three-way/source-lines/${s.id}/cash-check`, { method: 'POST', body: JSON.stringify(body) })
@@ -882,7 +892,7 @@ onMounted(async () => {
               <div v-if="canEditDetail" class="tw-line">
                 <button type="button" class="pill-btn-soft ok-btn" :disabled="busy" @click="cashCheck(s, 'COCOK')">Tunai Cocok</button>
                 <input v-model="cashNote" type="text" class="input tw-grow" maxlength="500" placeholder="Alasan kalau Tunai tidak sesuai" />
-                <button type="button" class="pill-btn-soft bad-btn" :disabled="busy || cashNote.trim().length < 5" @click="cashCheck(s, 'SELISIH')">Tunai Selisih</button>
+                <button type="button" class="pill-btn-soft bad-btn" :disabled="busy" @click="cashCheck(s, 'SELISIH')">Tunai Selisih</button>
               </div>
             </template>
           </div>

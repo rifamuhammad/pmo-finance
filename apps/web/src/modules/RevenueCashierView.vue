@@ -2346,7 +2346,7 @@ function invoiceFormProblems(): string[] {
     if (!(Number(l.unitPrice) > 0)) out.push(`${at}Harga Satuan belum diisi.`);
   });
   if (linkDailyRevenueId.value && !invoiceProofDataUrl.value) {
-    out.push('Unggah Bukti Invoice. File ini tersimpan sebagai dokumen invoice di menu Invoice.');
+    out.push('Unggah Bukti Invoice.');
   }
   const schedErr = invoiceScheduleStage.value === 'PELUNASAN' ? '' : scheduleError(invoiceSchedule.value, invoiceTaxPreview.value.netReceivable);
   if (schedErr) out.push(`Jadwal Pembayaran: ${schedErr}`);
