@@ -232,11 +232,12 @@ Tujuan: data pendapatan cepat selesai sampai Final.
 Keputusan Nafis, 19 Desember 2026:
 
 - Nominal Buku Harian adalah uang bersih yang masuk rekening, sesudah PPN/PPh yang dipotong pelanggan.
-- Form invoice punya dasar nominal: **Harga / Tarif** (pajak dihitung dari harga) atau **Nominal Diterima** (harga dan pajak dihitung mundur supaya tagihan neto sama dengan uang bersih). Contoh: diterima Rp1.090.000, PPN exclude + PPh 23 dipotong Badan, harga Rp1.000.000.
-- Lengkapi Invoice dari Buku Harian Pelunasan: otomatis Nominal Diterima, terkunci ke nominal Buku Harian. DP/Termin tetap Harga karena invoice bernilai total kontrak. Buat Invoice biasa: Harga, Nominal Diterima bisa dipilih.
-- Nominal Diterima: satu baris layanan, jumlah 1, tanpa diskon.
+- Form invoice tanpa pilihan mode (keputusan 20 Desember 2026: pilihan Harga/Tarif vs Nominal Diterima membingungkan). Lengkapi Invoice dari Buku Harian Pelunasan mengisi Harga Satuan otomatis dari hitung mundur supaya tagihan neto sama dengan uang bersih. Contoh: diterima Rp1.090.000, PPN exclude + PPh 23 dipotong Badan, harga Rp1.000.000. DP/Termin dan Buat Invoice biasa tetap diisi harga.
+- Kalau tagihan neto berbeda dari nominal Buku Harian, form memberi peringatan sebelum disimpan.
 - Pembulatan: pajak dibulatkan per rupiah, jadi sekitar 10% nominal tidak bisa dicapai persis (skema exclude dan PB1). Selisih Rp1 dicatat sebagai Pembulatan di invoice dan ikut ke pendapatan saat jurnal, bukan selisih rekonsiliasi.
 - Bukti potong wajib: invoice dengan PPN/PPh dipotong/dipungut pelanggan (020 Instansi, 030 BUMN, Badan Potong PPh) wajib dilampiri bukti potong per Buku Harian sebelum Final. Diunggah Bendahara di Periksa Rekonsiliasi, terkunci setelah Final. Tanpa file, hasil rekonsiliasi Belum Lengkap.
+- Rincian pajak Buku Harian (nilai jual, DPP, PPN, PPh, bruto) mengikuti invoice, tidak dihitung ulang dari uang masuk. Invoice bertahap: porsi pajak invoice sebesar nominal catatan / total invoice; catatan yang melunasi mengambil sisa supaya jumlahnya sama dengan invoice. Sebelumnya uang bersih dianggap harga, sehingga PPN exclude terhitung dua kali di Pembukuan Pajak dan Surat Penarikan Dana Pajak. Data lama dibetulkan lewat migration; jurnal tidak berubah karena pajak dijurnal sekali saat invoice disetujui.
+- Diskon tetap ada di form invoice, untuk tagihan yang memang diberi diskon dari tarif.
 - Belum diputuskan: gross-up (UT menanggung PPh milik pelanggan).
 
 ## 7. Di luar cakupan Iterasi 1

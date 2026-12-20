@@ -188,6 +188,16 @@ describe('FIN-70 Invoice dari nominal diterima dan bukti potong wajib', () => {
         .send({ nomorFaktur: `0107${Date.now()}`.slice(0, 16), tanggalFaktur: today, dpp: String(saved.dppPpn), ppn: String(saved.ppnAmount) });
       expect(faktur.status, JSON.stringify(faktur.body)).toBe(200);
 
+      // Rincian pajak Buku Harian mengikuti invoice: uang bersih tidak dipajaki lagi.
+      const bh = await prisma.payment.findUniqueOrThrow({ where: { id } });
+      expect(Number(bh.grossAmount)).toBe(1090000);
+      expect(Number(bh.nilaiJual)).toBe(1000000);
+      expect(Number(bh.ppnAmount)).toBe(110000);
+      expect(Number(bh.pph23Amount)).toBe(20000);
+      expect(Number(bh.brutoDocumentAmount)).toBe(1110000); // 1.090.000 + PPh 23 yang dipotong pelanggan
+      expect(bh.taxInclusive).toBe(false);
+      expect(bh.taxCollectorProfile).toBe('BADAN_POTONG_PPH');
+
       // Semua cocok kecuali bukti potong: Belum Lengkap, finalisasi ditolak.
       let row = await threeWayForPayment(prisma, id);
       expect(row!.invoice.status).toBe('COCOK');
