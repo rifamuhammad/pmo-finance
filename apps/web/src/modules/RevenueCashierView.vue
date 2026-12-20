@@ -22,6 +22,7 @@ import StateBanner from '../components/StateBanner.vue';
 import ModalDialog from '../components/ModalDialog.vue';
 import AlertBanner from '../components/AlertBanner.vue';
 import CurrencyInput from '../components/CurrencyInput.vue';
+import SideAlert from '../components/SideAlert.vue';
 import TablePagination from '../components/TablePagination.vue';
 import PenerimaanPrintModal, { type PrintDocMode } from '../components/PenerimaanPrintModal.vue';
 import PendapatanHarianModal from '../components/PendapatanHarianModal.vue';
@@ -2316,44 +2317,53 @@ function removeInvoiceLine(idx: number) {
   if (invoiceForm.value.lines.length > 1) invoiceForm.value.lines.splice(idx, 1);
 }
 
+// Alert dari kanan: daftar syarat form yang belum terpenuhi saat Simpan.
+const formSideAlert = ref<{ open: boolean; title: string; items: string[] }>({ open: false, title: '', items: [] });
+
+watch(entryModalOpen, (open) => {
+  if (!open) formSideAlert.value.open = false;
+});
+
+/** Semua syarat form invoice yang belum terpenuhi, ditampilkan sekaligus. */
+function invoiceFormProblems(): string[] {
+  const f = invoiceForm.value;
+  const out: string[] = [];
+  if (!f.businessUnitId) out.push('Pilih unit bisnis.');
+  if (f.customerMode === 'MANUAL') {
+    if (f.newCustomerName.trim().length < 3) out.push('Nama pelanggan baru minimal 3 huruf.');
+    if (!f.newCustomerKind) out.push('Pilih kategori pelanggan baru: Bisnis atau Perorangan.');
+  } else if (!f.customerId) {
+    out.push('Pilih pelanggan dari master, atau pilih Ketik manual untuk pelanggan yang belum tercatat.');
+  }
+  if (f.activityTitle.trim().length < 3) out.push('Nama Kegiatan / Kontrak minimal 3 huruf.');
+  const many = f.lines.length > 1;
+  f.lines.forEach((l, i) => {
+    const at = many ? `Baris ${i + 1}: ` : '';
+    if (!l.productServiceId) out.push(`${at}pilih Layanan dari Master Tarif.`);
+    if (String(l.description || '').trim().length < 2) out.push(`${at}isi Uraian Item minimal 2 huruf.`);
+    if (!Number.isInteger(Number(l.quantity)) || Number(l.quantity) < 1) out.push(`${at}Jumlah harus bilangan bulat minimal 1.`);
+    if (!/^[A-Z]{1,3}$/.test(toSatuanCode(l.durationUnit))) out.push(`${at}Satuan diisi 1 sampai 3 huruf, mis. PAX atau JAM.`);
+    if (!(Number(l.unitPrice) > 0)) out.push(`${at}Harga Satuan belum diisi.`);
+  });
+  if (linkDailyRevenueId.value && !invoiceProofDataUrl.value) {
+    out.push('Unggah Bukti Invoice. File ini tersimpan sebagai dokumen invoice di menu Invoice.');
+  }
+  const schedErr = invoiceScheduleStage.value === 'PELUNASAN' ? '' : scheduleError(invoiceSchedule.value, invoiceTaxPreview.value.netReceivable);
+  if (schedErr) out.push(`Jadwal Pembayaran: ${schedErr}`);
+  return out;
+}
+
 async function submitCreateInvoice() {
   modalErrorMsg.value = '';
   errorMsg.value = '';
   feedbackMsg.value = '';
+  const problems = invoiceFormProblems();
+  if (problems.length) {
+    formSideAlert.value = { open: true, title: 'Invoice belum bisa disimpan', items: problems };
+    return;
+  }
+  formSideAlert.value.open = false;
   const manualCustomer = invoiceForm.value.customerMode === 'MANUAL';
-  if (manualCustomer && invoiceForm.value.newCustomerName.trim().length < 3) {
-    modalErrorMsg.value = 'Isi nama pelanggan baru minimal 3 huruf.';
-    return;
-  }
-  if (manualCustomer && !invoiceForm.value.newCustomerKind) {
-    modalErrorMsg.value = 'Pilih kategori pelanggan baru: Bisnis atau Perorangan.';
-    return;
-  }
-  if (invoiceForm.value.lines.some((l) => !Number.isInteger(Number(l.quantity)) || Number(l.quantity) < 1)) {
-    modalErrorMsg.value = 'Jumlah di setiap baris tagihan harus bilangan bulat minimal 1.';
-    return;
-  }
-  if (invoiceForm.value.lines.some((l) => !/^[A-Z]{1,3}$/.test(toSatuanCode(l.durationUnit)))) {
-    modalErrorMsg.value = 'Satuan di setiap baris tagihan diisi 1 sampai 3 huruf, mis. PAX atau JAM.';
-    return;
-  }
-  if (!manualCustomer && !invoiceForm.value.customerId) {
-    modalErrorMsg.value = 'Pilih pelanggan dari master, atau pilih Ketik manual untuk pelanggan yang belum tercatat.';
-    return;
-  }
-  if (invoiceForm.value.lines.some((l) => !l.productServiceId)) {
-    modalErrorMsg.value = 'Setiap baris tagihan wajib memilih Layanan dari Master Tarif.';
-    return;
-  }
-  if (linkDailyRevenueId.value && !invoiceProofDataUrl.value) {
-    modalErrorMsg.value = 'Unggah bukti invoice dulu. File ini tersimpan sebagai dokumen invoice di menu Invoice.';
-    return;
-  }
-  const schedErr = invoiceScheduleStage.value === 'PELUNASAN' ? '' : scheduleError(invoiceSchedule.value, invoiceTaxPreview.value.netReceivable);
-  if (schedErr) {
-    modalErrorMsg.value = schedErr;
-    return;
-  }
   try {
     const res = await apiFetch('/revenue/invoices', {
       method: 'POST',
@@ -4497,7 +4507,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
       />
 
       <!-- MODE A: BUAT INVOICE -->
-      <form v-if="entryMode === 'INVOICE'" class="clean-form" @submit.prevent="submitCreateInvoiceOnce" :class="{ 'form-busy': formBusy }">
+      <form v-if="entryMode === 'INVOICE'" class="clean-form" novalidate @submit.prevent="submitCreateInvoiceOnce" :class="{ 'form-busy': formBusy }">
         <div class="form-req-legend">
           <span><span class="req-star">*</span> Wajib diisi</span>
           <span class="legend-dot">&middot;</span>
@@ -6206,6 +6216,9 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
       :bank-account="activePrintBankAccount"
       @close="printOpen = false"
     />
+
+    <!-- Syarat form yang belum terpenuhi saat Simpan, muncul dari kanan. -->
+    <SideAlert :open="formSideAlert.open" :title="formSideAlert.title" :items="formSideAlert.items" @close="formSideAlert.open = false" />
   </div>
 </template>
 
