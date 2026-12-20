@@ -122,6 +122,13 @@ export const router = createRouter({
           meta: { title: 'Rekonsiliasi Pendapatan', permission: 'revenue:reconcile' },
         },
         {
+          // FIN-71 City Ledger: pencatatan pemakaian Internal UT (Satker) dan penyelesaiannya
+          path: 'penerimaan/city-ledger',
+          name: 'penerimaan-city-ledger',
+          component: () => import('../modules/CityLedgerView.vue'),
+          meta: { title: 'City Ledger Internal UT', permission: 'revenue:view' },
+        },
+        {
           // FIN-33 Pencatatan Selisih (Bendahara dan Manajer Unit)
           path: 'penerimaan/selisih',
           name: 'penerimaan-selisih',
