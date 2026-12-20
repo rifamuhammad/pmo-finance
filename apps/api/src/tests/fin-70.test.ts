@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
-import { solvePtnbhAmountForNet, customerWithheldTax } from '../modules/revenue/tax-engine.js';
+import { solvePtnbhAmountForNet, customerWithheldTax, utRemitFromAmounts, computePtnbhRevenueTax } from '../modules/revenue/tax-engine.js';
 import { threeWayForPayment } from '../modules/reconciliation/three-way.js';
 
 /**
@@ -84,6 +84,19 @@ describe('FIN-70 Invoice dari nominal diterima dan bukti potong wajib', () => {
         if (r.roundingAmount !== 0) found += 1;
       }
       expect(found).toBeGreaterThan(0);
+    });
+
+    it('laporan pajak memakai PPN tersimpan: kasus pembulatan Rp1.110.005 tetap PPN 110.000 seperti invoice', () => {
+      const r = solvePtnbhAmountForNet({ targetNet: 1110005, taxScheme: 'PPN12_PMK131', taxInclusive: false, taxCollectorProfile: 'FP_040_UMUM' });
+      expect(r.roundingAmount).toBe(1);
+      expect(r.tax.ppnAmount).toBe(110000);
+      // Hitung ulang dari bruto (cara lama laporan) memberi 110.001.
+      const recomputed = computePtnbhRevenueTax({ amountAfterDiscount: 1110005, taxScheme: 'PPN12_PMK131', taxInclusive: true, taxCollectorProfile: 'FP_040_UMUM' });
+      expect(recomputed.utRemitPpn).toBe(110001);
+      const remit = utRemitFromAmounts({ taxScheme: 'PPN12_PMK131', taxCollectorProfile: 'FP_040_UMUM', ppnAmount: 110000, pph42Amount: 0, pph23Rate15Amount: 0, pph21Amount: 0, pb1Amount: 0 });
+      expect(remit.utRemitPpn).toBe(110000);
+      // PPN dipungut BUMN: bukan disetor UT.
+      expect(utRemitFromAmounts({ taxScheme: 'PPN12_PMK131', taxCollectorProfile: 'FP_030_BUMN', ppnAmount: 110000, pph42Amount: 0, pph23Rate15Amount: 0, pph21Amount: 0, pb1Amount: 0 }).utRemitPpn).toBe(0);
     });
 
     it('pajak dipotong pelanggan: PPh untuk Badan Potong PPh, PPN dan PPh untuk BUMN, nol untuk umum', () => {

@@ -271,6 +271,35 @@ export function customerWithheldTax(inv: {
 }
 
 /**
+ * FIN-70: pajak yang disetor UT sendiri dari rincian pajak yang tersimpan (porsi invoice), dengan aturan yang sama
+ * seperti computePtnbhRevenueTax. Dipakai laporan pajak supaya tidak menghitung ulang dari bruto (bisa beda Rp1
+ * dengan invoice dan faktur saat ada pembulatan).
+ */
+export function utRemitFromAmounts(p: {
+  taxScheme?: string | null;
+  taxCollectorProfile?: string | null;
+  taxAlreadyProcessed?: boolean | null;
+  ppnAmount: number;
+  pph42Amount: number;
+  pph23Rate15Amount: number;
+  pph21Amount: number;
+  pb1Amount: number;
+}) {
+  const scheme = normalizeTaxScheme(p.taxScheme);
+  const collector = normalizeCollectorProfile(p.taxCollectorProfile);
+  const vatScheme = scheme !== 'BEBAS_PAJAK' && scheme !== 'PB1_10' && scheme !== 'PPH21_5';
+  const ppnWithheld = vatScheme && (collector === 'FP_020_INSTANSI' || collector === 'FP_030_BUMN');
+  const pphWithheld = vatScheme && (ppnWithheld || collector === 'BADAN_POTONG_PPH');
+  const done = Boolean(p.taxAlreadyProcessed);
+  const utRemitPpn = done || ppnWithheld ? 0 : p.ppnAmount;
+  const utRemitPph42 = done || pphWithheld ? 0 : p.pph42Amount;
+  const utRemitPph23Rate15 = done || pphWithheld ? 0 : p.pph23Rate15Amount;
+  const utRemitPph21 = done ? 0 : p.pph21Amount;
+  const utRemitPb1 = done ? 0 : p.pb1Amount;
+  return { utRemitPpn, utRemitPph42, utRemitPph23Rate15, utRemitPph21, utRemitPb1 };
+}
+
+/**
  * FIN-70 Hitung mundur dari nominal diterima. Buku Harian mencatat uang bersih yang masuk (sesudah pajak yang
  * dipotong pelanggan), jadi harga (nilai sebelum pajak sesuai skema include/exclude) dicari supaya tagihan neto
  * invoice sama dengan nominal itu.
