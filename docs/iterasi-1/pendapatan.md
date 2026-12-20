@@ -246,7 +246,9 @@ Keputusan Nafis, 20 Desember 2026 (konsep City Ledger dan Potong Anggaran dibata
 
 - Pendapatan Internal UT adalah uang yang benar-benar masuk, dicatat lewat Buku Harian jenis Internal UT dan dihitung ke realisasi saat Final, sama seperti Eksternal.
 - Kalau ada tagihan ke Satker UT yang belum dibayar, cukup dibuat invoice ke pelanggan Satker Internal UT.
-- Invoice Internal UT yang belum lunas tampil sebagai piutang internal di Laporan > Aging Piutang (pilihan Eksternal | Internal UT). Hanya dilihat: tanpa pengingat penagihan, tidak masuk total piutang Dashboard, Export Excel mengikuti pilihan.
+- Invoice Internal UT yang belum lunas adalah piutang internal. Total piutang (Dashboard, Aging Piutang, AR Aging Akuntansi) = Eksternal + Internal UT dengan rinciannya, supaya sama dengan saldo akun piutang 110302030100 di buku besar (semua invoice dijurnal ke akun itu).
+- Aging Piutang dan Daftar Penagihan Dashboard punya pilihan Semua | Eksternal | Internal UT. Export Excel mengikuti pilihan.
+- Penagihan hanya Eksternal: Internal UT tanpa pengingat dan tidak dihitung di Lewat Jatuh Tempo, Jatuh Tempo 7 Hari, maupun Belum Diingatkan. Tombol Ingatkan unit ada di tabel Rincian Faktur Piutang Terbuka (panel Status Pelunasan Piutang dihapus).
 - Lunas lewat Buku Harian Internal UT yang ditautkan ke invoicenya.
 - Invoice Internal yang tidak akan pernah dibayar di-HANGUS-kan lewat tombol Hangus di menu Invoice (belum ada pembayaran, jurnal piutangnya dibalik).
 - Jenis Buku Harian harus sama dengan jenis invoice: Internal UT hanya ke invoice Satker Internal UT, Eksternal hanya ke invoice Eksternal.

@@ -9,7 +9,7 @@ import { buildPeriodicReport, resolvePeriodRange } from './revenue-report.js';
 import { loadRevenueUnits } from './revenue-target.js';
 import { READY_FOR_TREASURER_WHERE } from './review-visibility.js';
 import { computeThreeWay } from '../reconciliation/three-way.js';
-import { RECEIVABLE_INVOICE_WHERE } from './receivables.js';
+import { receivableKindOf } from './receivables.js';
 
 /**
  * Dashboard Penerimaan (Ringkasan Pendapatan) untuk GM PMO, Bendahara, Manajer Keuangan, dan Manajer Unit.
@@ -231,7 +231,8 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
       select: { grossAmount: true, customerInvoiceId: true, approvalStatus: true },
     }),
     prisma.customerInvoice.findMany({
-      where: { ...RECEIVABLE_INVOICE_WHERE, approvalStatus: 'APPROVED', status: { in: OPEN_INVOICE_STATUSES }, ...unitWhere },
+      // Piutang = Eksternal + Internal UT (sama dengan saldo akun piutang); penagihan hanya Eksternal.
+      where: { approvalStatus: 'APPROVED', status: { in: OPEN_INVOICE_STATUSES }, ...unitWhere },
       select: {
         id: true,
         docNumber: true,
@@ -242,6 +243,7 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
         businessUnitId: true,
         businessUnit: { select: { code: true } },
         customer: { select: { name: true } },
+        taxCollectorProfile: true,
         collectionReminderCount: true,
         lastCollectionRemindedAt: true,
         payments: { where: { revenueType: { not: null }, approvalStatus: 'APPROVED' }, select: { paymentStage: true } },
@@ -298,6 +300,9 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
   const perUnitReceivable = new Map<string, bigint>();
   const perCustomer = new Map<string, { name: string; unitCode: string; amount: bigint }>();
   let recvTotal = 0n;
+  let recvEksternal = 0n;
+  let recvInternal = 0n;
+  let countInternal = 0;
   let overdueCents = 0n;
   let overdueCount = 0;
   let overdueNeverReminded = 0;
@@ -311,11 +316,18 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
     aging[bucket].amount += bal;
     aging[bucket].count += 1;
     recvTotal += bal;
-    if (daysOverdue > 0) {
+    const kind = receivableKindOf(inv);
+    if (kind === 'INTERNAL_UT') {
+      recvInternal += bal;
+      countInternal += 1;
+    } else recvEksternal += bal;
+    // Internal UT tidak ditagih: tidak dihitung jatuh tempo maupun belum diingatkan.
+    const collectible = kind === 'EKSTERNAL';
+    if (collectible && daysOverdue > 0) {
       overdueCents += bal;
       overdueCount += 1;
       if (!inv.collectionReminderCount) overdueNeverReminded += 1;
-    } else if (daysOverdue >= -7) {
+    } else if (collectible && daysOverdue >= -7) {
       dueSoonCents += bal;
       dueSoonCount += 1;
     }
@@ -336,6 +348,7 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
       totalAmount: fromCents(toCents(inv.totalAmount)),
       stage: !stages.length ? 'BELUM_BAYAR' : stages.includes('TERMIN') ? 'TERMIN' : 'UANG_MUKA',
       paidCount: stages.length,
+      kind,
       reminderCount: inv.collectionReminderCount,
       lastRemindedAt: inv.lastCollectionRemindedAt ? inv.lastCollectionRemindedAt.toISOString() : null,
     };
@@ -401,7 +414,10 @@ export async function buildRevenueDashboard(req: Request, q: z.infer<typeof quer
     inProcess: { amount: money(processCents), count: inProcess.length, waitInvoice, atTreasurer },
     receivables: {
       total: money(recvTotal),
+      totalEksternal: money(recvEksternal),
+      totalInternal: money(recvInternal),
       count: open.length,
+      countInternal,
       customerCount: new Set(open.map((i) => i.customer?.name ?? '-')).size,
       overdue: money(overdueCents),
       overdueCount,

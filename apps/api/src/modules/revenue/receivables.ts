@@ -19,19 +19,32 @@ export const receivablesRouter = Router();
 
 /** Profil pemungut pajak yang menandai invoice Internal UT. */
 export const INTERNAL_UT_PROFILE = 'INTERNAL_UT';
-/** Filter Prisma: hanya invoice yang bisa menjadi piutang (bukan Internal UT). */
+/**
+ * Filter Prisma: invoice yang ditagih (Eksternal). Dipakai untuk pengingat penagihan dan jatuh tempo.
+ * Total piutang (keputusan 20 Desember 2026, pilihan 1) memakai semua invoice, Eksternal + Internal UT, supaya
+ * sama dengan saldo akun piutang di buku besar.
+ */
 export const RECEIVABLE_INVOICE_WHERE = {
   taxCollectorProfile: { not: INTERNAL_UT_PROFILE },
 } satisfies Prisma.CustomerInvoiceWhereInput;
 
 /**
- * Jenis piutang: Eksternal (ditagih, ada pengingat) atau Internal UT (invoice Satker UT yang belum dibayar,
+ * Jenis piutang: Semua, Eksternal (ditagih, ada pengingat) atau Internal UT (invoice Satker UT yang belum dibayar,
  * hanya dilihat dan tidak ditagih). Keputusan 20 Desember 2026.
  */
-export const RECEIVABLE_KINDS = ['EKSTERNAL', 'INTERNAL_UT'] as const;
+export const RECEIVABLE_KINDS = ['SEMUA', 'EKSTERNAL', 'INTERNAL_UT'] as const;
 export type ReceivableKind = (typeof RECEIVABLE_KINDS)[number];
 export function receivableKindWhere(kind: ReceivableKind | undefined): Prisma.CustomerInvoiceWhereInput {
-  return kind === 'INTERNAL_UT' ? { taxCollectorProfile: INTERNAL_UT_PROFILE } : RECEIVABLE_INVOICE_WHERE;
+  if (kind === 'INTERNAL_UT') return { taxCollectorProfile: INTERNAL_UT_PROFILE };
+  if (kind === 'EKSTERNAL') return RECEIVABLE_INVOICE_WHERE;
+  return {};
+}
+export function parseReceivableKind(v: unknown): ReceivableKind {
+  return v === 'INTERNAL_UT' || v === 'EKSTERNAL' ? v : 'SEMUA';
+}
+/** Label jenis untuk baris piutang. */
+export function receivableKindOf(inv: { taxCollectorProfile?: string | null }): 'EKSTERNAL' | 'INTERNAL_UT' {
+  return inv.taxCollectorProfile === INTERNAL_UT_PROFILE ? 'INTERNAL_UT' : 'EKSTERNAL';
 }
 
 export function isInternalUtInvoice(inv: { taxCollectorProfile?: string | null }): boolean {
@@ -47,7 +60,7 @@ const idSchema = z.string().trim().min(1).max(64);
 const listQuerySchema = z
   .object({
     status: z.enum(['OPEN', 'PAID', 'ALL']).default('OPEN'),
-    jenis: z.enum(RECEIVABLE_KINDS).default('EKSTERNAL'),
+    jenis: z.enum(RECEIVABLE_KINDS).default('SEMUA'),
     businessUnitId: idSchema.optional(),
     search: z.string().trim().max(80).optional(),
   })

@@ -295,8 +295,15 @@ const recvPerUnit = computed(() => {
 /* Daftar penagihan (Manajer Keuangan) */
 type CollectFilter = "ALL" | "OVERDUE" | "DUE_SOON" | "NEVER";
 const collectFilter = ref<CollectFilter>("ALL");
+/** Jenis piutang: Eksternal ditagih, Internal UT hanya dicatat (tanpa pengingat). */
+const collectKind = ref<"ALL" | "EKSTERNAL" | "INTERNAL_UT">("ALL");
 const collectList = computed<any[]>(() => {
-  const list: any[] = recv.value?.list ?? [];
+  let list: any[] = recv.value?.list ?? [];
+  if (collectKind.value !== "ALL")
+    list = list.filter((r) => r.kind === collectKind.value);
+  // Filter jatuh tempo dan pengingat hanya berlaku untuk piutang yang ditagih (Eksternal).
+  if (collectFilter.value !== "ALL")
+    list = list.filter((r) => r.kind !== "INTERNAL_UT");
   if (collectFilter.value === "OVERDUE")
     return list.filter((r) => r.daysOverdue > 0);
   if (collectFilter.value === "DUE_SOON")
@@ -385,7 +392,7 @@ const actions = computed<Action[]>(() => {
         count: recv.value.overdueNeverReminded,
         title: "Lewat jatuh tempo, belum diingatkan",
         sub: "Kirim pengingat penagihan",
-        to: "",
+        to: "/penerimaan/laporan?section=aging",
         tone: "red",
       });
     if (recv.value.dueSoonCount)
@@ -393,17 +400,10 @@ const actions = computed<Action[]>(() => {
         count: recv.value.dueSoonCount,
         title: "Jatuh tempo 7 hari lagi",
         sub: short(recv.value.dueSoon),
-        to: "",
+        to: "/penerimaan/laporan?section=aging",
         tone: "amber",
       });
-    if (recon.value.openDiscrepancies)
-      out.push({
-        count: recon.value.openDiscrepancies,
-        title: "Selisih belum selesai",
-        sub: "Selisih Rekonsiliasi",
-        to: "/penerimaan/selisih",
-        tone: "blue",
-      });
+    // Selisih Rekonsiliasi ditangani Bendahara dan Manager Unit; Manajer Keuangan tidak punya akses ke halamannya.
     return out;
   }
   if (isGm.value) {
@@ -570,6 +570,10 @@ const showActions = computed(
           <span class="k-sub"
             >{{ recv.count }} invoice · {{ recv.customerCount }} pelanggan</span
           >
+          <span v-if="Number(recv.totalInternal) > 0" class="k-sub"
+            >Eksternal {{ short(recv.totalEksternal) }} · Internal UT
+            {{ short(recv.totalInternal) }}</span
+          >
         </div>
         <div class="kpi grad-red">
           <span class="k-ico"><DxIcon name="alert" /></span>
@@ -635,6 +639,9 @@ const showActions = computed(
           <span class="k-lbl">Piutang{{ unitScoped ? " Unit" : "" }}</span>
           <strong>{{ short(recv.total) }}</strong>
           <span class="k-sub">{{ recv.count }} invoice belum lunas</span>
+          <span v-if="Number(recv.totalInternal) > 0" class="k-sub"
+            >termasuk Internal UT {{ short(recv.totalInternal) }}</span
+          >
           <span class="k-sub">{{ short(recv.overdue) }} lewat jatuh tempo</span>
         </div>
         <div class="kpi plain">
@@ -715,7 +722,12 @@ const showActions = computed(
                 <h2>Daftar Penagihan</h2>
                 <span>Diurutkan dari yang paling lama lewat jatuh tempo</span>
               </div>
-              <div class="chips">
+              <div class="seg small" role="group" aria-label="Jenis piutang">
+                <button type="button" :class="{ on: collectKind === 'ALL' }" @click="collectKind = 'ALL'">Semua</button>
+                <button type="button" :class="{ on: collectKind === 'EKSTERNAL' }" @click="collectKind = 'EKSTERNAL'">Eksternal</button>
+                <button type="button" :class="{ on: collectKind === 'INTERNAL_UT' }" @click="collectKind = 'INTERNAL_UT'">Internal UT</button>
+              </div>
+              <div v-if="collectKind !== 'INTERNAL_UT'" class="chips">
                 <button
                   type="button"
                   :class="{ on: collectFilter === 'ALL' }"
@@ -775,7 +787,8 @@ const showActions = computed(
                   <tr v-for="r in collectList" :key="r.id">
                     <td>
                       <span class="doc">{{ r.docNumber }}</span
-                      ><span class="unit-tag">{{ r.unitCode }}</span>
+                      ><span class="unit-tag">{{ r.unitCode }}</span
+                      ><span v-if="r.kind === 'INTERNAL_UT'" class="unit-tag kind-int">Internal UT</span>
                     </td>
                     <td>{{ r.customerName || "-" }}</td>
                     <td>
@@ -799,7 +812,10 @@ const showActions = computed(
                         >{{ STAGE_LABEL[r.stage] }}</span
                       >
                     </td>
-                    <td>
+                    <td v-if="r.kind === 'INTERNAL_UT'">
+                      <small class="muted">Tidak ditagih</small>
+                    </td>
+                    <td v-else>
                       <small class="muted">{{
                         r.reminderCount
                           ? `${r.reminderCount}x · ${r.lastRemindedAt?.slice(0, 10)}`
@@ -808,6 +824,7 @@ const showActions = computed(
                     </td>
                     <td class="r">
                       <button
+                        v-if="r.kind !== 'INTERNAL_UT'"
                         type="button"
                         class="mini-btn"
                         :disabled="reminding === r.id"
@@ -2235,6 +2252,10 @@ a.act:hover {
   font-size: 13px;
 }
 
+.unit-tag.kind-int {
+  background: #ede9fe;
+  color: #6d28d9;
+}
 .chips {
   display: flex;
   flex-wrap: wrap;

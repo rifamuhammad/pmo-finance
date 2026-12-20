@@ -111,28 +111,39 @@ describe('FIN-35 Piutang', () => {
     });
   });
 
-  describe('Internal UT bukan piutang', () => {
-    it('invoice Internal UT tidak muncul di daftar piutang, aging, dan Dashboard Penerimaan, serta tidak bisa diingatkan', async () => {
+  describe('Piutang = Eksternal + Internal UT, penagihan hanya Eksternal', () => {
+    it('invoice Internal UT ikut total piutang (aging, AR Aging, Dashboard) dengan rincian, tapi tidak bisa diingatkan', async () => {
       const internal = await makeInvoice('400000.00', '2026-10-01', 'INTERNAL_UT');
       const external = await makeInvoice('150000.00');
 
       const all = (await request(app).get(API).query({ status: 'ALL' }).set(auth('finance'))).body.data.map((d: any) => d.id);
       expect(all).toContain(external.id);
-      expect(all).not.toContain(internal.id);
+      expect(all).toContain(internal.id);
+      const ext = (await request(app).get(API).query({ status: 'ALL', jenis: 'EKSTERNAL' }).set(auth('finance'))).body.data.map((d: any) => d.id);
+      expect(ext).toContain(external.id);
+      expect(ext).not.toContain(internal.id);
 
       const aging = await request(app).get('/api/v1/revenue/aging').set(auth('finance'));
       expect(aging.status).toBe(200);
-      expect(JSON.stringify(aging.body)).not.toContain(internal.docNumber);
-      expect(JSON.stringify(aging.body)).toContain(external.docNumber);
+      const rows = aging.body.data.invoices;
+      expect(rows.find((r: any) => r.id === internal.id)?.kind).toBe('INTERNAL_UT');
+      expect(rows.find((r: any) => r.id === external.id)?.kind).toBe('EKSTERNAL');
+      const b = aging.body.data.buckets;
+      expect(b.totalEksternal + b.totalInternal).toBeCloseTo(b.totalOutstanding, 2);
+      const agingExt = await request(app).get('/api/v1/revenue/aging').query({ jenis: 'EKSTERNAL' }).set(auth('finance'));
+      expect(JSON.stringify(agingExt.body)).not.toContain(internal.docNumber);
 
       const arAging = await request(app).get('/api/v1/accounting/ar-ap-aging').set(auth('finance'));
       expect(arAging.status).toBe(200);
-      expect(JSON.stringify(arAging.body)).not.toContain(internal.docNumber);
+      expect(JSON.stringify(arAging.body)).toContain(internal.docNumber);
       expect(JSON.stringify(arAging.body)).toContain(external.docNumber);
 
       const dash = await request(app).get('/api/v1/revenue/dashboard').set(auth('finance'));
       expect(dash.status, JSON.stringify(dash.body)).toBe(200);
-      expect(JSON.stringify(dash.body)).not.toContain(internal.docNumber);
+      const recv = dash.body.data.receivables;
+      expect(recv.list.find((r: any) => r.id === internal.id)?.kind).toBe('INTERNAL_UT');
+      expect(Number(recv.totalEksternal) + Number(recv.totalInternal)).toBeCloseTo(Number(recv.total), 2);
+      expect(Number(recv.totalInternal)).toBeGreaterThanOrEqual(400000);
 
       const r = await request(app).post(`${API}/${internal.id}/remind`).set(auth('finance')).send({});
       expect(r.status).toBe(409);
