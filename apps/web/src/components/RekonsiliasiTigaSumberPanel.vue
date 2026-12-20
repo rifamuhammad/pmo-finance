@@ -269,8 +269,8 @@ async function saveBankMatch(s: SourceRow) {
       open: true,
       title: 'Mutasi bank belum bisa disimpan',
       items: noCandidate
-        ? ['Belum ada mutasi bank yang bisa dipakai. Upload dulu rekening koran di menu Mutasi Bank, lalu pilih mutasinya di sini.']
-        : ['Pilih mutasi bank yang sesuai dengan sumber pembayaran ini dari daftar "Pilih mutasi bank...".'],
+        ? ['Belum ada mutasi bank. Upload dulu rekening koran di menu Mutasi Bank.']
+        : ['Pilih mutasi bank yang sesuai dengan sumber pembayaran.'],
     };
     return;
   }
