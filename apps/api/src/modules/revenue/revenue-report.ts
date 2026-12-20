@@ -6,6 +6,7 @@ import { fromCents, toCents } from '../../shared/decimal.js';
 import { AppError, requirePermission } from '../../middleware/auth.js';
 import { isUnitScopedRole } from '../master/syncRoles.js';
 import { REVENUE_SOURCES, REVENUE_TYPES, SOURCE_LABEL } from './daily-revenue.js';
+import { settledCityLedgerForRange } from './city-ledger.js';
 import { loadRevenueUnits } from './revenue-target.js';
 
 /**
@@ -27,7 +28,7 @@ export const revenueReportRouter = Router();
 export const REPORT_PERIODS = ['DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'] as const;
 type ReportPeriod = (typeof REPORT_PERIODS)[number];
 type RevenueType = (typeof REVENUE_TYPES)[number];
-type Source = (typeof REVENUE_SOURCES)[number] | 'LAINNYA';
+type Source = (typeof REVENUE_SOURCES)[number] | 'POTONG_ANGGARAN' | 'LAINNYA';
 
 const PERIOD_LABEL: Record<ReportPeriod, string> = {
   DAILY: 'Harian',
@@ -37,8 +38,9 @@ const PERIOD_LABEL: Record<ReportPeriod, string> = {
   YEARLY: 'Tahunan',
 };
 const TARGET_PERIODS: readonly ReportPeriod[] = ['MONTHLY', 'QUARTERLY', 'YEARLY'];
-const REPORT_SOURCES: readonly Source[] = [...REVENUE_SOURCES, 'LAINNYA'];
-const REPORT_SOURCE_LABEL: Record<Source, string> = { ...SOURCE_LABEL, LAINNYA: 'Lainnya' };
+// FIN-71: Potong Anggaran hanya dari penyelesaian City Ledger Internal UT.
+const REPORT_SOURCES: readonly Source[] = [...REVENUE_SOURCES, 'POTONG_ANGGARAN', 'LAINNYA'];
+const REPORT_SOURCE_LABEL: Record<Source, string> = { ...SOURCE_LABEL, POTONG_ANGGARAN: 'Potong Anggaran', LAINNYA: 'Lainnya' };
 const MONTHS_ID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 const DAYS_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 
@@ -236,6 +238,33 @@ export async function buildPeriodicReport(req: Request, query: ReportQuery) {
       if (type === 'INTERNAL_UT') b.internalUt += amount;
       else b.eksternal += amount;
       b.count += 1;
+    }
+  }
+
+  // FIN-71: City Ledger Internal UT yang sudah diselesaikan, dihitung pada tanggal penyelesaian.
+  if (types.includes('INTERNAL_UT')) {
+    const settled = await settledCityLedgerForRange(
+      jakartaDayStart(range.from),
+      new Date(jakartaDayStart(range.to).getTime() + DAY_MS),
+      unitId
+    );
+    for (const e of settled) {
+      const src: Source = e.settlement?.method === 'POTONG_ANGGARAN' ? 'POTONG_ANGGARAN' : 'TRANSFER';
+      if (query.source && query.source !== src) continue;
+      const amount = toCents(e.totalAmount);
+      perSource[src] += amount;
+      const day = jakartaDateKey(e.settlement!.settlementDate);
+      const targets: Bucket[] = [grand];
+      const row = rows.get(byMonth ? day.slice(0, 7) : day);
+      if (row) targets.push(row);
+      if (!unitRows.has(e.businessUnitId)) {
+        unitRows.set(e.businessUnitId, { id: e.businessUnitId, code: e.businessUnit?.code ?? '-', name: e.businessUnit?.name ?? '-', bucket: emptyBucket() });
+      }
+      targets.push(unitRows.get(e.businessUnitId)!.bucket);
+      for (const b of targets) {
+        b.internalUt += amount;
+        b.count += 1;
+      }
     }
   }
 
