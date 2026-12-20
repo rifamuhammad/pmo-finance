@@ -19,7 +19,6 @@ import { AppError, requireAuth, requirePermission, enforceUnitScope } from '../.
 import { isUnitScopedRole } from '../master/syncRoles.js';
 import { penerimaanRouter } from './penerimaan-routes.js';
 import { dailyRevenueRouter, releaseCustomerPendingRevenues } from './daily-revenue.js';
-import { cityLedgerRouter } from './city-ledger.js';
 import { customerCategorySchema, resolveCustomerCategory, isCustomerDataComplete, isValidNpwp } from './customer-category.js';
 import { discrepancyRouter } from './discrepancy.js';
 import { receivablesRouter } from './receivables.js';
@@ -194,7 +193,6 @@ async function resolveRevenueAccounts(tx: any, buCode?: string) {
 // Protect all subsequent routes
 revenueRouter.use(requireAuth);
 revenueRouter.use('/daily-revenues', dailyRevenueRouter); // FIN-30
-revenueRouter.use('/city-ledger', cityLedgerRouter); // FIN-71
 revenueRouter.use('/recap', revenueRecapRouter); // FIN-31
 revenueRouter.use('/discrepancies', discrepancyRouter); // FIN-33
 revenueRouter.use('/receivables', receivablesRouter); // FIN-35

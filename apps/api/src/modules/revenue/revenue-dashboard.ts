@@ -1,4 +1,3 @@
-import { settledCityLedgerForRange } from './city-ledger.js';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -92,8 +91,7 @@ async function buildServiceTargets(range: { from: string; to: string }, unitId: 
     }),
     prisma.productService.findMany({ where: unitWhere, select: { sku: true, name: true, businessUnitId: true, revenueAccountCode: true } }),
   ]);
-  const settled = await settledCityLedgerForRange(jakartaDayStart(range.from), new Date(jakartaDayStart(range.to).getTime() + DAY_MS), unitId);
-  const accountCodes = new Set<string>([...details.map((d) => d.accountCode), ...payments.map((p) => p.revenueAccountCode || p.customerInvoice?.revenueAccountCode || ''), ...settled.map((e) => e.revenueAccountCode)].filter(Boolean));
+  const accountCodes = new Set<string>([...details.map((d) => d.accountCode), ...payments.map((p) => p.revenueAccountCode || p.customerInvoice?.revenueAccountCode || '')].filter(Boolean));
   const coa = await prisma.chartOfAccount.findMany({ where: { code: { in: [...accountCodes] } }, select: { code: true, name: true } });
   const coaName = new Map(coa.map((c) => [c.code, c.name]));
 
@@ -140,22 +138,6 @@ async function buildServiceTargets(range: { from: string; to: string }, unitId: 
   for (const s of services) {
     svcByLabel.set(`${s.businessUnitId}|${normLabel(s.name)}`, { sku: s.sku, name: s.name, coa: s.revenueAccountCode });
     svcByLabel.set(`${s.businessUnitId}|${normLabel(s.sku)}`, { sku: s.sku, name: s.name, coa: s.revenueAccountCode });
-  }
-  // FIN-71: City Ledger Internal UT yang sudah diselesaikan ikut realisasi (layanan dan COA dari catatannya).
-  for (const e of settled) {
-    const cents = toCents(e.totalAmount);
-    const u = unitOf(e.businessUnitId);
-    const a = accOf(u, e.revenueAccountCode);
-    u.realization += cents;
-    a.realization += cents;
-    if (e.productService) {
-      const s = svcOf(a, e.productService.sku, e.productService.name);
-      s.realization += cents;
-      s.count += 1;
-    } else {
-      a.unmapped += cents;
-      a.unmappedCount += 1;
-    }
   }
   for (const p of payments) {
     if (!p.businessUnitId) continue;

@@ -130,7 +130,7 @@ function backToModulePicker() {
 
 // DropX Admin Exact Sidebar Hierarchy (RBAC-filtered)
 const sidebarSections = computed<SidebarSection[]>(() => {
-  // Staf Unit hanya menginput pendapatan: tanpa dashboard, menu Buku Harian, Invoice, Kwitansi, City Ledger, dan Master Pelanggan.
+  // Staf Unit hanya menginput pendapatan: tanpa dashboard, menu Buku Harian, Invoice, Kwitansi, dan Master Pelanggan.
   if (effectiveWorkspace.value === 'PENERIMAAN' && auth.user?.roleCode === 'STAFF_UNIT') {
     return filterSectionsByPermission([
       {
@@ -140,7 +140,6 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           { id: 'rev-buku-harian', label: 'Buku Harian', to: '/revenue?tab=buku_harian', icon: 'journal', permission: 'revenue:view' },
           { id: 'rev-invoices', label: 'Invoice', to: '/revenue?tab=invoices', icon: 'file-text', permission: 'revenue:view' },
           { id: 'rev-kwitansi', label: 'Kwitansi', to: '/revenue?tab=kwitansi', icon: 'receipt-sub', permission: 'revenue:view' },
-          { id: 'rev-city-ledger', label: 'City Ledger Internal', to: '/penerimaan/city-ledger', icon: 'book', permission: 'revenue:view' },
         ],
       },
       {
@@ -193,14 +192,6 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 label: 'Kwitansi',
                 to: '/revenue?tab=kwitansi',
                 icon: 'receipt-sub',
-                permission: 'revenue:view',
-              },
-              {
-                // FIN-71: pemakaian Internal UT (Satker) yang dibayar belakangan
-                id: 'rev-city-ledger',
-                label: 'City Ledger Internal',
-                to: '/penerimaan/city-ledger',
-                icon: 'book',
                 permission: 'revenue:view',
               },
             ],
@@ -612,10 +603,6 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     else if (sec === 'perincian') base.push({ label: 'Perincian Pajak' });
     else if (sec === 'surat') base.push({ label: 'Surat Penarikan Pajak' });
     else base.push({ label: 'Buku Kas Umum' });
-    return base;
-  }
-  if (route.path === '/penerimaan/city-ledger') {
-    base.push({ label: 'Transaksi' }, { label: 'City Ledger Internal' });
     return base;
   }
   if (route.path === '/penerimaan/selisih') {

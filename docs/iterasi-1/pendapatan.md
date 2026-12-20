@@ -240,23 +240,6 @@ Keputusan Nafis, 19 Desember 2026:
 - Diskon tetap ada di form invoice, untuk tagihan yang memang diberi diskon dari tarif.
 - Belum diputuskan: gross-up (UT menanggung PPh milik pelanggan).
 
-### 6.6 City Ledger pencatatan Internal UT (FIN-71, CR-13)
-
-- **Brief:** bentuk laporan pendapatan mewakili pendapatan Eksternal (Tamu). Pencatatan Internal (UT) mempunyai ruang sendiri mengikuti City Ledger.
-- **Keputusan (20 Desember 2026):**
-  - Menu baru **City Ledger Internal** untuk pemakaian layanan oleh Satker UT yang dibayar belakangan. Buku Harian tetap bisa mencatat Internal UT kalau uangnya langsung masuk.
-  - Pencatat dan pemeriksa sama dengan alur yang berjalan: Staf Unit mencatat (Draft, lalu Kirim), Bendahara **Catat sebagai Piutang Internal** atau **Kembalikan** dengan alasan.
-  - Pajak sama dengan yang sudah ada: mesin pajak yang sama dengan profil pemungut `INTERNAL_UT` (tidak ada potongan pelanggan). Skema pajak mengikuti layanan.
-  - Opsi penyelesaian per Satker (satu atau beberapa catatan sekaligus):
-    - **Transfer:** dicocokkan ke satu mutasi bank masuk dengan nominal yang sama persis.
-    - **Potong Anggaran:** nomor dokumen (SPM / nota dinas) wajib.
-    - **Tidak Dibayar:** tetap tercatat sebagai piutang internal dan masih bisa diselesaikan nanti.
-  - Target: capaian unit tetap Eksternal + Internal UT. Internal UT dari City Ledger dihitung saat **sudah diselesaikan** (Transfer atau Potong Anggaran), pada tanggal penyelesaiannya. Contoh RAB: "Pendapatan Green Catering (konsumsi kegiatan UT & klien eksternal)".
-  - Jurnal: saat dicatat, Piutang Internal UT di debit, pendapatan dan pajak yang disetor UT di kredit. Saat diselesaikan, Bank (Transfer) atau R/K Potong Anggaran UT di debit, Piutang Internal UT di kredit.
-  - Akun sementara karena COA resmi belum punya: `110302039901 Piutang Internal UT (Satker) - sementara` dan `110302039902 R/K Potong Anggaran UT - sementara`. Diganti kalau akuntansi memberi kode resmi.
-  - Rekap per Satker: tercatat, transfer, potong anggaran, tidak dibayar, saldo, dan umur saldo (0-30, 31-60, 61-90, lebih dari 90 hari dari tanggal pemakaian).
-  - Laporan Periodik: sumber bayar baru **Potong Anggaran**.
-
 ## 7. Di luar cakupan Iterasi 1
 
 Modul lain yang ada di kode (Tagihan, Invoice, Kwitansi, sesi kasir, petty cash, aset, HRIS, AI assistant) tidak masuk use case Iterasi 1. Jangan diubah kecuali terdampak perubahan role di FIN-37. Kalau terdampak, pastikan tetap jalan dan catat di PR.
