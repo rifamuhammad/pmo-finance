@@ -261,8 +261,20 @@ function selectedCandidate(s: SourceRow): Candidate | null {
   return (candidates.value[s.id] || []).find((c) => c.id === bankSel.value[s.id]) || null;
 }
 async function saveBankMatch(s: SourceRow) {
+  if (busy.value) return;
   const c = selectedCandidate(s);
-  if (!c) return;
+  if (!c) {
+    const noCandidate = candidates.value[s.id] && candidates.value[s.id].length === 0;
+    sideAlert.value = {
+      open: true,
+      title: 'Mutasi bank belum bisa disimpan',
+      items: noCandidate
+        ? ['Belum ada mutasi bank yang bisa dipakai. Upload dulu rekening koran di menu Mutasi Bank, lalu pilih mutasinya di sini.']
+        : ['Pilih mutasi bank yang sesuai dengan sumber pembayaran ini dari daftar "Pilih mutasi bank...".'],
+    };
+    return;
+  }
+  sideAlert.value.open = false;
   await matchBank(s, c);
   bankSel.value = { ...bankSel.value, [s.id]: '' };
 }
@@ -841,7 +853,7 @@ onMounted(async () => {
                       </div>
                     </template>
                   </Select>
-                  <button type="button" class="pill-btn-navy" :disabled="busy || !selectedCandidate(s)" @click="saveBankMatch(s)">Simpan</button>
+                  <button type="button" class="pill-btn-navy" :disabled="busy" @click="saveBankMatch(s)">Simpan</button>
                 </div>
                 <div v-if="selectedCandidate(s)" class="tw-picked">
                   <div><span>Kode</span><strong class="mono">{{ selectedCandidate(s)!.referenceNo }}</strong></div>

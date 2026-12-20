@@ -4517,7 +4517,15 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
         <div class="form-3col">
           <div class="field">
             <label>Unit Bisnis <span v-if="!invoiceUnitLocked" class="req-star">*</span></label>
-            <input v-if="invoiceUnitLocked" type="text" class="input" :value="invoiceUnitLabel" readonly aria-label="Unit bisnis" />
+            <input
+              v-if="invoiceUnitLocked"
+              type="text"
+              class="input input-locked"
+              :value="invoiceUnitLabel"
+              disabled
+              aria-label="Unit bisnis"
+              title="Unit bisnis mengikuti akun atau Buku Harian dan tidak bisa diganti"
+            />
             <select v-else v-model="invoiceForm.businessUnitId" class="input" required @change="handleInvoiceUnitChange">
               <option v-for="u in operationalUnits" :key="u.id" :value="u.id">{{ formatShortUnitLabel(u) }}</option>
             </select>
@@ -7875,4 +7883,5 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
 
 /* FIN-70: peringatan tagihan neto berbeda dari Buku Harian */
 .bh-compare-warn { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 0.78rem; line-height: 1.4; }
+.input-locked { background: #f1f5f9; color: #475569; cursor: not-allowed; pointer-events: none; -webkit-text-fill-color: #475569; opacity: 1; }
 </style>
