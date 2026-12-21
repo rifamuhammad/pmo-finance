@@ -12,7 +12,8 @@ import DxIcon from '../components/DxIcon.vue';
 import { unitLook, shortRupiah, achievementTone } from '../utils/revenueUnits';
 
 type Period = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
-interface Amounts { eksternal: string; internalUt: string; total: string }
+/** adhoc: bagian dari eksternal untuk layanan di luar DRAUK/RAB. */
+interface Amounts { eksternal: string; adhoc?: string; internalUt: string; total: string }
 interface UnitRow extends Amounts {
   unitId: string;
   unitCode: string;
@@ -255,7 +256,9 @@ onMounted(async () => {
         <article class="dropx-kpi-card kpi-grad-ocean">
           <div class="kpi-top-row"><span class="kpi-label">Eksternal</span><span class="kpi-icon-box"><DxIcon name="users" /></span></div>
           <strong class="kpi-value">{{ shortRupiah(data.totals.eksternal) }}</strong>
-          <span class="kpi-foot">{{ Math.round(typeSplit.ekPct) }}% dari total</span>
+          <span class="kpi-foot">
+            {{ Math.round(typeSplit.ekPct) }}% dari total<template v-if="Number(data.totals.adhoc) > 0"> · termasuk Adhoc {{ shortRupiah(data.totals.adhoc) }}</template>
+          </span>
         </article>
         <article class="dropx-kpi-card kpi-grad-amber">
           <div class="kpi-top-row"><span class="kpi-label">Internal UT</span><span class="kpi-icon-box"><DxIcon name="landmark" /></span></div>
@@ -287,6 +290,7 @@ onMounted(async () => {
               <div v-if="data.showTarget" class="dx-progress-track"><div class="dx-progress-fill" :class="'tone-' + achievementTone(u.achievement).tone" :style="{ width: Math.min(100, u.achievement ?? 0) + '%' }"></div></div>
               <div class="lp-unit-split">
                 <span><i class="dot ek"></i>Eksternal {{ shortRupiah(u.eksternal) }}</span>
+                <span v-if="Number(u.adhoc) > 0" class="lp-muted-sm" title="Bagian dari Eksternal: layanan di luar DRAUK/RAB">termasuk Adhoc {{ shortRupiah(u.adhoc) }}</span>
                 <span><i class="dot iu"></i>Internal UT {{ shortRupiah(u.internalUt) }}</span>
                 <span class="lp-muted-sm">{{ u.count }} catatan</span>
               </div>
