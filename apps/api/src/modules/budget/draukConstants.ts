@@ -6,7 +6,7 @@ export const UNIT_TEMPLATE_LABEL: Record<string, string> = {
   'BU-ITS': 'IT SOLUTION',
   'BU-TCI': 'TCI',
   'BU-KLINIK': 'KLINIK',
-  'PMO-MGMT': 'KEUANGAN DAN UMUM',
+  'KSU': 'KEUANGAN DAN UMUM',
   'BU-PUSAT': 'KEUANGAN DAN UMUM',
 };
 

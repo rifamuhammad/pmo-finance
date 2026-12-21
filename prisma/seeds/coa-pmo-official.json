@@ -15,7 +15,7 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Kas dan Setara Kas",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "110102010300",
@@ -24,7 +24,7 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Kas dan Setara Kas",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "110302030100",
@@ -51,7 +51,7 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Pajak Dibayar di Muka",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "110502020100",
@@ -123,7 +123,7 @@
     "normalBalance": "CREDIT",
     "isControlAccount": false,
     "category": "Utang Usaha",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "210201010100",
@@ -132,7 +132,7 @@
     "normalBalance": "CREDIT",
     "isControlAccount": false,
     "category": "Utang Pajak",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "210201010200",
@@ -141,7 +141,7 @@
     "normalBalance": "CREDIT",
     "isControlAccount": false,
     "category": "Utang Pajak",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "210201010300",
@@ -150,7 +150,7 @@
     "normalBalance": "CREDIT",
     "isControlAccount": false,
     "category": "Utang Pajak",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "210201010500",
@@ -159,7 +159,7 @@
     "normalBalance": "CREDIT",
     "isControlAccount": false,
     "category": "Utang Pajak",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "210202010100",
@@ -168,7 +168,7 @@
     "normalBalance": "CREDIT",
     "isControlAccount": false,
     "category": "Utang Pajak",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "210203010100",
@@ -186,7 +186,7 @@
     "normalBalance": "CREDIT",
     "isControlAccount": false,
     "category": "Beban Akrual",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "210401020500",
@@ -213,7 +213,7 @@
     "normalBalance": "CREDIT",
     "isControlAccount": false,
     "category": "Aset Neto Tanpa Pembatasan",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "310101010200",
@@ -222,7 +222,7 @@
     "normalBalance": "CREDIT",
     "isControlAccount": false,
     "category": "Aset Neto Tanpa Pembatasan",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "320101010100",
@@ -231,7 +231,7 @@
     "normalBalance": "CREDIT",
     "isControlAccount": false,
     "category": "Aset Neto Dengan Pembatasan",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "420301010100",
@@ -422,7 +422,7 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Kemahasiswaan",
-    "businessUnit": "PMO-MGMT",
+    "businessUnit": "KSU",
     "isActive": false
   },
   {
@@ -452,7 +452,7 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Perjalanan Dinas",
-    "businessUnit": "PMO-MGMT",
+    "businessUnit": "KSU",
     "isActive": false
   },
   {
@@ -472,7 +472,7 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Pegawai",
-    "businessUnit": "PMO-MGMT",
+    "businessUnit": "KSU",
     "isActive": false
   },
   {
@@ -552,7 +552,7 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Jasa",
-    "businessUnit": "PMO-MGMT",
+    "businessUnit": "KSU",
     "isActive": false
   },
   {
@@ -572,7 +572,7 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Pemeliharaan",
-    "businessUnit": "PMO-MGMT",
+    "businessUnit": "KSU",
     "isActive": false
   },
   {
@@ -704,7 +704,7 @@
     "normalBalance": "DEBIT",
     "isControlAccount": false,
     "category": "Beban Keuangan & Pajak",
-    "businessUnit": "PMO-MGMT"
+    "businessUnit": "KSU"
   },
   {
     "code": "590101010300",

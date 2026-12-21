@@ -226,7 +226,7 @@ async function ensureHrisSeedData() {
       const buTci = units.find((u) => u.code === 'BU-TCI') || units[0];
       const buIts = units.find((u) => u.code === 'BU-ITS') || units[0];
       const buKlinik = units.find((u) => u.code === 'BU-KLINIK') || units[0];
-      const buPmo = units.find((u) => u.code === 'PMO-MGMT') || units.find((u) => u.code === 'BU-PUSAT') || units.find((u) => u.code === 'BU-CORP') || units[0];
+      const buPmo = units.find((u) => u.code === 'KSU') || units.find((u) => u.code === 'BU-PUSAT') || units.find((u) => u.code === 'BU-CORP') || units[0];
 
       const employees = [
         {
@@ -376,7 +376,7 @@ async function ensureHrisSeedData() {
     const buTci = units.find((u) => u.code === 'BU-TCI') || units[0];
     const buIts = units.find((u) => u.code === 'BU-ITS') || units[0];
     const buKlinik = units.find((u) => u.code === 'BU-KLINIK') || units[0];
-    const buPmo = units.find((u) => u.code === 'PMO-MGMT') || units.find((u) => u.code === 'BU-PUSAT') || units[0];
+    const buPmo = units.find((u) => u.code === 'KSU') || units.find((u) => u.code === 'BU-PUSAT') || units[0];
 
     const allEmpsForBu = await prisma.employee.findMany();
     for (const emp of allEmpsForBu) {

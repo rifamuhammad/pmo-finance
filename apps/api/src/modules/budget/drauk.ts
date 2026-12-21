@@ -46,12 +46,14 @@ const UNIT_ALIASES: Record<string, string[]> = {
   'KLINIK PRATAMA': ['BU-KLINIK'],
   MICE: ['BU-MICE'],
   TCI: ['BU-TCI'],
-  'KEUANGAN DAN UMUM': ['PMO-MGMT', 'BU-PUSAT'],
-  'KEUANGAN & UMUM': ['PMO-MGMT', 'BU-PUSAT'],
-  'OPERASIONAL, MANAJEMEN, KEUANGAN & UMUM': ['PMO-MGMT', 'BU-PUSAT'],
+  'KEUANGAN SEKRETARIAT UMUM': ['KSU', 'BU-PUSAT'],
+  KSU: ['KSU', 'BU-PUSAT'],
+  'KEUANGAN DAN UMUM': ['KSU', 'BU-PUSAT'],
+  'KEUANGAN & UMUM': ['KSU', 'BU-PUSAT'],
+  'OPERASIONAL, MANAJEMEN, KEUANGAN & UMUM': ['KSU', 'BU-PUSAT'],
   // Sub Kegiatan "PMO UTama Non Operational" di RKATU e-Budgeting dipegang Keuangan dan Umum PMO.
-  'NON OPERATIONAL': ['PMO-MGMT', 'BU-PUSAT'],
-  'NON OPERASIONAL': ['PMO-MGMT', 'BU-PUSAT'],
+  'NON OPERATIONAL': ['KSU', 'BU-PUSAT'],
+  'NON OPERASIONAL': ['KSU', 'BU-PUSAT'],
 };
 /** Sub Kegiatan Unit PMO di ekspor RKATU UT: "PMO UTama IT Solution", "PMO UTama Klinik", dan seterusnya. */
 const PMO_SUB = /^PMO\s*UTAMA\b\s*/i;
