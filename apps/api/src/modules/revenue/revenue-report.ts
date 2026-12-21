@@ -145,9 +145,11 @@ function resolveUnitFilter(req: Request, requested?: string): string | undefined
 interface Bucket {
   eksternal: bigint;
   internalUt: bigint;
+  /** Bagian dari eksternal: pendapatan adhoc (layanan di luar DRAUK). */
+  adhoc: bigint;
   count: number;
 }
-const emptyBucket = (): Bucket => ({ eksternal: 0n, internalUt: 0n, count: 0 });
+const emptyBucket = (): Bucket => ({ eksternal: 0n, internalUt: 0n, adhoc: 0n, count: 0 });
 
 function pct(real: bigint, target: bigint): number | null {
   if (target <= 0n) return null;
@@ -155,7 +157,8 @@ function pct(real: bigint, target: bigint): number | null {
 }
 
 function serializeBucket(b: Bucket) {
-  return { eksternal: fromCents(b.eksternal), internalUt: fromCents(b.internalUt), total: fromCents(b.eksternal + b.internalUt), count: b.count };
+  // adhoc bagian dari eksternal (layanan di luar DRAUK), bukan jenis tersendiri.
+  return { eksternal: fromCents(b.eksternal), adhoc: fromCents(b.adhoc), internalUt: fromCents(b.internalUt), total: fromCents(b.eksternal + b.internalUt), count: b.count };
 }
 
 export async function buildPeriodicReport(req: Request, query: ReportQuery) {
@@ -183,6 +186,7 @@ export async function buildPeriodicReport(req: Request, query: ReportQuery) {
         grossAmount: true,
         revenueType: true,
         taxCollectorProfile: true,
+        isAdhoc: true,
         businessUnitId: true,
         businessUnit: { select: { code: true, name: true } },
         sourceLines: { select: { source: true, amount: true } },
@@ -234,7 +238,10 @@ export async function buildPeriodicReport(req: Request, query: ReportQuery) {
     targets.push(unitRows.get(unitKey)!.bucket);
     for (const b of targets) {
       if (type === 'INTERNAL_UT') b.internalUt += amount;
-      else b.eksternal += amount;
+      else {
+        b.eksternal += amount;
+        if (p.isAdhoc) b.adhoc += amount;
+      }
       b.count += 1;
     }
   }
@@ -328,24 +335,24 @@ revenueReportRouter.get('/periodic/export.xlsx', requirePermission('revenuerepor
     };
 
     const wsRows = wb.addWorksheet(data.rowGranularity === 'MONTH' ? 'Per Bulan' : 'Per Tanggal');
-    header(wsRows, [data.rowGranularity === 'MONTH' ? 'Bulan' : 'Tanggal', 'Eksternal', 'Internal UT', 'Total', 'Jumlah Catatan']);
-    for (const r of data.rows) wsRows.addRow([r.label, Number(r.eksternal), Number(r.internalUt), Number(r.total), r.count]);
-    wsRows.addRow(['TOTAL', Number(data.totals.eksternal), Number(data.totals.internalUt), Number(data.totals.total), data.totals.count]).font = { bold: true };
-    [2, 3, 4].forEach((c) => (wsRows.getColumn(c).numFmt = money));
+    header(wsRows, [data.rowGranularity === 'MONTH' ? 'Bulan' : 'Tanggal', 'Eksternal', 'Eksternal: Adhoc', 'Internal UT', 'Total', 'Jumlah Catatan']);
+    for (const r of data.rows) wsRows.addRow([r.label, Number(r.eksternal), Number(r.adhoc), Number(r.internalUt), Number(r.total), r.count]);
+    wsRows.addRow(['TOTAL', Number(data.totals.eksternal), Number(data.totals.adhoc), Number(data.totals.internalUt), Number(data.totals.total), data.totals.count]).font = { bold: true };
+    [2, 3, 4, 5].forEach((c) => (wsRows.getColumn(c).numFmt = money));
     wsRows.getColumn(1).width = 28;
 
     const wsUnit = wb.addWorksheet('Per Unit');
-    const unitCols = ['Unit', 'Realisasi Eksternal', 'Realisasi Internal UT', 'Realisasi Total', 'Jumlah Catatan'];
+    const unitCols = ['Unit', 'Realisasi Eksternal', 'Eksternal: Adhoc', 'Realisasi Internal UT', 'Realisasi Total', 'Jumlah Catatan'];
     if (data.showTarget) unitCols.push('Target', 'Capaian (%)');
     header(wsUnit, unitCols);
     const unitLine = (label: string, u: (typeof data.perUnit)[number] | typeof data.totals) => {
-      const line: Array<string | number | null> = [label, Number(u.eksternal), Number(u.internalUt), Number(u.total), u.count];
+      const line: Array<string | number | null> = [label, Number(u.eksternal), Number(u.adhoc), Number(u.internalUt), Number(u.total), u.count];
       if (data.showTarget && u.target != null) line.push(Number(u.target), u.achievement ?? null);
       return line;
     };
     for (const u of data.perUnit) wsUnit.addRow(unitLine(`${u.unitCode} - ${u.unitName}`, u));
     wsUnit.addRow(unitLine('TOTAL', data.totals)).font = { bold: true };
-    [2, 3, 4, 6].forEach((c) => (wsUnit.getColumn(c).numFmt = money));
+    [2, 3, 4, 5, 7].forEach((c) => (wsUnit.getColumn(c).numFmt = money));
     wsUnit.getColumn(1).width = 40;
 
     const wsSource = wb.addWorksheet('Per Sumber Bayar');

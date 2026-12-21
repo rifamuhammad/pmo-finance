@@ -57,6 +57,9 @@ interface Row {
   result: Result;
   reasons: string[];
   rincianLabel?: string | null;
+  isAdhoc?: boolean;
+  revenueAccountCode?: string | null;
+  taxScheme?: string | null;
   receivedByName?: string | null;
   paymentStage?: string;
   businessUnitName?: string | null;
@@ -725,6 +728,7 @@ onMounted(async () => {
               <div class="payer-line">
                 <strong class="payer-name-trim" :title="r.payerName || ''">{{ r.payerName || '-' }}</strong>
                 <span v-if="r.businessUnitCode" class="unit-mini-tag">{{ unitShort(r.businessUnitCode) }}</span>
+                <span v-if="r.isAdhoc" class="adhoc-mini-tag" title="Layanan di luar DRAUK/RAB: cek skema pajak sesuai COA">Adhoc</span>
               </div>
               <div class="cell-sub desc-single" :title="r.activityTitle || ''">{{ r.activityTitle || '-' }}<template v-if="r.rincianLabel"> · {{ r.rincianLabel }}</template></div>
             </td>
@@ -793,6 +797,11 @@ onMounted(async () => {
             <div><span>Operator</span><strong>{{ detail.receivedByName || '-' }}</strong></div>
             <div><span>Nominal</span><strong>{{ idr(detail.grossAmount) }}</strong></div>
             <div class="wide"><span>Kegiatan &amp; Rincian</span><strong>{{ detail.activityTitle || '-' }}<template v-if="detail.rincianLabel"> · {{ detail.rincianLabel }}</template></strong></div>
+            <div v-if="detail.isAdhoc" class="wide tw-adhoc-note">
+              <span>Layanan adhoc (di luar DRAUK)</span>
+              <strong>COA {{ detail.revenueAccountCode || '-' }} · Skema pajak {{ detail.taxScheme || '-' }}</strong>
+              <small>Cek skema pajak sesuai akun COA. Kalau tidak sesuai, kembalikan ke Staf Unit untuk memperbaiki invoice.</small>
+            </div>
             <div class="wide">
               <span>Sumber bayar</span>
               <strong>
@@ -1314,6 +1323,7 @@ onMounted(async () => {
 .payer-name-trim { max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .desc-single { max-width: 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .unit-mini-tag { display: inline-block; padding: 1px 7px; border-radius: 9999px; background: #f3f4f6; color: #4b5563; font-size: 11px; font-weight: 500; }
+.adhoc-mini-tag { display: inline-block; padding: 1px 7px; border-radius: 9999px; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 600; }
 .money { font-variant-numeric: tabular-nums; font-weight: 600; }
 .text-pos { color: #059669; }
 .mini-action-btn { border: 1px solid #e5e7eb; border-radius: 6px; padding: 3px 10px; height: 27px; font-size: 12px; font-weight: 500; background: #fff; color: #374151; cursor: pointer; white-space: nowrap; }
@@ -1380,6 +1390,8 @@ onMounted(async () => {
 .tw-picked strong { font-size: 0.86rem; color: #0f172a; overflow-wrap: anywhere; }
 .tw-picked strong.ok { color: #047857; }
 .tw-picked strong.bad { color: #b91c1c; }
+.tw-picked > div.tw-adhoc-note { background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 8px 10px; }
+.tw-adhoc-note small { font-size: 0.74rem; color: #92400e; }
 .tw-picker-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .tw-preview-note { margin: 0; padding: 6px 10px; border-radius: 8px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 0.78rem; }
 .tw-inv-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 10px; }

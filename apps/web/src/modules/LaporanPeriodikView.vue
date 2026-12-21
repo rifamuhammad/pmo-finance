@@ -12,7 +12,8 @@ import DxIcon from '../components/DxIcon.vue';
 import { unitLook, shortRupiah, achievementTone } from '../utils/revenueUnits';
 
 type Period = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
-interface Amounts { eksternal: string; internalUt: string; total: string }
+/** adhoc: bagian dari eksternal untuk layanan di luar DRAUK/RAB. */
+interface Amounts { eksternal: string; adhoc?: string; internalUt: string; total: string }
 interface UnitRow extends Amounts {
   unitId: string;
   unitCode: string;
@@ -255,7 +256,9 @@ onMounted(async () => {
         <article class="dropx-kpi-card kpi-grad-ocean">
           <div class="kpi-top-row"><span class="kpi-label">Eksternal</span><span class="kpi-icon-box"><DxIcon name="users" /></span></div>
           <strong class="kpi-value">{{ shortRupiah(data.totals.eksternal) }}</strong>
-          <span class="kpi-foot">{{ Math.round(typeSplit.ekPct) }}% dari total</span>
+          <span class="kpi-foot">
+            {{ Math.round(typeSplit.ekPct) }}% dari total<template v-if="Number(data.totals.adhoc) > 0"> · termasuk Adhoc {{ shortRupiah(data.totals.adhoc) }}</template>
+          </span>
         </article>
         <article class="dropx-kpi-card kpi-grad-amber">
           <div class="kpi-top-row"><span class="kpi-label">Internal UT</span><span class="kpi-icon-box"><DxIcon name="landmark" /></span></div>
@@ -285,10 +288,14 @@ onMounted(async () => {
                 <span v-if="data.showTarget">dari {{ shortRupiah(u.target) }}</span>
               </div>
               <div v-if="data.showTarget" class="dx-progress-track"><div class="dx-progress-fill" :class="'tone-' + achievementTone(u.achievement).tone" :style="{ width: Math.min(100, u.achievement ?? 0) + '%' }"></div></div>
+              <!-- Rincian per baris (label kiri, nilai kanan) supaya tetap rapi walau ada Adhoc. -->
               <div class="lp-unit-split">
-                <span><i class="dot ek"></i>Eksternal {{ shortRupiah(u.eksternal) }}</span>
-                <span><i class="dot iu"></i>Internal UT {{ shortRupiah(u.internalUt) }}</span>
-                <span class="lp-muted-sm">{{ u.count }} catatan</span>
+                <div class="lp-split-row"><span><i class="dot ek"></i>Eksternal</span><strong>{{ shortRupiah(u.eksternal) }}</strong></div>
+                <div v-if="Number(u.adhoc) > 0" class="lp-split-row lp-split-sub" title="Bagian dari Eksternal: layanan di luar DRAUK/RAB">
+                  <span>termasuk Adhoc</span><strong>{{ shortRupiah(u.adhoc) }}</strong>
+                </div>
+                <div class="lp-split-row"><span><i class="dot iu"></i>Internal UT</span><strong>{{ shortRupiah(u.internalUt) }}</strong></div>
+                <div class="lp-split-count">{{ u.count }} catatan</div>
               </div>
             </div>
           </div>
@@ -395,7 +402,12 @@ onMounted(async () => {
 .lp-unit-val { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .lp-unit-val strong { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; color: #111827; font-variant-numeric: tabular-nums; }
 .lp-unit-val span { font-size: 12px; color: #6b7280; }
-.lp-unit-split { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: #4b5563; }
+.lp-unit-split { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: #4b5563; margin-top: auto; }
+.lp-split-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.lp-split-row strong { font-weight: 600; color: #374151; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lp-split-sub { padding-left: 13px; color: #92400e; }
+.lp-split-sub strong { color: #92400e; font-weight: 500; }
+.lp-split-count { color: #9ca3af; margin-top: 2px; }
 .lp-badge { padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }
 .lp-badge.tone-ok { background: #ecfdf5; color: #047857; }
 .lp-badge.tone-info { background: #eff6ff; color: #034693; }
@@ -408,7 +420,7 @@ onMounted(async () => {
 .lp-legend { margin-right: 12px; }
 .lp-muted-sm { color: #9ca3af; }
 
-.lp-chart { display: flex; gap: 6px; height: 190px; align-items: stretch; border-bottom: 1px solid #e5e7eb; }
+.lp-chart { display: flex; gap: 6px; flex: 1; min-height: 190px; align-items: stretch; border-bottom: 1px solid #e5e7eb; }
 .lp-chart.dense { gap: 3px; }
 .lp-col { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .lp-stack { flex: 1; width: 72%; display: flex; flex-direction: column-reverse; justify-content: flex-start; }
@@ -423,8 +435,10 @@ onMounted(async () => {
 .lp-table th, .lp-table td { padding: 9px 12px; border-bottom: 1px solid #f3f4f6; text-align: left; }
 .lp-table thead th { background: #fafafa; color: #6b7280; font-weight: 500; font-size: 12px; }
 .lp-num { text-align: right !important; font-variant-numeric: tabular-nums; }
-.lp-trend-row { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 16px; align-items: start; }
-.lp-trend-card { min-width: 0; }
+/* Kartu tren setinggi kartu Per Sumber Bayar: grafik ikut memanjang mengisi sisa tinggi. */
+.lp-trend-row { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 16px; align-items: stretch; }
+.lp-trend-card { min-width: 0; display: flex; flex-direction: column; }
+.lp-trend-card > .dx-card-body { flex: 1; display: flex; flex-direction: column; }
 .lp-sources { list-style: none; margin: 0; padding: 0 16px 14px; display: flex; flex-direction: column; gap: 4px; }
 .lp-sources li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid #f1f5f9; }
 .lp-sources li:last-child { border-bottom: none; }
