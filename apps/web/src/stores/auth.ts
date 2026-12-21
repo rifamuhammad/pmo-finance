@@ -157,7 +157,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   // FIN-48: modul Laporan Keuangan untuk memantau keuangan PMO. Hanya melihat, pencatatan tetap di Penerimaan dan Pengeluaran.
   // Modul Akuntansi ditunda (Coming Soon) supaya fokus ke Penerimaan dan Pengeluaran. Ubah ke true untuk membukanya lagi.
-  const AKUNTANSI_READY = false;
+  const AKUNTANSI_READY = true;
   const canAccessLaporan = computed<boolean>(() => {
     if (!AKUNTANSI_READY || !user.value) return false;
     return hasPermission('report:view') || hasPermission('accounting:view') || hasPermission('expense:view') || hasPermission('procurement:finalize');

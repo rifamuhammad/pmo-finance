@@ -22,7 +22,6 @@ const MODULES = {
 
 // Modul di luar Iterasi 1. Dikunci penuh: tidak bisa dibuka sampai masuk iterasi berikutnya.
 const COMING_SOON = [
-  { name: 'Akuntansi', desc: 'Jurnal, buku besar, tutup buku, dan laporan keuangan' },
   { name: 'Aset Tetap', desc: 'Kartu aset dan penyusutan bulanan' },
   { name: 'Penggajian', desc: 'Gaji pegawai, PPh 21, dan BPJS' },
 ];
