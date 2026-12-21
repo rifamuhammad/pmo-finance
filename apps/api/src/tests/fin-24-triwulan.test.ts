@@ -349,11 +349,11 @@ describe('FIN-24 Impor DRAUK per triwulan', () => {
       r.getCell(col('Jumlah')).value = vol * harga;
       r.getCell(col('Prognosis TW IV')).value = vol * harga;
     });
-    const fake = ['BU-ITS', 'BU-KLINIK', 'PMO-MGMT'].map((code) => ({ id: `id-${code}`, code, name: code }));
+    const fake = ['BU-ITS', 'BU-KLINIK', 'KSU'].map((code) => ({ id: `id-${code}`, code, name: code }));
     const p = await parseDraukXlsx(Buffer.from(await wb.xlsx.writeBuffer()), fake);
     expect(p.unitFromSubKegiatan).toBe(true);
     expect(p.skippedRows).toBe(1);
-    expect(p.lines.map((l) => l.businessUnitId)).toEqual(['id-BU-ITS', 'id-PMO-MGMT', 'id-BU-KLINIK', null]);
+    expect(p.lines.map((l) => l.businessUnitId)).toEqual(['id-BU-ITS', 'id-KSU', 'id-BU-KLINIK', null]);
     expect(p.errors).toEqual([expect.objectContaining({ rowNumber: 6, column: 'Sub Kegiatan Unit' })]);
   });
 
