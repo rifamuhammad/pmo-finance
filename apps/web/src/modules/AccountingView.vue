@@ -370,7 +370,10 @@
               <tbody>
                 <tr v-for="ar in agingData.arItems" :key="ar.id">
                   <td><code>{{ ar.docNumber }}</code></td>
-                  <td style="font-weight: 600;">{{ ar.partyName }}</td>
+                  <td style="font-weight: 600;">
+                    {{ ar.partyName }}
+                    <span v-if="ar.kind === 'INTERNAL_UT'" style="margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #ede9fe; color: #6d28d9; font-size: 11px; font-weight: 600;">Internal UT</span>
+                  </td>
                   <td>{{ ar.businessUnitName }}</td>
                   <td>{{ formatDate(ar.dueDate) }}</td>
                   <td class="num">{{ ar.daysOverdue }} hari</td>

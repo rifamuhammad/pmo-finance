@@ -111,33 +111,88 @@ describe('FIN-35 Piutang', () => {
     });
   });
 
-  describe('Internal UT bukan piutang', () => {
-    it('invoice Internal UT tidak muncul di daftar piutang, aging, dan Dashboard Penerimaan, serta tidak bisa diingatkan', async () => {
+  describe('Piutang = Eksternal + Internal UT, penagihan hanya Eksternal', () => {
+    it('invoice Internal UT ikut total piutang (aging, AR Aging, Dashboard) dengan rincian, tapi tidak bisa diingatkan', async () => {
       const internal = await makeInvoice('400000.00', '2026-10-01', 'INTERNAL_UT');
       const external = await makeInvoice('150000.00');
 
       const all = (await request(app).get(API).query({ status: 'ALL' }).set(auth('finance'))).body.data.map((d: any) => d.id);
       expect(all).toContain(external.id);
-      expect(all).not.toContain(internal.id);
+      expect(all).toContain(internal.id);
+      const ext = (await request(app).get(API).query({ status: 'ALL', jenis: 'EKSTERNAL' }).set(auth('finance'))).body.data.map((d: any) => d.id);
+      expect(ext).toContain(external.id);
+      expect(ext).not.toContain(internal.id);
 
       const aging = await request(app).get('/api/v1/revenue/aging').set(auth('finance'));
       expect(aging.status).toBe(200);
-      expect(JSON.stringify(aging.body)).not.toContain(internal.docNumber);
-      expect(JSON.stringify(aging.body)).toContain(external.docNumber);
+      const rows = aging.body.data.invoices;
+      expect(rows.find((r: any) => r.id === internal.id)?.kind).toBe('INTERNAL_UT');
+      expect(rows.find((r: any) => r.id === external.id)?.kind).toBe('EKSTERNAL');
+      const b = aging.body.data.buckets;
+      expect(b.totalEksternal + b.totalInternal).toBeCloseTo(b.totalOutstanding, 2);
+      const agingExt = await request(app).get('/api/v1/revenue/aging').query({ jenis: 'EKSTERNAL' }).set(auth('finance'));
+      expect(JSON.stringify(agingExt.body)).not.toContain(internal.docNumber);
 
       const arAging = await request(app).get('/api/v1/accounting/ar-ap-aging').set(auth('finance'));
       expect(arAging.status).toBe(200);
-      expect(JSON.stringify(arAging.body)).not.toContain(internal.docNumber);
+      expect(JSON.stringify(arAging.body)).toContain(internal.docNumber);
       expect(JSON.stringify(arAging.body)).toContain(external.docNumber);
 
       const dash = await request(app).get('/api/v1/revenue/dashboard').set(auth('finance'));
       expect(dash.status, JSON.stringify(dash.body)).toBe(200);
-      expect(JSON.stringify(dash.body)).not.toContain(internal.docNumber);
+      const recv = dash.body.data.receivables;
+      expect(recv.list.find((r: any) => r.id === internal.id)?.kind).toBe('INTERNAL_UT');
+      expect(Number(recv.totalEksternal) + Number(recv.totalInternal)).toBeCloseTo(Number(recv.total), 2);
+      expect(Number(recv.totalInternal)).toBeGreaterThanOrEqual(400000);
 
       const r = await request(app).post(`${API}/${internal.id}/remind`).set(auth('finance')).send({});
       expect(r.status).toBe(409);
       expect(r.body.error.code).toBe('INTERNAL_UT_NOT_RECEIVABLE');
       expect(await prisma.notification.count({ where: { entityId: internal.id } })).toBe(0);
+    });
+  });
+
+  describe('Piutang Internal UT (keputusan 20 Desember 2026)', () => {
+    it('pilihan jenis Internal UT menampilkan invoice Satker UT di aging dan daftar piutang, tanpa invoice Eksternal', async () => {
+      const internal = await makeInvoice('250000.00', '2026-10-01', 'INTERNAL_UT');
+      const external = await makeInvoice('125000.00');
+      const aging = await request(app).get('/api/v1/revenue/aging').query({ jenis: 'INTERNAL_UT' }).set(auth('finance'));
+      expect(aging.status).toBe(200);
+      expect(JSON.stringify(aging.body)).toContain(internal.docNumber);
+      expect(JSON.stringify(aging.body)).not.toContain(external.docNumber);
+      const list = (await request(app).get(API).query({ status: 'OPEN', jenis: 'INTERNAL_UT' }).set(auth('finance'))).body.data.map((d: any) => d.id);
+      expect(list).toContain(internal.id);
+      expect(list).not.toContain(external.id);
+      const xlsx = await request(app).get('/api/v1/revenue/aging/export.xlsx').query({ jenis: 'INTERNAL_UT' }).set(auth('finance'));
+      expect(xlsx.status).toBe(200);
+      expect(xlsx.headers['content-disposition']).toContain('Internal-UT');
+    });
+
+    it('invoice Internal yang tidak akan dibayar bisa di-HANGUS-kan Staf Unit unitnya dan hilang dari piutang internal', async () => {
+      const internal = await makeInvoice('180000.00', '2026-10-01', 'INTERNAL_UT');
+      const its = await loginAs('staf.its@pmoutama.demo.id');
+      const other = await request(app).post(`/api/v1/revenue/customer-invoices/${internal.id}/void`).set({ Authorization: `Bearer ${its}` }).send({ reason: 'Tidak dibayar Satker' });
+      expect(other.status).toBe(404);
+      const res = await request(app).post(`/api/v1/revenue/customer-invoices/${internal.id}/void`).set(auth('staff')).send({ reason: 'Tidak dibayar Satker' });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const list = (await request(app).get(API).query({ status: 'ALL', jenis: 'INTERNAL_UT' }).set(auth('finance'))).body.data.map((d: any) => d.id);
+      expect(list).not.toContain(internal.id);
+    });
+
+    it('jenis Buku Harian harus sama dengan jenis invoice', async () => {
+      const internal = await makeInvoice('90000.00', '2026-10-01', 'INTERNAL_UT');
+      const external = await makeInvoice('90000.00');
+      const day = new Date().toISOString().slice(0, 10);
+      const base = { paymentDate: day, payerName: 'Uji Jenis FIN-35', activityTitle: 'Cek jenis', rincianLabel: 'Uji', lines: [{ source: 'TRANSFER', amount: '90000' }] };
+      const a = await request(app).post(DAILY).set(auth('staff')).send({ ...base, revenueType: 'EKSTERNAL', customerInvoiceId: internal.id });
+      expect(a.status).toBe(400);
+      expect(a.body.error.code).toBe('REVENUE_TYPE_MISMATCH');
+      const b = await request(app).post(DAILY).set(auth('staff')).send({ ...base, revenueType: 'INTERNAL_UT', customerInvoiceId: external.id });
+      expect(b.status).toBe(400);
+      expect(b.body.error.code).toBe('REVENUE_TYPE_MISMATCH');
+      const ok = await request(app).post(DAILY).set(auth('staff')).send({ ...base, revenueType: 'INTERNAL_UT', customerInvoiceId: internal.id });
+      expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+      created.payments.push(ok.body.data.id);
     });
   });
 

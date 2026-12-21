@@ -14,7 +14,12 @@ const createdInvoiceIds: string[] = [];
 export async function linkTestInvoice(staffToken: string, paymentId: string) {
   const p = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
   if (p.customerInvoiceId) return p.customerInvoiceId;
-  const customer = await prisma.customer.findFirstOrThrow({ where: { dataComplete: true }, select: { id: true } });
+  // Jenis invoice mengikuti jenis catatan: Internal UT ke Satker Internal UT, Eksternal ke pelanggan Eksternal.
+  const internal = p.revenueType === 'INTERNAL_UT';
+  const customer = await prisma.customer.findFirstOrThrow({
+    where: internal ? { taxCollectorProfile: 'INTERNAL_UT' } : { dataComplete: true, taxCollectorProfile: { not: 'INTERNAL_UT' } },
+    select: { id: true },
+  });
   const inv = await prisma.customerInvoice.create({
     data: {
       docNumber: `UJI-LINK-${crypto.randomBytes(6).toString('hex')}`,
@@ -29,6 +34,7 @@ export async function linkTestInvoice(staffToken: string, paymentId: string) {
       approvalStatus: 'APPROVED',
       revenueAccountCode: p.revenueAccountCode,
       taxScheme: p.taxScheme ?? 'PPN12_PMK131',
+      taxCollectorProfile: internal ? 'INTERNAL_UT' : 'FP_040_UMUM',
       createdById: 'uji',
       createdByName: 'Uji',
     },

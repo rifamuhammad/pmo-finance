@@ -35,7 +35,7 @@ import {
   type BukuHarianRowExport,
 } from './penerimaan-export.js';
 import { loadRevenueTargetsForPeriod, currentJakartaPeriod } from './revenue-target.js';
-import { RECEIVABLE_INVOICE_WHERE } from './receivables.js';
+import { parseReceivableKind, receivableKindOf, receivableKindWhere, type ReceivableKind } from './receivables.js';
 import {
   savePaymentProofFromDataUrl,
   loadPaymentProofBinary,
@@ -1148,6 +1148,10 @@ penerimaanRouter.post('/customer-invoices/:id/void', requirePermission('revenue:
       include: { customer: true, businessUnit: true },
     });
     if (!inv) throw new AppError(404, 'INVOICE_NOT_FOUND', 'Invoice tidak ditemukan.');
+    // Role unit hanya boleh meng-HANGUS-kan invoice unitnya sendiri.
+    if (isUnitScopedRole(req.user!.roleCode) && inv.businessUnitId !== req.user!.businessUnitId) {
+      throw new AppError(404, 'INVOICE_NOT_FOUND', 'Invoice tidak ditemukan.');
+    }
     if (inv.status === 'VOID') throw new AppError(409, 'ALREADY_VOID', `Invoice ${inv.docNumber} sudah berstatus HANGUS.`);
     if (toCents(inv.paidAmount) > 0n) {
       throw new AppError(409, 'INVOICE_HAS_PAYMENTS', 'Invoice yang sudah memiliki pembayaran tidak dapat di-HANGUS-kan. Gunakan mekanisme Refund.');
@@ -3602,9 +3606,9 @@ penerimaanRouter.get('/tax-recap/export.xlsx', requirePermission('revenue:view')
 // ============================================================================
 // 7. AGING PENERIMAAN (UMUR PIUTANG) + EXCEL EXPORT
 // ============================================================================
-async function computeAgingReceivables(params: { businessUnitId?: string; bucket?: string; search?: string; user: any }) {
+async function computeAgingReceivables(params: { businessUnitId?: string; bucket?: string; search?: string; jenis?: ReceivableKind; user: any }) {
   const where: any = {
-    ...RECEIVABLE_INVOICE_WHERE,
+    ...receivableKindWhere(params.jenis),
     status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
     approvalStatus: 'APPROVED',
   };
@@ -3621,7 +3625,7 @@ async function computeAgingReceivables(params: { businessUnitId?: string; bucket
   });
 
   const nowMs = Date.now();
-  const buckets = { current: 0, days31to60: 0, days61to90: 0, over90: 0, totalOutstanding: 0, openCount: 0 };
+  const buckets = { current: 0, days31to60: 0, days61to90: 0, over90: 0, totalOutstanding: 0, openCount: 0, totalEksternal: 0, totalInternal: 0, countEksternal: 0, countInternal: 0 };
   const unitMap = new Map<string, { unitId: string; unitCode: string; unitName: string; count: number; current: number; days31to60: number; days61to90: number; over90: number; total: number }>();
   const custMap = new Map<string, { customerId: string; customerCode: string; customerName: string; organizationType: string; count: number; current: number; days31to60: number; days61to90: number; over90: number; total: number }>();
   const detailedInvoices: any[] = [];
@@ -3655,6 +3659,14 @@ async function computeAgingReceivables(params: { businessUnitId?: string; bucket
     buckets[bucketKey] += balance;
     buckets.totalOutstanding += balance;
     buckets.openCount += 1;
+    const kind = receivableKindOf(inv);
+    if (kind === 'INTERNAL_UT') {
+      buckets.totalInternal += balance;
+      buckets.countInternal += 1;
+    } else {
+      buckets.totalEksternal += balance;
+      buckets.countEksternal += 1;
+    }
 
     if (!unitMap.has(inv.businessUnitId)) {
       unitMap.set(inv.businessUnitId, {
@@ -3713,6 +3725,9 @@ async function computeAgingReceivables(params: { businessUnitId?: string; bucket
         totalAmount: Number(inv.totalAmount),
         paidAmount: Number(inv.paidAmount),
         balanceDue: balance,
+        kind,
+        collectionReminderCount: inv.collectionReminderCount,
+        lastCollectionRemindedAt: inv.lastCollectionRemindedAt ? inv.lastCollectionRemindedAt.toISOString() : null,
       });
     }
   }
@@ -3733,6 +3748,7 @@ penerimaanRouter.get('/aging', requirePermission('receivable:view'), async (req,
       businessUnitId: typeof req.query.businessUnitId === 'string' ? req.query.businessUnitId : undefined,
       bucket: typeof req.query.bucket === 'string' ? req.query.bucket : undefined,
       search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      jenis: parseReceivableKind(req.query.jenis),
       user: req.user,
     });
     res.json({ success: true, data, meta: { requestId: req.requestId } });
@@ -3745,11 +3761,14 @@ penerimaanRouter.get('/aging/export.xlsx', requirePermission('receivable:view'),
   try {
     const data = await computeAgingReceivables({
       businessUnitId: typeof req.query.businessUnitId === 'string' ? req.query.businessUnitId : undefined,
+      jenis: parseReceivableKind(req.query.jenis),
       user: req.user,
     });
     const buffer = await buildAgingReceivablesWorkbook(data);
+    const kind = parseReceivableKind(req.query.jenis);
+    const kindTag = kind === 'INTERNAL_UT' ? 'Internal-UT' : kind === 'EKSTERNAL' ? 'Eksternal' : 'Semua';
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="Aging-Penerimaan-${data.asOfDate}.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="Aging-Piutang-${kindTag}-${data.asOfDate}.xlsx"`);
     res.send(buffer);
   } catch (err) {
     next(err);

@@ -140,9 +140,8 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
     const totalCashReceivedNet = payments.reduce((acc, p) => acc + Number(p.netAmount), 0);
     const netCashflow = totalCashReceivedNet - totalExpenseActual;
 
-    // Pendapatan Internal UT hanya dicatat, tidak menjadi piutang.
-    const receivableInvoices = customerInvoices.filter((inv) => !isInternalUtInvoice(inv));
-    const totalReceivablesOutstanding = receivableInvoices.reduce((acc, inv) => acc + Number(inv.balanceDue), 0);
+    // Piutang = Eksternal + Internal UT, sama dengan saldo akun piutang (keputusan 20 Desember 2026).
+    const totalReceivablesOutstanding = customerInvoices.reduce((acc, inv) => acc + Number(inv.balanceDue), 0);
     const totalPayablesOutstanding = vendorInvoices.reduce(
       (acc, inv) => acc + (Number(inv.totalAmount) - Number(inv.paidAmount)),
       0
@@ -770,7 +769,7 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
     };
 
     const agingReceivables = calcAging(
-      receivableInvoices.map((inv) => ({ dueDate: inv.dueDate, outstanding: Number(inv.balanceDue) }))
+      customerInvoices.map((inv) => ({ dueDate: inv.dueDate, outstanding: Number(inv.balanceDue) }))
     );
     const agingPayables = calcAging(
       vendorInvoices.map((inv) => ({

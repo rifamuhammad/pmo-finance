@@ -240,6 +240,20 @@ Keputusan Nafis, 19 Desember 2026:
 - Diskon tetap ada di form invoice, untuk tagihan yang memang diberi diskon dari tarif.
 - Belum diputuskan: gross-up (UT menanggung PPh milik pelanggan).
 
+### 6.6 Pendapatan Internal UT cukup dicatat (FIN-71, CR-13)
+
+Keputusan Nafis, 20 Desember 2026 (konsep City Ledger dan Potong Anggaran dibatalkan, tidak ada menu terpisah):
+
+- Pendapatan Internal UT adalah uang yang benar-benar masuk, dicatat lewat Buku Harian jenis Internal UT dan dihitung ke realisasi saat Final, sama seperti Eksternal.
+- Kalau ada tagihan ke Satker UT yang belum dibayar, cukup dibuat invoice ke pelanggan Satker Internal UT.
+- Invoice Internal UT yang belum lunas adalah piutang internal. Total piutang (Dashboard, Aging Piutang, AR Aging Akuntansi) = Eksternal + Internal UT dengan rinciannya, supaya sama dengan saldo akun piutang 110302030100 di buku besar (semua invoice dijurnal ke akun itu).
+- Aging Piutang dan Daftar Penagihan Dashboard punya pilihan Semua | Eksternal | Internal UT. Export Excel mengikuti pilihan.
+- Penagihan hanya Eksternal: Internal UT tanpa pengingat dan tidak dihitung di Lewat Jatuh Tempo, Jatuh Tempo 7 Hari, maupun Belum Diingatkan. Tombol Ingatkan unit ada di tabel Rincian Faktur Piutang Terbuka (panel Status Pelunasan Piutang dihapus).
+- Lunas lewat Buku Harian Internal UT yang ditautkan ke invoicenya.
+- Invoice Internal yang tidak akan pernah dibayar di-HANGUS-kan lewat tombol Hangus di menu Invoice (belum ada pembayaran, jurnal piutangnya dibalik).
+- Jenis Buku Harian harus sama dengan jenis invoice: Internal UT hanya ke invoice Satker Internal UT, Eksternal hanya ke invoice Eksternal.
+- Pajak dan pencatat sama seperti alur yang sudah berjalan.
+
 ## 7. Di luar cakupan Iterasi 1
 
 Modul lain yang ada di kode (Tagihan, Invoice, Kwitansi, sesi kasir, petty cash, aset, HRIS, AI assistant) tidak masuk use case Iterasi 1. Jangan diubah kecuali terdampak perubahan role di FIN-37. Kalau terdampak, pastikan tetap jalan dan catat di PR.

@@ -50,7 +50,7 @@ describe('FIN-70 Invoice dari nominal diterima dan bukti potong wajib', () => {
     staff = await loginAs('staf.tci@pmoutama.demo.id');
     bend = await loginAs('bendahara@pmoutama.demo.id');
     unitTciId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'BU-TCI' } })).id;
-    customerId = (await prisma.customer.findFirstOrThrow({ where: { dataComplete: true }, select: { id: true } })).id;
+    customerId = (await prisma.customer.findFirstOrThrow({ where: { dataComplete: true, taxCollectorProfile: { not: 'INTERNAL_UT' } }, select: { id: true } })).id;
   });
 
   afterAll(async () => {

@@ -139,6 +139,8 @@ export async function createOrGetBalancedJournal(
   }
 
   const jPrefix = `JRN-${period.code}-`;
+  // Antre per transaksi supaya dua jurnal yang diposting bersamaan tidak mendapat nomor yang sama.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('journal-number'))`;
   const existingJournals = await tx.journalEntry.findMany({
     where: { journalNumber: { startsWith: jPrefix } },
     select: { journalNumber: true },
