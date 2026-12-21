@@ -388,8 +388,7 @@ async function runTransition(tx: Prisma.TransactionClient, { user, id, action, n
       rejectReason: t.noteRequired === 'reject' ? cleanNote : null,
     });
   }
-  // FIN-49: Manager Keuangan memeriksa pajak saat menyetujui. Kembali ke Purchasing berarti perlu diperiksa ulang.
-  if (action === 'fm_approve') Object.assign(data, { taxCheckedByName: user.fullName, taxCheckedAt: now });
+  // Pajak ditentukan Bendahara saat membayar (pembayaran.ts), jadi tanda pemeriksa pajak diisi di sana.
   if (t.returnedTo === 'PURCHASING') Object.assign(data, { taxCheckedByName: null, taxCheckedAt: null, ratifiedAt: null });
   // FIN-51: jatuh tempo bayar vendor dihitung dari tanggal GM mengesahkan.
   if (action === 'gm_ratify') Object.assign(data, { ratifiedAt: now });

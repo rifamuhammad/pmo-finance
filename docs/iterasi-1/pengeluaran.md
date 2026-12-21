@@ -80,6 +80,7 @@ Format: **Ubah** = kode sekarang belum sesuai flow. **Tambah** = belum ada. **Su
 - **Tambah:** field rekening sumber; daftar pengadaan Disetujui yang belum dibayar.
 - **Titik mulai:** endpoint `POST /expenses/:id/pay` di `procurement/routes.ts`, `shared/accounting-engine.ts`.
 - **Keputusan (FIN-27):** nominal bayar harus sama dengan harga final yang disahkan GM PMO; kalau harga berubah, Bendahara mengembalikan ke Purchasing. Rekening sumber hanya rekening yang menerima block grant untuk DRAUK pengajuan itu. Pembatalan pembayaran membalik jurnal, realisasi kembali jadi komitmen, dan pengajuan kembali ke antrean Bendahara (alasan wajib). Tanggal bayar tidak boleh setelah hari ini dan harus masuk periode akuntansi yang terbuka. Pencatatan memakai dokumen Pengajuan Cost yang sama (`costrequest/pembayaran.ts`), bukan endpoint `/expenses/:id/pay` lama.
+- **Keputusan (21 Des 2026, Syah):** pajak pengadaan (PPN dan PPh) ditentukan Bendahara di menu Pembayaran, bukan oleh Purchasing. Purchasing hanya mengisi penawaran, vendor, dan harga final. Komitmen yang disahkan GM sama dengan harga final Purchasing. Kalau pajak menambah beban (PPN di atas harga atau PPh ditanggung PMO), tambahannya dibebankan ke pos DRAUK saat pembayaran dicatat dan harus masih cukup dananya.
 - **Belum:** bukti bayar berupa file menunggu komponen upload FIN-41 masuk ke branch `pengeluaran` (sekarang baru di `penerimaan`). Untuk sementara nomor bukti bayar diisi sebagai teks.
 
 ### FIN-28 Riwayat dan Laporan Pengeluaran

@@ -424,7 +424,7 @@ model CostRequest {
   selectedVendorId   String?
   selectedVendor     Vendor?      @relation(fields: [selectedVendorId], references: [id])
   selectionReason    String?
-  // FIN-49: pajak diisi Purchasing, diperiksa Manager Keuangan. pphType null = belum diisi, NONE = tanpa PPh.
+  // FIN-49: pajak ditentukan Bendahara saat mencatat pembayaran (21 Des 2026). pphType null = belum diisi, NONE = tanpa PPh.
   ppnIncluded        Boolean      @default(false)
   ppnAmount          Decimal      @default(0) @db.Decimal(18, 2)
   pphType            String?
@@ -432,7 +432,7 @@ model CostRequest {
   pphAmount          Decimal      @default(0) @db.Decimal(18, 2)
   taxCheckedByName   String?
   taxCheckedAt       DateTime?
-  // Pajak otomatis dari jenis belanja dan status PKP vendor. taxManual = Purchasing mengubah hasil otomatis, wajib beralasan.
+  // Jenis belanja pilihan Bendahara (saran PPh). taxManual dan taxManualReason hanya ada di data lama saat pajak masih diisi Purchasing.
   spendType          String?
   taxManual          Boolean      @default(false)
   taxManualReason    String?

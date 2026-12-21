@@ -247,7 +247,7 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     expect(res.body.data.amount).toBe(300000);
     expect(res.body.data.actions).toEqual({ canRecord: true, canReturn: true, canVoid: false });
     expect(res.body.data.accounts.map((a: any) => a.id)).toEqual([bank.A]);
-    expect(res.body.data.lines).toEqual([{ accountCode: expenseCoa, description: 'Pos tes FIN-27', amount: 300000 }]);
+    expect(res.body.data.lines).toEqual([{ lineId, accountCode: expenseCoa, description: 'Pos tes FIN-27', amount: 300000 }]);
     expect(res.body.data.problems).toEqual([]);
 
     expect((await api.detail('managerB')).status).toBe(403);
@@ -363,7 +363,8 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     expect((await funds()).committed).toBe(before.committed - 100000);
   });
 
-  // FIN-49: Purchasing mengisi pajak, Bendahara membayar nilai bersih, PPh dicatat sebagai utang pajak.
+  // FIN-49: Bendahara membayar nilai bersih, PPh dicatat sebagai utang pajak.
+  // Sejak 21 Des 2026 pajak ditentukan Bendahara saat membayar. Tes a dan b memakai pajak yang sudah tersimpan (data lama).
   it('FIN-49 a. Harga termasuk PPN dan dipotong PPh 23: yang dibayar nilai bersih', async () => {
     // 555.000 termasuk PPN 11%: DPP 500.000, PPN 55.000. PPh 23 2% dari DPP = 10.000. Bersih 545.000.
     cr.pph = await ratified('staff', 555000);
@@ -373,6 +374,9 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     expect(res.body.data.amount).toBe(545000);
     expect(res.body.data.tax).toMatchObject({ total: 555000, dpp: 500000, ppn: 55000, pph: 10000, net: 545000, pphType: 'PPH23' });
     expect(res.body.data.pphLine).toEqual({ accountCode: '210201010300', amount: 10000 });
+    // Form pajak Bendahara terisi dari pajak yang tersimpan.
+    expect(res.body.data.taxForm).toMatchObject({ source: 'saved', priceBasis: 'INCL_PPN', pphType: 'PPH23', pphRate: 2, pphBorne: false });
+    expect(res.body.data.price).toBe(555000);
 
     const wrong = await api.record('bendahara', valid({ amount: '555000', paymentRef: 'BKK-PPH-1' }), cr.pph);
     expect(wrong.status).toBe(409);
@@ -391,6 +395,84 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     // Realisasi DRAUK tetap total tagihan, bukan nilai bersih.
     const line = await prisma.budgetLine.findUniqueOrThrow({ where: { id: lineId } });
     expect(Number(line.actualAmount)).toBeGreaterThanOrEqual(555000);
+  });
+
+  it('FIN-49 c. Bendahara menentukan pajak saat bayar: PPN di atas harga dan PPh ditanggung PMO menambah beban ke pagu', async () => {
+    // Harga final 400.000 dari Purchasing, tanpa pajak. Komitmen dari GM = 400.000.
+    cr.taxed = await ratified('staff', 400000);
+    const detail = await api.detail('bendahara', cr.taxed);
+    expect(detail.status).toBe(200);
+    expect(detail.body.data.price).toBe(400000);
+    // Tanpa vendor (data tes) isian awalnya tanpa pajak.
+    expect(detail.body.data.taxForm).toMatchObject({ source: 'none', priceBasis: 'NON_PKP', pphType: 'NONE' });
+
+    const tax = { spendType: 'JASA', priceBasis: 'EXCL_PPN', pphType: 'PPH23', pphRate: '2', pphBorne: true };
+    expect((await api.record('bendahara', valid({ amount: '444000', paymentRef: 'BKK-TAX-0', tax: { ...tax, pphRate: '0' } }), cr.taxed)).status).toBe(400);
+    expect((await api.record('bendahara', valid({ amount: '444000', paymentRef: 'BKK-TAX-0', tax: { ...tax, priceBasis: 'X' } }), cr.taxed)).status).toBe(400);
+    // Nominal lama (sebelum pajak) ditolak dan tidak ada yang berubah.
+    const before = await funds();
+    const stale = await api.record('bendahara', valid({ amount: '400000', paymentRef: 'BKK-TAX-1', tax }), cr.taxed);
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.code).toBe('PAYMENT_AMOUNT_MISMATCH');
+    expect(await funds()).toEqual(before);
+    expect(Number((await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.taxed } })).totalAmount)).toBe(400000);
+
+    // PPN 11% di atas harga: tagihan 444.000. PPh 23 2% gross-up = 400.000 x 2 / 98 = 8.163,27. Beban 452.163,27.
+    const res = await api.record('bendahara', valid({ amount: '444000', paymentRef: 'BKK-TAX-2', tax }), cr.taxed);
+    expect(res.status).toBe(200);
+    const after = await funds();
+    expect(after.committed).toBeCloseTo(before.committed - 400000, 2);
+    expect(after.actual).toBeCloseTo(before.actual + 452163.27, 2);
+    const row = await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.taxed }, include: { items: true } });
+    expect(row).toMatchObject({ priceBasis: 'EXCL_PPN', pphType: 'PPH23', pphBorne: true, spendType: 'JASA', ppnIncluded: false });
+    expect(Number(row.priceAmount)).toBe(400000);
+    expect(Number(row.totalAmount)).toBe(452163.27);
+    expect(Number(row.ppnAmount)).toBe(44000);
+    expect(Number(row.pphAmount)).toBe(8163.27);
+    expect(row.taxCheckedByName).toBeTruthy();
+    expect(row.items.reduce((t, i) => t + Math.round(Number(i.totalAmount) * 100), 0)).toBe(45216327);
+    const journal = await prisma.journalEntry.findUniqueOrThrow({ where: { id: row.paymentJournalId! }, include: { lines: true } });
+    const sum = (code: string, side: 'debit' | 'credit') => journal.lines.filter((l) => l.accountCode === code).reduce((t, l) => t + Number(l[side]), 0);
+    expect(sum(expenseCoa, 'debit')).toBeCloseTo(452163.27, 2);
+    expect(sum(bankCoa, 'credit')).toBe(444000);
+    expect(sum('210201010300', 'credit')).toBeCloseTo(8163.27, 2);
+    // Detail setelah dibayar menampilkan pajak yang dipakai.
+    const paid = await api.detail('bendahara', cr.taxed);
+    expect(paid.body.data.tax).toMatchObject({ basis: 'EXCL_PPN', pphType: 'PPH23', pphBorne: true, price: 400000, beban: 452163.27, net: 444000 });
+  });
+
+  it('FIN-49 d. Batal lalu bayar ulang dengan pajak lain: beban dihitung ulang dari harga final', async () => {
+    const before = await funds();
+    expect((await api.void('bendahara', { reason: 'Faktur pajak vendor ternyata termasuk PPN' }, cr.taxed)).status).toBe(200);
+    const voided = await funds();
+    expect(voided.committed).toBeCloseTo(before.committed + 452163.27, 2);
+    expect(voided.actual).toBeCloseTo(before.actual - 452163.27, 2);
+    // Termasuk PPN, PPh 23 dipotong: DPP 360.360,36, PPh 7.207,21, bersih 392.792,79. Beban kembali 400.000.
+    const tax = { priceBasis: 'INCL_PPN', pphType: 'PPH23', pphRate: '2', pphBorne: false };
+    const res = await api.record('bendahara', valid({ amount: '392792.79', paymentRef: 'BKK-TAX-3', tax }), cr.taxed);
+    expect(res.status).toBe(200);
+    const after = await funds();
+    expect(after.committed).toBeCloseTo(before.committed, 2);
+    expect(after.actual).toBeCloseTo(before.actual - 52163.27, 2);
+    const row = await prisma.costRequest.findUniqueOrThrow({ where: { id: cr.taxed } });
+    expect(Number(row.totalAmount)).toBe(400000);
+    expect(Number(row.pphAmount)).toBe(7207.21);
+  });
+
+  it('FIN-49 e. Tambahan beban pajak yang melebihi dana ditolak, komitmen dan pajak tidak berubah', async () => {
+    const id = await ratified('staff', 20000);
+    const before = await funds();
+    // PPh ditanggung PMO dengan tarif 99%: gross-up 20.000 x 99 / 1 = 1.980.000, di atas seluruh dana unit tes.
+    const res = await api.record('bendahara', valid({ amount: '20000', paymentRef: 'BKK-TAX-4', tax: { priceBasis: 'NON_PKP', pphType: 'PPH21', pphRate: '99', pphBorne: true } }), id);
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('COST_REQUEST_EXCEEDS_FUNDS');
+    expect(res.body.error.message).toContain('PPh ditanggung PMO');
+    expect(await funds()).toEqual(before);
+    const row = await prisma.costRequest.findUniqueOrThrow({ where: { id } });
+    expect(row.status).toBe('MENUNGGU_BENDAHARA');
+    expect(row.pphType).toBeNull();
+    // Lepas lagi komitmennya supaya tes fixed cost di bawah punya dana.
+    expect((await api.ret('bendahara', { note: 'Tes: kembalikan ke Purchasing' }, id)).status).toBe(200);
   });
 
   // Fixed cost (Syah, 17 Des 2026): semua item Fixed Cost, setelah Manager Unit langsung ke Bendahara tanpa Purchasing sampai GM PMO.
