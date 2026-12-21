@@ -18,14 +18,21 @@ import PengadaanPage from '../modules/costrequest/PengadaanPage.vue';
 import PencatatanPage from '../modules/costrequest/PencatatanPage.vue';
 import ExpenseReportPage from '../modules/expensereport/ExpenseReportPage.vue';
 import PengeluaranMasterView from '../modules/PengeluaranMasterView.vue';
+import RekapSumberBayarView from '../modules/RekapSumberBayarView.vue';
+import LaporanPeriodikView from '../modules/LaporanPeriodikView.vue';
+import SelisihRekonsiliasiView from '../modules/SelisihRekonsiliasiView.vue';
 import PenerimaanMasterView from '../modules/PenerimaanMasterView.vue';
+import PenerimaanTargetView from '../modules/PenerimaanTargetView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
+import ReconciliationPenerimaanView from '../modules/ReconciliationPenerimaanView.vue';
 import BukuPajakPage from '../modules/laporan/BukuPajakPage.vue';
 import RingkasanPengeluaranPage from '../modules/costrequest/RingkasanPengeluaranPage.vue';
 import AntreanTugasPage from '../modules/costrequest/AntreanTugasPage.vue';
 import HonorariumPage from '../modules/honorarium/HonorariumPage.vue';
 import HonorariumMasterPage from '../modules/honorarium/HonorariumMasterPage.vue';
 import PengaturanPage from '../modules/pengaturan/PengaturanPage.vue';
+import MasterUnitBisnisView from '../modules/MasterUnitBisnisView.vue';
+import MasterRekeningBankView from '../modules/MasterRekeningBankView.vue';
 import AdminAuditView from '../modules/AdminAuditView.vue';
 
 export const router = createRouter({
@@ -142,19 +149,70 @@ export const router = createRouter({
           path: 'revenue',
           name: 'revenue',
           component: RevenueCashierView,
-          meta: { title: 'Transaksi Penerimaan', permission: 'revenue:view' },
+          meta: { title: 'Transaksi Pendapatan', permission: 'revenue:view' },
         },
         {
           path: 'penerimaan/pembukuan',
           name: 'penerimaan-pembukuan',
           component: PenerimaanPembukuanView,
-          meta: { title: 'Pembukuan Penerimaan', permission: 'revenue:view' },
+          meta: { title: 'Pembukuan Pendapatan', permission: 'revenue:view' },
         },
         {
           path: 'penerimaan/laporan',
           name: 'penerimaan-laporan',
           component: PenerimaanLaporanView,
-          meta: { title: 'Laporan Penerimaan', permission: 'revenue:view' },
+          meta: { title: 'Laporan Pendapatan', permission: 'revenue:view' },
+        },
+        {
+          // FIN-36 Laporan periodik dan target vs realisasi
+          path: 'penerimaan/laporan/periodik',
+          name: 'penerimaan-laporan-periodik',
+          component: LaporanPeriodikView,
+          meta: { title: 'Laporan Periodik', permission: 'revenuereport:view' },
+        },
+        {
+          // FIN-31 Rekap per tanggal dan per sumber bayar (Bendahara)
+          path: 'penerimaan/laporan/rekap-sumber',
+          name: 'penerimaan-rekap-sumber',
+          component: RekapSumberBayarView,
+          meta: { title: 'Rekap per Sumber Bayar', permission: 'revenuerecap:view' },
+        },
+        {
+          // Pendapatan: upload dan daftar mutasi rekening koran (tanpa panel rekonsiliasi)
+          path: 'penerimaan/mutasi-bank',
+          name: 'penerimaan-mutasi-bank',
+          component: ReconciliationPenerimaanView,
+          meta: { title: 'Mutasi Bank', permission: 'reconciliation:view', mutasiOnly: true },
+        },
+        {
+          // Pendapatan: rekonsiliasi tiga sumber Buku Harian (Bendahara)
+          path: 'penerimaan/rekonsiliasi',
+          name: 'penerimaan-rekonsiliasi',
+          component: () => import('../modules/RekonsiliasiPenerimaanView.vue'),
+          meta: { title: 'Rekonsiliasi Pendapatan', permission: 'revenue:reconcile' },
+        },
+        {
+          // FIN-33 Pencatatan Selisih (Bendahara dan Manajer Unit)
+          path: 'penerimaan/selisih',
+          name: 'penerimaan-selisih',
+          component: SelisihRekonsiliasiView,
+          meta: { title: 'Selisih Rekonsiliasi', permission: 'discrepancy:create' },
+        },
+        {
+          // FIN-29 Target Pendapatan per unit, bulan, dan jenis (GM PMO)
+          // Di bawah /penerimaan/master supaya grup menu Master Pendapatan tetap terbuka.
+          path: 'penerimaan/master/target',
+          name: 'penerimaan-target',
+          component: PenerimaanTargetView,
+          meta: { title: 'Target Pendapatan', permission: 'revenuetarget:view' },
+        },
+        {
+          path: 'penerimaan/target',
+          redirect: '/penerimaan/master/target',
+        },
+        {
+          path: 'penerimaan/master/target-rab',
+          redirect: '/penerimaan/master/target',
         },
         // Master untuk honorarium. Ditaruh sebelum rute master umum supaya tidak tertangkap :section.
         { path: 'pengeluaran/master/karyawan', name: 'pengeluaran-master-karyawan', component: HonorariumMasterPage, meta: { title: 'Karyawan' } },
@@ -172,7 +230,7 @@ export const router = createRouter({
           path: 'penerimaan/master/:section?',
           name: 'penerimaan-master',
           component: PenerimaanMasterView,
-          meta: { title: 'Master Penerimaan', permission: 'revenue:view' },
+          meta: { title: 'Master Pendapatan', permission: 'revenue:view' },
         },
         {
           path: 'cashier',
@@ -223,6 +281,20 @@ export const router = createRouter({
         },
         { path: 'reports', redirect: '/' },
         {
+          // FIN-38 Master Unit Bisnis
+          path: 'master/unit-bisnis',
+          name: 'master-unit-bisnis',
+          component: MasterUnitBisnisView,
+          meta: { title: 'Unit Bisnis', permission: 'admin:view' },
+        },
+        {
+          // FIN-39 Master Rekening Bank (bersama Pendapatan dan Pengeluaran)
+          path: 'master/rekening-bank',
+          name: 'master-rekening-bank',
+          component: MasterRekeningBankView,
+          meta: { title: 'Rekening Bank', permission: 'admin:view' },
+        },
+        {
           path: 'admin',
           name: 'admin',
           component: AdminAuditView,
@@ -251,6 +323,11 @@ router.beforeEach(async (to) => {
     if (!auth.user) {
       return { path: '/login' };
     }
+  }
+
+  // Staf Unit tidak punya dashboard Pendapatan: langsung ke input Buku Harian.
+  if (to.path === '/dashboard' && auth.user.roleCode === 'STAFF_UNIT' && auth.activeWorkspace !== 'PENGELUARAN') {
+    return { path: '/revenue', query: { tab: 'buku_harian' } };
   }
 
   const requiredPerm = to.meta.permission as string | undefined;

@@ -4,11 +4,16 @@ import { useAuthStore } from '../stores/auth';
 import { apiFetch } from '../services/api';
 import { formatRupiah } from '../utils/format';
 import StateBanner from '../components/StateBanner.vue';
+import PenerimaanDashboard from '../components/PenerimaanDashboard.vue';
 
 type TimeRangeKey = 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 type ChartView = 'pnl' | 'flow';
 
 const auth = useAuthStore();
+/** Dashboard Penerimaan per role (GM PMO, Bendahara, Manajer Keuangan, Manajer Unit). */
+const usePenerimaanDashboard = computed(
+  () => auth.activeWorkspace === 'PENERIMAAN' && auth.hasPermission('revenuereport:view')
+);
 
 const loading = ref(true);
 const errorMsg = ref('');
@@ -33,7 +38,7 @@ const headerTitle = computed(() => {
     case 'UNIT_MANAGER':
       return dashboard.value?.roleProfile?.scopeLabel || 'Ringkasan Unit Bisnis';
     case 'REVENUE_OPS':
-      return 'Ringkasan Penerimaan';
+      return 'Ringkasan Pendapatan';
     case 'PROCUREMENT_OPS':
       return 'Ringkasan Pengadaan & Belanja';
     case 'ACCOUNTING_TAX':
@@ -276,6 +281,7 @@ const showNeraca = computed(() =>
 );
 
 async function loadDashboard() {
+  if (usePenerimaanDashboard.value) return;
   loading.value = true;
   errorMsg.value = '';
   try {
@@ -292,12 +298,13 @@ async function loadDashboard() {
   }
 }
 
-watch([() => auth.selectedBusinessUnitId, selectedYear], loadDashboard);
+watch([() => auth.selectedBusinessUnitId, selectedYear, usePenerimaanDashboard], loadDashboard);
 onMounted(loadDashboard);
 </script>
 
 <template>
-  <div class="poital-dashboard">
+  <PenerimaanDashboard v-if="usePenerimaanDashboard" />
+  <div v-else class="poital-dashboard">
     <!-- DropX Page Header -->
     <section class="overview-header">
       <div>
@@ -550,7 +557,7 @@ onMounted(loadDashboard);
         <!-- Right: Cashier Ops Card -->
         <article v-else-if="profileType === 'REVENUE_OPS' && roleSummary" class="poital-card neraca-clean">
           <div class="card-header-bar">
-            <h2 class="card-title">Aging Penerimaan</h2>
+            <h2 class="card-title">Aging Pendapatan</h2>
             <span class="mini-pill ok">{{ roleSummary.agingReceivables.openCount }} Faktur</span>
           </div>
           <div class="neraca-hero-val money">{{ formatRupiah(roleSummary.agingReceivables.totalOutstanding) }}</div>
@@ -664,7 +671,7 @@ onMounted(loadDashboard);
       <section v-else-if="(profileType === 'UNIT_MANAGER' || profileType === 'ACCOUNTING_TAX') && roleSummary" class="dashboard-row-grid split-50-50">
         <article class="poital-card">
           <div class="card-header-bar">
-            <h2 class="card-title">Aging Penerimaan</h2>
+            <h2 class="card-title">Aging Pendapatan</h2>
           </div>
           <div class="aging-4">
             <div><span>0-30h</span><strong class="money">{{ formatRupiah(roleSummary.agingReceivables.current) }}</strong></div>

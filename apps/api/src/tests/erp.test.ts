@@ -14,6 +14,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
   let cashierToken = '';
   let auditorToken = '';
   let adminToken = '';
+  let bendaharaToken = '';
 
   let unitDiklatId = '';
   let unitKonsulId = '';
@@ -31,16 +32,31 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     return res.body.data.token;
   }
 
+  /** Staf Unit uji untuk unit yang belum punya akun demo (MICE, KLINIK). Password disalin dari akun Staf TCI. */
+  async function staffTokenFor(unitCode: string): Promise<string> {
+    const unit = await prisma.businessUnit.findUniqueOrThrow({ where: { code: unitCode } });
+    const template = await prisma.user.findUniqueOrThrow({ where: { email: 'staf.tci@pmoutama.demo.id' } });
+    const email = `staf.${unitCode.replace('BU-', '').toLowerCase()}.erp@pmoutama.demo.id`;
+    await prisma.user.upsert({
+      where: { email },
+      update: { roleCode: 'STAFF_UNIT', businessUnitId: unit.id, isActive: true },
+      create: { email, fullName: `Staf ${unit.name} (uji)`, passwordHash: template.passwordHash, roleCode: 'STAFF_UNIT', businessUnitId: unit.id, isActive: true },
+    });
+    return loginAs(email);
+  }
+
   beforeAll(async () => {
     gmToken = await loginAs('gm@pmoutama.demo.id');
     financeToken = await loginAs('finance@pmoutama.demo.id');
     unitMgrToken = await loginAs('unit.manager@pmoutama.demo.id');
     procurementToken = await loginAs('procurement@pmoutama.demo.id');
     accountingToken = await loginAs('accounting@pmoutama.demo.id');
-    cashierToken = await loginAs('kasir@pmoutama.demo.id');
+    cashierToken = await loginAs('staf.tci@pmoutama.demo.id');
     auditorToken = await loginAs('auditor@pmoutama.demo.id');
     // FIN-24: anggaran dibuat Bendahara dari DRAUK (izin allocation:create), bukan lagi oleh unit.
     adminToken = await loginAs('admin@pmoutama.demo.id');
+    // FIN-37: izin pengeluaran (expense:create/pay), payment:approve, dan import rekening koran ada di Bendahara.
+    bendaharaToken = await loginAs('bendahara@pmoutama.demo.id');
 
     const masterRes = await request(app)
       .get('/api/v1/master/overview')
@@ -133,7 +149,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
         'unit.manager@pmoutama.demo.id',
         'procurement@pmoutama.demo.id',
         'accounting@pmoutama.demo.id',
-        'kasir@pmoutama.demo.id',
+        'staf.tci@pmoutama.demo.id',
         'tax@pmoutama.demo.id',
         'auditor@pmoutama.demo.id',
       ];
@@ -188,7 +204,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Attempt PR against DRAFT budget -> must fail
       const prAttempt = await request(app)
         .post('/api/v1/procurement/purchase-requests')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${procurementToken}`)
         .send({
           title: 'PR pada Anggaran Draft',
           businessUnitId: unitDiklatId,
@@ -422,7 +438,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     it('rejects PR exceeding available budget ceiling', async () => {
       const overRes = await request(app)
         .post('/api/v1/procurement/purchase-requests')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${procurementToken}`)
         .send({
           title: 'PR Melebihi Plafon 40 Juta',
           businessUnitId: unitDiklatId,
@@ -445,7 +461,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     it('creates PR within ceiling and reserves budget commitment on approval', async () => {
       const prRes = await request(app)
         .post('/api/v1/procurement/purchase-requests')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${procurementToken}`)
         .send({
           title: 'Pengadaan 2 Unit Switch Core Lab',
           businessUnitId: unitDiklatId,
@@ -599,7 +615,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     it('approves, pays, auto-posts balanced journal for expense, and supports controlled void/reversal', async () => {
       const expRes = await request(app)
         .post('/api/v1/procurement/expenses')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({
           title: 'Pelunasan Tagihan Switch Core Lab',
           businessUnitId: unitDiklatId,
@@ -627,7 +643,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const payExp = await request(app)
         .post(`/api/v1/procurement/expenses/${expenseId}/pay`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${bendaharaToken}`);
       expect(payExp.status).toBe(200);
       expect(payExp.body.data.expense.status).toBe('POSTED');
       expect(payExp.body.data.journal.status).toBe('POSTED');
@@ -719,7 +735,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     it('creates Sales Order + Customer Invoice and keeps service delivery independent from payment status', async () => {
       const soRes = await request(app)
         .post('/api/v1/revenue/sales-orders')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${cashierToken}`)
         .send({
           customerId,
           businessUnitId: unitDiklatId,
@@ -743,7 +759,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Deliver service -> must NOT mark invoice as PAID
       const delivRes = await request(app)
         .post(`/api/v1/revenue/sales-orders/${salesOrderId}/deliver`)
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${cashierToken}`)
         .send({ deliveryNotes: 'Pelatihan batch uji selesai dilaksanakan' });
       expect(delivRes.status).toBe(200);
       expect(delivRes.body.data.deliveryStatus).toBe('DELIVERED');
@@ -760,7 +776,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       const newMasterPrice = lockedOrderLinePrice + 500000;
       const priceUpdate = await request(app)
         .patch(`/api/v1/revenue/products/${productId}/price`)
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${cashierToken}`)
         .send({ newPrice: newMasterPrice, reason: 'Penyesuaian tarif katalog baru' });
       expect(priceUpdate.status).toBe(200);
 
@@ -809,7 +825,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Finance Manager approves the payment receipt -> posts cash journal & settles invoice balance
       const approvePayRes = await request(app)
         .post(`/api/v1/revenue/payments/${paymentId}/approve`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${bendaharaToken}`);
       expect(approvePayRes.status).toBe(200);
       expect(approvePayRes.body.data.approvalStatus).toBe('APPROVED');
       expect(approvePayRes.body.data.status).toBe('CONFIRMED');
@@ -843,14 +859,14 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     it('rejects excessive refund and processes valid controlled refund with reversal journal', async () => {
       const badRefund = await request(app)
         .post(`/api/v1/revenue/payments/${paymentId}/refund`)
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({ amount: 99999999, reason: 'Melebihi pembayaran asal' });
       expect(badRefund.status).toBe(409);
       expect(badRefund.body.error.code).toBe('REFUND_EXCEEDS_PAYMENT');
 
       const okRefund = await request(app)
         .post(`/api/v1/revenue/payments/${paymentId}/refund`)
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({ amount: 1000000, reason: 'Koreksi kelebihan bayar peserta pelatihan' });
       expect(okRefund.status).toBe(201);
       expect(okRefund.body.data.status).toBe('PROCESSED');
@@ -960,7 +976,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Preview with 2 identical rows in the same batch -> second row must be flagged as duplicate
       const previewRes = await request(app)
         .post('/api/v1/reconciliation/preview')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({
           bankAccountId,
           periodLabel: 'Uji Oktober 2026',
@@ -1004,7 +1020,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const parseRes = await request(app)
         .post('/api/v1/reconciliation/parse-csv')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({ rawContent: csvRaw, fileName: 'rekening-koran-btn-desember-2026.csv' });
 
       expect(parseRes.status).toBe(200);
@@ -1017,7 +1033,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 2. Test Preview with auto-matching
       const previewRes = await request(app)
         .post('/api/v1/reconciliation/preview')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({
           bankAccountId: btnAccount.id,
           periodLabel: 'Desember 2026',
@@ -1032,7 +1048,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 3. Test Commit Import
       const importRes = await request(app)
         .post('/api/v1/reconciliation/import')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({
           bankAccountId: btnAccount.id,
           periodLabel: 'Desember 2026',
@@ -1057,7 +1073,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 5. Rekening Pengeluaran (BTN): bulan tidak bisa dikunci selama masih ada mutasi yang belum cocok.
       const blocked = await request(app)
         .post(`/api/v1/reconciliation/imports/${importId}/finalize`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${bendaharaToken}`);
       expect(blocked.status).toBe(409);
       expect(blocked.body.error.code).toBe('LINES_NOT_RECONCILED');
 
@@ -1066,13 +1082,13 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       for (const l of open) {
         const m = await request(app)
           .post(`/api/v1/reconciliation/lines/${l.id}/match`)
-          .set('Authorization', `Bearer ${financeToken}`)
+          .set('Authorization', `Bearer ${bendaharaToken}`)
           .send({ matchStatus: 'EXCEPTION', exceptionNote: 'Biaya administrasi bank (tes)' });
         expect(m.status).toBe(200);
       }
       const finRes = await request(app)
         .post(`/api/v1/reconciliation/imports/${importId}/finalize`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${bendaharaToken}`);
 
       expect(finRes.status).toBe(200);
       expect(finRes.body.data.status).toBe('FINALIZED');
@@ -1212,13 +1228,14 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
   });
 
   describe('8. UMK & SPJ Petty Cash (KOI-109 / PMO-061)', () => {
+    // Role Kasir sudah dipensiunkan (FIN-37). Pembuat Petty Cash di tes ini GM PMO, verifikasi dan persetujuan tetap Manager Keuangan.
     let submissionId: string;
 
     it('creates a petty cash submission, verifies tax, approves and disburses with balanced double-entry journal', async () => {
       // 1. Create submission
       const createRes = await request(app)
         .post('/api/v1/petty-cash/submissions')
-        .set('Authorization', `Bearer ${cashierToken}`)
+        .set('Authorization', `Bearer ${gmToken}`)
         .send({
           type: 'GUP',
           applicantName: 'Budi Kasir PMO',
@@ -1273,7 +1290,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 4. Disburse and verify balanced double-entry journal
       const disburseRes = await request(app)
         .post(`/api/v1/petty-cash/submissions/${submissionId}/disburse`)
-        .set('Authorization', `Bearer ${cashierToken}`)
+        .set('Authorization', `Bearer ${gmToken}`)
         .send({});
       expect(disburseRes.status).toBe(200);
       expect(disburseRes.body.success).toBe(true);
@@ -1288,7 +1305,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Verify detail endpoint returns journalDocNo
       const getRes = await request(app)
         .get(`/api/v1/petty-cash/submissions/${submissionId}`)
-        .set('Authorization', `Bearer ${cashierToken}`);
+        .set('Authorization', `Bearer ${gmToken}`);
       expect(getRes.status).toBe(200);
       expect(getRes.body.data.journalDocNo).toBe(journal.journalNumber);
     });
@@ -1297,7 +1314,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 1. Create TUP_NIHIL submission (SPJ pertanggungjawaban panjar UMK)
       const createRes = await request(app)
         .post('/api/v1/petty-cash/submissions')
-        .set('Authorization', `Bearer ${cashierToken}`)
+        .set('Authorization', `Bearer ${gmToken}`)
         .send({
           type: 'TUP_NIHIL',
           applicantName: 'Ahmad PIC Pelaksana Kegiatan',
@@ -1351,7 +1368,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 4. Nihilisasi / Disburse - should credit account 110501010100 (Panjar UMK)
       const disburseRes = await request(app)
         .post(`/api/v1/petty-cash/submissions/${tupId}/disburse`)
-        .set('Authorization', `Bearer ${cashierToken}`)
+        .set('Authorization', `Bearer ${gmToken}`)
         .send({});
       expect(disburseRes.status).toBe(200);
       expect(disburseRes.body.data.status).toBe('DISBURSED');
@@ -2179,7 +2196,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Create a submitted PR
       const prRes = await request(app)
         .post('/api/v1/procurement/purchase-requests')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${procurementToken}`)
         .send({
           businessUnitId: unitDiklatId,
           costCenterId: ccDiklatLabId,
@@ -2249,7 +2266,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Verify PR is now APPROVED in procurement module
       const prCheck = await request(app)
         .get(`/api/v1/procurement/purchase-requests/${testPrApproval.entityId}`)
-        .set('Authorization', `Bearer ${unitMgrToken}`);
+        .set('Authorization', `Bearer ${procurementToken}`);
 
       expect(prCheck.status).toBe(200);
       expect(prCheck.body.data.status).toBe('APPROVED');
@@ -2259,7 +2276,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 1. Create another PR to be rejected
       const prRes = await request(app)
         .post('/api/v1/procurement/purchase-requests')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${procurementToken}`)
         .send({
           businessUnitId: unitDiklatId,
           costCenterId: ccDiklatLabId,
@@ -2308,7 +2325,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Verify PR is REJECTED in procurement
       const prCheck = await request(app)
         .get(`/api/v1/procurement/purchase-requests/${aprItem.entityId}`)
-        .set('Authorization', `Bearer ${unitMgrToken}`);
+        .set('Authorization', `Bearer ${procurementToken}`);
 
       expect(prCheck.status).toBe(200);
       expect(prCheck.body.data.status).toBe('REJECTED');
@@ -2319,7 +2336,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 1. Create two PR items
       const pr1 = await request(app)
         .post('/api/v1/procurement/purchase-requests')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${procurementToken}`)
         .send({
           businessUnitId: unitDiklatId,
           costCenterId: ccDiklatLabId,
@@ -2332,7 +2349,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const pr2 = await request(app)
         .post('/api/v1/procurement/purchase-requests')
-        .set('Authorization', `Bearer ${unitMgrToken}`)
+        .set('Authorization', `Bearer ${procurementToken}`)
         .send({
           businessUnitId: unitDiklatId,
           costCenterId: ccDiklatLabId,
@@ -3217,7 +3234,8 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(unitRes.body.data.roleProfile.allowedWorkspaces).toEqual(['PENERIMAAN', 'PENGELUARAN']);
 
       expect(cashierRes.body.data.roleProfile.profileType).toBe('REVENUE_OPS');
-      expect(cashierRes.body.data.roleProfile.allowedWorkspaces).toEqual(['PENERIMAAN']);
+      // FIN-37: Staf Unit menginput pendapatan harian (FIN-30) dan membuat pengajuan cost (FIN-25), jadi melihat kedua workspace.
+      expect(cashierRes.body.data.roleProfile.allowedWorkspaces).toEqual(['PENERIMAAN', 'PENGELUARAN']);
 
       expect(procRes.body.data.roleProfile.profileType).toBe('PROCUREMENT_OPS');
       expect(procRes.body.data.roleProfile.allowedWorkspaces).toEqual(['PENGELUARAN']);
@@ -3258,8 +3276,16 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     let udayanaInvoiceId = '';
     let gandariaInvoiceId = '';
     let directReceiptId = '';
+    // FIN-37: input pendapatan dan invoice oleh Staf Unit di unitnya sendiri; approve invoice oleh Bendahara.
+    let staffItsToken = '';
+    let staffMiceToken = '';
+    let staffKlinikToken = '';
 
     beforeAll(async () => {
+      staffItsToken = await loginAs('staf.its@pmoutama.demo.id');
+      staffMiceToken = await staffTokenFor('BU-MICE');
+      staffKlinikToken = await staffTokenFor('BU-KLINIK');
+
       const masterRes = await request(app)
         .get('/api/v1/master/overview')
         .set('Authorization', `Bearer ${gmToken}`);
@@ -3272,7 +3298,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const custRes = await request(app)
         .post('/api/v1/revenue/customers')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffItsToken}`)
         .send({
           name: `Universitas Uji PTNBH ${runTag}`,
           organizationType: 'GOVERNMENT',
@@ -3310,7 +3336,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       const fortyFiveDaysAgo = new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10);
       const invRes = await request(app)
         .post('/api/v1/revenue/invoices')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffItsToken}`)
         .send({
           customerId: testCustomerId,
           businessUnitId: unitItsId,
@@ -3349,7 +3375,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Approve Udayana Invoice
       const appUdayana = await request(app)
         .post(`/api/v1/revenue/customer-invoices/${udayanaInvoiceId}/approve`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${bendaharaToken}`);
       expect(appUdayana.status).toBe(200);
       expect(appUdayana.body.data.status).toBe('ISSUED');
       expect(appUdayana.body.data.approvalStatus).toBe('APPROVED');
@@ -3358,7 +3384,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     it('supports 60% UT discount (Ruang Gandaria 800k -> 320k), blocks unintended overpayment, and records controlled allowOverpayment (+80k Pengembalian Dana)', async () => {
       const invRes = await request(app)
         .post('/api/v1/revenue/invoices')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffMiceToken}`)
         .send({
           customerId: testCustomerId,
           businessUnitId: unitMiceId,
@@ -3381,13 +3407,13 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Approve Gandaria Invoice before accepting payment
       const appGandaria = await request(app)
         .post(`/api/v1/revenue/customer-invoices/${gandariaInvoiceId}/approve`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${bendaharaToken}`);
       expect(appGandaria.status).toBe(200);
 
       // Default allowOverpayment=false MUST still reject overpayment
       const blockedRes = await request(app)
         .post('/api/v1/revenue/payments')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffMiceToken}`)
         .send({
           customerInvoiceId: gandariaInvoiceId,
           method: 'BANK_TRANSFER',
@@ -3401,7 +3427,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Explicit allowOverpayment=true accepts 400.000 and tracks 80.000 Pengembalian Dana
       const overRes = await request(app)
         .post('/api/v1/revenue/payments')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffMiceToken}`)
         .send({
           customerInvoiceId: gandariaInvoiceId,
           method: 'BANK_TRANSFER',
@@ -3418,14 +3444,14 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Approve the overpayment receipt so it enters BKU & Surat Penarikan Pengembalian Dana
       const appOverPay = await request(app)
         .post(`/api/v1/revenue/payments/${overRes.body.data.payment.id}/approve`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${bendaharaToken}`);
       expect(appOverPay.status).toBe(200);
     });
 
     it('issues Uang Muka invoice (TCI), voids it as HANGUS with reversal GL, and reissues cleanly', async () => {
       const umRes = await request(app)
         .post('/api/v1/revenue/invoices')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${cashierToken}`)
         .send({
           customerId: testCustomerId,
           businessUnitId: unitTciId,
@@ -3444,12 +3470,12 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       await request(app)
         .post(`/api/v1/revenue/customer-invoices/${umId}/approve`)
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .expect(200);
 
       const voidRes = await request(app)
         .post(`/api/v1/revenue/customer-invoices/${umId}/void`)
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${cashierToken}`)
         .send({ reason: 'Jadwal pelatihan diundur oleh klien' });
       expect(voidRes.status).toBe(200);
       expect(voidRes.body.data.status).toBe('VOID');
@@ -3457,7 +3483,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const reissueRes = await request(app)
         .post(`/api/v1/revenue/customer-invoices/${umId}/reissue`)
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${cashierToken}`)
         .send({});
       expect(reissueRes.status).toBe(201);
       expect(reissueRes.body.data.status).toBe('PENDING_APPROVAL');
@@ -3466,7 +3492,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const appReissue = await request(app)
         .post(`/api/v1/revenue/customer-invoices/${reissueRes.body.data.id}/approve`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${bendaharaToken}`);
       expect(appReissue.status).toBe(200);
       expect(appReissue.body.data.status).toBe('ISSUED');
     });
@@ -3474,7 +3500,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     it('records direct receipts (Wisma PB1 10% + Bulk CSV Import) and updates inline Tampungan & Bukti Potong metadata', async () => {
       const drRes = await request(app)
         .post('/api/v1/revenue/direct-receipts')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffMiceToken}`)
         .send({
           businessUnitId: unitMiceId,
           receiptType: 'TANDA_TERIMA',
@@ -3499,39 +3525,11 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Approve direct receipt so it posts to GL & enters BKU/Reconciliation
       const appDr = await request(app)
         .post(`/api/v1/revenue/payments/${directReceiptId}/approve`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${bendaharaToken}`);
       expect(appDr.status).toBe(200);
       expect(appDr.body.data.approvalStatus).toBe('APPROVED');
 
-      const todayStr = new Date().toISOString().slice(0, 10);
-      const csvContent = [
-        'Tanggal,Nama,Kegiatan,Rincian,Nominal,COA,SkemaPajak,NoInvEksternal',
-        `${todayStr},Tamu CSV 1,Sewa Kamar Deluxe,Kamar Wisma,660000,420301070400,PB1_10,`,
-        `${todayStr},Pasien Klinik CSV,Rawat Jalan Poliklinik,Klinik Rawat Jalan,250000,420301060100,BEBAS_PAJAK,INV-0038999`,
-      ].join('\n');
-
-      const impRes = await request(app)
-        .post('/api/v1/revenue/direct-receipts/import-csv')
-        .set('Authorization', `Bearer ${financeToken}`)
-        .send({
-          businessUnitId: unitKlinikId,
-          rawContent: csvContent,
-          defaultTaxScheme: 'BEBAS_PAJAK',
-        });
-      expect(impRes.status).toBe(201);
-      expect(impRes.body.data.importedCount).toBe(2);
-
-      // Approve the 2 CSV imported receipts
-      const csvPays = await prisma.payment.findMany({
-        where: { receiptNumber: { in: impRes.body.data.receipts } },
-        select: { id: true },
-      });
-      for (const cp of csvPays) {
-        await request(app)
-          .post(`/api/v1/revenue/payments/${cp.id}/approve`)
-          .set('Authorization', `Bearer ${financeToken}`)
-          .expect(200);
-      }
+      // FIN-30: import CSV Buku Harian pindah ke POST /revenue/daily-revenues/import-csv (Draft per sumber), diuji di fin-30.test.ts.
 
       const metaRes = await request(app)
         .patch(`/api/v1/revenue/payments/${directReceiptId}/tax-meta`)
@@ -3551,7 +3549,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       ]);
 
       expect(bhRes.status).toBe(200);
-      expect(bhRes.body.data.summary.directReceiptCount).toBeGreaterThanOrEqual(3);
+      expect(bhRes.body.data.summary.directReceiptCount).toBeGreaterThanOrEqual(1); // FIN-30: import CSV lama dipindah, tinggal receipt Wisma
       expect(bhRes.body.data.summary.invoicedReceiptCount).toBeGreaterThanOrEqual(1);
 
       expect(taxRes.status).toBe(200);
@@ -3623,7 +3621,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const impRes = await request(app)
         .post('/api/v1/reconciliation/import')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({
           bankAccountId: mandiri.id,
           periodLabel: `Periode Uji ${runTag}`,
@@ -3655,7 +3653,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 4. Auto-generate SKU per Business Unit & prevent duplicate service name in same unit
       const svcRes = await request(app)
         .post('/api/v1/revenue/products')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffKlinikToken}`)
         .send({
           name: `Layanan Uji Auto SKU ${runTag}`,
           category: 'rawat jalan',
@@ -3670,7 +3668,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const dupSvcRes = await request(app)
         .post('/api/v1/revenue/products')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffKlinikToken}`)
         .send({
           name: `layanan uji auto sku ${runTag.toLowerCase()}`,
           category: 'Rawat Jalan',
@@ -3691,7 +3689,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
         'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
       const uploadRes = await request(app)
         .post(`/api/v1/revenue/payments/${directReceiptId}/proof`)
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffMiceToken}`)
         .send({ dataUrl: tinyPngBase64, fileName: `bukti-transfer-${runTag}.png` });
       expect(uploadRes.status).toBe(201);
       expect(uploadRes.body.data.mimeType).toBe('image/png');
@@ -3750,7 +3748,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 2. 2D Vol x Durasi + DP % Invoice
       const inv2dRes = await request(app)
         .post('/api/v1/revenue/invoices')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffMiceToken}`)
         .send({
           customerId: testCustomerId,
           businessUnitId: unitMiceId,
@@ -3770,7 +3768,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
               description: 'Ruang Rapat 2 Ruangan x 3 Hari',
               quantity: 2,
               duration: 3,
-              durationUnit: 'Hari',
+              durationUnit: 'HRI',
               unitPrice: 1000000,
             },
           ],
@@ -3783,7 +3781,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 3. Single official Penerimaan bank routing: all 4 units route to Bank Mandiri Penerimaan (BNK-MDR-01)
       const klRes = await request(app)
         .post('/api/v1/revenue/direct-receipts')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffKlinikToken}`)
         .send({
           businessUnitId: unitKlinikId,
           receiptType: 'KUITANSI',
@@ -3807,7 +3805,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // Approve Klinik receipt so it enters BKU & tax-recap cleanly
       await request(app)
         .post(`/api/v1/revenue/payments/${klPayId}/approve`)
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .expect(200);
 
       // Verify single Bank Mandiri Penerimaan (BNK-MDR-01) captures Klinik receipt and bank-accounts lists 1 active Penerimaan bank
@@ -3826,15 +3824,15 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(activePenerimaanBanks.length).toBe(1);
       expect(activePenerimaanBanks[0].code).toBe('BNK-MDR-01');
 
-      // 4. Tax Recap exposes 4-unit RAB Pendapatan targets + BRI remittance bank
+      // 4. Tax Recap exposes 4-unit target pendapatan (FIN-29: dari RevenueTarget) + BRI remittance bank
       const recapRes = await request(app)
         .get(`/api/v1/revenue/tax-recap?month=${ym}`)
         .set('Authorization', `Bearer ${financeToken}`);
       expect(recapRes.status).toBe(200);
       expect(recapRes.body.data.byUnit.length).toBeGreaterThanOrEqual(4);
       const miceUnit = recapRes.body.data.byUnit.find((u: any) => u.unitCode === 'BU-MICE');
-      expect(miceUnit?.targetRabAnnual).toBe(19599150364);
-      expect(miceUnit?.targetRabMonthly).toBeGreaterThan(1600000000);
+      expect(typeof miceUnit?.targetRabAnnual).toBe('number');
+      expect(typeof miceUnit?.targetRabMonthly).toBe('number');
       expect(recapRes.body.data.withdrawal.targetTaxAccountNo).toBe('1173.01.000574.30.4');
 
       // 5. Inspect Excel workbook structure (22-col Buku Harian, 32-col Perincian + Pajak, Surat Penarikan BRI)
@@ -3868,7 +3866,8 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(suratAllText).toContain('1173.01.000574.30.4');
     });
 
-    it('enforces Manager Finance approval gate (remind, RBAC block, reject/resubmit, approve -> monthly FP journal, void reversal & invoice proof)', async () => {
+    // FIN-37: approver penerimaan sekarang Bendahara (payment:approve), bukan Manajer Keuangan.
+    it('enforces Bendahara approval gate (remind, RBAC block, reject/resubmit, approve -> monthly FP journal, void reversal & invoice proof)', async () => {
       const ym = new Date().toISOString().slice(0, 7);
       const tinyPngBase64 =
         'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -3924,10 +3923,10 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(rem2.status).toBe(429);
       expect(rem2.body.error.code).toBe('REMIND_COOLDOWN');
 
-      // 4. Manager Finance rejects with revision note -> PIC resubmits -> Manager Finance approves
+      // 4. Bendahara rejects with revision note -> PIC resubmits -> Bendahara approves
       const rejRes = await request(app)
         .post(`/api/v1/revenue/payments/${pendingPayId}/reject`)
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({ reason: 'Nominal perlu disesuaikan sesuai bukti transfer' });
       expect(rejRes.status).toBe(200);
       expect(rejRes.body.data.approvalStatus).toBe('REJECTED');
@@ -3941,7 +3940,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const appRes = await request(app)
         .post(`/api/v1/revenue/payments/${pendingPayId}/approve`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${bendaharaToken}`);
       expect(appRes.status).toBe(200);
       expect(appRes.body.data.approvalStatus).toBe('APPROVED');
       expect(appRes.body.data.status).toBe('CONFIRMED');
@@ -3960,10 +3959,10 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
         .set('Authorization', `Bearer ${financeToken}`);
       expect(recapAfter.body.data.rows.some((r: any) => r.id === pendingPayId)).toBe(true);
 
-      // 5. Manager Finance voids approved payment -> posts reversal journal & removes from tax-recap
+      // 5. Bendahara voids approved payment -> posts reversal journal & removes from tax-recap
       const voidPayRes = await request(app)
         .post(`/api/v1/revenue/payments/${pendingPayId}/void`)
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({ reason: 'Uji pembatalan dokumen disetujui' });
       expect(voidPayRes.status).toBe(200);
       expect(voidPayRes.body.data.status).toBe('VOID');
@@ -4000,13 +3999,14 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(invProofGet.status).toBe(200);
       expect(invProofGet.headers['content-type']).toContain('image/png');
 
-      // 7. REVENUE_OPERATOR (Operator Penerimaan) has 4-unit Penerimaan access, NO Pengeluaran access, and NO approve privilege
+      // 7. FIN-37: Staf Unit (pengganti REVENUE_OPERATOR) melihat kedua workspace (pendapatan harian + pengajuan cost),
+      //    tidak punya akses rekonsiliasi (import rekening koran milik Bendahara), anggaran, dan approve.
       const opLogin = await request(app)
         .post('/api/v1/auth/login')
-        .send({ email: 'penerimaan@pmoutama.demo.id', password: 'DemoErp!2026' });
+        .send({ email: 'staf.its@pmoutama.demo.id', password: 'DemoErp!2026' });
       expect(opLogin.status).toBe(200);
       const opToken = opLogin.body.data.token;
-      expect(opLogin.body.data.user.roleCode).toBe('REVENUE_OPERATOR');
+      expect(opLogin.body.data.user.roleCode).toBe('STAFF_UNIT');
 
       const [opDash, opRecon, opBudgetBlocked, opApproveBlocked] = await Promise.all([
         request(app).get('/api/v1/reports/dashboard').set('Authorization', `Bearer ${opToken}`),
@@ -4015,15 +4015,15 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
         request(app).post(`/api/v1/revenue/customer-invoices/${pendingInvId}/approve`).set('Authorization', `Bearer ${opToken}`),
       ]);
       expect(opDash.status).toBe(200);
-      expect(opDash.body.data.roleProfile.allowedWorkspaces).toEqual(['PENERIMAAN']);
-      expect(opRecon.status).toBe(200);
+      expect(opDash.body.data.roleProfile.allowedWorkspaces).toEqual(['PENERIMAAN', 'PENGELUARAN']);
+      expect(opRecon.status).toBe(403);
       expect(opBudgetBlocked.status).toBe(403);
       expect(opApproveBlocked.status).toBe(403);
 
-      // 8. Reconciliation Excel (.xlsx) template download & upload round-trip parser
+      // 8. Reconciliation Excel (.xlsx) template download & upload round-trip parser (Bendahara, FIN-31/FIN-40)
       const tplRes = await request(app)
         .get('/api/v1/reconciliation/template.xlsx?domain=PENERIMAAN&accountCode=BNK-MDR-01')
-        .set('Authorization', `Bearer ${opToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .buffer(true)
         .parse((res, cb) => {
           const chunks: Buffer[] = [];
@@ -4037,7 +4037,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const parseXlsxRes = await request(app)
         .post('/api/v1/reconciliation/parse-file')
-        .set('Authorization', `Bearer ${opToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({
           fileName: 'template-mutasi-bnk-mdr-01.xlsx',
           fileBase64: xlsxBuf.toString('base64'),
@@ -4061,7 +4061,9 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(overviewRes.status).toBe(200);
       expect(prodsRes.status).toBe(200);
       expect(overviewRes.body.data.businessUnits.length).toBeGreaterThanOrEqual(4);
-      expect(prodsRes.body.data.length).toBeGreaterThanOrEqual(80);
+      // Katalog resmi 88 layanan dimuat lewat prisma/seeds/revenue-catalog-sync.ts, yang tidak ikut db:seed.
+      // DB hasil db:seed saja hanya punya katalog dasar, jadi cukup pastikan katalog tidak kosong.
+      expect(prodsRes.body.data.length).toBeGreaterThan(0);
       const revCoas = overviewRes.body.data.coaAccounts.filter((c: any) => c.type === 'REVENUE');
       expect(revCoas.length).toBe(18);
       expect(overviewRes.body.data.taxSchemes.length).toBe(7);
@@ -4071,7 +4073,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 2. Edit Customer via PUT /revenue/customers/:id
       const updCust = await request(app)
         .put(`/api/v1/revenue/customers/${testCustomerId}`)
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffItsToken}`)
         .send({
           name: `Universitas Uji PTNBH ${runTag}`,
           organizationType: 'GOVERNMENT',
@@ -4086,7 +4088,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 3. RBAC check on PUT /revenue/master/config + live sync to tax-recap (then restore original)
       const opLogin = await request(app)
         .post('/api/v1/auth/login')
-        .send({ email: 'penerimaan@pmoutama.demo.id', password: 'DemoErp!2026' });
+        .send({ email: 'staf.its@pmoutama.demo.id', password: 'DemoErp!2026' });
       const opToken = opLogin.body.data.token;
 
       const forbiddenCfg = await request(app)
@@ -4098,46 +4100,37 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(forbiddenCfg.status).toBe(403);
 
       const origConfig = overviewRes.body.data.config;
-      const testRabMice = 20000000000;
       const updCfg = await request(app)
         .put('/api/v1/revenue/master/config')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({
           signatory: {
             ...origConfig.signatory,
             managerName: `Manajer Uji ${runTag}`,
           },
-          rabTargets: {
-            ...origConfig.rabTargets,
-            'BU-MICE': testRabMice,
-          },
         });
       expect(updCfg.status).toBe(200);
-      expect(updCfg.body.data.rabTargets['BU-MICE']).toBe(testRabMice);
 
       const syncedRecap = await request(app)
         .get(`/api/v1/revenue/tax-recap?month=${ym}`)
         .set('Authorization', `Bearer ${financeToken}`);
       expect(syncedRecap.status).toBe(200);
-      const syncedMice = syncedRecap.body.data.byUnit.find((u: any) => u.unitCode === 'BU-MICE');
-      expect(syncedMice?.targetRabAnnual).toBe(testRabMice);
       expect(syncedRecap.body.data.withdrawal.signatory.managerName).toBe(`Manajer Uji ${runTag}`);
 
       // Restore original master config immediately
       const restoreCfg = await request(app)
         .put('/api/v1/revenue/master/config')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
         .send({
           taxRemittanceBank: origConfig.taxRemittanceBank,
           signatory: origConfig.signatory,
-          rabTargets: origConfig.rabTargets,
         });
       expect(restoreCfg.status).toBe(200);
 
       // 4. Auto-Fit Locked Tax on Invoice ignores spoofed taxScheme/taxCollectorProfile
       const autoInv = await request(app)
         .post('/api/v1/revenue/invoices')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffItsToken}`)
         .send({
           customerId: testCustomerId,
           businessUnitId: unitItsId,
@@ -4159,7 +4152,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 5. Auto-Fit Locked Tax on Direct Receipt (Kwitansi Wisma -> PB1_10 + Customer FP_020_INSTANSI)
       const autoPay = await request(app)
         .post('/api/v1/revenue/direct-receipts')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffMiceToken}`)
         .send({
           businessUnitId: unitMiceId,
           customerId: testCustomerId,
@@ -4184,7 +4177,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 6. Auto-Fit Locked Tax on Tanda Terima (Klinik -> BEBAS_PAJAK + INTERNAL_UT)
       const autoTt = await request(app)
         .post('/api/v1/revenue/direct-receipts')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffKlinikToken}`)
         .send({
           businessUnitId: unitKlinikId,
           receiptType: 'TANDA_TERIMA',
@@ -4205,10 +4198,11 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(autoTt.body.data.taxCollectorProfile).toBe('INTERNAL_UT');
       expect(Number(autoTt.body.data.ppnAmount)).toBe(0);
 
-      // 7. Plain Buku Harian (LANGSUNG -> No.xxx/BH/PMO/...) upgraded to official Kwitansi DP (KU-UM) without duplicating row
+      // 7. FIN-30: Buku Harian (LANGSUNG) tidak lagi dicatat lewat direct-receipts. Pendapatan harian dicatat per sumber
+      //    bayar lewat /revenue/daily-revenues (diuji di fin-30.test.ts), jadi endpoint lama mengarahkan ke sana.
       const plainBh = await request(app)
         .post('/api/v1/revenue/direct-receipts')
-        .set('Authorization', `Bearer ${financeToken}`)
+        .set('Authorization', `Bearer ${staffMiceToken}`)
         .send({
           businessUnitId: unitMiceId,
           receiptType: 'LANGSUNG',
@@ -4222,26 +4216,8 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
           grossAmount: 4000000,
           referenceNo: `BH-ISSUE-${runTag}`,
         });
-      expect(plainBh.status).toBe(201);
-      expect(plainBh.body.data.receiptType).toBe('LANGSUNG');
-      expect(plainBh.body.data.receiptNumber).toContain('/BH/PMO/');
-
-      const issuedKw = await request(app)
-        .post(`/api/v1/revenue/payments/${plainBh.body.data.id}/issue-receipt`)
-        .set('Authorization', `Bearer ${financeToken}`)
-        .send({ receiptType: 'KUITANSI_UM' });
-      expect(issuedKw.status).toBe(200);
-      expect(issuedKw.body.data.id).toBe(plainBh.body.data.id);
-      expect(issuedKw.body.data.receiptType).toBe('KUITANSI_UM');
-      expect(issuedKw.body.data.paymentStage).toBe('UANG_MUKA');
-      expect(issuedKw.body.data.receiptNumber).toContain('/KU-UM/PMO/');
-
-      const dupIssue = await request(app)
-        .post(`/api/v1/revenue/payments/${plainBh.body.data.id}/issue-receipt`)
-        .set('Authorization', `Bearer ${financeToken}`)
-        .send({ receiptType: 'KUITANSI' });
-      expect(dupIssue.status).toBe(409);
-      expect(dupIssue.body.error.code).toBe('RECEIPT_ALREADY_ISSUED');
+      expect(plainBh.status).toBe(400);
+      expect(plainBh.body.error.code).toBe('USE_DAILY_REVENUE');
     });
 
     afterAll(async () => {
@@ -4308,9 +4284,13 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     let procurementToken = '';
     let accountingToken = '';
     let auditorToken = '';
+    // FIN-37: approver penerimaan (dan penerima notifikasi "Perlu Persetujuan") adalah Bendahara, bukan Manajer Keuangan.
+    // Operator adalah Staf Unit MICE karena uji memakai layanan MICE dan Staf Unit terikat ke unitnya.
+    let approverToken = '';
 
     beforeAll(async () => {
-      operatorToken = await loginAs('penerimaan@pmoutama.demo.id');
+      operatorToken = await staffTokenFor('BU-MICE');
+      approverToken = await loginAs('bendahara@pmoutama.demo.id');
       financeToken = await loginAs('finance@pmoutama.demo.id');
       gmToken = await loginAs('gm@pmoutama.demo.id');
       adminToken = await loginAs('admin@pmoutama.demo.id');
@@ -4319,10 +4299,10 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       auditorToken = await loginAs('auditor@pmoutama.demo.id');
     });
 
-    it('should deliver clean, role-scoped notification to Finance Manager without spamming GM/Procurement/Accounting/Auditor', async () => {
+    it('should deliver clean, role-scoped notification to Bendahara without spamming Finance Manager/GM/Procurement/Accounting/Auditor', async () => {
       const unitsRes = await request(app)
         .get('/api/v1/master/overview')
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${approverToken}`);
       const miceUnit = (unitsRes.body.data.businessUnits || []).find((u: any) => u.code === 'BU-MICE');
       const prodRes = await request(app)
         .get('/api/v1/revenue/products')
@@ -4353,10 +4333,10 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(createRes.status).toBe(201);
       createdPaymentId = createRes.body.data.id;
 
-      // Finance Manager receives clean notification
+      // Bendahara receives clean notification
       const fmNotifs = await request(app)
         .get('/api/v1/reports/notifications')
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${approverToken}`);
       expect(fmNotifs.status).toBe(200);
       const fmItem = (fmNotifs.body.data || []).find((n: any) => n.entityId === createdPaymentId);
       expect(fmItem).toBeTruthy();
@@ -4368,8 +4348,8 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(fmItem.message).not.toContain('(Operator Penerimaan)');
       expect(fmItem.message).not.toContain('BU-MICE');
 
-      // GM PMO, Procurement, Accounting, and Auditor must NOT receive daily Finance Kwitansi alerts
-      for (const tok of [gmToken, procurementToken, accountingToken, auditorToken]) {
+      // Finance Manager, GM PMO, Procurement, Accounting, and Auditor must NOT receive daily Kwitansi approval alerts
+      for (const tok of [financeToken, gmToken, procurementToken, accountingToken, auditorToken]) {
         const res = await request(app)
           .get('/api/v1/reports/notifications')
           .set('Authorization', `Bearer ${tok}`);
@@ -4379,7 +4359,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       }
     });
 
-    it('should supersede prior unread pending card on Remind so Finance Manager sees 1 clean card, not duplicates', async () => {
+    it('should supersede prior unread pending card on Remind so Bendahara sees 1 clean card, not duplicates', async () => {
       const remindRes = await request(app)
         .post(`/api/v1/revenue/payments/${createdPaymentId}/remind`)
         .set('Authorization', `Bearer ${operatorToken}`)
@@ -4388,7 +4368,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
 
       const fmNotifs = await request(app)
         .get('/api/v1/reports/notifications')
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${approverToken}`);
       const unreadForEntity = (fmNotifs.body.data || []).filter(
         (n: any) => n.entityId === createdPaymentId && !n.isRead
       );
@@ -4398,7 +4378,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       financeNotifId = unreadForEntity[0].id;
     });
 
-    it('should isolate per-user read state when Super Admin reads a Finance Manager broadcast notification', async () => {
+    it('should isolate per-user read state when Super Admin reads a Bendahara broadcast notification', async () => {
       const saRead = await request(app)
         .patch(`/api/v1/reports/notifications/${financeNotifId}/read`)
         .set('Authorization', `Bearer ${adminToken}`);
@@ -4411,22 +4391,22 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       const saItem = (saList.body.data || []).find((n: any) => n.id === financeNotifId);
       expect(saItem?.isRead).toBe(true);
 
-      // Finance Manager STILL sees it unread!
+      // Bendahara STILL sees it unread!
       const fmList = await request(app)
         .get('/api/v1/reports/notifications')
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${approverToken}`);
       const fmItem = (fmList.body.data || []).find((n: any) => n.id === financeNotifId);
       expect(fmItem?.isRead).toBe(false);
 
-      // Finance Manager marks it read -> persists cleanly
+      // Bendahara marks it read -> persists cleanly
       const fmRead = await request(app)
         .patch(`/api/v1/reports/notifications/${financeNotifId}/read`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${approverToken}`);
       expect(fmRead.status).toBe(200);
 
       const fmListAfter = await request(app)
         .get('/api/v1/reports/notifications')
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${approverToken}`);
       const fmItemAfter = (fmListAfter.body.data || []).find((n: any) => n.id === financeNotifId);
       expect(fmItemAfter?.isRead).toBe(true);
     });
@@ -4434,7 +4414,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     it('should notify Operator cleanly on Approve with /revenue?tab=kwitansi deep-link and clean actor name', async () => {
       const approveRes = await request(app)
         .post(`/api/v1/revenue/payments/${createdPaymentId}/approve`)
-        .set('Authorization', `Bearer ${financeToken}`);
+        .set('Authorization', `Bearer ${approverToken}`);
       expect(approveRes.status).toBe(200);
 
       const opList = await request(app)
@@ -4447,9 +4427,8 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       expect(opItem.needsAction).toBe(false);
       expect(opItem.isRead).toBe(false);
       expect(opItem.targetUrl).toBe('/revenue?tab=kwitansi');
-      expect(opItem.message).toContain('Siti Rahmawati');
-      expect(opItem.message).not.toContain('SE, Ak');
-      expect(opItem.message).not.toContain('(Finance Manager)');
+      expect(opItem.message).toContain('Maya Lestari');
+      expect(opItem.message).not.toContain('(Bendahara)');
     });
 
     afterAll(async () => {

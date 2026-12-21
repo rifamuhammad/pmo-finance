@@ -81,6 +81,7 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     const mk = (suffix: string) =>
       prisma.bankAccount.create({
         data: {
+          domain: 'PENGELUARAN',
           code: `TST-${tag}-${suffix}`,
           bankName: `Bank Tes ${suffix}`,
           accountNumberMasked: '000-****-0000',
@@ -333,7 +334,7 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
   it('13. rekonsiliasi bulanan: dana block grant ditandai menunggu, dan bulan tidak bisa dikunci sebelum dicocokkan', async () => {
     const unit = await prisma.businessUnit.findFirstOrThrow({ select: { id: true } });
     const accC = await prisma.bankAccount.create({
-      data: { code: `TST-${tag}-C`, bankName: 'Bank Tes C', accountNumberMasked: '000-****-0000', accountHolder: 'PMO Tes FIN-23', businessUnitId: unit.id },
+      data: { domain: 'PENGELUARAN', code: `TST-${tag}-C`, bankName: 'Bank Tes C', accountNumberMasked: '000-****-0000', accountHolder: 'PMO Tes FIN-23', businessUnitId: unit.id },
     });
     const impC = await prisma.bankStatementImport.create({
       data: { importNumber: `IMP-${tag}-C`, bankAccountId: accC.id, periodLabel: 'Maret 2091', fileName: 'tes.xlsx', totalLines: 0, importedById: 'test', importedByName: 'Tes' },

@@ -8,10 +8,13 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, shortActorName, compactParts } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
 import { blockGrantsBlockingFinalize, blockGrantsForLine, findOpenBlockGrants } from '../blockgrant/monthlyGuard.js';
+import { threeWayRouter, autoMatchDailyRevenueLines } from './three-way.js';
 
 export const reconciliationRouter = Router();
 
 reconciliationRouter.use(requireAuth);
+// FIN-32 Rekonsiliasi Tiga Sumber Data
+reconciliationRouter.use('/three-way', threeWayRouter);
 
 function computeLineFingerprint(bankAccountId: string, dateStr: string, refNo: string, direction: string, amountStr: string): string {
   const raw = `${bankAccountId}|${dateStr.slice(0, 10)}|${refNo.trim().toUpperCase()}|${direction}|${amountStr}`;
@@ -124,17 +127,15 @@ export function parseBriStatementContent(rawText: string) {
   return rows;
 }
 
-function inferBankAccountDomain(account: { code: string; bankName: string; accountHolder: string; glAccountCode: string }): 'PENERIMAAN' | 'PENGELUARAN' {
-  const combined = `${account.code} ${account.bankName} ${account.accountHolder}`.toLowerCase();
-  if (
-    account.glAccountCode === '110102010100' ||
-    account.glAccountCode === '110101020100' ||
-    combined.includes('penerimaan') ||
-    combined.includes('mandiri')
-  ) {
-    return 'PENERIMAAN';
-  }
-  return 'PENGELUARAN';
+/**
+ * FIN-40: peruntukan rekening dibaca dari kolom BankAccount.domain. Sebelumnya ditebak dari nama bank, sehingga
+ * semua rekening Mandiri terbaca sebagai rekening Pendapatan, termasuk rekening Pengeluaran.
+ */
+export const BANK_ACCOUNT_DOMAINS = ['PENERIMAAN', 'PENGELUARAN'] as const;
+export type BankAccountDomain = (typeof BANK_ACCOUNT_DOMAINS)[number];
+
+function bankAccountDomain(account: { domain: string }): BankAccountDomain {
+  return account.domain === 'PENERIMAAN' ? 'PENERIMAAN' : 'PENGELUARAN';
 }
 
 reconciliationRouter.get('/bank-accounts', requirePermission('reconciliation:view'), async (req, res, next) => {
@@ -148,7 +149,7 @@ reconciliationRouter.get('/bank-accounts', requirePermission('reconciliation:vie
       success: true,
       data: accounts.map((a) => ({
         ...a,
-        domain: inferBankAccountDomain(a),
+        domain: bankAccountDomain(a),
         currentBalance: Number(a.currentBalance),
       })),
       meta: { total: accounts.length, requestId: req.requestId },
@@ -204,7 +205,15 @@ const previewImportSchema = z.object({
   rows: z.array(statementRowSchema).min(1, 'File mutasi bank wajib memiliki minimal 1 baris transaksi.'),
 });
 
-async function analyzeStatementRows(bankAccountId: string, rows: Array<z.infer<typeof statementRowSchema>>) {
+async function analyzeStatementRows(bankAccountId: string, inputRows: Array<z.infer<typeof statementRowSchema>>) {
+  // Rekening Penerimaan: hanya mutasi masuk yang disimpan, dan pencocokan ke Buku Harian
+  // dilakukan di Rekonsiliasi Pendapatan (tiga sumber), bukan otomatis saat upload.
+  const account = await prisma.bankAccount.findUnique({ where: { id: bankAccountId }, select: { domain: true } });
+  const revenueAccount = account ? bankAccountDomain(account) === 'PENERIMAAN' : false;
+  const rows = revenueAccount ? inputRows.filter((r) => r.direction === 'CREDIT') : inputRows;
+  if (rows.length === 0) {
+    throw new AppError(400, 'NO_CREDIT_ROWS', 'File ini tidak berisi mutasi masuk. Rekening Penerimaan hanya menyimpan mutasi masuk.');
+  }
   const [payments, deposits, expenses, refunds, existingLines, alreadyMatchedPaymentLines] = await Promise.all([
     prisma.payment.findMany({
       where: {
@@ -246,7 +255,7 @@ async function analyzeStatementRows(bankAccountId: string, rows: Array<z.infer<t
     let suggestedDocNumber: string | null = null;
     let matchStatus = 'UNMATCHED';
 
-    if (!isDuplicate) {
+    if (!isDuplicate && !revenueAccount) {
       if (row.direction === 'CREDIT') {
         const refUp = row.referenceNo.trim().toUpperCase();
         const availablePayments = payments.filter((p) => !usedPaymentIds.has(p.id));
@@ -658,7 +667,8 @@ const parseFileSchema = z.object({
   sheetName: z.string().optional(),
 });
 
-reconciliationRouter.post('/parse-csv', requirePermission('reconciliation:manage'), async (req, res, next) => {
+// FIN-31: hanya Bendahara yang bisa mengunggah mutasi rekening.
+reconciliationRouter.post('/parse-csv', requirePermission('bankstatement:import'), async (req, res, next) => {
   try {
     const parsed = parseCsvSchema.parse(req.body);
     const rows = parseBriStatementContent(parsed.rawContent);
@@ -681,7 +691,8 @@ reconciliationRouter.post('/parse-csv', requirePermission('reconciliation:manage
   }
 });
 
-reconciliationRouter.post('/parse-file', requirePermission('reconciliation:manage'), async (req, res, next) => {
+// FIN-31: hanya Bendahara yang bisa mengunggah mutasi rekening.
+reconciliationRouter.post('/parse-file', requirePermission('bankstatement:import'), async (req, res, next) => {
   try {
     const parsed = parseFileSchema.parse(req.body);
     const fileName = parsed.fileName?.trim() || 'mutasi-rekening-bank.xlsx';
@@ -730,8 +741,17 @@ reconciliationRouter.post('/parse-file', requirePermission('reconciliation:manag
 
 reconciliationRouter.get('/template.xlsx', requirePermission('reconciliation:view'), async (req, res, next) => {
   try {
-    const domain = String(req.query.domain || 'PENERIMAAN').toUpperCase();
-    const accountCode = String(req.query.accountCode || (domain === 'PENGELUARAN' ? 'BNK-BTN-01' : 'BNK-MDR-01')).trim();
+    // FIN-40: kalau rekening dipilih, contoh isi template mengikuti peruntukan rekening itu.
+    const requestedCode = typeof req.query.accountCode === 'string' ? req.query.accountCode.trim() : '';
+    const pickedAccount = requestedCode
+      ? await prisma.bankAccount.findUnique({ where: { code: requestedCode }, select: { domain: true } })
+      : null;
+    const domain = pickedAccount
+      ? bankAccountDomain(pickedAccount)
+      : String(req.query.domain || 'PENERIMAAN').toUpperCase() === 'PENGELUARAN'
+        ? 'PENGELUARAN'
+        : 'PENERIMAAN';
+    const accountCode = requestedCode || (domain === 'PENGELUARAN' ? 'BNK-BTN-01' : 'BNK-MDR-01');
     const now = new Date();
     const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const ymdCompact = todayIso.replace(/-/g, '');
@@ -838,8 +858,9 @@ reconciliationRouter.get('/summary/:bankAccountId', requirePermission('reconcili
 
     let bookBalanceCents = 0n;
     let pengeluaranBreakdown: { blockGrantIn: number; vendorPaid: number; blockGrantCount: number; vendorPaidCount: number } | null = null;
-    const isDualMandiriPerAccount = sharedGlCount > 1 && inferBankAccountDomain(bankAccount) === 'PENERIMAAN';
-    const isPengeluaranAccount = inferBankAccountDomain(bankAccount) === 'PENGELUARAN';
+    // Integrasi: jenis rekening dibaca dari kolom BankAccount.domain (FIN-40), dipakai kedua modul.
+    const isPengeluaranAccount = bankAccountDomain(bankAccount) === 'PENGELUARAN';
+    const isRevenueAccount = bankAccountDomain(bankAccount) === 'PENERIMAAN';
     if (isPengeluaranAccount) {
       // Rekening Pengeluaran: saldo dari catatan modul Pengeluaran, tidak menunggu jurnal Buku Besar.
       // Block grant yang tercatat masuk ke rekening ini, dikurangi pembayaran vendor yang ditransfer (nilai bersih setelah PPh).
@@ -861,30 +882,27 @@ reconciliationRouter.get('/summary/:bankAccountId', requirePermission('reconcili
         blockGrantCount: grants.length,
         vendorPaidCount: paid.length,
       };
-    } else if (isDualMandiriPerAccount) {
-      // Separate per-account book balance when Dual Bank Mandiri (999-5 Final & 8989 Kelolaan) share Pertor 310 GL 110102010100
-      const [accPayments, accDeposits, accRefunds] = await Promise.all([
-        prisma.payment.findMany({
-          where: {
-            bankAccountId: bankAccount.id,
-            status: 'CONFIRMED',
-            approvalStatus: 'APPROVED',
-            method: { not: 'CASH' },
-          },
-          select: { netAmount: true },
-        }),
-        prisma.cashDeposit.findMany({
-          where: { bankAccountId: bankAccount.id, status: 'VERIFIED' },
-          select: { amount: true },
-        }),
-        prisma.refund.findMany({
-          where: { status: 'PROCESSED', payment: { bankAccountId: bankAccount.id } },
-          select: { amount: true },
-        }),
-      ]);
-      for (const p of accPayments) bookBalanceCents += toCents(p.netAmount);
-      for (const d of accDeposits) bookBalanceCents += toCents(d.amount);
-      for (const r of accRefunds) bookBalanceCents -= toCents(r.amount);
+    } else if (isRevenueAccount) {
+      // Rekening Penerimaan: catatan buku kas = jurnal Buku Harian yang sudah Final ke rekening ini saja.
+      // Setoran kasir dan jurnal lain di COA yang sama tidak ikut. Bagian Tunai dan potongan MDR mengikuti jurnalnya.
+      const finals = await prisma.payment.findMany({
+        where: {
+          bankAccountId: bankAccount.id,
+          revenueType: { not: null },
+          approvalStatus: 'APPROVED',
+          status: { not: 'VOID' },
+          journalEntryId: { not: null },
+        },
+        select: { journalEntryId: true },
+      });
+      const journalIds = finals.map((p) => p.journalEntryId).filter((x): x is string => !!x);
+      if (journalIds.length) {
+        const sums = await prisma.journalLine.aggregate({
+          where: { accountCode: bankAccount.glAccountCode, journalEntryId: { in: journalIds }, journalEntry: { status: 'POSTED' } },
+          _sum: { debit: true, credit: true },
+        });
+        bookBalanceCents = toCents(sums._sum.debit ?? 0) - toCents(sums._sum.credit ?? 0);
+      }
     } else {
       const journalLines = await prisma.journalLine.findMany({
         where: {
@@ -944,7 +962,7 @@ reconciliationRouter.get('/summary/:bankAccountId', requirePermission('reconcili
         accountNumberMasked: bankAccount.accountNumberMasked,
         glAccountCode: bankAccount.glAccountCode,
         pengeluaranBreakdown,
-        bookBalanceBasis: isPengeluaranAccount ? 'PENGELUARAN_RECORDS' : isDualMandiriPerAccount ? 'APPROVED_PAYMENTS_PER_ACCOUNT' : 'GL_JOURNAL',
+        bookBalanceBasis: isPengeluaranAccount ? 'PENGELUARAN_RECORDS' : isRevenueAccount ? 'FINAL_DAILY_REVENUE' : 'GL_JOURNAL',
         bookBalance,
         bankBalance,
         difference: diff,
@@ -975,7 +993,8 @@ reconciliationRouter.get('/summary/:bankAccountId', requirePermission('reconcili
 });
 
 // Preview statement rows before committing to database
-reconciliationRouter.post('/preview', requirePermission('reconciliation:manage'), async (req, res, next) => {
+// FIN-31: hanya Bendahara yang bisa mengunggah mutasi rekening.
+reconciliationRouter.post('/preview', requirePermission('bankstatement:import'), async (req, res, next) => {
   try {
     const parsed = previewImportSchema.parse(req.body);
     const analyzed = await analyzeStatementRows(parsed.bankAccountId, parsed.rows);
@@ -1002,7 +1021,8 @@ reconciliationRouter.post('/preview', requirePermission('reconciliation:manage')
 });
 
 // Commit statement import (skips duplicates safely)
-reconciliationRouter.post('/import', requirePermission('reconciliation:manage'), async (req, res, next) => {
+// FIN-31: hanya Bendahara yang bisa mengunggah mutasi rekening.
+reconciliationRouter.post('/import', requirePermission('bankstatement:import'), async (req, res, next) => {
   try {
     const parsed = previewImportSchema.parse(req.body);
     const analyzed = await analyzeStatementRows(parsed.bankAccountId, parsed.rows);
@@ -1165,7 +1185,8 @@ reconciliationRouter.get('/penerimaan-candidates', requirePermission('reconcilia
   try {
     const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : undefined;
     const bankAccountId = typeof req.query.bankAccountId === 'string' && req.query.bankAccountId ? req.query.bankAccountId : undefined;
-    const where: any = { status: 'CONFIRMED', approvalStatus: 'APPROVED' };
+    // FIN-32: pendapatan harian dicocokkan per sumber bayar di rekonsiliasi tiga sumber, bukan di antrean ini.
+    const where: any = { status: 'CONFIRMED', approvalStatus: 'APPROVED', revenueType: null };
     if (bankAccountId) {
       where.OR = [{ bankAccountId }, { bankAccountId: null }];
     }
@@ -1255,13 +1276,20 @@ reconciliationRouter.post('/imports/:id/auto-match-penerimaan', requirePermissio
     if (imp.status === 'FINALIZED') {
       throw new AppError(409, 'RECONCILIATION_FINALIZED', `Sesi rekonsiliasi ${imp.importNumber} sudah difinalisasi.`);
     }
+    if (bankAccountDomain(imp.bankAccount) !== 'PENERIMAAN') {
+      // FIN-40: mutasi rekening Pengeluaran tidak dicocokkan ke pembayaran pendapatan.
+      throw new AppError(409, 'NOT_REVENUE_ACCOUNT', `Rekening ${imp.bankAccount.code} adalah rekening Pengeluaran, bukan rekening Pendapatan.`);
+    }
 
     const result = await prisma.$transaction(async (tx) => {
+      // FIN-32: mutasi dicocokkan dulu ke sumber bayar pendapatan harian (nominal persis, tanggal H atau H+1).
+      const daily = await autoMatchDailyRevenueLines(tx, { importId: imp.id }, { userId: req.user!.userId, fullName: req.user!.fullName });
       const [payments, matchedLines] = await Promise.all([
         tx.payment.findMany({
           where: {
             status: 'CONFIRMED',
             approvalStatus: 'APPROVED',
+            revenueType: null,
             OR: [{ bankAccountId: imp.bankAccountId }, { bankAccountId: null }],
           },
           include: { customerInvoice: { select: { docNumber: true } } },
@@ -1274,8 +1302,9 @@ reconciliationRouter.post('/imports/:id/auto-match-penerimaan', requirePermissio
       ]);
 
       const usedPaymentIds = new Set(matchedLines.map((l) => l.matchedEntityId!).filter(Boolean));
-      const unmatchedCreditLines = imp.lines.filter((l) => l.direction === 'CREDIT' && l.matchStatus !== 'MATCHED');
-      let newlyMatchedCount = 0;
+      const freshLines = await tx.bankStatementLine.findMany({ where: { importId: imp.id } });
+      const unmatchedCreditLines = freshLines.filter((l) => l.direction === 'CREDIT' && l.matchStatus !== 'MATCHED');
+      let newlyMatchedCount = daily.matched;
 
       for (const line of unmatchedCreditLines) {
         const refUp = line.referenceNo.trim().toUpperCase();
@@ -1348,7 +1377,7 @@ reconciliationRouter.post('/lines/:id/match', requirePermission('reconciliation:
     const parsed = updateMatchSchema.parse(req.body);
     const line = await prisma.bankStatementLine.findUnique({
       where: { id: req.params.id },
-      include: { statementImport: true },
+      include: { statementImport: true, bankAccount: { select: { domain: true } } },
     });
     if (!line) throw new AppError(404, 'LINE_NOT_FOUND', 'Baris mutasi bank tidak ditemukan.');
     if (line.statementImport.status === 'FINALIZED') {
@@ -1366,6 +1395,16 @@ reconciliationRouter.post('/lines/:id/match', requirePermission('reconciliation:
         'MANAGED_BY_BLOCK_GRANT',
         'Mutasi ini dipakai untuk block grant. Ubah atau batalkan dari panel Block Grant di halaman ini.'
       );
+    }
+
+    if (line.matchedEntityType === 'PaymentSourceLine' || parsed.matchedEntityType === 'PaymentSourceLine') {
+      // FIN-32: pasangan mutasi dan sumber bayar pendapatan harian diatur lewat rekonsiliasi tiga sumber.
+      throw new AppError(409, 'USE_THREE_WAY_RECONCILIATION', 'Mutasi ini dicocokkan ke pendapatan harian. Ubah lewat Rekonsiliasi Tiga Sumber.');
+    }
+
+    if (bankAccountDomain(line.bankAccount) === 'PENERIMAAN' && parsed.matchStatus === 'MATCHED') {
+      // Rekening Penerimaan: menu Mutasi Bank hanya untuk Exception dan Perlu Dicek.
+      throw new AppError(409, 'USE_THREE_WAY_RECONCILIATION', 'Pasangkan mutasi ke Buku Harian lewat menu Rekonsiliasi Pendapatan.');
     }
 
     if (parsed.matchStatus === 'EXCEPTION' && (!parsed.exceptionNote || parsed.exceptionNote.trim().length < 4)) {
@@ -1515,7 +1554,7 @@ reconciliationRouter.post('/imports/:id/finalize', requirePermission('reconcilia
     }
     // Rekening Pengeluaran: bulan hanya bisa dikunci kalau semua mutasi sudah cocok atau dicatat sebagai Catatan Khusus.
     const account = await prisma.bankAccount.findUnique({ where: { id: imp.bankAccountId } });
-    if (account && inferBankAccountDomain(account) === 'PENGELUARAN') {
+    if (account && bankAccountDomain(account) === 'PENGELUARAN') {
       const open = await prisma.bankStatementLine.count({ where: { importId: imp.id, matchStatus: { in: ['UNMATCHED', 'NEEDS_REVIEW'] } } });
       if (open > 0) {
         throw new AppError(

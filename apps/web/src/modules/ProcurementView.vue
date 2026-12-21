@@ -10,6 +10,7 @@ import ModalDialog from '../components/ModalDialog.vue';
 import AlertBanner from '../components/AlertBanner.vue';
 import PaginationControl from '../components/PaginationControl.vue';
 import CurrencyInput from '../components/CurrencyInput.vue';
+import LampiranPanel from '../components/LampiranPanel.vue';
 import { usePagination } from '../composables/usePagination';
 
 const auth = useAuthStore();
@@ -39,6 +40,41 @@ const {
 
 const vendorInvoices = ref<any[]>([]);
 const expenses = ref<any[]>([]);
+
+// FIN-41: lampiran dokumen Pengadaan dan Pengeluaran
+type LampiranModule = 'PURCHASE_REQUEST' | 'PURCHASE_ORDER' | 'EXPENSE';
+const LAMPIRAN_CONFIG: Record<LampiranModule, { title: string; upload: string; types: Array<{ value: string; label: string }> }> = {
+  PURCHASE_REQUEST: {
+    title: 'Lampiran Purchase Request',
+    upload: 'procurement:create',
+    types: [
+      { value: 'SUPPORTING_DOC', label: 'Dokumen pendukung' },
+      { value: 'QUOTATION', label: 'Penawaran vendor' },
+    ],
+  },
+  PURCHASE_ORDER: {
+    title: 'Lampiran Purchase Order',
+    upload: 'procurement:create',
+    types: [
+      { value: 'SUPPORTING_DOC', label: 'Dokumen pendukung' },
+      { value: 'QUOTATION', label: 'Penawaran vendor' },
+      { value: 'INVOICE', label: 'Tagihan vendor' },
+    ],
+  },
+  EXPENSE: {
+    title: 'Lampiran Pengeluaran',
+    upload: 'expense:create',
+    types: [
+      { value: 'PAYMENT_PROOF', label: 'Bukti pembayaran' },
+      { value: 'INVOICE', label: 'Tagihan' },
+      { value: 'SUPPORTING_DOC', label: 'Dokumen pendukung' },
+    ],
+  },
+};
+const lampiranTarget = ref<{ module: LampiranModule; entityId: string; docNumber: string } | null>(null);
+function openLampiran(module: LampiranModule, doc: { id: string; docNumber: string }) {
+  lampiranTarget.value = { module, entityId: doc.id, docNumber: doc.docNumber };
+}
 const {
   currentPage: expPage,
   pageSize: expPageSize,
@@ -821,6 +857,7 @@ onMounted(() => {
                 <td><StatusBadge :status="pr.status" /></td>
                 <td>
                   <button type="button" class="btn btn-sm" @click="selectedPr = pr">Pilih</button>
+                  <button type="button" class="btn btn-sm btn-ghost" @click="openLampiran('PURCHASE_REQUEST', pr)">Lampiran</button>
                 </td>
               </tr>
             </tbody>
@@ -976,6 +1013,7 @@ onMounted(() => {
                   Catat Penerimaan (GR)
                 </button>
                 <span v-else class="text-muted">Lengkap</span>
+                <button type="button" class="btn btn-sm btn-ghost" @click="openLampiran('PURCHASE_ORDER', po)">Lampiran</button>
               </td>
             </tr>
           </tbody>
@@ -1071,6 +1109,7 @@ onMounted(() => {
                   >
                     Void / Reversal
                   </button>
+                  <button type="button" class="btn btn-sm btn-ghost" @click="openLampiran('EXPENSE', exp)">Lampiran</button>
                 </div>
               </td>
             </tr>
@@ -1780,6 +1819,22 @@ onMounted(() => {
           </button>
         </div>
       </form>
+    </ModalDialog>
+
+    <!-- FIN-41: Lampiran dokumen -->
+    <ModalDialog
+      :open="Boolean(lampiranTarget)"
+      :title="lampiranTarget ? `${LAMPIRAN_CONFIG[lampiranTarget.module].title} ${lampiranTarget.docNumber}` : 'Lampiran'"
+      maxWidth="620px"
+      @close="lampiranTarget = null"
+    >
+      <LampiranPanel
+        v-if="lampiranTarget"
+        :module="lampiranTarget.module"
+        :entity-id="lampiranTarget.entityId"
+        :document-types="LAMPIRAN_CONFIG[lampiranTarget.module].types"
+        :can-upload="auth.hasPermission(LAMPIRAN_CONFIG[lampiranTarget.module].upload)"
+      />
     </ModalDialog>
 
     <!-- Modal: Void Expense -->

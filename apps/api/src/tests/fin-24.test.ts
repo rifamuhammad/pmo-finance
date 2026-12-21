@@ -143,6 +143,7 @@ describe('FIN-24 Alokasi Budget Unit sesuai DRAUK', () => {
     bankAccountId = (
       await prisma.bankAccount.create({
         data: {
+          domain: 'PENGELUARAN',
           code: `TST-${tag}-ALK`,
           bankName: 'Bank Tes FIN-24',
           accountNumberMasked: '000-****-0000',

@@ -299,6 +299,7 @@ export async function syncOfficialRevenueCoaAndCatalog() {
         accountNumberMasked: '164-00-2022-999-5',
         accountHolder: 'PTNBH UT .USAHA NON AKADEMIK',
         glAccountCode: '110102010100',
+        domain: 'PENERIMAAN',
         isActive: true,
       },
       create: {
@@ -308,6 +309,7 @@ export async function syncOfficialRevenueCoaAndCatalog() {
         accountHolder: 'PTNBH UT .USAHA NON AKADEMIK',
         businessUnitId: mgmtUnitId,
         glAccountCode: '110102010100',
+        domain: 'PENERIMAAN',
         currentBalance: '0',
         currency: 'IDR',
         isActive: true,

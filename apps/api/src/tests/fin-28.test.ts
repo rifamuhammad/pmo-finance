@@ -164,7 +164,7 @@ describe('FIN-28 Riwayat dan Laporan Pengeluaran', () => {
 
     bankAccountId = (
       await prisma.bankAccount.create({
-        data: { code: `TST-${tag}-LAP`, bankName: 'Bank Tes FIN-28', accountNumberMasked: '000-****-0000', accountHolder: 'PMO Tes FIN-28', businessUnitId: units[0].id },
+        data: { domain: 'PENGELUARAN', code: `TST-${tag}-LAP`, bankName: 'Bank Tes FIN-28', accountNumberMasked: '000-****-0000', accountHolder: 'PMO Tes FIN-28', businessUnitId: units[0].id },
       })
     ).id;
     bgId = (

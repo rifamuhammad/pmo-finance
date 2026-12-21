@@ -21,7 +21,9 @@ export const pettyCashRouter = Router();
 
 pettyCashRouter.use(requireAuth);
 // FIN-43: Uang Persediaan dikelola di luar aplikasi (FIN-45). API tetap dikunci untuk role keuangan.
-pettyCashRouter.use(moduleAccess({ name: 'Petty Cash', view: 'cashier:view', viewRoles: ['TAX_OFFICER'], write: 'cashier:operate', writeRoles: ['TAX_OFFICER'] }));
+// Izin kasir (cashier:*) sejak FIN-37 milik Kasir Pendapatan, termasuk Staf Unit. Petty Cash tidak ikut izin itu:
+// yang boleh membuka tetap role yang sama seperti sebelum Penerimaan masuk main (Kasir sudah tidak ada sebagai role).
+pettyCashRouter.use(moduleAccess({ name: 'Petty Cash', view: 'pettycash:view', viewRoles: ['FINANCE_MANAGER', 'GM_PMO', 'AUDITOR', 'TAX_OFFICER'], write: 'pettycash:operate', writeRoles: ['FINANCE_MANAGER', 'GM_PMO', 'TAX_OFFICER'] }));
 
 const CEILING_SALDO_GUP = 150000000; // Plafon Uang Persediaan Rp 150.000.000
 const CEILING_TUP_AKTIF = 75000000;  // Plafon TUP Aktif Rp 75.000.000

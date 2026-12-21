@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { apiFetch } from '../services/api';
 import { formatRupiah } from '../utils/format';
@@ -11,9 +11,12 @@ import CurrencyInput from '../components/CurrencyInput.vue';
 import TablePagination from '../components/TablePagination.vue';
 
 const auth = useAuthStore();
+// Role unit hanya melihat unitnya sendiri: filter unit disembunyikan.
+const isUnitScopedUser = computed(() => ['STAFF_UNIT', 'UNIT_MANAGER'].includes(auth.user?.roleCode || ''));
 const route = useRoute();
+const router = useRouter();
 
-type MasterSection = 'layanan' | 'pelanggan' | 'coa' | 'bank' | 'penandatangan' | 'target-rab';
+type MasterSection = 'layanan' | 'pelanggan' | 'coa' | 'bank' | 'penandatangan';
 
 const activeSection = computed<MasterSection>(() => {
   const s = String(route.params.section || route.query.section || 'layanan');
@@ -21,11 +24,13 @@ const activeSection = computed<MasterSection>(() => {
   if (s === 'coa' || s === 'coa-pajak') return 'coa';
   if (s === 'bank' || s === 'bank-pejabat') return 'bank';
   if (s === 'penandatangan') return 'penandatangan';
-  if (s === 'target-rab') return 'target-rab';
   return 'layanan';
 });
 
-const canManageCatalog = computed(() => auth.hasPermission('revenue:create'));
+// Staf Unit hanya boleh menambah dan mengubah pelanggan, bukan Tarif Layanan.
+const isStaffUnit = computed(() => auth.user?.roleCode === 'STAFF_UNIT');
+const canManageCatalog = computed(() => auth.hasPermission('revenue:create') && !isStaffUnit.value);
+const canManageCustomer = computed(() => auth.hasPermission('revenue:create'));
 const canManageConfig = computed(() => auth.hasPermission('payment:approve'));
 
 const loading = ref(true);
@@ -42,19 +47,19 @@ const coaAccounts = ref<any[]>([]);
 const bankAccounts = ref<any[]>([]);
 const taxSchemes = ref<any[]>([]);
 const collectorProfiles = ref<any[]>([]);
-const rabUnits = ref<Array<{ id: string; code: string; name: string; annualTarget: number; monthlyTarget: number }>>([]);
 
 // Filters & pagination
 const searchQuery = ref('');
 const selectedUnitId = ref('');
 const showInactiveProducts = ref(false);
 const customerTypeFilter = ref('');
+const customerCategoryFilter = ref('');
 const coaUnitFilter = ref('');
 const prodPage = ref(1);
 const custPage = ref(1);
 const pageSize = ref(15);
 
-// Config forms (Bank, Pejabat, Target RAB)
+// Config forms (Bank, Pejabat). FIN-29: Target pindah ke halaman Target Pendapatan.
 const primaryBankForm = ref({
   id: '',
   code: 'BNK-MDR-01',
@@ -104,6 +109,7 @@ const customerModalOpen = ref(false);
 const editingCustomerId = ref('');
 const customerForm = ref({
   name: '',
+  category: 'BISNIS',
   organizationType: 'CORPORATE',
   taxCollectorProfile: 'BADAN_POTONG_PPH',
   taxIdNpwp: '',
@@ -143,10 +149,15 @@ const UNIT_COA_OPTIONS: Record<string, Array<{ code: string; label: string; defa
 
 const UNIT_ORDER = ['BU-MICE', 'BU-KLINIK', 'BU-ITS', 'BU-TCI'];
 
+// FIN-38: pilihan form hanya unit pendapatan yang aktif; unit pendapatan baru ikut muncul setelah 4 unit utama.
 const operationalUnits = computed(() =>
   units.value
-    .filter((u) => UNIT_ORDER.includes(u.code))
-    .sort((a, b) => UNIT_ORDER.indexOf(a.code) - UNIT_ORDER.indexOf(b.code))
+    .filter((u) => u.isActive !== false && (UNIT_ORDER.includes(u.code) || u.type === 'REVENUE_CENTER'))
+    .sort((a, b) => {
+      const ia = UNIT_ORDER.indexOf(a.code);
+      const ib = UNIT_ORDER.indexOf(b.code);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || String(a.code).localeCompare(String(b.code));
+    })
 );
 
 const pageMeta = computed(() => {
@@ -158,7 +169,7 @@ const pageMeta = computed(() => {
       };
     case 'coa':
       return {
-        title: 'Akun COA Penerimaan',
+        title: 'Akun COA Pendapatan',
         subtitle: 'Referensi resmi 18 COA Pendapatan Pertor 310 v7, akun pendukung, serta aturan pajak otomatis.',
       };
     case 'bank':
@@ -170,11 +181,6 @@ const pageMeta = computed(() => {
       return {
         title: 'Pejabat Penandatangan',
         subtitle: 'Konfigurasi pejabat penandatangan dan format nomor surat resmi untuk Kwitansi, Invoice, serta Surat Pajak.',
-      };
-    case 'target-rab':
-      return {
-        title: 'Target RAB Pendapatan',
-        subtitle: 'Target pendapatan tahunan dan bulanan 4 unit bisnis yang tersambung langsung ke Laporan Realisasi.',
       };
     default:
       return {
@@ -211,6 +217,7 @@ const paginatedProducts = computed(() => {
 const filteredCustomers = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
   return customers.value.filter((c) => {
+    if (customerCategoryFilter.value && (c.category || 'BISNIS') !== customerCategoryFilter.value) return false;
     if (customerTypeFilter.value && c.organizationType !== customerTypeFilter.value) return false;
     if (!q) return true;
     return [c.code, c.name, c.address, c.taxIdNpwp, c.contactPerson, c.email, c.phone, c.taxCollectorProfile]
@@ -239,8 +246,6 @@ const filteredCoas = computed(() => {
   });
 });
 
-const totalRabAnnual = computed(() => rabUnits.value.reduce((s, u) => s + (Number(u.annualTarget) || 0), 0));
-const totalRabMonthly = computed(() => Math.round(totalRabAnnual.value / 12));
 
 function getTaxSchemeShort(scheme?: string | null): string {
   switch (scheme) {
@@ -298,6 +303,20 @@ function onCustomerOrgChange() {
   customerForm.value.taxCollectorProfile = defaultCollectorForOrg(customerForm.value.organizationType);
 }
 
+/** Perorangan selalu bertipe Perorangan / Umum, Bisnis memilih tipe organisasi selain Perorangan. */
+function onCustomerCategoryChange() {
+  if (customerForm.value.category === 'PERORANGAN') {
+    customerForm.value.organizationType = 'INDIVIDUAL';
+  } else if (customerForm.value.organizationType === 'INDIVIDUAL') {
+    customerForm.value.organizationType = 'CORPORATE';
+  }
+  onCustomerOrgChange();
+}
+
+function formatCategoryLabel(c?: string): string {
+  return c === 'PERORANGAN' ? 'Perorangan' : 'Bisnis';
+}
+
 async function loadAll() {
   loading.value = true;
   errorMsg.value = '';
@@ -320,13 +339,6 @@ async function loadAll() {
     bankAccounts.value = ov.bankAccounts || [];
     taxSchemes.value = ov.taxSchemes || [];
     collectorProfiles.value = ov.collectorProfiles || [];
-    rabUnits.value = (ov.businessUnits || []).map((u: any) => ({
-      id: u.id,
-      code: u.code,
-      name: u.name,
-      annualTarget: Number(u.annualTarget || 0),
-      monthlyTarget: Math.round(Number(u.annualTarget || 0) / 12),
-    }));
 
     const primaryBank = bankAccounts.value[0];
     if (primaryBank) {
@@ -347,7 +359,7 @@ async function loadAll() {
       signatoryForm.value = { ...signatoryForm.value, ...ov.config.signatory };
     }
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal memuat Master Data Penerimaan.';
+    errorMsg.value = err.message || 'Gagal memuat Master Data Pendapatan.';
   } finally {
     loading.value = false;
   }
@@ -472,6 +484,7 @@ function openAddCustomer() {
   modalErrorMsg.value = '';
   customerForm.value = {
     name: '',
+    category: 'BISNIS',
     organizationType: 'CORPORATE',
     taxCollectorProfile: 'BADAN_POTONG_PPH',
     taxIdNpwp: '',
@@ -489,25 +502,33 @@ function openEditCustomer(c: any) {
   modalErrorMsg.value = '';
   customerForm.value = {
     name: c.name || '',
+    category: c.category || (c.organizationType === 'INDIVIDUAL' ? 'PERORANGAN' : 'BISNIS'),
     organizationType: c.organizationType || 'CORPORATE',
     taxCollectorProfile: c.taxCollectorProfile || defaultCollectorForOrg(c.organizationType || 'CORPORATE'),
     taxIdNpwp: c.taxIdNpwp || '',
     contactPerson: c.contactPerson || '',
     email: c.email || '',
     phone: c.phone || '',
-    address: c.address || '',
+    address: c.address && c.address !== '-' ? c.address : '',
     creditLimit: Number(c.creditLimit || 0),
   };
   customerModalOpen.value = true;
 }
 
 async function saveCustomer() {
-  saving.value = true;
   modalErrorMsg.value = '';
   feedbackMsg.value = '';
+  // NPWP wajib untuk pelanggan Bisnis: 15 atau 16 digit, tanda baca diabaikan.
+  const npwpDigits = String(customerForm.value.taxIdNpwp || '').replace(/\D/g, '').length;
+  if (customerForm.value.category === 'BISNIS' && npwpDigits !== 15 && npwpDigits !== 16) {
+    modalErrorMsg.value = 'NPWP wajib diisi untuk pelanggan Bisnis (15 atau 16 digit).';
+    return;
+  }
+  saving.value = true;
   try {
     const payload = {
       name: customerForm.value.name,
+      category: customerForm.value.category,
       organizationType: customerForm.value.organizationType,
       taxCollectorProfile: customerForm.value.taxCollectorProfile,
       taxIdNpwp: customerForm.value.taxIdNpwp || undefined,
@@ -518,11 +539,21 @@ async function saveCustomer() {
       creditLimit: Number(customerForm.value.creditLimit || 0),
     };
     if (editingCustomerId.value) {
-      await apiFetch(`/revenue/customers/${editingCustomerId.value}`, {
+      const res = await apiFetch<any>(`/revenue/customers/${editingCustomerId.value}`, {
         method: 'PUT',
         body: JSON.stringify(payload),
       });
-      feedbackMsg.value = `Data pelanggan "${customerForm.value.name}" berhasil diperbarui. Profil pajak otomatis langsung aktif untuk transaksi baru.`;
+      const released = Number(res.data?.releasedRevenueCount || 0);
+      feedbackMsg.value =
+        released > 0
+          ? `Data pelanggan "${customerForm.value.name}" sudah lengkap. ${released} catatan Buku Harian terkirim ke Bendahara.`
+          : `Data pelanggan "${customerForm.value.name}" berhasil diperbarui. Profil pajak otomatis langsung aktif untuk transaksi baru.`;
+      // Dibuka dari tombol Lengkapi Data Pelanggan di Buku Harian: kembali ke Buku Harian.
+      if (route.query.from === 'buku_harian') {
+        customerModalOpen.value = false;
+        router.push({ path: '/revenue', query: { tab: 'buku_harian' } });
+        return;
+      }
     } else {
       await apiFetch('/revenue/customers', {
         method: 'POST',
@@ -547,19 +578,8 @@ async function saveBankConfig() {
   try {
     await apiFetch('/revenue/master/config', {
       method: 'PUT',
-      body: JSON.stringify({
-        ...(primaryBankForm.value.id
-          ? {
-              primaryBankAccount: {
-                id: primaryBankForm.value.id,
-                bankName: primaryBankForm.value.bankName,
-                accountNumberMasked: primaryBankForm.value.accountNumberMasked,
-                accountHolder: primaryBankForm.value.accountHolder,
-              },
-            }
-          : {}),
-        taxRemittanceBank: { ...taxBankForm.value },
-      }),
+      // FIN-39: rekening PMO diubah lewat Master Rekening Bank bersama; di sini hanya rekening tujuan setor pajak.
+      body: JSON.stringify({ taxRemittanceBank: { ...taxBankForm.value } }),
     });
     feedbackMsg.value = 'Konfigurasi rekening bank tersimpan permanen dan langsung aktif di dokumen serta rekonsiliasi.';
     await loadAll();
@@ -591,33 +611,11 @@ async function saveSignatoryConfig() {
   }
 }
 
-// RAB Targets Save
-async function saveRabTargets() {
-  saving.value = true;
-  errorMsg.value = '';
-  feedbackMsg.value = '';
-  try {
-    const rabTargets: Record<string, number> = {};
-    for (const u of rabUnits.value) {
-      rabTargets[u.code] = Math.round(Number(u.annualTarget || 0));
-    }
-    await apiFetch('/revenue/master/config', {
-      method: 'PUT',
-      body: JSON.stringify({ rabTargets }),
-    });
-    feedbackMsg.value = 'Target RAB Pendapatan 4 unit bisnis tersimpan permanen dan langsung tersinkron ke Laporan Realisasi & Export Excel.';
-    await loadAll();
-  } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal menyimpan Target RAB Pendapatan.';
-  } finally {
-    saving.value = false;
-  }
-}
-
 watch(activeSection, () => {
   searchQuery.value = '';
   selectedUnitId.value = '';
   customerTypeFilter.value = '';
+  customerCategoryFilter.value = '';
   coaUnitFilter.value = '';
   prodPage.value = 1;
   custPage.value = 1;
@@ -629,11 +627,17 @@ watch([searchQuery, selectedUnitId, showInactiveProducts], () => {
   prodPage.value = 1;
 });
 
-watch([searchQuery, customerTypeFilter], () => {
+watch([searchQuery, customerTypeFilter, customerCategoryFilter], () => {
   custPage.value = 1;
 });
 
-onMounted(loadAll);
+onMounted(async () => {
+  await loadAll();
+  // Lengkapi Data Pelanggan dari Buku Harian: langsung buka form edit pelanggan itu.
+  const editId = typeof route.query.edit === 'string' ? route.query.edit : '';
+  const target = editId ? customers.value.find((c) => c.id === editId) : null;
+  if (activeSection.value === 'pelanggan' && target && canManageCustomer.value) openEditCustomer(target);
+});
 </script>
 
 <template>
@@ -654,7 +658,7 @@ onMounted(loadAll);
           + Tambah Layanan
         </button>
         <button
-          v-else-if="activeSection === 'pelanggan' && canManageCatalog"
+          v-else-if="activeSection === 'pelanggan' && canManageCustomer"
           type="button"
           class="pill-btn-navy"
           @click="openAddCustomer"
@@ -679,22 +683,13 @@ onMounted(loadAll);
         >
           {{ saving ? 'Menyimpan...' : 'Simpan Penandatangan' }}
         </button>
-        <button
-          v-else-if="activeSection === 'target-rab' && canManageConfig"
-          type="button"
-          class="pill-btn-navy"
-          :disabled="saving"
-          @click="saveRabTargets"
-        >
-          {{ saving ? 'Menyimpan...' : 'Simpan Target RAB' }}
-        </button>
       </div>
     </div>
 
     <AlertBanner v-if="feedbackMsg" variant="success" title="Berhasil" :message="feedbackMsg" @dismiss="feedbackMsg = ''" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Perhatian" :message="errorMsg" @dismiss="errorMsg = ''" />
 
-    <StateBanner v-if="loading" state="loading" title="Memuat Master Data" message="Mengambil referensi resmi Modul Penerimaan..." />
+    <StateBanner v-if="loading" state="loading" title="Memuat Master Data" message="Mengambil referensi resmi Modul Pendapatan..." />
 
     <!-- ==================== 1. LAYANAN & TARIF ==================== -->
     <section v-else-if="activeSection === 'layanan'" class="master-card table-card-flush">
@@ -709,7 +704,7 @@ onMounted(loadAll);
               placeholder="Cari kode layanan, nama, kategori, COA..."
             />
           </div>
-          <select v-model="selectedUnitId" class="pill-select" aria-label="Filter Unit Bisnis">
+          <select v-if="!isUnitScopedUser" v-model="selectedUnitId" class="pill-select" aria-label="Filter Unit Bisnis">
             <option value="">Semua Unit</option>
             <option v-for="u in operationalUnits" :key="u.id" :value="u.id">
               Unit {{ u.code.replace('BU-', '') }}
@@ -800,6 +795,11 @@ onMounted(loadAll);
               placeholder="Cari nama pelanggan, instansi, NPWP, PIC..."
             />
           </div>
+          <select v-model="customerCategoryFilter" class="pill-select" aria-label="Filter Kategori Pelanggan">
+            <option value="">Semua Kategori</option>
+            <option value="BISNIS">Bisnis</option>
+            <option value="PERORANGAN">Perorangan</option>
+          </select>
           <select v-model="customerTypeFilter" class="pill-select" aria-label="Filter Tipe Pelanggan">
             <option value="">Semua Tipe</option>
             <option value="CORPORATE">Korporasi / Swasta</option>
@@ -817,6 +817,7 @@ onMounted(loadAll);
             <tr>
               <th>Kode</th>
               <th>Nama Pelanggan &amp; Alamat</th>
+              <th>Kategori</th>
               <th>Tipe &amp; Profil Pajak Auto-Fit</th>
               <th>NPWP</th>
               <th>PIC &amp; Kontak</th>
@@ -825,13 +826,17 @@ onMounted(loadAll);
           </thead>
           <tbody>
             <tr v-if="paginatedCustomers.length === 0">
-              <td colspan="6" class="empty-cell">Belum ada data pelanggan yang cocok.</td>
+              <td colspan="7" class="empty-cell">Belum ada data pelanggan yang cocok.</td>
             </tr>
             <tr v-for="c in paginatedCustomers" :key="c.id">
               <td class="mono-code nowrap">{{ c.code }}</td>
               <td>
                 <strong>{{ c.name }}</strong>
-                <div class="cell-sub">{{ c.address }}</div>
+                <div class="cell-sub">{{ c.address && c.address !== '-' ? c.address : '-' }}</div>
+              </td>
+              <td>
+                <span class="tag-pill" :class="c.category === 'PERORANGAN' ? 'person' : 'info'">{{ formatCategoryLabel(c.category) }}</span>
+                <div v-if="c.dataComplete === false" class="cell-warn-red">Data belum lengkap</div>
               </td>
               <td>
                 <span class="tag-pill info">{{ formatOrgTypeLabel(c.organizationType) }}</span>
@@ -840,11 +845,11 @@ onMounted(loadAll);
               <td class="mono-code nowrap">{{ c.taxIdNpwp || '-' }}</td>
               <td>
                 <div>{{ c.contactPerson }}</div>
-                <div class="cell-sub">{{ c.phone }} · {{ c.email }}</div>
+                <div class="cell-sub">{{ [c.phone, c.email].filter(Boolean).join(' · ') || '-' }}</div>
               </td>
               <td class="col-num">
-                <button v-if="canManageCatalog" type="button" class="mini-btn" @click="openEditCustomer(c)">
-                  Edit
+                <button v-if="canManageCustomer" type="button" class="mini-btn" @click="openEditCustomer(c)">
+                  {{ c.dataComplete === false ? 'Lengkapi' : 'Edit' }}
                 </button>
                 <span v-else class="cell-sub">Read-only</span>
               </td>
@@ -963,22 +968,27 @@ onMounted(loadAll);
       <div class="config-2col">
         <section class="master-card">
           <div class="card-head-pad">
-            <h2 class="card-title">Rekening Bank Penerimaan (Sumber)</h2>
+            <h2 class="card-title">Rekening Bank Pendapatan (Sumber)</h2>
             <p class="card-sub">Kode {{ primaryBankForm.code }} · COA {{ primaryBankForm.glAccountCode }} · Dipakai pada Kwitansi, Invoice, dan Rekonsiliasi.</p>
+            <p class="card-sub">
+              Rekening PMO dikelola bersama di
+              <RouterLink to="/master/rekening-bank">Master Rekening Bank</RouterLink>
+              (Super Admin). Tampilan di sini hanya baca.
+            </p>
           </div>
           <div class="form-stack">
             <div class="field">
               <label for="mb-name">Nama Bank dan Keterangan Rekening</label>
-              <input id="mb-name" v-model="primaryBankForm.bankName" type="text" class="input" :disabled="!canManageConfig" />
+              <input id="mb-name" v-model="primaryBankForm.bankName" type="text" class="input" disabled />
             </div>
             <div class="form-2col">
               <div class="field">
                 <label for="mb-no">Nomor Rekening</label>
-                <input id="mb-no" v-model="primaryBankForm.accountNumberMasked" type="text" class="input mono-input" :disabled="!canManageConfig" />
+                <input id="mb-no" v-model="primaryBankForm.accountNumberMasked" type="text" class="input mono-input" disabled />
               </div>
               <div class="field">
                 <label for="mb-holder">Atas Nama Rekening</label>
-                <input id="mb-holder" v-model="primaryBankForm.accountHolder" type="text" class="input" :disabled="!canManageConfig" />
+                <input id="mb-holder" v-model="primaryBankForm.accountHolder" type="text" class="input" disabled />
               </div>
             </div>
           </div>
@@ -1061,48 +1071,6 @@ onMounted(loadAll);
         </div>
       </section>
     </div>
-
-    <!-- ==================== 5. TARGET RAB PENDAPATAN ==================== -->
-    <section v-else class="master-card table-card-flush">
-      <div class="rab-summary-bar">
-        <div>
-          <span class="rab-label">Total Target Tahunan (4 Unit)</span>
-          <strong class="rab-val money">{{ formatRupiah(totalRabAnnual) }}</strong>
-        </div>
-        <div>
-          <span class="rab-label">Rata-rata Target Bulanan</span>
-          <strong class="rab-val money">{{ formatRupiah(totalRabMonthly) }}</strong>
-        </div>
-      </div>
-
-      <div class="table-wrap">
-        <table class="clean-table">
-          <thead>
-            <tr>
-              <th>Kode Unit</th>
-              <th>Nama Unit Bisnis</th>
-              <th style="width: 260px;">Target RAB Tahunan (Rp)</th>
-              <th class="col-num">Target Bulanan (÷ 12)</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="u in rabUnits" :key="u.code">
-              <td class="mono-code nowrap">{{ u.code }}</td>
-              <td><strong>{{ u.name }}</strong></td>
-              <td>
-                <CurrencyInput
-                  v-if="canManageConfig"
-                  v-model="u.annualTarget"
-                  :min="0"
-                />
-                <strong v-else class="money">{{ formatRupiah(u.annualTarget) }}</strong>
-              </td>
-              <td class="col-num"><strong class="money">{{ formatRupiah(Math.round((Number(u.annualTarget) || 0) / 12)) }}</strong></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
 
     <!-- ==================== MODAL: TAMBAH / EDIT LAYANAN ==================== -->
     <ModalDialog
@@ -1204,19 +1172,40 @@ onMounted(loadAll);
             <input id="cu-name" v-model="customerForm.name" type="text" class="input" placeholder="PT / Instansi / Nama Lengkap" required />
           </div>
           <div class="field">
-            <label for="cu-npwp">NPWP (Opsional)</label>
-            <input id="cu-npwp" v-model="customerForm.taxIdNpwp" type="text" class="input mono-input" placeholder="00.000.000.0-000.000" />
+            <label for="cu-npwp">NPWP {{ customerForm.category === 'BISNIS' ? '*' : '(Opsional)' }}</label>
+            <input
+              id="cu-npwp"
+              v-model="customerForm.taxIdNpwp"
+              type="text"
+              class="input mono-input"
+              placeholder="00.000.000.0-000.000"
+              :required="customerForm.category === 'BISNIS'"
+            />
           </div>
         </div>
 
-        <div class="form-2col">
+        <div class="form-3col">
+          <div class="field">
+            <label for="cu-cat">Kategori *</label>
+            <select id="cu-cat" v-model="customerForm.category" class="input" required @change="onCustomerCategoryChange">
+              <option value="BISNIS">Bisnis</option>
+              <option value="PERORANGAN">Perorangan</option>
+            </select>
+          </div>
           <div class="field">
             <label for="cu-org">Tipe Organisasi *</label>
-            <select id="cu-org" v-model="customerForm.organizationType" class="input" required @change="onCustomerOrgChange">
+            <select
+              id="cu-org"
+              v-model="customerForm.organizationType"
+              class="input"
+              required
+              :disabled="customerForm.category === 'PERORANGAN'"
+              @change="onCustomerOrgChange"
+            >
               <option value="CORPORATE">Korporasi / Swasta</option>
               <option value="GOVERNMENT">Instansi Pemerintah / PTN</option>
               <option value="SOE_BUMN">BUMN</option>
-              <option value="INDIVIDUAL">Perorangan / Umum</option>
+              <option v-if="customerForm.category === 'PERORANGAN'" value="INDIVIDUAL">Perorangan / Umum</option>
               <option value="INTERNAL_UT">Internal Satker UT</option>
             </select>
           </div>
@@ -1513,6 +1502,8 @@ onMounted(loadAll);
 .tag-pill.ok { background: rgba(16, 185, 129, 0.12); color: #059669; }
 .tag-pill.info { background: rgba(59, 130, 246, 0.12); color: #2563eb; }
 .tag-pill.muted { background: #f3f4f6; color: #6b7280; }
+.tag-pill.person { background: rgba(245, 158, 11, 0.14); color: #b45309; }
+.cell-warn-red { margin-top: 3px; font-size: 11.5px; font-weight: 600; color: #dc2626; }
 
 .inline-actions {
   display: inline-flex;
@@ -1541,30 +1532,6 @@ onMounted(loadAll);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
-}
-
-.rab-summary-bar {
-  padding: 16px 20px;
-  display: flex;
-  align-items: center;
-  gap: 32px;
-  flex-wrap: wrap;
-  background: #ffffff;
-}
-
-.rab-label {
-  display: block;
-  font-size: 12px;
-  color: #6b7280;
-}
-
-.rab-val {
-  display: block;
-  margin-top: 2px;
-  font-size: 18px;
-  font-weight: 600;
-  color: #111827;
-  letter-spacing: -0.02em;
 }
 
 .form-stack { display: flex; flex-direction: column; gap: 14px; }

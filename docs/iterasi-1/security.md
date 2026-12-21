@@ -132,15 +132,18 @@ Diturunkan dari use case FIN-17 dan FIN-18. Nama final ditetapkan di FIN-37. Kal
 | FIN-28 | `expense:view`, `expense:export` | BENDAHARA, GM_PMO, FINANCE_MANAGER, UNIT_MANAGER (unit sendiri) |
 | FIN-29 | `revenuetarget:create` | GM_PMO |
 | FIN-30 | `revenue:create` | STAFF_UNIT (unit sendiri) |
+| FIN-30 | `revenue:submit` | STAFF_UNIT (unit sendiri) |
 | FIN-31, FIN-40 | `bankstatement:import` | BENDAHARA |
+| FIN-31 | `revenuerecap:view` | BENDAHARA |
 | FIN-32 | `revenue:reconcile` | BENDAHARA |
 | FIN-33 | `discrepancy:create` | BENDAHARA, UNIT_MANAGER (unit sendiri) |
 | FIN-34 | `revenue:verify` | UNIT_MANAGER (unit sendiri) |
 | FIN-34 | `revenue:finalize` | BENDAHARA |
-| FIN-35 | `receivable:view` | FINANCE_MANAGER |
-| FIN-36 | `revenuereport:view` | BENDAHARA, FINANCE_MANAGER, GM_PMO |
-| FIN-36 | `revenuetarget:view` | GM_PMO |
-| FIN-38, FIN-39 | TODO: konfirmasi | TODO: konfirmasi role pengelola master |
+| FIN-35 | `receivable:view`, `receivable:remind` | FINANCE_MANAGER |
+| FIN-36 | `revenuereport:view` | BENDAHARA, FINANCE_MANAGER, GM_PMO, UNIT_MANAGER (unit sendiri) |
+| FIN-36 | `revenuetarget:view` | GM_PMO, BENDAHARA, FINANCE_MANAGER, UNIT_MANAGER (unit sendiri) |
+| FIN-38 | `admin:view` (lihat), `admin:manage` (tambah, ubah, nonaktifkan) | Semua pemegang admin:view; kelola Super Admin saja |
+| FIN-39 | `admin:view` (lihat daftar lengkap), `admin:manage` (tambah, ubah, nonaktifkan) | Semua pemegang admin:view; kelola Super Admin saja |
 
 Catatan:
 - Permission lama (`budget:*`, `payment:*`, `cashier:*`, dan lainnya) jangan dipakai ulang untuk fitur baru kalau artinya berbeda. Role lama yang masih memegangnya bisa ikut mendapat akses tanpa sengaja.

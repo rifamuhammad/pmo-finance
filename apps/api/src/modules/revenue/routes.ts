@@ -1,8 +1,11 @@
+import { invoiceNotYetForReviewerWhere } from './review-visibility.js';
+import { scheduleView } from './installments.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents, addMoney, subMoney, mulMoney, calcPercentage } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
+import { assertActiveBusinessUnit } from '../../shared/business-unit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import {
   pushNotification,
@@ -13,7 +16,17 @@ import {
 } from '../../shared/notifications.js';
 import { computeWebhookSignature } from '../../shared/security.js';
 import { AppError, requireAuth, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
+import { isUnitScopedRole } from '../master/syncRoles.js';
 import { penerimaanRouter } from './penerimaan-routes.js';
+import { dailyRevenueRouter, releaseCustomerPendingRevenues } from './daily-revenue.js';
+import { customerCategorySchema, resolveCustomerCategory, isCustomerDataComplete, isValidNpwp } from './customer-category.js';
+import { discrepancyRouter } from './discrepancy.js';
+import { receivablesRouter } from './receivables.js';
+import { revenueRecapRouter } from './revenue-recap.js';
+import { revenueTargetRouter } from './revenue-target.js';
+import { revenueTargetUploadRouter } from './revenue-target-upload.js';
+import { revenueReportRouter } from './revenue-report.js';
+import { revenueDashboardRouter } from './revenue-dashboard.js';
 import { computePtnbhRevenueTax } from './tax-engine.js';
 import { savePaymentProofFromDataUrl, getInvoiceProofMap } from './payment-proof.js';
 
@@ -179,6 +192,14 @@ async function resolveRevenueAccounts(tx: any, buCode?: string) {
 
 // Protect all subsequent routes
 revenueRouter.use(requireAuth);
+revenueRouter.use('/daily-revenues', dailyRevenueRouter); // FIN-30
+revenueRouter.use('/recap', revenueRecapRouter); // FIN-31
+revenueRouter.use('/discrepancies', discrepancyRouter); // FIN-33
+revenueRouter.use('/receivables', receivablesRouter); // FIN-35
+revenueRouter.use('/targets', revenueTargetUploadRouter); // Upload target dari Excel RAB
+revenueRouter.use('/targets', revenueTargetRouter); // FIN-29
+revenueRouter.use('/reports', revenueReportRouter); // FIN-36
+revenueRouter.use('/dashboard', revenueDashboardRouter); // Dashboard Penerimaan
 revenueRouter.use('/', penerimaanRouter);
 
 // 1. CUSTOMERS & PRODUCTS/SERVICES
@@ -202,6 +223,7 @@ revenueRouter.get('/customers', requirePermission('revenue:view'), async (req, r
 
 const createCustomerSchema = z.object({
   name: z.string().min(3),
+  category: customerCategorySchema.optional(),
   organizationType: z.enum(['CORPORATE', 'GOVERNMENT', 'SOE_BUMN', 'INDIVIDUAL', 'INTERNAL_UT']).default('CORPORATE'),
   taxCollectorProfile: z
     .enum(['FP_040_UMUM', 'FP_020_INSTANSI', 'FP_030_BUMN', 'BADAN_POTONG_PPH', 'INTERNAL_UT'])
@@ -217,6 +239,11 @@ const createCustomerSchema = z.object({
 revenueRouter.post('/customers', requirePermission('revenue:create'), async (req, res, next) => {
   try {
     const parsed = createCustomerSchema.parse(req.body);
+    Object.assign(parsed, resolveCustomerCategory(parsed.category, parsed.organizationType));
+    // NPWP wajib untuk pelanggan Bisnis.
+    if (parsed.category === 'BISNIS' && !isValidNpwp(parsed.taxIdNpwp)) {
+      throw new AppError(400, 'NPWP_REQUIRED', 'NPWP wajib diisi untuk pelanggan Bisnis (15 atau 16 digit).');
+    }
     const existingCusts = await prisma.customer.findMany({ select: { code: true } });
     let maxCustSeq = existingCusts.length;
     for (const c of existingCusts) {
@@ -246,6 +273,7 @@ revenueRouter.post('/customers', requirePermission('revenue:create'), async (req
       data: {
         code,
         name: parsed.name.trim(),
+        category: parsed.category,
         organizationType: parsed.organizationType,
         taxCollectorProfile: inferredProfile,
         taxIdNpwp: parsed.taxIdNpwp?.trim() ?? null,
@@ -279,6 +307,7 @@ revenueRouter.post('/customers', requirePermission('revenue:create'), async (req
 
 const updateCustomerSchema = z.object({
   name: z.string().min(3).optional(),
+  category: customerCategorySchema.optional(),
   organizationType: z.enum(['CORPORATE', 'GOVERNMENT', 'SOE_BUMN', 'INDIVIDUAL', 'INTERNAL_UT']).optional(),
   taxCollectorProfile: z
     .enum(['FP_040_UMUM', 'FP_020_INSTANSI', 'FP_030_BUMN', 'BADAN_POTONG_PPH', 'INTERNAL_UT'])
@@ -296,20 +325,41 @@ revenueRouter.put('/customers/:id', requirePermission('revenue:create'), async (
     const parsed = updateCustomerSchema.parse(req.body);
     const existing = await prisma.customer.findUnique({ where: { id: req.params.id } });
     if (!existing) throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
+    const cat =
+      parsed.category !== undefined || parsed.organizationType !== undefined
+        ? resolveCustomerCategory(parsed.category ?? existing.category, parsed.organizationType ?? existing.organizationType)
+        : null;
 
-    const updated = await prisma.customer.update({
-      where: { id: existing.id },
-      data: {
-        ...(parsed.name !== undefined ? { name: parsed.name.trim() } : {}),
-        ...(parsed.organizationType !== undefined ? { organizationType: parsed.organizationType } : {}),
-        ...(parsed.taxCollectorProfile !== undefined ? { taxCollectorProfile: parsed.taxCollectorProfile } : {}),
-        ...(parsed.taxIdNpwp !== undefined ? { taxIdNpwp: parsed.taxIdNpwp?.trim() || null } : {}),
-        ...(parsed.contactPerson !== undefined ? { contactPerson: parsed.contactPerson.trim() } : {}),
-        ...(parsed.email !== undefined ? { email: parsed.email.toLowerCase().trim() } : {}),
-        ...(parsed.phone !== undefined ? { phone: parsed.phone.trim() } : {}),
-        ...(parsed.address !== undefined ? { address: parsed.address.trim() } : {}),
-        ...(parsed.creditLimit !== undefined ? { creditLimit: fromCents(toCents(parsed.creditLimit)) } : {}),
-      },
+    const { updated, released } = await prisma.$transaction(async (tx) => {
+      const updatedRow = await tx.customer.update({
+        where: { id: existing.id },
+        data: {
+          ...(parsed.name !== undefined ? { name: parsed.name.trim() } : {}),
+          ...(cat ? { category: cat.category, organizationType: cat.organizationType } : {}),
+          ...(parsed.taxCollectorProfile !== undefined ? { taxCollectorProfile: parsed.taxCollectorProfile } : {}),
+          ...(parsed.taxIdNpwp !== undefined ? { taxIdNpwp: parsed.taxIdNpwp?.trim() || null } : {}),
+          ...(parsed.contactPerson !== undefined ? { contactPerson: parsed.contactPerson.trim() } : {}),
+          ...(parsed.email !== undefined ? { email: parsed.email.toLowerCase().trim() } : {}),
+          ...(parsed.phone !== undefined ? { phone: parsed.phone.trim() } : {}),
+          ...(parsed.address !== undefined ? { address: parsed.address.trim() } : {}),
+          ...(parsed.creditLimit !== undefined ? { creditLimit: fromCents(toCents(parsed.creditLimit)) } : {}),
+        },
+      });
+      // NPWP wajib untuk pelanggan Bisnis. Pelanggan Bisnis yang diketik manual boleh dilengkapi bertahap.
+      if (
+        updatedRow.category === 'BISNIS' &&
+        (updatedRow.dataComplete || parsed.taxIdNpwp !== undefined) &&
+        !isValidNpwp(updatedRow.taxIdNpwp)
+      ) {
+        throw new AppError(400, 'NPWP_REQUIRED', 'NPWP wajib diisi untuk pelanggan Bisnis (15 atau 16 digit).');
+      }
+      // Pelanggan Bisnis baru yang sekarang sudah lengkap: Buku Harian yang menunggunya terkirim ke Bendahara.
+      if (!updatedRow.dataComplete && isCustomerDataComplete(updatedRow)) {
+        const row = await tx.customer.update({ where: { id: updatedRow.id }, data: { dataComplete: true } });
+        const count = await releaseCustomerPendingRevenues(tx, row.id, req.user!);
+        return { updated: row, released: count };
+      }
+      return { updated: updatedRow, released: 0 };
     });
 
     await recordAuditLog({
@@ -329,7 +379,7 @@ revenueRouter.put('/customers/:id', requirePermission('revenue:create'), async (
 
     res.json({
       success: true,
-      data: { ...updated, creditLimit: Number(updated.creditLimit) },
+      data: { ...updated, creditLimit: Number(updated.creditLimit), releasedRevenueCount: released },
       meta: { requestId: req.requestId },
     });
   } catch (err) {
@@ -413,6 +463,7 @@ async function generateUniqueServiceSku(businessUnitId: string): Promise<string>
 revenueRouter.post('/products', requirePermission('revenue:create'), async (req, res, next) => {
   try {
     const parsed = createProductSchema.parse(req.body);
+    await assertActiveBusinessUnit(prisma, parsed.businessUnitId); // FIN-38
     const cleanName = parsed.name.trim().replace(/\s+/g, ' ');
     const cleanCatInput = parsed.category.trim().replace(/\s+/g, ' ');
 
@@ -595,6 +646,7 @@ revenueRouter.post('/sales-orders', requirePermission('revenue:create'), async (
   try {
     const parsed = createSalesOrderSchema.parse(req.body);
     enforceUnitScope(req.user, parsed.businessUnitId);
+    await assertActiveBusinessUnit(prisma, parsed.businessUnitId); // FIN-38
 
     const productIds = parsed.lines.map((l) => l.productServiceId);
     const products = await prisma.productService.findMany({
@@ -863,8 +915,8 @@ revenueRouter.post('/sales-orders/:id/deliver', requirePermission('revenue:creat
 revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async (req, res, next) => {
   try {
     const { status, businessUnitId, search } = req.query;
-    const where: Record<string, unknown> = {};
-    if (req.user!.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(req.user!.roleCode)) {
+    const where: Record<string, unknown> = { ...invoiceNotYetForReviewerWhere(req.user!.roleCode) };
+    if (req.user!.businessUnitId && isUnitScopedRole(req.user!.roleCode)) {
       where.businessUnitId = req.user!.businessUnitId;
     } else if (typeof businessUnitId === 'string' && businessUnitId) {
       where.businessUnitId = businessUnitId;
@@ -886,6 +938,7 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
         lines: true,
         payments: true,
         refunds: true,
+        installments: true,
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -896,6 +949,9 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
       success: true,
       data: invoices.map((inv) => ({
         ...inv,
+        installments: undefined,
+        // Jadwal pembayaran (DP / Termin / Pelunasan) beserta status tiap item.
+        schedule: scheduleView(inv),
         invoiceProof: invoiceProofMap.get(inv.id) || null,
         subtotal: Number(inv.subtotal),
         discountPercent: Number(inv.discountPercent),
@@ -916,6 +972,7 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
         taxAmount: Number(inv.taxAmount),
         totalAmount: Number(inv.totalAmount),
         netReceivableAmount: Number(inv.netReceivableAmount),
+        roundingAmount: Number(inv.roundingAmount || 0),
         paidAmount: Number(inv.paidAmount),
         balanceDue: Number(inv.balanceDue),
         lines: inv.lines.map((l) => ({
@@ -943,7 +1000,21 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
 // 3. PAYMENTS & REFUNDS (With Idempotency & Merchant Fee Accounting)
 revenueRouter.get('/payments', requirePermission('payment:view'), async (req, res, next) => {
   try {
+    // FIN-37: role unit hanya melihat pembayaran unitnya. Unit dibaca dari token, bukan dari query.
+    let unitScope = {};
+    if (isUnitScopedRole(req.user!.roleCode)) {
+      const unitId = req.user!.businessUnitId;
+      if (!unitId) throw new AppError(403, 'BUSINESS_UNIT_REQUIRED', 'Akun Anda belum terikat ke unit bisnis.');
+      unitScope = {
+        OR: [
+          { businessUnitId: unitId },
+          { businessUnitId: null, customerInvoice: { businessUnitId: unitId } },
+          { businessUnitId: null, customerInvoiceId: null, cashierSession: { businessUnitId: unitId } },
+        ],
+      };
+    }
     const payments = await prisma.payment.findMany({
+      where: unitScope,
       include: {
         customerInvoice: { include: { customer: true, businessUnit: true } },
         cashierSession: true,
@@ -1024,7 +1095,7 @@ revenueRouter.post('/payments', requirePermission('payment:create'), async (req,
     });
     if (!invoice) throw new AppError(404, 'INVOICE_NOT_FOUND', 'Invoice pelanggan tidak ditemukan.');
     if (invoice.approvalStatus !== 'APPROVED') {
-      throw new AppError(409, 'INVOICE_NOT_APPROVED', `Invoice ${invoice.docNumber} belum disetujui Manajer Keuangan. Setujui Invoice terlebih dahulu sebelum mencatat pembayaran.`);
+      throw new AppError(409, 'INVOICE_NOT_APPROVED', `Invoice ${invoice.docNumber} belum disetujui Bendahara. Setujui Invoice terlebih dahulu sebelum mencatat pembayaran.`);
     }
     if (invoice.status === 'PAID') {
       throw new AppError(409, 'INVOICE_ALREADY_PAID', `Invoice ${invoice.docNumber} sudah lunas.`);
@@ -1056,6 +1127,25 @@ revenueRouter.post('/payments', requirePermission('payment:create'), async (req,
     const depDate = parsed.depositDate ? new Date(parsed.depositDate) : payDate;
 
     const result = await prisma.$transaction(async (tx) => {
+      // Satu invoice hanya boleh punya satu pembayaran yang belum diputuskan Bendahara,
+      // supaya kwitansi tidak tercatat dobel saat Simpan diklik lebih dari sekali.
+      await tx.$executeRaw`SELECT id FROM "CustomerInvoice" WHERE id = ${invoice.id} FOR UPDATE`;
+      const pendingPayment = await tx.payment.findFirst({
+        where: {
+          customerInvoiceId: invoice.id,
+          status: { not: 'VOID' },
+          approvalStatus: { in: ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED'] },
+        },
+        select: { receiptNumber: true },
+      });
+      if (pendingPayment) {
+        throw new AppError(
+          409,
+          'PAYMENT_ALREADY_PENDING',
+          `Pembayaran invoice ${invoice.docNumber} sudah dicatat (${pendingPayment.receiptNumber}) dan masih menunggu persetujuan Bendahara.`
+        );
+      }
+
       let targetSessionId = parsed.cashierSessionId || null;
       if (parsed.method === 'CASH' && !targetSessionId) {
         const session = await tx.cashierSession.findFirst({
@@ -1170,7 +1260,7 @@ revenueRouter.post('/payments', requirePermission('payment:create'), async (req,
 
       const docLabel = resolvedReceiptType === 'KUITANSI_UM' ? 'Kwitansi DP' : 'Kwitansi';
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: 'BENDAHARA', // FIN-37: persetujuan pendapatan dipegang Bendahara
         category: 'APPROVAL_REQUIRED',
         title: `${docLabel} ${payment.receiptNumber}`,
         message: compactParts([
@@ -1194,7 +1284,7 @@ revenueRouter.post('/payments', requirePermission('payment:create'), async (req,
           entityType: 'Payment',
           entityId: payment.id,
           entityCode: payment.receiptNumber,
-          summary: `Mengajukan ${docLabel} ${payment.receiptNumber} untuk invoice ${invoice.docNumber} (Masuk: Rp ${Number(gross).toLocaleString('id-ID')}) menunggu persetujuan Manajer Keuangan`,
+          summary: `Mengajukan ${docLabel} ${payment.receiptNumber} untuk invoice ${invoice.docNumber} (Masuk: Rp ${Number(gross).toLocaleString('id-ID')}) menunggu persetujuan Bendahara`,
           afterData: { receiptNumber: payment.receiptNumber, gross, fee, net, overpayment, approvalStatus: 'PENDING_APPROVAL' },
           requestId: req.requestId,
         },
@@ -1582,7 +1672,7 @@ revenueRouter.post('/cashier/sessions/:id/close', requirePermission('cashier:ope
           message: compactParts([
             shortActorName(req.user!.fullName),
             `Selisih ${formatIdrCompact(fromCents(absDiscrepancyCents))}`,
-            'Menunggu review Manajer Keuangan.',
+            'Menunggu review Bendahara.',
           ]),
           severity: 'WARNING',
           targetUrl: '/admin',

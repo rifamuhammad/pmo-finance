@@ -6,15 +6,21 @@ import { formatRupiah } from '../utils/format';
 import StatusBadge from '../components/StatusBadge.vue';
 import StateBanner from '../components/StateBanner.vue';
 import AlertBanner from '../components/AlertBanner.vue';
+import { useAuthStore } from '../stores/auth';
 
 const route = useRoute();
 
 type LaporanTab = 'realisasi' | 'aging';
 const activeTab = ref<LaporanTab>('realisasi');
+// FIN-35: Aging Piutang hanya untuk Manajer Keuangan.
+const auth = useAuthStore();
+// Role unit hanya melihat unitnya sendiri: filter unit disembunyikan.
+const isUnitScopedUser = computed(() => ['STAFF_UNIT', 'UNIT_MANAGER'].includes(auth.user?.roleCode || ''));
+const canViewReceivable = computed(() => auth.hasPermission('receivable:view'));
 
 function applySectionFromQuery() {
   const qSec = typeof route.query.section === 'string' ? route.query.section : '';
-  if (qSec === 'realisasi' || qSec === 'aging') {
+  if (qSec === 'realisasi' || (qSec === 'aging' && canViewReceivable.value)) {
     activeTab.value = qSec;
   }
 }
@@ -23,14 +29,14 @@ watch(() => route.query.section, applySectionFromQuery);
 
 const pageTitle = computed(() =>
   activeTab.value === 'aging'
-    ? 'Aging Piutang Penerimaan'
-    : 'Realisasi RAB Penerimaan'
+    ? 'Aging Piutang Pendapatan'
+    : 'Realisasi RAB Pendapatan'
 );
 
 const pageSubtitle = computed(() =>
   activeTab.value === 'aging'
     ? 'Monitoring umur piutang faktur klien yang belum lunas (0-30, 31-60, 61-90, dan > 90 hari)'
-    : 'Capaian realisasi penerimaan 4 unit bisnis (MICE, Klinik, ITS, TCI) terhadap target RAB dan pivot akun COA resmi'
+    : 'Capaian realisasi penerimaan 4 unit bisnis (MICE, Klinik, ITS, TCI) terhadap target pendapatan dan pivot akun COA resmi'
 );
 
 const loading = ref(true);
@@ -49,6 +55,30 @@ const selectedUnitId = ref('');
 const selectedBankCode = ref<'' | 'BNK-MDR-01' | 'BNK-MDR-02'>('');
 const selectedMonth = ref(getLocalMonthIso());
 const reconciledOnly = ref(false);
+// Jenis piutang: Eksternal (ditagih) atau Internal UT (invoice Satker UT yang belum dibayar, tidak ditagih).
+const agingKind = ref<'SEMUA' | 'EKSTERNAL' | 'INTERNAL_UT'>('SEMUA');
+const canRemind = computed(() => auth.hasPermission('receivable:remind'));
+const remindingId = ref('');
+/** FIN-35: pengingat penagihan ke Staf Unit dan Manajer Unit pemilik invoice. Internal UT tidak ditagih. */
+async function remindInvoice(inv: any) {
+  const note = window.prompt(`Catatan pengingat untuk ${inv.docNumber} (boleh kosong):`, '');
+  if (note === null) return;
+  remindingId.value = inv.id;
+  errorMsg.value = '';
+  feedbackMsg.value = '';
+  try {
+    const res = await apiFetch<{ recipients: number }>(`/revenue/receivables/${inv.id}/remind`, {
+      method: 'POST',
+      body: JSON.stringify(note.trim() ? { note: note.trim() } : {}),
+    });
+    feedbackMsg.value = `Pengingat ${inv.docNumber} dikirim ke ${res.data.recipients} pengguna unit ${String(inv.businessUnitCode || '').replace(/^BU-/, '')}.`;
+    await loadData();
+  } catch (err: any) {
+    errorMsg.value = err.message || 'Gagal mengirim pengingat.';
+  } finally {
+    remindingId.value = '';
+  }
+}
 const selectedAgingBucket = ref<'' | 'current' | 'days31to60' | 'days61to90' | 'over90'>('');
 const agingSearch = ref('');
 
@@ -94,12 +124,14 @@ async function loadData() {
     if (selectedBankCode.value) monthlyParams.set('bankAccountCode', selectedBankCode.value);
     if (reconciledOnly.value) monthlyParams.set('reconciledOnly', 'true');
 
-    const agingQs = selectedUnitId.value ? `?businessUnitId=${encodeURIComponent(selectedUnitId.value)}` : '';
+    const agingParams = new URLSearchParams({ jenis: agingKind.value });
+    if (selectedUnitId.value) agingParams.set('businessUnitId', selectedUnitId.value);
+    const agingQs = `?${agingParams.toString()}`;
 
     const [masterRes, recapRes, agingRes] = await Promise.all([
       businessUnits.value.length === 0 ? apiFetch('/master/overview') : Promise.resolve(null),
       apiFetch(`/revenue/tax-recap?${monthlyParams.toString()}`),
-      apiFetch(`/revenue/aging${agingQs}`),
+      canViewReceivable.value ? apiFetch(`/revenue/aging${agingQs}`) : Promise.resolve({ data: null }),
     ]);
 
     if (masterRes) {
@@ -108,13 +140,13 @@ async function loadData() {
     recapData.value = recapRes.data;
     agingData.value = agingRes.data;
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal memuat Laporan Penerimaan.';
+    errorMsg.value = err.message || 'Gagal memuat Laporan Pendapatan.';
   } finally {
     loading.value = false;
   }
 }
 
-watch([selectedUnitId, selectedBankCode, selectedMonth, reconciledOnly], () => {
+watch([selectedUnitId, selectedBankCode, selectedMonth, reconciledOnly, agingKind], () => {
   loadData();
 });
 
@@ -129,11 +161,11 @@ async function exportMonthlyExcel() {
     const bankSuffix = selectedBankCode.value ? `-${selectedBankCode.value}` : '';
     await downloadApiBlob(
       `/revenue/tax-recap/export.xlsx?${params.toString()}`,
-      `Laporan-Penerimaan-${selectedMonth.value}${bankSuffix}.xlsx`
+      `Laporan-Pendapatan-${selectedMonth.value}${bankSuffix}.xlsx`
     );
-    feedbackMsg.value = `Laporan Penerimaan (${selectedMonth.value}) berhasil diunduh.`;
+    feedbackMsg.value = `Laporan Pendapatan (${selectedMonth.value}) berhasil diunduh.`;
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal mengekspor Excel Laporan Penerimaan.';
+    errorMsg.value = err.message || 'Gagal mengekspor Excel Laporan Pendapatan.';
   } finally {
     exportingMonthly.value = false;
   }
@@ -143,12 +175,14 @@ async function exportAgingExcel() {
   exportingAging.value = true;
   errorMsg.value = '';
   try {
-    const qs = selectedUnitId.value ? `?businessUnitId=${encodeURIComponent(selectedUnitId.value)}` : '';
+    const params = new URLSearchParams({ jenis: agingKind.value });
+    if (selectedUnitId.value) params.set('businessUnitId', selectedUnitId.value);
     const asOf = agingData.value?.asOfDate || new Date().toISOString().slice(0, 10);
-    await downloadApiBlob(`/revenue/aging/export.xlsx${qs}`, `Aging-Penerimaan-${asOf}.xlsx`);
-    feedbackMsg.value = `Laporan Aging Penerimaan (${asOf}) berhasil diunduh.`;
+    const tag = agingKind.value === 'INTERNAL_UT' ? 'Internal-UT' : agingKind.value === 'EKSTERNAL' ? 'Eksternal' : 'Semua';
+    await downloadApiBlob(`/revenue/aging/export.xlsx?${params.toString()}`, `Aging-Piutang-${tag}-${asOf}.xlsx`);
+    feedbackMsg.value = `Laporan Aging Pendapatan (${asOf}) berhasil diunduh.`;
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal mengekspor Excel Aging Penerimaan.';
+    errorMsg.value = err.message || 'Gagal mengekspor Excel Aging Pendapatan.';
   } finally {
     exportingAging.value = false;
   }
@@ -191,13 +225,13 @@ onMounted(() => {
           :disabled="exportingMonthly"
           @click="exportMonthlyExcel"
         >
-          {{ exportingMonthly ? 'Menyiapkan...' : 'Export Penerimaan .xlsx' }}
+          {{ exportingMonthly ? 'Menyiapkan...' : 'Export Pendapatan .xlsx' }}
         </button>
       </div>
     </div>
 
     <!-- Filter Row -->
-    <div class="unit-filter-bar">
+    <div v-if="!isUnitScopedUser" class="unit-filter-bar">
       <div class="unit-filter-row" role="tablist" aria-label="Filter Unit Bisnis">
         <button type="button" class="unit-pill" :class="{ active: selectedUnitId === '' }" @click="selectedUnitId = ''">
           Semua Unit
@@ -231,7 +265,7 @@ onMounted(() => {
     <section class="kpi-metric-row">
       <article class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
-          <span class="kpi-label">Realisasi Penerimaan ({{ recapData?.period?.label || selectedMonth }})</span>
+          <span class="kpi-label">Realisasi Pendapatan ({{ recapData?.period?.label || selectedMonth }})</span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
           </span>
@@ -278,15 +312,15 @@ onMounted(() => {
       </article>
     </section>
 
-    <StateBanner v-if="loading" state="loading" title="Menyusun Laporan Penerimaan" message="Mengagregasi realisasi 4 unit bisnis, Pivot COA, dan Aging Piutang..." />
+    <StateBanner v-if="loading" state="loading" title="Menyusun Laporan Pendapatan" message="Mengagregasi realisasi 4 unit bisnis, Pivot COA, dan Aging Piutang..." />
 
     <!-- ==================== TAB 1: REALISASI 4 UNIT & PIVOT COA ==================== -->
     <div v-else-if="activeTab === 'realisasi'" class="rev-stack">
       <section class="poital-card">
         <div class="card-head-row">
           <div>
-            <h2 class="card-title">Realisasi vs Target RAB Pendapatan per Unit · {{ recapData?.period?.label }}</h2>
-            <span class="card-sub">Perbandingan penerimaan 4 unit bisnis terhadap Target RAB Pendapatan Resmi (non-valuasi internal)</span>
+            <h2 class="card-title">Realisasi vs Target Pendapatan per Unit · {{ recapData?.period?.label }}</h2>
+            <span class="card-sub">Perbandingan penerimaan 4 unit bisnis terhadap target bulanan yang ditetapkan GM PMO, per jenis Eksternal dan Internal UT</span>
           </div>
         </div>
         <div class="table-wrap">
@@ -295,7 +329,7 @@ onMounted(() => {
               <tr>
                 <th>Unit Bisnis</th>
                 <th class="col-num">Trx / Rekon</th>
-                <th class="col-num">Target RAB / Bulan</th>
+                <th class="col-num">Target / Bulan</th>
                 <th class="col-num">Realisasi Masuk</th>
                 <th class="col-num">Pajak UT</th>
                 <th class="col-num">Bersih PMO</th>
@@ -313,8 +347,15 @@ onMounted(() => {
                   <div class="cell-sub" v-if="u.targetRabAnnual > 0">Target Tahunan: {{ formatRupiah(u.targetRabAnnual) }}</div>
                 </td>
                 <td class="col-num">{{ u.count }} <span class="cell-sub">({{ u.reconciledCount }} rekon)</span></td>
-                <td class="col-num money">{{ formatRupiah(u.targetRabMonthly || 0) }}</td>
-                <td class="col-num"><strong class="money">{{ formatRupiah(u.totalReceived) }}</strong></td>
+                <td class="col-num money">
+                  {{ formatRupiah(u.targetRabMonthly || 0) }}
+                </td>
+                <td class="col-num">
+                  <strong class="money">{{ formatRupiah(u.totalReceived) }}</strong>
+                  <div class="cell-sub">
+                    Eks {{ formatRupiah(u.receivedEksternal || 0) }} · Int UT {{ formatRupiah(u.receivedInternalUt || 0) }}
+                  </div>
+                </td>
                 <td class="col-num money">{{ formatRupiah(u.totalTaxUt) }}</td>
                 <td class="col-num"><strong class="money text-pos">{{ formatRupiah(u.netClean) }}</strong></td>
                 <td class="col-num">
@@ -348,7 +389,7 @@ onMounted(() => {
       <section class="poital-card">
         <div class="card-head-row">
           <div>
-            <h2 class="card-title">Pivot Penerimaan per Akun COA (Pertor 310)</h2>
+            <h2 class="card-title">Pivot Pendapatan per Akun COA (Pertor 310)</h2>
             <span class="card-sub">Akumulasi penerimaan dan pajak per kode akun pendapatan</span>
           </div>
         </div>
@@ -384,6 +425,21 @@ onMounted(() => {
 
     <!-- ==================== TAB 2: AGING PENERIMAAN (UMUR PIUTANG) ==================== -->
     <div v-else class="rev-stack">
+      <div class="aging-kind-bar">
+        <div class="aging-kind-seg" role="group" aria-label="Jenis piutang">
+          <button type="button" :class="{ on: agingKind === 'SEMUA' }" @click="agingKind = 'SEMUA'">Semua</button>
+          <button type="button" :class="{ on: agingKind === 'EKSTERNAL' }" @click="agingKind = 'EKSTERNAL'">Eksternal</button>
+          <button type="button" :class="{ on: agingKind === 'INTERNAL_UT' }" @click="agingKind = 'INTERNAL_UT'">Internal UT</button>
+        </div>
+        <p class="aging-kind-note">
+          <template v-if="agingKind === 'SEMUA'">Seluruh invoice belum lunas, Eksternal dan Internal UT. Totalnya sama dengan saldo akun piutang.</template>
+          <template v-else-if="agingKind === 'EKSTERNAL'">Invoice pelanggan Eksternal yang belum lunas. Bisa diberi pengingat penagihan.</template>
+          <template v-else>
+            Invoice Satker Internal UT yang belum dibayar. Hanya dicatat dan tidak ditagih (tanpa pengingat).
+            Lunas otomatis saat uangnya masuk lewat Buku Harian Internal UT; yang tidak akan dibayar bisa di-Hangus-kan di menu Invoice.
+          </template>
+        </p>
+      </div>
       <section class="aging-kpi-grid">
         <button
           type="button"
@@ -391,9 +447,12 @@ onMounted(() => {
           :class="{ 'is-selected': selectedAgingBucket === '' }"
           @click="toggleAgingBucket('')"
         >
-          <span class="aging-kpi-label">Total Piutang Terbuka</span>
+          <span class="aging-kpi-label">{{ agingKind === 'INTERNAL_UT' ? 'Total Piutang Internal' : 'Total Piutang Terbuka' }}</span>
           <strong class="aging-kpi-value money">{{ formatRupiah(agingData?.buckets?.totalOutstanding || 0) }}</strong>
           <span class="aging-kpi-meta">{{ agingData?.buckets?.openCount || 0 }} faktur per {{ agingData?.asOfDate || '-' }}</span>
+          <span v-if="agingKind === 'SEMUA' && agingData?.buckets?.countInternal" class="aging-kpi-meta">
+            Eksternal {{ formatRupiah(agingData.buckets.totalEksternal) }} · Internal UT {{ formatRupiah(agingData.buckets.totalInternal) }}
+          </span>
         </button>
 
         <button
@@ -540,16 +599,20 @@ onMounted(() => {
                 <th class="col-num">Umur</th>
                 <th>Status</th>
                 <th class="col-num">Sisa Piutang</th>
+                <th>Penagihan</th>
               </tr>
             </thead>
             <tbody>
               <tr v-if="filteredAgingInvoices.length === 0">
-                <td colspan="7" class="empty-cell">Tidak ada faktur terbuka pada filter ini.</td>
+                <td colspan="8" class="empty-cell">Tidak ada faktur terbuka pada filter ini.</td>
               </tr>
               <tr v-for="inv in filteredAgingInvoices" :key="inv.id">
                 <td>
                   <div class="mono-code">{{ inv.docNumber }}</div>
-                  <div class="cell-sub">{{ inv.invoiceType }}</div>
+                  <div class="cell-sub">
+                    {{ inv.invoiceType }}
+                    <span v-if="inv.kind === 'INTERNAL_UT'" class="kind-tag-int">Internal UT</span>
+                  </div>
                 </td>
                 <td><span class="unit-mini-tag">{{ inv.businessUnitCode.replace('BU-', '') }}</span></td>
                 <td>
@@ -567,16 +630,44 @@ onMounted(() => {
                 </td>
                 <td><StatusBadge :status="inv.status" /></td>
                 <td class="col-num"><strong class="money">{{ formatRupiah(inv.balanceDue) }}</strong></td>
+                <td class="col-remind">
+                  <span v-if="inv.kind === 'INTERNAL_UT'" class="cell-sub">Tidak ditagih</span>
+                  <template v-else>
+                    <button
+                      v-if="canRemind"
+                      type="button"
+                      class="remind-btn"
+                      :disabled="remindingId === inv.id"
+                      @click="remindInvoice(inv)"
+                    >
+                      {{ remindingId === inv.id ? 'Mengirim...' : 'Ingatkan unit' }}
+                    </button>
+                    <div class="cell-sub">
+                      {{ inv.collectionReminderCount ? `${inv.collectionReminderCount}x · terakhir ${String(inv.lastCollectionRemindedAt || '').slice(0, 10)}` : 'Belum diingatkan' }}
+                    </div>
+                  </template>
+                </td>
               </tr>
             </tbody>
           </table>
         </div>
       </section>
+
     </div>
   </div>
 </template>
 
 <style scoped>
+.kind-tag-int { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #ede9fe; color: #6d28d9; font-size: 11px; font-weight: 600; }
+.col-remind { white-space: nowrap; }
+.remind-btn { height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #034693; background: #fff; color: #034693; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.remind-btn:hover:not(:disabled) { background: #034693; color: #fff; }
+.remind-btn:disabled { opacity: 0.6; cursor: wait; }
+.aging-kind-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.aging-kind-seg { display: inline-flex; gap: 4px; padding: 4px; background: #eef1f6; border-radius: 10px; }
+.aging-kind-seg button { height: 34px; padding: 0 16px; border: none; border-radius: 7px; background: transparent; color: #4b5563; font-size: 13px; font-weight: 600; cursor: pointer; }
+.aging-kind-seg button.on { background: #034693; color: #fff; }
+.aging-kind-note { margin: 0; flex: 1; min-width: 260px; font-size: 12.5px; color: #64748b; }
 .poital-penerimaan {
   width: 100%;
   max-width: 1440px;

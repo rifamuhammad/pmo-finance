@@ -173,7 +173,7 @@ describe('Honorarium', () => {
     pos.kecil = b.lines.find((l) => l.description.includes('pagu kecil'))!.id;
 
     const mkBank = (k: string) =>
-      prisma.bankAccount.create({ data: { code: `TSH-${tag}-${k}`, bankName: `Bank Tes ${k}`, accountNumberMasked: '000-****-0000', accountHolder: 'PMO Tes', businessUnitId: pusatId, glAccountCode: bankCoa } });
+      prisma.bankAccount.create({ data: { domain: 'PENGELUARAN', code: `TSH-${tag}-${k}`, bankName: `Bank Tes ${k}`, accountNumberMasked: '000-****-0000', accountHolder: 'PMO Tes', businessUnitId: pusatId, glAccountCode: bankCoa } });
     bank.A = (await mkBank('A')).id;
     bank.B = (await mkBank('B')).id;
     bgId = (
