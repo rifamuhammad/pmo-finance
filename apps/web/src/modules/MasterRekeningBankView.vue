@@ -88,7 +88,7 @@ async function load() {
 function openCreate() {
   editing.value = null;
   form.value = emptyForm();
-  form.value.businessUnitId = activeUnits.value.find((u) => u.code === 'PMO-MGMT')?.id ?? activeUnits.value[0]?.id ?? '';
+  form.value.businessUnitId = activeUnits.value.find((u) => u.code === 'KSU')?.id ?? activeUnits.value[0]?.id ?? '';
   formError.value = '';
   formOpen.value = true;
 }

@@ -1361,7 +1361,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
   describe('9. Sprint 3 Review & Uji Transaksi Kas Lintas 5 Unit Bisnis PMO (SPRINT-3-REV / KOI-113)', () => {
     it('verifies commercial revenue accounts mapping for all 5 PMO business units', async () => {
       const units = await prisma.businessUnit.findMany({
-        where: { code: { in: ['BU-TCI', 'BU-ITS', 'BU-KLINIK', 'BU-MICE', 'PMO-MGMT'] } },
+        where: { code: { in: ['BU-TCI', 'BU-ITS', 'BU-KLINIK', 'BU-MICE', 'KSU'] } },
       });
       expect(units.length).toBe(5);
 
@@ -1370,7 +1370,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
         'BU-ITS': '420301040200',
         'BU-KLINIK': '420301060100',
         'BU-MICE': '420301070200',
-        'PMO-MGMT': '420301090100',
+        'KSU': '420301090100',
       };
 
       for (const u of units) {

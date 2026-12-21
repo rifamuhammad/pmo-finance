@@ -46,7 +46,7 @@ describe('FIN-39 Master Rekening Bank', () => {
     gmToken = await loginAs('gm@pmoutama.demo.id');
     bendaharaToken = await loginAs('bendahara@pmoutama.demo.id');
     staffToken = await loginAs('staf.tci@pmoutama.demo.id');
-    pusatId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'PMO-MGMT' } })).id;
+    pusatId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'KSU' } })).id;
   });
 
   afterAll(async () => {
@@ -107,7 +107,7 @@ describe('FIN-39 Master Rekening Bank', () => {
     it('Super Admin menambah rekening, tercatat di audit log', async () => {
       const res = await request(app).post(BASE).set(auth(adminToken)).send({ ...base(), code: CODE.toLowerCase() });
       expect(res.status).toBe(201);
-      expect(res.body.data).toMatchObject({ code: CODE, domain: 'PENGELUARAN', isActive: true, currentBalance: 0, businessUnitCode: 'PMO-MGMT' });
+      expect(res.body.data).toMatchObject({ code: CODE, domain: 'PENGELUARAN', isActive: true, currentBalance: 0, businessUnitCode: 'KSU' });
       expect(res.body.data.glAccountName).toBeTruthy();
       accountId = res.body.data.id;
       expect(await prisma.auditLog.count({ where: { entityId: accountId, action: 'BANK_ACCOUNT_CREATED' } })).toBe(1);

@@ -82,7 +82,7 @@ describe('FIN-29 Target Pendapatan', () => {
       expect(res.status).toBe(200);
       const codes = res.body.data.units.map((u: any) => u.code);
       expect(codes).toEqual(expect.arrayContaining(['BU-MICE', 'BU-ITS', 'BU-TCI', 'BU-KLINIK']));
-      expect(codes).not.toContain('PMO-MGMT');
+      expect(codes).not.toContain('KSU');
       const mice = res.body.data.units.find((u: any) => u.code === 'BU-MICE');
       expect(mice.months).toHaveLength(12);
       expect(mice.months[0]).toEqual({ month: 1, total: 0, locked: false });
@@ -158,7 +158,7 @@ describe('FIN-29 Target Pendapatan', () => {
           })
         ).status
       ).toBe(400);
-      const pmo = await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'PMO-MGMT' } });
+      const pmo = await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'KSU' } });
       expect((await save(gmToken, { businessUnitId: pmo.id, year: TEST_YEAR, months: [{ month: 5, amount: 1 }] })).status).toBe(404);
       expect((await save(gmToken, { businessUnitId: 'tidak-ada', year: TEST_YEAR, months: [{ month: 5, amount: 1 }] })).status).toBe(404);
     });
