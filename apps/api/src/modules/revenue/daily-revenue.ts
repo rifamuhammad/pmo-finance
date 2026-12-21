@@ -16,7 +16,7 @@ import {
 } from '../../shared/notifications.js';
 import { AppError, requirePermission, enforceSeparationOfDuties } from '../../middleware/auth.js';
 import { isUnitScopedRole } from '../master/syncRoles.js';
-import { computePtnbhRevenueTax, normalizeTaxScheme, normalizeCollectorProfile } from './tax-engine.js';
+import { computePtnbhRevenueTax, normalizeTaxScheme, normalizeCollectorProfile, customerWithheldTax } from './tax-engine.js';
 import { savePaymentProofFromDataUrl, loadPaymentProofBinary } from './payment-proof.js';
 import { deleteStoredFiles, saveAttachment, removeAttachments, readAttachmentFile, attachmentHeaders } from '../../shared/file-upload.js';
 import { threeWayForPayment, refreshImportCounts, reconAdjustmentCents } from '../reconciliation/three-way.js';
@@ -323,12 +323,82 @@ function methodForLines(lines: Array<{ source: string }>): string {
   return 'MULTI';
 }
 
+const TAX_SHARE_FIELDS = [
+  'nilaiJual',
+  'dppPb1',
+  'dppPpn',
+  'dppPph',
+  'ppnAmount',
+  'pph42Amount',
+  'pph23Amount',
+  'pph23Rate15Amount',
+  'pph21Amount',
+  'pb1Amount',
+] as const;
+
+/**
+ * FIN-70: rincian pajak satu catatan harian = porsi pajak invoice sebesar nominal catatan / total invoice.
+ * Catatan yang membuat invoice terbayar penuh mengambil sisanya, supaya jumlah semua tahap sama dengan invoice.
+ * Bruto = nominal bersih + porsi pajak yang dipotong/dipungut pelanggan.
+ */
+async function invoiceTaxShare(tx: any, invoice: any, grossStr: string, paymentId?: string) {
+  const totalCents = toCents(invoice.totalAmount);
+  const grossCents = toCents(grossStr);
+  const others = await tx.payment.findMany({
+    where: {
+      customerInvoiceId: invoice.id,
+      revenueType: { not: null },
+      status: { not: 'VOID' },
+      ...(paymentId ? { id: { not: paymentId } } : {}),
+    },
+    select: { grossAmount: true, brutoDocumentAmount: true, ...Object.fromEntries(TAX_SHARE_FIELDS.map((k) => [k, true])) },
+  });
+  const othersGross = others.reduce((sum: bigint, o: any) => sum + toCents(o.grossAmount), 0n);
+  const isLast = totalCents > 0n && othersGross + grossCents >= totalCents;
+  const withheld = customerWithheldTax(invoice);
+  const invoiceValue: Record<string, bigint> = {
+    brutoDocumentAmount: totalCents + toCents(withheld.total),
+    ...Object.fromEntries(TAX_SHARE_FIELDS.map((k) => [k, toCents(invoice[k])])),
+  };
+  const share = (key: string): number => {
+    const full = invoiceValue[key];
+    let cents: bigint;
+    if (totalCents === 0n) cents = 0n;
+    else if (isLast) {
+      const used = others.reduce((sum: bigint, o: any) => sum + toCents(o[key]), 0n);
+      cents = full - used > 0n ? full - used : 0n;
+    } else {
+      // Porsi dalam sen, dibulatkan ke rupiah seperti mesin pajak.
+      cents = (((full * grossCents) / totalCents + 50n) / 100n) * 100n;
+    }
+    return Number(cents) / 100;
+  };
+  const scheme = normalizeTaxScheme(invoice.taxScheme);
+  const collectorProfile = normalizeCollectorProfile(invoice.taxCollectorProfile);
+  return {
+    taxScheme: scheme,
+    taxInclusive: invoice.taxInclusive !== false,
+    taxCollectorProfile: collectorProfile,
+    brutoDocumentAmount: share('brutoDocumentAmount'),
+    nilaiJual: share('nilaiJual'),
+    dppPb1: share('dppPb1'),
+    dppPpn: share('dppPpn'),
+    dppPph: share('dppPph'),
+    ppnAmount: share('ppnAmount'),
+    pph42Amount: share('pph42Amount'),
+    pph23Amount: share('pph23Amount'),
+    pph23Rate15Amount: share('pph23Rate15Amount'),
+    pph21Amount: share('pph21Amount'),
+    pb1Amount: share('pb1Amount'),
+  };
+}
+
 /** Hitung semua kolom turunan (total, pajak, metode, rekening) dari input. Dipakai saat buat dan ubah Draft. */
 async function buildDerivedFields(
   tx: any,
   unit: { id: string; code: string },
   input: DailyRevenueInput,
-  overrides?: { revenueAccountCode?: string; taxScheme?: string; allowPendingInvoice?: boolean }
+  overrides?: { revenueAccountCode?: string; taxScheme?: string; allowPendingInvoice?: boolean; paymentId?: string }
 ) {
   const [prod, customer] = await Promise.all([
     input.productServiceId ? tx.productService.findUnique({ where: { id: input.productServiceId } }) : null,
@@ -365,13 +435,16 @@ async function buildDerivedFields(
     collector = fromCustomer === 'INTERNAL_UT' ? 'FP_040_UMUM' : fromCustomer;
   }
 
-  const tax = computePtnbhRevenueTax({
+  const ownTax = computePtnbhRevenueTax({
     amountAfterDiscount: Number(grossStr),
     taxScheme,
     taxInclusive,
     taxCollectorProfile: collector,
     taxAlreadyProcessed: false,
   });
+  // FIN-70: nominal Buku Harian adalah uang bersih. Kalau sudah berinvoice, rincian pajaknya porsi dari pajak invoice,
+  // bukan dihitung ulang dari uang masuk (yang membuat PPN exclude terhitung dua kali).
+  const tax = invoice ? await invoiceTaxShare(tx, invoice, grossStr, overrides?.paymentId) : ownTax;
 
   const needsBank = input.lines.some((l) => l.source !== 'TUNAI');
   const bankAccountId = needsBank
@@ -779,6 +852,7 @@ dailyRevenueRouter.put('/:id', requirePermission('revenue:create'), async (req, 
       const effective = keepInvoice ? { ...input, customerInvoiceId: before.customerInvoiceId } : input;
       const derived = await buildDerivedFields(tx, unit, effective, {
         allowPendingInvoice: Boolean(effective.customerInvoiceId && effective.customerInvoiceId === before.customerInvoiceId),
+        paymentId: before.id,
       });
       // Nominal tidak boleh melebihi sisa tagihan invoice yang tertaut. Jenis pembayaran berubah atau invoice
       // berganti: item jadwal dipilih ulang (item pertama yang belum dibayar dengan jenis yang sama).
@@ -1043,7 +1117,7 @@ export async function linkInvoiceToDailyRevenue(
         notes: before.notes ?? undefined,
         lines: before.sourceLines.map((l) => ({ source: l.source as RevenueSource, amount: fromCents(toCents(l.amount)) })),
       };
-      const derived = await buildDerivedFields(tx, before.businessUnit!, input, { allowPendingInvoice: true });
+      const derived = await buildDerivedFields(tx, before.businessUnit!, input, { allowPendingInvoice: true, paymentId: before.id });
       // Pelanggan Bisnis baru yang datanya belum lengkap: tahan dulu di Staf Unit (Lengkapi Data Pelanggan).
       const customerDataPending = !opts.byTreasurer && (await invoiceCustomerIncomplete(tx, body.customerInvoiceId));
       const changed = await tx.payment.updateMany({
@@ -1369,6 +1443,10 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
         throw new AppError(409, 'RECONCILIATION_NOT_MATCHED', 'Rekonsiliasi tiga sumber belum Cocok. Selesaikan dulu sebelum finalisasi.', {
           reasons: recon?.reasons ?? [],
         });
+      }
+      // FIN-70: pajak yang dipotong pelanggan wajib dilampiri bukti potong, juga saat Final dengan selisih diterima.
+      if (recon.buktiPotong.required && recon.buktiPotong.fileCount === 0) {
+        throw new AppError(409, 'BUKTI_POTONG_REQUIRED', 'Unggah bukti potong pajak dari pelanggan sebelum finalisasi.');
       }
       // FIN-33: selisih yang menunggu koreksi tidak boleh tertinggal terbuka setelah pendapatannya Final.
       if (recon.result === 'COCOK') {

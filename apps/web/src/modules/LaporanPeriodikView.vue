@@ -295,7 +295,9 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section class="dx-card">
+      <!-- Tren di kiri, Per Sumber Bayar ringkas di kanan. -->
+      <div class="lp-trend-row">
+      <section class="dx-card lp-trend-card">
         <div class="dx-card-head">
           <h2 class="dx-card-title"><DxIcon name="chart" /> {{ data.rowGranularity === 'MONTH' ? 'Tren per Bulan' : 'Tren per Tanggal' }}</h2>
           <button v-if="activeRows.length" type="button" class="dx-card-link" @click="showRows = !showRows">
@@ -343,18 +345,17 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section class="dx-card">
+      <section class="dx-card lp-src-card">
         <div class="dx-card-head"><h2 class="dx-card-title"><DxIcon name="card" /> Per Sumber Bayar</h2></div>
-        <div class="dx-stat-grid lp-sources">
-          <div v-for="s in visibleSources" :key="s.code" class="dx-stat" :class="{ 'lp-zero': !Number(s.amount) }">
+        <ul class="lp-sources">
+          <li v-for="s in visibleSources" :key="s.code" :class="{ 'lp-zero': !Number(s.amount) }">
             <span class="dx-stat-icon" :class="SOURCE_TONE[s.code] || ''"><DxIcon :name="SOURCE_ICON[s.code] || 'dots'" /></span>
-            <div>
-              <p class="dx-stat-label">{{ s.label }}</p>
-              <p class="dx-stat-value">{{ shortRupiah(s.amount) }}</p>
-            </div>
-          </div>
-        </div>
+            <span class="lp-src-label">{{ s.label }}</span>
+            <strong class="lp-src-value">{{ shortRupiah(s.amount) }}</strong>
+          </li>
+        </ul>
       </section>
+      </div>
     </template>
   </div>
 </template>
@@ -422,7 +423,17 @@ onMounted(async () => {
 .lp-table th, .lp-table td { padding: 9px 12px; border-bottom: 1px solid #f3f4f6; text-align: left; }
 .lp-table thead th { background: #fafafa; color: #6b7280; font-weight: 500; font-size: 12px; }
 .lp-num { text-align: right !important; font-variant-numeric: tabular-nums; }
-.lp-sources { padding: 4px 4px 8px; }
+.lp-trend-row { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 16px; align-items: start; }
+.lp-trend-card { min-width: 0; }
+.lp-sources { list-style: none; margin: 0; padding: 0 16px 14px; display: flex; flex-direction: column; gap: 4px; }
+.lp-sources li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid #f1f5f9; }
+.lp-sources li:last-child { border-bottom: none; }
+.lp-sources .dx-stat-icon { width: 32px; height: 32px; flex: none; }
+.lp-src-label { flex: 1; font-size: 13px; color: #4b5563; }
+.lp-src-value { font-size: 14px; font-weight: 600; color: #111827; white-space: nowrap; }
+@media (max-width: 980px) {
+  .lp-trend-row { grid-template-columns: 1fr; }
+}
 .lp-zero { opacity: 0.55; }
 .lp-empty { padding: 18px; text-align: center; color: #9ca3af; font-size: 13px; }
 @media (max-width: 680px) {

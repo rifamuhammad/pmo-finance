@@ -22,6 +22,7 @@ import StateBanner from '../components/StateBanner.vue';
 import ModalDialog from '../components/ModalDialog.vue';
 import AlertBanner from '../components/AlertBanner.vue';
 import CurrencyInput from '../components/CurrencyInput.vue';
+import SideAlert from '../components/SideAlert.vue';
 import TablePagination from '../components/TablePagination.vue';
 import PenerimaanPrintModal, { type PrintDocMode } from '../components/PenerimaanPrintModal.vue';
 import PendapatanHarianModal from '../components/PendapatanHarianModal.vue';
@@ -987,7 +988,7 @@ function previewTax(
   } else if (taxScheme === 'PB1_10') {
     if (taxInclusive) {
       dppPb1 = Math.round((10 / 11) * base);
-      pb1 = Math.max(0, base - dppPb1);
+      pb1 = Math.round(0.1 * dppPb1);
     } else {
       dppPb1 = base;
       pb1 = Math.round(0.1 * dppPb1);
@@ -998,7 +999,7 @@ function previewTax(
     if (taxInclusive) {
       nilaiJual = Math.round((100 / 111) * base);
       dppPpn = Math.round((11 / 12) * nilaiJual);
-      ppn = Math.max(0, base - nilaiJual);
+      ppn = Math.round(0.12 * dppPpn);
     } else {
       nilaiJual = base;
       dppPpn = Math.round((11 / 12) * nilaiJual);
@@ -1021,6 +1022,33 @@ function previewTax(
     ['FP_020_INSTANSI', 'FP_030_BUMN', 'BADAN_POTONG_PPH'].includes(collector);
   const netReceivable = Math.max(0, bruto - (ppnWithheld ? ppn : 0) - (pphWithheld ? pph42 + pph23 + pph23Rate15 : 0));
   return { disc, bruto, nilaiJual, dppPb1, dppPpn, ppn, pph42, pph23, pph23Rate15, pph21, pb1, netReceivable, ppnWithheld, pphWithheld };
+}
+
+/**
+ * FIN-70 cermin solvePtnbhAmountForNet di server: cari harga supaya tagihan neto sama dengan nominal diterima.
+ * Kalau tidak bisa persis (pembulatan per langkah), harga dengan neto terdekat dipakai dan sisanya jadi pembulatan.
+ */
+function solveReceived(target: number, taxScheme: string, taxInclusive: boolean, collector: string) {
+  const goal = Math.max(0, Math.round(Number(target) || 0));
+  const netOf = (amount: number) => previewTax(amount, 0, taxScheme, taxInclusive, collector).netReceivable;
+  if (goal === 0) return { amount: 0, rounding: 0 };
+  let lo = 0;
+  let hi = Math.max(1, goal);
+  while (netOf(hi) < goal) hi *= 2;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (netOf(mid) >= goal) hi = mid;
+    else lo = mid + 1;
+  }
+  let best = { amount: lo, rounding: goal - netOf(lo) };
+  for (let amount = Math.max(0, lo - 3); amount <= lo + 3; amount += 1) {
+    const rounding = goal - netOf(amount);
+    if (Math.abs(rounding) < Math.abs(best.rounding) || (Math.abs(rounding) === Math.abs(best.rounding) && rounding > best.rounding)) {
+      best = { amount, rounding };
+    }
+    if (rounding === 0) break;
+  }
+  return best;
 }
 
 // ==================== FORMS ====================
@@ -1063,21 +1091,63 @@ const invoiceForm = ref({
   lines: [emptyInvoiceLine()] as InvoiceLineForm[],
 });
 
+// FIN-70: Lengkapi Invoice dari Buku Harian Pelunasan. Nominal Buku Harian adalah uang bersih, jadi harga satuan
+// diisi otomatis dari hitung mundur supaya tagihan neto sama dengan uang yang masuk. 0 = bukan Lengkapi Pelunasan.
+const invoiceReceivedTarget = ref(0);
+const invoiceReceivedSolve = computed(() =>
+  invoiceReceivedTarget.value > 0
+    ? solveReceived(invoiceReceivedTarget.value, invoiceForm.value.taxScheme, invoiceForm.value.taxInclusive, invoiceForm.value.taxCollectorProfile)
+    : null
+);
+// Harga satuan masih hasil hitung mundur (satu baris, jumlah 1, tanpa diskon): pembulatan Rp1 ikut dikirim ke server.
+const invoiceAutoReceived = computed(() => {
+  const solved = invoiceReceivedSolve.value;
+  const f = invoiceForm.value;
+  return Boolean(
+    solved &&
+      f.lines.length === 1 &&
+      Number(f.lines[0].quantity) === 1 &&
+      !Number(f.discountPercent || 0) &&
+      Math.round(Number(f.lines[0].unitPrice)) === solved.amount
+  );
+});
+function applyReceivedPrice() {
+  const solved = invoiceReceivedSolve.value;
+  const f = invoiceForm.value;
+  if (!solved || f.lines.length !== 1 || Number(f.lines[0].quantity) !== 1) return;
+  f.lines[0].unitPrice = solved.amount;
+}
+// Skema pajak atau profil pelanggan berubah: harga hasil hitung mundur ikut berubah.
+watch(() => invoiceReceivedSolve.value?.amount, applyReceivedPrice);
 const invoiceTaxPreview = computed(() => {
+  const solved = invoiceAutoReceived.value ? invoiceReceivedSolve.value : null;
+  if (solved) {
+    const r = previewTax(solved.amount, 0, invoiceForm.value.taxScheme, invoiceForm.value.taxInclusive, invoiceForm.value.taxCollectorProfile);
+    return { ...r, bruto: r.bruto + solved.rounding, netReceivable: r.netReceivable + solved.rounding, rounding: solved.rounding };
+  }
   const sub = invoiceForm.value.lines.reduce(
     (s, l) => s + Number(l.quantity || 0) * Number(l.duration || 1) * Number(l.unitPrice || 0),
     0
   );
   const dpPct = invoiceForm.value.invoiceType === 'UANG_MUKA' ? Number(invoiceForm.value.dpPercent || 0) : 0;
-  return previewTax(
-    sub,
-    Number(invoiceForm.value.discountPercent || 0),
-    invoiceForm.value.taxScheme,
-    invoiceForm.value.taxInclusive,
-    invoiceForm.value.taxCollectorProfile,
-    dpPct
-  );
+  return {
+    ...previewTax(
+      sub,
+      Number(invoiceForm.value.discountPercent || 0),
+      invoiceForm.value.taxScheme,
+      invoiceForm.value.taxInclusive,
+      invoiceForm.value.taxCollectorProfile,
+      dpPct
+    ),
+    rounding: 0,
+  };
 });
+// Lengkapi Invoice Pelunasan: tagihan neto harus sama dengan nominal Buku Harian supaya rekonsiliasi Cocok.
+const invoiceBhMismatch = computed(
+  () =>
+    invoiceReceivedTarget.value > 0 &&
+    Math.round(invoiceTaxPreview.value.netReceivable) !== Math.round(invoiceReceivedTarget.value)
+);
 
 const directForm = ref({
   businessUnitId: '',
@@ -1964,6 +2034,7 @@ function resetInvoiceForm(fromOrder?: any) {
   invoiceSchedule.value = emptyScheduleForm(addDaysIso(14));
   invoiceScheduleStage.value = '';
   invoiceScheduleBhAmount.value = 0;
+  invoiceReceivedTarget.value = 0;
 }
 
 function resetDirectForm(
@@ -2115,6 +2186,11 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
     invoiceForm.value.taxScheme = matchedProd.taxScheme || invoiceForm.value.taxScheme;
     invoiceForm.value.taxInclusive = matchedProd.taxInclusive !== false;
   }
+  // FIN-70: nominal Buku Harian adalah uang bersih. Pelunasan: harga satuan dihitung mundur dari nominal itu.
+  if (stage === 'PELUNASAN') {
+    invoiceReceivedTarget.value = dailyAmount(bhRaw);
+    applyReceivedPrice();
+  }
   invoiceForm.value.bankAccountId = pickAutoBankAccountId(unitId, invoiceForm.value.activityTitle);
   entryModalOpen.value = true;
 }
@@ -2241,44 +2317,53 @@ function removeInvoiceLine(idx: number) {
   if (invoiceForm.value.lines.length > 1) invoiceForm.value.lines.splice(idx, 1);
 }
 
+// Alert dari kanan: daftar syarat form yang belum terpenuhi saat Simpan.
+const formSideAlert = ref<{ open: boolean; title: string; items: string[] }>({ open: false, title: '', items: [] });
+
+watch(entryModalOpen, (open) => {
+  if (!open) formSideAlert.value.open = false;
+});
+
+/** Semua syarat form invoice yang belum terpenuhi, ditampilkan sekaligus. */
+function invoiceFormProblems(): string[] {
+  const f = invoiceForm.value;
+  const out: string[] = [];
+  if (!f.businessUnitId) out.push('Pilih unit bisnis.');
+  if (f.customerMode === 'MANUAL') {
+    if (f.newCustomerName.trim().length < 3) out.push('Nama pelanggan baru minimal 3 huruf.');
+    if (!f.newCustomerKind) out.push('Pilih kategori pelanggan baru: Bisnis atau Perorangan.');
+  } else if (!f.customerId) {
+    out.push('Pilih pelanggan dari master, atau pilih Ketik manual untuk pelanggan yang belum tercatat.');
+  }
+  if (f.activityTitle.trim().length < 3) out.push('Nama Kegiatan / Kontrak minimal 3 huruf.');
+  const many = f.lines.length > 1;
+  f.lines.forEach((l, i) => {
+    const at = many ? `Baris ${i + 1}: ` : '';
+    if (!l.productServiceId) out.push(`${at}pilih Layanan dari Master Tarif.`);
+    if (String(l.description || '').trim().length < 2) out.push(`${at}isi Uraian Item minimal 2 huruf.`);
+    if (!Number.isInteger(Number(l.quantity)) || Number(l.quantity) < 1) out.push(`${at}Jumlah harus bilangan bulat minimal 1.`);
+    if (!/^[A-Z]{1,3}$/.test(toSatuanCode(l.durationUnit))) out.push(`${at}Satuan diisi 1 sampai 3 huruf, mis. PAX atau JAM.`);
+    if (!(Number(l.unitPrice) > 0)) out.push(`${at}Harga Satuan belum diisi.`);
+  });
+  if (linkDailyRevenueId.value && !invoiceProofDataUrl.value) {
+    out.push('Unggah Bukti Invoice.');
+  }
+  const schedErr = invoiceScheduleStage.value === 'PELUNASAN' ? '' : scheduleError(invoiceSchedule.value, invoiceTaxPreview.value.netReceivable);
+  if (schedErr) out.push(`Jadwal Pembayaran: ${schedErr}`);
+  return out;
+}
+
 async function submitCreateInvoice() {
   modalErrorMsg.value = '';
   errorMsg.value = '';
   feedbackMsg.value = '';
+  const problems = invoiceFormProblems();
+  if (problems.length) {
+    formSideAlert.value = { open: true, title: 'Invoice belum bisa disimpan', items: problems };
+    return;
+  }
+  formSideAlert.value.open = false;
   const manualCustomer = invoiceForm.value.customerMode === 'MANUAL';
-  if (manualCustomer && invoiceForm.value.newCustomerName.trim().length < 3) {
-    modalErrorMsg.value = 'Isi nama pelanggan baru minimal 3 huruf.';
-    return;
-  }
-  if (manualCustomer && !invoiceForm.value.newCustomerKind) {
-    modalErrorMsg.value = 'Pilih kategori pelanggan baru: Bisnis atau Perorangan.';
-    return;
-  }
-  if (invoiceForm.value.lines.some((l) => !Number.isInteger(Number(l.quantity)) || Number(l.quantity) < 1)) {
-    modalErrorMsg.value = 'Jumlah di setiap baris tagihan harus bilangan bulat minimal 1.';
-    return;
-  }
-  if (invoiceForm.value.lines.some((l) => !/^[A-Z]{1,3}$/.test(toSatuanCode(l.durationUnit)))) {
-    modalErrorMsg.value = 'Satuan di setiap baris tagihan diisi 1 sampai 3 huruf, mis. PAX atau JAM.';
-    return;
-  }
-  if (!manualCustomer && !invoiceForm.value.customerId) {
-    modalErrorMsg.value = 'Pilih pelanggan dari master, atau pilih Ketik manual untuk pelanggan yang belum tercatat.';
-    return;
-  }
-  if (invoiceForm.value.lines.some((l) => !l.productServiceId)) {
-    modalErrorMsg.value = 'Setiap baris tagihan wajib memilih Layanan dari Master Tarif.';
-    return;
-  }
-  if (linkDailyRevenueId.value && !invoiceProofDataUrl.value) {
-    modalErrorMsg.value = 'Unggah bukti invoice dulu. File ini tersimpan sebagai dokumen invoice di menu Invoice.';
-    return;
-  }
-  const schedErr = invoiceScheduleStage.value === 'PELUNASAN' ? '' : scheduleError(invoiceSchedule.value, invoiceTaxPreview.value.netReceivable);
-  if (schedErr) {
-    modalErrorMsg.value = schedErr;
-    return;
-  }
   try {
     const res = await apiFetch('/revenue/invoices', {
       method: 'POST',
@@ -2296,6 +2381,8 @@ async function submitCreateInvoice() {
           : null,
         autoFitTax: true,
         dpPercent: 0,
+        amountBasis: invoiceAutoReceived.value ? 'DITERIMA' : 'HARGA',
+        receivedAmount: invoiceAutoReceived.value ? invoiceReceivedTarget.value : null,
         // Jadwal pembayaran: DP, Termin, Pelunasan (sisa dihitung server). Pelunasan langsung: satu item.
         installments: invoiceScheduleStage.value === 'PELUNASAN' ? null : schedulePayload(invoiceSchedule.value),
         salesOrderId: invoiceForm.value.salesOrderId || null,
@@ -4420,7 +4507,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
       />
 
       <!-- MODE A: BUAT INVOICE -->
-      <form v-if="entryMode === 'INVOICE'" class="clean-form" @submit.prevent="submitCreateInvoiceOnce" :class="{ 'form-busy': formBusy }">
+      <form v-if="entryMode === 'INVOICE'" class="clean-form" novalidate @submit.prevent="submitCreateInvoiceOnce" :class="{ 'form-busy': formBusy }">
         <div class="form-req-legend">
           <span><span class="req-star">*</span> Wajib diisi</span>
           <span class="legend-dot">&middot;</span>
@@ -4430,7 +4517,15 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
         <div class="form-3col">
           <div class="field">
             <label>Unit Bisnis <span v-if="!invoiceUnitLocked" class="req-star">*</span></label>
-            <input v-if="invoiceUnitLocked" type="text" class="input" :value="invoiceUnitLabel" readonly aria-label="Unit bisnis" />
+            <input
+              v-if="invoiceUnitLocked"
+              type="text"
+              class="input input-locked"
+              :value="invoiceUnitLabel"
+              disabled
+              aria-label="Unit bisnis"
+              title="Unit bisnis mengikuti akun atau Buku Harian dan tidak bisa diganti"
+            />
             <select v-else v-model="invoiceForm.businessUnitId" class="input" required @change="handleInvoiceUnitChange">
               <option v-for="u in operationalUnits" :key="u.id" :value="u.id">{{ formatShortUnitLabel(u) }}</option>
             </select>
@@ -4662,12 +4757,20 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                 <span>Pajak</span>
                 <strong class="money">Bebas Pajak (Rp 0)</strong>
               </div>
+              <div v-if="invoiceTaxPreview.rounding !== 0" class="bh-r-row" title="Hitung mundur tidak bisa pas karena pembulatan pajak per rupiah; selisihnya ikut ke pendapatan.">
+                <span>Pembulatan</span>
+                <strong class="money">{{ formatRupiah(invoiceTaxPreview.rounding) }}</strong>
+              </div>
             </div>
 
             <div class="bh-receipt-total">
               <span>Tagihan Neto Klien</span>
               <strong class="money">{{ formatRupiah(invoiceTaxPreview.netReceivable) }}</strong>
             </div>
+            <p v-if="invoiceBhMismatch" class="bh-compare-warn" role="alert">
+              Tagihan neto berbeda {{ formatRupiah(Math.abs(invoiceTaxPreview.netReceivable - invoiceReceivedTarget)) }} dari nominal Buku Harian
+              {{ formatRupiah(invoiceReceivedTarget) }} dan akan menjadi selisih saat rekonsiliasi.
+            </p>
 
             <div class="bh-receipt-foot">
               <span>{{ invoiceHasCatalogProduct ? formatTaxFootNote(invoiceForm.taxScheme, invoiceForm.taxCollectorProfile) : 'Profil pajak otomatis' }}</span>
@@ -6121,6 +6224,9 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
       :bank-account="activePrintBankAccount"
       @close="printOpen = false"
     />
+
+    <!-- Syarat form yang belum terpenuhi saat Simpan, muncul dari kanan. -->
+    <SideAlert :open="formSideAlert.open" :title="formSideAlert.title" :items="formSideAlert.items" @close="formSideAlert.open = false" />
   </div>
 </template>
 
@@ -7774,4 +7880,8 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
   .lk-summary { grid-template-columns: 1fr; }
   .lk-detail { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* FIN-70: peringatan tagihan neto berbeda dari Buku Harian */
+.bh-compare-warn { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 0.78rem; line-height: 1.4; }
+.input-locked { background: #f1f5f9; color: #475569; cursor: not-allowed; pointer-events: none; -webkit-text-fill-color: #475569; opacity: 1; }
 </style>

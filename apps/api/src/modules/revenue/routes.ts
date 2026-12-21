@@ -972,6 +972,7 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
         taxAmount: Number(inv.taxAmount),
         totalAmount: Number(inv.totalAmount),
         netReceivableAmount: Number(inv.netReceivableAmount),
+        roundingAmount: Number(inv.roundingAmount || 0),
         paidAmount: Number(inv.paidAmount),
         balanceDue: Number(inv.balanceDue),
         lines: inv.lines.map((l) => ({

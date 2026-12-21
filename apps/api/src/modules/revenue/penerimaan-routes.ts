@@ -23,6 +23,8 @@ import { isUnitScopedRole } from '../master/syncRoles.js';
 export const REVENUE_APPROVER_ROLE = 'BENDAHARA';
 import {
   computePtnbhRevenueTax,
+  solvePtnbhAmountForNet,
+  utRemitFromAmounts,
   normalizeTaxScheme,
   normalizeCollectorProfile,
   terbilangRupiah,
@@ -757,11 +759,38 @@ const taxPreviewSchema = z.object({
   taxScheme: z.string().default('PPN12_PMK131'),
   taxInclusive: z.boolean().default(true),
   taxCollectorProfile: z.string().default('FP_040_UMUM'),
+  // FIN-70: diisi untuk hitung mundur dari nominal diterima; subtotal dan diskon diabaikan.
+  receivedAmount: z.number().positive().optional(),
 });
 
 penerimaanRouter.post('/tax-preview', requirePermission('revenue:view'), async (req, res, next) => {
   try {
     const p = taxPreviewSchema.parse(req.body);
+    if (p.receivedAmount !== undefined) {
+      const solved = solvePtnbhAmountForNet({
+        targetNet: p.receivedAmount,
+        taxScheme: p.taxScheme,
+        taxInclusive: p.taxInclusive,
+        taxCollectorProfile: p.taxCollectorProfile,
+      });
+      const total = solved.tax.netReceivableAmount + solved.roundingAmount;
+      res.json({
+        success: true,
+        data: {
+          subtotal: solved.amountAfterDiscount,
+          discountAmount: 0,
+          amountAfterDiscount: solved.amountAfterDiscount,
+          ...solved.tax,
+          brutoDocumentAmount: solved.tax.brutoDocumentAmount + solved.roundingAmount,
+          netReceivableAmount: total,
+          roundingAmount: solved.roundingAmount,
+          terbilangGrandTotal: terbilangRupiah(solved.tax.brutoDocumentAmount + solved.roundingAmount),
+          terbilangNetReceivable: terbilangRupiah(total),
+        },
+        meta: { requestId: req.requestId },
+      });
+      return;
+    }
     const discFromPct = p.discountPercent > 0 ? Math.round((p.subtotal * p.discountPercent) / 100) : 0;
     const totalDisc = Math.min(p.subtotal, p.discountAmount > 0 ? p.discountAmount : discFromPct);
     const afterDisc = Math.max(0, p.subtotal - totalDisc);
@@ -810,6 +839,9 @@ const createOfficialInvoiceSchema = z.object({
     .enum(['FP_040_UMUM', 'FP_020_INSTANSI', 'FP_030_BUMN', 'BADAN_POTONG_PPH', 'INTERNAL_UT'])
     .optional(),
   autoFitTax: z.boolean().optional().default(false),
+  // FIN-70: HARGA = harga baris dihitung pajaknya; DITERIMA = harga dicari dari nominal diterima (uang bersih).
+  amountBasis: z.enum(['HARGA', 'DITERIMA']).default('HARGA'),
+  receivedAmount: z.number().positive().optional().nullable(),
   discountPercent: z.number().min(0).max(100).default(0),
   discountAmount: z.number().nonnegative().default(0),
   dpPercent: z.number().min(0).max(100).default(0),
@@ -889,6 +921,26 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
     const effectiveRincian =
       parsed.rincianLabel?.trim() || firstProd?.location || firstProd?.category || parsed.lines[0].description;
 
+    // FIN-70: nominal diterima. Satu baris, harga dicari dari nominal itu; tanpa diskon dan DP persen.
+    const byReceived = parsed.amountBasis === 'DITERIMA';
+    let solved: ReturnType<typeof solvePtnbhAmountForNet> | null = null;
+    if (byReceived) {
+      if (!parsed.receivedAmount) throw new AppError(400, 'RECEIVED_AMOUNT_REQUIRED', 'Isi nominal diterima.');
+      if (parsed.lines.length !== 1) {
+        throw new AppError(400, 'RECEIVED_SINGLE_LINE', 'Invoice dari nominal diterima hanya boleh satu baris layanan.');
+      }
+      solved = solvePtnbhAmountForNet({
+        targetNet: parsed.receivedAmount,
+        taxScheme: effectiveTaxScheme,
+        taxInclusive: effectiveTaxInclusive,
+        taxCollectorProfile: effectiveCollector,
+      });
+      parsed.lines = [{ ...parsed.lines[0], quantity: 1, duration: 1, unitPrice: solved.amountAfterDiscount }];
+      parsed.discountAmount = 0;
+      parsed.discountPercent = 0;
+      parsed.dpPercent = 0;
+    }
+
     let subtotalNum = 0;
     const normalizedLines = parsed.lines.map((l) => {
       const dur = Number(l.duration || 1);
@@ -914,20 +966,24 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
     const effectiveDpPct = parsed.invoiceType === 'UANG_MUKA' && parsed.dpPercent > 0 && parsed.dpPercent < 100 ? parsed.dpPercent : 0;
     const taxableBasis = effectiveDpPct > 0 ? Math.round((afterDisc * effectiveDpPct) / 100) : afterDisc;
 
-    const tax = computePtnbhRevenueTax({
-      amountAfterDiscount: taxableBasis,
-      taxScheme: effectiveTaxScheme,
-      taxInclusive: effectiveTaxInclusive,
-      taxCollectorProfile: effectiveCollector,
-    });
+    const tax = solved
+      ? solved.tax
+      : computePtnbhRevenueTax({
+          amountAfterDiscount: taxableBasis,
+          taxScheme: effectiveTaxScheme,
+          taxInclusive: effectiveTaxInclusive,
+          taxCollectorProfile: effectiveCollector,
+        });
+    const roundingAmount = solved?.roundingAmount ?? 0;
 
     const issueDate = parsed.issueDate ? new Date(parsed.issueDate) : new Date();
     const dueDate = new Date(issueDate.getTime() + parsed.dueInDays * 86400000);
 
     const created = await prisma.$transaction(async (tx) => {
       const docNumber = await generateOfficialDocNo(tx, 'INV', issueDate);
-      const totalStr = fromCents(toCents(tax.netReceivableAmount));
-      const brutoStr = fromCents(toCents(tax.brutoDocumentAmount));
+      // Pembulatan hitung mundur membuat tagihan tepat sama dengan nominal diterima.
+      const totalStr = fromCents(toCents(tax.netReceivableAmount + roundingAmount));
+      const brutoStr = fromCents(toCents(tax.brutoDocumentAmount + roundingAmount));
       const resolvedBankId =
         parsed.bankAccountId ||
         (await resolveDefaultPenerimaanBankAccount(tx, unit.code, `${effectiveRincian} ${parsed.activityTitle}`));
@@ -971,6 +1027,8 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
           totalAmount: totalStr,
           netReceivableAmount: totalStr,
           taxWithheldByCustomer: tax.taxWithheldByCustomer,
+          amountBasis: parsed.amountBasis,
+          roundingAmount: fromCents(toCents(roundingAmount)),
           paidAmount: '0.00',
           balanceDue: totalStr,
           status: 'PENDING_APPROVAL',
@@ -1063,6 +1121,7 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
         taxAmount: Number(created.taxAmount),
         totalAmount: Number(created.totalAmount),
         netReceivableAmount: Number(created.netReceivableAmount),
+        roundingAmount: Number(created.roundingAmount),
         paidAmount: Number(created.paidAmount),
         balanceDue: Number(created.balanceDue),
         invoiceProof,
@@ -3144,11 +3203,17 @@ async function loadMonthlyBukuHarianData(params: {
       pph23Rate15Amount,
       pph21Amount,
       pb1Amount,
-      utRemitPpn: computed.utRemitPpn,
-      utRemitPph42: computed.utRemitPph42,
-      utRemitPph23Rate15: computed.utRemitPph23Rate15,
-      utRemitPph21: computed.utRemitPph21,
-      utRemitPb1: computed.utRemitPb1,
+      // FIN-70: pajak yang disetor UT dari rincian tersimpan (porsi invoice), bukan hitung ulang dari bruto.
+      ...utRemitFromAmounts({
+        taxScheme,
+        taxCollectorProfile,
+        taxAlreadyProcessed: p.taxAlreadyProcessed,
+        ppnAmount,
+        pph42Amount,
+        pph23Rate15Amount,
+        pph21Amount,
+        pb1Amount,
+      }),
       feeAmount,
       overpaymentAmount,
       refundBankName: p.refundBankName || '',

@@ -62,6 +62,8 @@ interface Row {
   businessUnitName?: string | null;
   invoice: { status: Status; id?: string; docNumber?: string; customerName?: string | null; totalAmount?: string; dppPpn?: string; ppnAmount?: string; balanceBefore?: string; expectedAmount?: string; paymentStage?: string; installmentId?: string | null; installmentLabel?: string | null; installmentDueDate?: string | null; difference?: string };
   faktur: { status: Status; invoiceId?: string; nomorFaktur?: string; tanggalFaktur?: string; dpp?: string; ppn?: string };
+  // FIN-70: bukti potong/pungut pajak dari pelanggan, wajib kalau invoice punya PPN/PPh yang dipotong pelanggan.
+  buktiPotong?: { status: Status; required: boolean; withheldPpn: string; withheldPph: string; withheldTotal: string; fileCount: number };
   sources: SourceRow[];
   discrepancy: {
     id: string;
@@ -259,8 +261,20 @@ function selectedCandidate(s: SourceRow): Candidate | null {
   return (candidates.value[s.id] || []).find((c) => c.id === bankSel.value[s.id]) || null;
 }
 async function saveBankMatch(s: SourceRow) {
+  if (busy.value) return;
   const c = selectedCandidate(s);
-  if (!c) return;
+  if (!c) {
+    const noCandidate = candidates.value[s.id] && candidates.value[s.id].length === 0;
+    sideAlert.value = {
+      open: true,
+      title: 'Mutasi bank belum bisa disimpan',
+      items: noCandidate
+        ? ['Belum ada mutasi bank. Upload dulu rekening koran di menu Mutasi Bank.']
+        : ['Pilih mutasi bank yang sesuai dengan sumber pembayaran.'],
+    };
+    return;
+  }
+  sideAlert.value.open = false;
   await matchBank(s, c);
   bankSel.value = { ...bankSel.value, [s.id]: '' };
 }
@@ -411,8 +425,16 @@ const checklist = computed(() => {
     { key: 'mutasi', label: 'Mutasi/Tunai', state: sourcesOk ? 'ok' : sourcesDone ? 'bad' : 'todo' },
     { key: 'invoice', label: 'Invoice', state: d.invoice.status === 'COCOK' ? 'ok' : d.invoice.status === 'SELISIH' ? 'bad' : 'todo' },
     { key: 'faktur', label: 'Faktur', state: d.faktur.status === 'COCOK' ? 'ok' : d.faktur.status === 'SELISIH' ? 'bad' : 'todo' },
+    ...(d.buktiPotong?.required
+      ? [{ key: 'bupot', label: 'Bukti Potong', state: d.buktiPotong.status === 'COCOK' ? 'ok' : 'todo' }]
+      : []),
   ];
 });
+
+// FIN-70: unggah/hapus bukti potong mengubah hasil rekonsiliasi; muat ulang kalau jumlah file berubah.
+function onBuktiPotongChange(count: number) {
+  if (detail.value?.buktiPotong && count !== detail.value.buktiPotong.fileCount) void load();
+}
 
 // Detail invoice untuk pengecekan sebelum mencocokkan.
 const invDetail = ref<any | null>(null);
@@ -469,6 +491,16 @@ async function unmatchBank(s: SourceRow) {
 }
 
 async function cashCheck(s: SourceRow, result: 'COCOK' | 'SELISIH') {
+  if (busy.value) return;
+  if (result === 'SELISIH' && cashNote.value.trim().length < 5) {
+    sideAlert.value = {
+      open: true,
+      title: 'Tunai Selisih belum bisa disimpan',
+      items: ['Isi catatan selisih tunai minimal 5 huruf, mis. uang kurang Rp50.000 saat dihitung ulang.'],
+    };
+    return;
+  }
+  sideAlert.value.open = false;
   const body = result === 'SELISIH' ? { result, note: cashNote.value.trim() } : { result };
   const res = await run(() =>
     apiFetch<Row>(`/reconciliation/three-way/source-lines/${s.id}/cash-check`, { method: 'POST', body: JSON.stringify(body) })
@@ -831,7 +863,7 @@ onMounted(async () => {
                       </div>
                     </template>
                   </Select>
-                  <button type="button" class="pill-btn-navy" :disabled="busy || !selectedCandidate(s)" @click="saveBankMatch(s)">Simpan</button>
+                  <button type="button" class="pill-btn-navy" :disabled="busy" @click="saveBankMatch(s)">Simpan</button>
                 </div>
                 <div v-if="selectedCandidate(s)" class="tw-picked">
                   <div><span>Kode</span><strong class="mono">{{ selectedCandidate(s)!.referenceNo }}</strong></div>
@@ -860,7 +892,7 @@ onMounted(async () => {
               <div v-if="canEditDetail" class="tw-line">
                 <button type="button" class="pill-btn-soft ok-btn" :disabled="busy" @click="cashCheck(s, 'COCOK')">Tunai Cocok</button>
                 <input v-model="cashNote" type="text" class="input tw-grow" maxlength="500" placeholder="Alasan kalau Tunai tidak sesuai" />
-                <button type="button" class="pill-btn-soft bad-btn" :disabled="busy || cashNote.trim().length < 5" @click="cashCheck(s, 'SELISIH')">Tunai Selisih</button>
+                <button type="button" class="pill-btn-soft bad-btn" :disabled="busy" @click="cashCheck(s, 'SELISIH')">Tunai Selisih</button>
               </div>
             </template>
           </div>
@@ -1054,6 +1086,31 @@ onMounted(async () => {
                 </div>
               </div>
             </template>
+          </div>
+        </section>
+
+        <!-- FIN-70: bukti potong pajak, hanya kalau pelanggan memotong/memungut pajak invoice ini -->
+        <section v-if="detail.buktiPotong?.required" class="tw-section">
+          <h4 class="tw-sec-title"><span class="tw-state" :data-state="stateOf('bupot')" aria-hidden="true">{{ stateIcon('bupot') }}</span>Bukti Potong Pajak</h4>
+          <div class="tw-fp-card">
+            <p class="tw-bp-note">
+              Pelanggan memotong
+              <template v-if="Number(detail.buktiPotong.withheldPph) > 0">PPh {{ idr(detail.buktiPotong.withheldPph) }}</template>
+              <template v-if="Number(detail.buktiPotong.withheldPph) > 0 && Number(detail.buktiPotong.withheldPpn) > 0"> dan </template>
+              <template v-if="Number(detail.buktiPotong.withheldPpn) > 0">memungut PPN {{ idr(detail.buktiPotong.withheldPpn) }}</template>
+              dari invoice ini, jadi uang yang masuk lebih kecil dari nilai bruto. Unggah bukti potong/pungut dari pelanggan sebelum finalisasi.
+            </p>
+            <div class="tw-fp-field">
+              <span class="tw-fp-label">File bukti potong <em class="tw-fp-req" :class="{ done: detail.buktiPotong.fileCount > 0 }">wajib</em></span>
+              <LampiranPanel
+                module="BUKTI_POTONG"
+                :entity-id="detail.paymentId"
+                :document-types="[{ value: 'BUKTI_POTONG', label: 'Bukti potong pajak' }]"
+                :can-upload="canEditDetail"
+                compact
+                @change="onBuktiPotongChange"
+              />
+            </div>
           </div>
         </section>
 
@@ -1458,4 +1515,5 @@ onMounted(async () => {
 @media (max-width: 680px) {
   .tw-fp-grid, .tw-fp-view { grid-template-columns: 1fr; }
 }
+.tw-bp-note { margin: 0; font-size: 0.82rem; line-height: 1.5; color: #334155; }
 </style>
