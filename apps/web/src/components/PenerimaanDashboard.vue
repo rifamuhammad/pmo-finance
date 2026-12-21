@@ -882,8 +882,8 @@ const showActions = computed(
         </section>
       </template>
 
-      <!-- 2. Grafik + 6. Perlu tindakan -->
-      <section v-if="!isFinanceManager || unitScoped" class="row">
+      <!-- 2. Grafik + 6. Perlu tindakan: kolom sejajar dengan 4 kartu di atas. -->
+      <section v-if="!isFinanceManager || unitScoped" class="row kpi-aligned">
         <div class="card grow">
           <div class="card-head">
             <div>
@@ -1319,6 +1319,8 @@ const showActions = computed(
 
 <style scoped>
 .pd {
+  /* Container query untuk menyejajarkan baris grafik dengan kartu KPI. */
+  container: pd / inline-size;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -1563,6 +1565,20 @@ const showActions = computed(
 }
 .side {
   flex: 1 1 320px;
+}
+/* Baris grafik + Perlu Tindakan mengikuti 4 kolom kartu KPI: grafik 3 kolom, Perlu Tindakan 1 kolom,
+   supaya tepi kartu sejajar dengan kartu di atasnya. Lebar 4 kolom KPI = 4 x 230px + 3 x 16px. */
+@container pd (min-width: 968px) {
+  .row.kpi-aligned {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .row.kpi-aligned > .grow {
+    grid-column: span 3;
+  }
+  .row.kpi-aligned > .grow:only-child {
+    grid-column: 1 / -1;
+  }
 }
 .side-col {
   flex: 1 1 320px;
