@@ -47,7 +47,7 @@ const ENTITY_TYPE = 'Honorarium';
 const TARGET_URL = '/pengeluaran/honorarium';
 const JOURNAL_SOURCE = 'HONORARIUM_PAYMENT';
 /** Unit pengaju kalau yang membuat tidak terikat unit (misalnya Super Admin): Keuangan dan Umum. */
-const DEFAULT_UNIT_CODE = 'BU-PUSAT';
+const DEFAULT_UNIT_CODE = 'PMO-MGMT';
 export const HONOR_GROUPS = ['GM_MANAGER', 'KARYAWAN', 'PEGAWAI_UT'] as const;
 const GROUP_LABEL: Record<string, string> = { GM_MANAGER: 'General Manager dan Manager', KARYAWAN: 'Karyawan PMO', PEGAWAI_UT: 'Pegawai UT di PMO' };
 
