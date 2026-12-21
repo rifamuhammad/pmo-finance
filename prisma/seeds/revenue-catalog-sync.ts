@@ -290,7 +290,7 @@ export async function syncOfficialRevenueCoaAndCatalog() {
   }
 
   // 5. Sync Official Single Penerimaan Bank Account (Bank Mandiri 164-00-2022-999-5) & deactivate legacy BNK-MDR-02
-  const mgmtUnitId = unitByCode.get('PMO-MGMT') || units[0]?.id;
+  const mgmtUnitId = unitByCode.get('KSU') || units[0]?.id;
   if (mgmtUnitId) {
     await prisma.bankAccount.upsert({
       where: { code: 'BNK-MDR-01' },
