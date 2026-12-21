@@ -55,12 +55,14 @@ const emit = defineEmits<{ (e: 'allocated', message: string): void }>();
 
 const auth = useAuthStore();
 const canAllocate = computed(() => auth.hasPermission('allocation:create'));
+// Manager Unit tidak membagi dana: yang dia lihat hanya bagian unitnya dan status cek unitnya sendiri.
+const isUnitView = computed(() => !canAllocate.value);
 
 const loading = ref(true);
 const loadError = ref('');
 const sources = ref<Source[]>([]);
 const search = ref('');
-const statusFilter = ref<'all' | 'todo' | 'waiting' | 'done'>('all');
+const statusFilter = ref<string>('all');
 
 // Yang belum selesai dibagi tampil paling atas. Riwayat yang sudah selesai dibagi ikut tampil, bisa disembunyikan.
 const isDone = (s: Source) => s.remaining !== null && s.remaining <= 0 && s.isAllocated && s.returnedCount === 0;
@@ -125,14 +127,33 @@ function stateOf(s: Source): { key: 'todo' | 'waiting' | 'done' | 'nodrauk'; lab
   if (waitingUnits(s)) return { key: 'waiting', label: 'Menunggu cek unit', tone: 'tone-info' };
   return { key: 'done', label: 'Selesai', tone: 'tone-ok' };
 }
-const FILTERS = [
-  { key: 'all', label: 'Semua' },
-  { key: 'todo', label: 'Perlu dibagi' },
-  { key: 'waiting', label: 'Menunggu cek unit' },
-  { key: 'done', label: 'Selesai' },
-] as const;
+// Status dari sisi Manager Unit: bagian unitnya sendiri, bukan status pembagian seluruh block grant.
+const myUnit = (s: Source): UnitRow | null => s.drauk.units.find((u) => u.allocated) ?? s.drauk.units[0] ?? null;
+function unitStateOf(s: Source): { key: 'pending' | 'check' | 'accepted' | 'returned'; label: string; tone: string } {
+  const u = myUnit(s);
+  if (!u?.allocated || !u.unitStatus) return { key: 'pending', label: 'Belum dibagi Bendahara', tone: 'tone-neutral' };
+  if (u.unitStatus === 'MENUNGGU') return { key: 'check', label: 'Perlu dicek', tone: 'tone-warn' };
+  if (u.unitStatus === 'DIKEMBALIKAN') return { key: 'returned', label: 'Dikembalikan', tone: 'tone-bad' };
+  return { key: 'accepted', label: 'Diterima', tone: 'tone-ok' };
+}
+const rowState = (s: Source) => (isUnitView.value ? unitStateOf(s) : stateOf(s));
+const FILTERS = computed(() =>
+  isUnitView.value
+    ? [
+        { key: 'all', label: 'Semua' },
+        { key: 'check', label: 'Perlu dicek' },
+        { key: 'accepted', label: 'Diterima' },
+        { key: 'returned', label: 'Dikembalikan' },
+      ]
+    : [
+        { key: 'all', label: 'Semua' },
+        { key: 'todo', label: 'Perlu dibagi' },
+        { key: 'waiting', label: 'Menunggu cek unit' },
+        { key: 'done', label: 'Selesai' },
+      ]
+);
 const matchesFilter = (s: Source, key: string) => {
-  const st = stateOf(s).key;
+  const st = rowState(s).key;
   return key === 'all' || st === key || (key === 'todo' && st === 'nodrauk');
 };
 const countFor = (key: string) => sources.value.filter((s) => matchesFilter(s, key)).length;
@@ -155,6 +176,19 @@ const kpi = computed(() => {
     todo: all.filter((s) => stateOf(s).key === 'todo' || stateOf(s).key === 'nodrauk').length,
     waiting: sum(waiting.map((u) => u.allocated)),
     waitingCount: waiting.length,
+  };
+});
+// Kartu ringkasan Manager Unit: dana unitnya sendiri.
+const unitKpi = computed(() => {
+  const mine = sources.value.map(myUnit).filter((u): u is UnitRow => !!u?.allocated && !!u.unitStatus);
+  const by = (st: string) => mine.filter((u) => u.unitStatus === st);
+  return {
+    accepted: sum(by('DITERIMA').map((u) => u.allocated)),
+    acceptedCount: by('DITERIMA').length,
+    check: sum(by('MENUNGGU').map((u) => u.allocated)),
+    checkCount: by('MENUNGGU').length,
+    returned: sum(by('DIKEMBALIKAN').map((u) => u.allocated)),
+    returnedCount: by('DIKEMBALIKAN').length,
   };
 });
 const pctOf = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
@@ -268,7 +302,33 @@ defineExpose({ reload: load });
   <div class="alk-page">
     <AlertBanner v-if="loadError" variant="danger" title="Gagal" :message="loadError" @dismiss="loadError = ''" />
 
-    <section class="kpi-metric-row" aria-label="Ringkasan alokasi dana">
+    <section v-if="isUnitView" class="kpi-metric-row" aria-label="Ringkasan dana unit">
+      <article class="dropx-kpi-card kpi-grad-emerald">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Dana Diterima Unit</span>
+          <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-check-circle"></i></span>
+        </div>
+        <div class="kpi-value">{{ formatRupiah(unitKpi.accepted) }}</div>
+        <span class="kpi-foot">{{ unitKpi.acceptedCount }} alokasi sudah diterima, bisa dipakai untuk pengajuan</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-amber">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Perlu Dicek</span>
+          <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-user-edit"></i></span>
+        </div>
+        <div class="kpi-value">{{ formatRupiah(unitKpi.check) }}</div>
+        <span class="kpi-foot">{{ unitKpi.checkCount }} alokasi menunggu Anda terima atau kembalikan</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-ocean">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Dikembalikan ke Bendahara</span>
+          <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-replay"></i></span>
+        </div>
+        <div class="kpi-value">{{ formatRupiah(unitKpi.returned) }}</div>
+        <span class="kpi-foot">{{ unitKpi.returnedCount }} alokasi menunggu dibagi ulang Bendahara</span>
+      </article>
+    </section>
+    <section v-else class="kpi-metric-row" aria-label="Ringkasan alokasi dana">
       <article class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
           <span class="kpi-label">Dana Block Grant</span>
@@ -336,20 +396,34 @@ defineExpose({ reload: load });
             <tr>
               <th>Block Grant</th>
               <th>Diterima</th>
-              <th class="col-price">Dana</th>
-              <th class="col-price">Sudah dibagi</th>
-              <th class="col-price">Belum dibagi</th>
-              <th>Cek Manager Unit</th>
+              <template v-if="isUnitView">
+                <th class="col-price">Dana untuk unit</th>
+                <th>Diputuskan oleh</th>
+              </template>
+              <template v-else>
+                <th class="col-price">Dana</th>
+                <th class="col-price">Sudah dibagi</th>
+                <th class="col-price">Belum dibagi</th>
+                <th>Cek Manager Unit</th>
+              </template>
               <th>Status</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="s in visibleSources" :key="s.id" class="unit-row" :class="{ active: stateOf(s).key === 'todo', 'is-sorot': s.id === sorotId }" @click="openDetail(s)">
+            <tr v-for="s in visibleSources" :key="s.id" class="unit-row" :class="{ active: isUnitView ? unitStateOf(s).key === 'check' : stateOf(s).key === 'todo', 'is-sorot': s.id === sorotId }" @click="openDetail(s)">
               <td>
                 <div class="doc-no">{{ s.code }}</div>
                 <div class="cell-sub">{{ s.stage }} {{ s.fiscalYear }}</div>
               </td>
               <td>{{ formatDate(s.receivedDate) }}</td>
+              <template v-if="isUnitView">
+                <td class="col-price"><strong>{{ myUnit(s)?.allocated ? formatRupiah(myUnit(s)!.allocated!) : '-' }}</strong></td>
+                <td>
+                  <span v-if="myUnit(s)?.unitDecidedByName && myUnit(s)?.unitStatus !== 'MENUNGGU'">{{ myUnit(s)!.unitDecidedByName }}</span>
+                  <span v-else class="cell-sub">-</span>
+                </td>
+              </template>
+              <template v-else>
               <td class="col-price"><strong>{{ formatRupiah(s.amount ?? 0) }}</strong></td>
               <td class="col-price">{{ formatRupiah(s.allocated ?? 0) }}</td>
               <td class="col-price">{{ formatRupiah(s.remaining ?? 0) }}</td>
@@ -360,7 +434,8 @@ defineExpose({ reload: load });
                 </template>
                 <span v-else class="cell-sub">Belum dibagi</span>
               </td>
-              <td><span class="tag" :class="stateOf(s).tone">{{ stateOf(s).label }}</span></td>
+              </template>
+              <td><span class="tag" :class="rowState(s).tone">{{ rowState(s).label }}</span></td>
             </tr>
           </tbody>
         </table>
@@ -371,7 +446,7 @@ defineExpose({ reload: load });
       <template #header>
         <div v-if="detail" class="drawer-header-meta">
           <span class="doc-code-pill">{{ detail.code }}</span>
-          <span class="stage-badge" :class="stateOf(detail).tone"><span class="stage-dot"></span>{{ stateOf(detail).label }}</span>
+          <span class="stage-badge" :class="rowState(detail).tone"><span class="stage-dot"></span>{{ rowState(detail).label }}</span>
         </div>
       </template>
 
@@ -380,11 +455,24 @@ defineExpose({ reload: load });
           <h2 class="drawer-title">Dana {{ detail.stage }} {{ detail.fiscalYear }}</h2>
           <div class="drawer-meta-list">
             <span class="meta-item"><i class="pi pi-calendar"></i> Diterima: <strong>{{ formatDate(detail.receivedDate) }}</strong></span>
-            <span class="meta-item"><i class="pi pi-database"></i> Pagu DRAUK {{ detail.fiscalYear }}: <strong>{{ detail.drauk.totalPagu !== null ? formatRupiah(detail.drauk.totalPagu) : 'belum diimpor' }}</strong></span>
+            <span v-if="!isUnitView" class="meta-item"><i class="pi pi-database"></i> Pagu DRAUK {{ detail.fiscalYear }}: <strong>{{ detail.drauk.totalPagu !== null ? formatRupiah(detail.drauk.totalPagu) : 'belum diimpor' }}</strong></span>
+            <span v-else-if="myUnit(detail)" class="meta-item"><i class="pi pi-database"></i> Pagu DRAUK unit: <strong>{{ formatRupiah(myUnit(detail)!.pagu) }}</strong></span>
           </div>
         </div>
 
-        <div class="drawer-kpi-grid">
+        <div v-if="isUnitView && myUnit(detail)" class="drawer-kpi-grid">
+          <div class="dropx-kpi-card mini kpi-grad-navy">
+            <span class="kpi-label">Dana untuk Unit</span>
+            <div class="kpi-value">{{ myUnit(detail)!.allocated ? formatRupiah(myUnit(detail)!.allocated!) : '-' }}</div>
+            <span class="kpi-foot">Porsi {{ myUnit(detail)!.share.toLocaleString('id-ID') }}% dari pagu DRAUK</span>
+          </div>
+          <div class="dropx-kpi-card mini" :class="unitStateOf(detail).key === 'accepted' ? 'kpi-grad-emerald' : 'kpi-grad-amber'">
+            <span class="kpi-label">Status Unit</span>
+            <div class="kpi-value">{{ unitStateOf(detail).label }}</div>
+            <span class="kpi-foot">{{ unitStateOf(detail).key === 'check' ? 'Terima kalau nominalnya sesuai, kembalikan kalau tidak' : unitStateOf(detail).key === 'accepted' ? 'Dana bisa dipakai Staf Unit untuk pengajuan' : unitStateOf(detail).key === 'returned' ? 'Menunggu Bendahara membagi ulang' : 'Bendahara belum membagi dana ini' }}</span>
+          </div>
+        </div>
+        <div v-else class="drawer-kpi-grid">
           <div class="dropx-kpi-card mini kpi-grad-navy">
             <span class="kpi-label">Dana Block Grant</span>
             <div class="kpi-value">{{ formatRupiah(detail.amount ?? 0) }}</div>
@@ -406,8 +494,8 @@ defineExpose({ reload: load });
             <div class="section-title-wrap">
               <i class="pi pi-sitemap text-primary"></i>
               <div>
-                <h3>Pembagian per Unit</h3>
-                <p class="section-hint">Bagian tiap unit mengikuti porsi pagunya di DRAUK. Manager Unit mengecek lalu menerima atau mengembalikan.</p>
+                <h3>{{ isUnitView ? 'Bagian Unit Anda' : 'Pembagian per Unit' }}</h3>
+                <p class="section-hint">{{ isUnitView ? 'Nominal mengikuti porsi pagu unit Anda di DRAUK. Cek lalu terima, atau kembalikan ke Bendahara dengan catatan.' : 'Bagian tiap unit mengikuti porsi pagunya di DRAUK. Manager Unit mengecek lalu menerima atau mengembalikan.' }}</p>
               </div>
             </div>
           </div>
@@ -419,7 +507,7 @@ defineExpose({ reload: load });
                   <th class="money-col">Porsi</th>
                   <th class="money-col">Dibagi</th>
                   <th class="money-col">Terpakai</th>
-                  <th>Cek Manager Unit</th>
+                  <th>{{ isUnitView ? 'Status' : 'Cek Manager Unit' }}</th>
                 </tr>
               </thead>
               <tbody>
