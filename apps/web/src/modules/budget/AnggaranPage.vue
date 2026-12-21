@@ -206,8 +206,11 @@ onMounted(async () => {
     <div class="rev-top-bar">
       <div>
         <h1 class="rev-title">{{ isAlokasi ? 'Alokasi Dana' : 'Ringkasan DRAUK' }}</h1>
-        <p v-if="isAlokasi" class="rev-subtitle">
+        <p v-if="isAlokasi && canImport" class="rev-subtitle">
           Bendahara mengimpor DRAUK dan membagi dana block grant tiap triwulan ke unit. Manager Unit mengecek dana yang masuk ke unitnya.
+        </p>
+        <p v-else-if="isAlokasi" class="rev-subtitle">
+          Dana block grant yang dibagi Bendahara untuk unit Anda. Cek nominalnya, lalu terima supaya bisa dipakai untuk pengajuan, atau kembalikan kalau tidak sesuai.
         </p>
         <p v-else class="rev-subtitle">
           Pagu tiap unit mengikuti DRAUK yang diimpor Bendahara. Di sini terlihat dana yang sudah diterima unit, yang terpakai, dan sisanya.
