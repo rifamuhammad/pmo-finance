@@ -572,6 +572,11 @@ model Customer {
   code                String   @unique
   name                String
   organizationType    String   @default("CORPORATE")
+  /// Kategori pelanggan: BISNIS atau PERORANGAN.
+  category            String   @default("BISNIS")
+  /// Pelanggan Bisnis yang diketik manual saat membuat invoice belum lengkap datanya (PIC, kontak, alamat).
+  /// Selama belum lengkap, Buku Harian yang invoicenya ke pelanggan ini belum terkirim ke Bendahara.
+  dataComplete        Boolean  @default(true)
   taxCollectorProfile String   @default("FP_040_UMUM")
   taxIdNpwp           String?
   contactPerson       String
@@ -748,6 +753,29 @@ model CustomerInvoice {
   fakturPajak FakturPajak?
   payments Payment[]
   refunds  Refund[]
+  installments InvoiceInstallment[]
+}
+
+/// Jadwal pembayaran invoice: invoice selalu bernilai total, dibayar lewat DP (opsional), Termin 1..n,
+/// lalu Pelunasan (sisa). Tiap item dibayar oleh satu Buku Harian; nominalnya harus sama persis saat rekon.
+/// Invoice lama tanpa jadwal dianggap satu item Pelunasan; jadwalnya dibuat saat pertama kali ditautkan.
+model InvoiceInstallment {
+  id                String          @id @default(uuid())
+  customerInvoiceId String
+  customerInvoice   CustomerInvoice @relation(fields: [customerInvoiceId], references: [id], onDelete: Cascade)
+  /// Urutan 1..n di dalam invoice.
+  seq               Int
+  /// UANG_MUKA, TERMIN, PELUNASAN
+  stage             String
+  /// Termin ke-n (hanya untuk TERMIN).
+  terminNo          Int?
+  amount            Decimal         @db.Decimal(18, 2)
+  dueDate           DateTime
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  payments          Payment[]
+
+  @@unique([customerInvoiceId, seq])
 }
 
 model CustomerInvoiceLine {
@@ -768,12 +796,18 @@ model Payment {
   id                  String           @id @default(uuid())
   receiptNumber       String           @unique
   receiptType         String           @default("KUITANSI")
+  /// Invoice tertaut ke pelanggan Bisnis yang datanya belum lengkap: status Lengkapi Data Pelanggan,
+  /// belum terkirim ke Bendahara sampai Staf Unit melengkapi data pelanggan.
+  customerDataPending Boolean          @default(false)
   /// Pendapatan harian (FIN-30): Kwitansi terbit otomatis saat Final dengan nomor sendiri, nomor BH tetap.
   kwitansiNumber      String?          @unique
   kwitansiType        String?
   paymentStage        String           @default("PELUNASAN")
   customerInvoiceId   String?
   customerInvoice     CustomerInvoice? @relation(fields: [customerInvoiceId], references: [id])
+  /// Item jadwal invoice (DP / Termin ke-n / Pelunasan) yang dibayar catatan ini.
+  invoiceInstallmentId String?
+  invoiceInstallment  InvoiceInstallment? @relation(fields: [invoiceInstallmentId], references: [id], onDelete: SetNull)
   businessUnitId      String?
   businessUnit        BusinessUnit?    @relation(fields: [businessUnitId], references: [id])
   customerId          String?
@@ -854,6 +888,7 @@ model Payment {
   sourceLines PaymentSourceLine[]
 
   @@index([productServiceId])
+  @@index([invoiceInstallmentId])
 }
 
 /// FIN-30: rincian nominal pendapatan harian per sumber bayar. Bukti bayar disimpan di FileAttachment

@@ -28,6 +28,12 @@ function resolveTarget(module: string): AttachmentTarget {
   return target;
 }
 
+async function checkCanModify(req: Request, target: AttachmentTarget, documentType: string, entityId: string, action: 'upload' | 'delete') {
+  if (!target.canModify) return;
+  const reason = await target.canModify({ roleCode: req.user!.roleCode, documentType, entityId, action });
+  if (reason) throw new AppError(403, 'ATTACHMENT_NOT_ALLOWED', reason);
+}
+
 /** Dokumen harus ada dan, untuk role unit, milik unit akun. Selain itu dibalas 404 yang sama. */
 async function loadOwnedDocument(req: Request, target: AttachmentTarget, entityId: string) {
   const owner = await target.loadOwner(entityId);
@@ -99,6 +105,7 @@ attachmentsRouter.post('/', async (req, res, next) => {
       throw new AppError(400, 'UNKNOWN_DOCUMENT_TYPE', `Jenis lampiran untuk ${target.label}: ${target.documentTypes.join(', ')}.`);
     }
     const owner = await loadOwnedDocument(req, target, body.entityId);
+    await checkCanModify(req, target, body.documentType, body.entityId, 'upload');
 
     const saved = await saveAttachment({
       bucket: 'attachments',
@@ -159,6 +166,7 @@ attachmentsRouter.get('/:id/file', async (req, res, next) => {
 attachmentsRouter.delete('/:id', async (req, res, next) => {
   try {
     const { att, target, owner } = await loadAttachmentForRequest(req, 'upload');
+    await checkCanModify(req, target, att.documentType, att.entityId, 'delete');
     await removeAttachments('attachments', { id: att.id });
     await recordAuditLog({
       actorId: req.user!.userId,

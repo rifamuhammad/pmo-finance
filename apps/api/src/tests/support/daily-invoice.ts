@@ -14,7 +14,7 @@ const createdInvoiceIds: string[] = [];
 export async function linkTestInvoice(staffToken: string, paymentId: string) {
   const p = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
   if (p.customerInvoiceId) return p.customerInvoiceId;
-  const customer = await prisma.customer.findFirstOrThrow({ select: { id: true } });
+  const customer = await prisma.customer.findFirstOrThrow({ where: { dataComplete: true }, select: { id: true } });
   const inv = await prisma.customerInvoice.create({
     data: {
       docNumber: `UJI-LINK-${crypto.randomBytes(6).toString('hex')}`,

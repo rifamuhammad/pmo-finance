@@ -36,20 +36,6 @@ const isTreasurer = computed(() => roleCode.value === "BENDAHARA");
 const isGm = computed(() => roleCode.value === "GM_PMO");
 const unitScoped = computed(() => Boolean(d.value?.scope?.unitScoped));
 
-const ROLE_LABEL: Record<string, string> = {
-  GM_PMO: "GM PMO",
-  BENDAHARA: "Bendahara",
-  FINANCE_MANAGER: "Manajer Keuangan",
-  UNIT_MANAGER: "Manajer Unit",
-};
-const roleChip = computed(() => {
-  const label =
-    ROLE_LABEL[roleCode.value] ?? auth.user?.roleName ?? roleCode.value;
-  return unitScoped.value && d.value?.scope?.unitCode
-    ? `${label} · ${d.value.scope.unitCode}`
-    : `${label} · Semua unit`;
-});
-
 const anchorDate = computed(() => {
   if (period.value === "MONTHLY") return `${monthValue.value}-01`;
   if (period.value === "QUARTERLY")
@@ -556,7 +542,6 @@ const showActions = computed(
             {{ u.code }}
           </option>
         </select>
-        <span class="role-chip">{{ roleChip }}</span>
       </div>
     </section>
 
@@ -1401,17 +1386,6 @@ const showActions = computed(
   border-radius: 8px;
   font-size: 13px;
   color: #374151;
-}
-.role-chip {
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  padding: 0 12px;
-  border-radius: 9999px;
-  background: #eff6ff;
-  color: #034693;
-  font-size: 12px;
-  font-weight: 600;
 }
 
 .kpis {

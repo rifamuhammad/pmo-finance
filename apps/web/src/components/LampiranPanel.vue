@@ -12,12 +12,21 @@ const props = withDefaults(
     entityId: string;
     documentTypes?: Array<{ value: string; label: string }>;
     canUpload?: boolean;
+    // Hanya tampilkan lampiran yang jenisnya ada di documentTypes (satu dokumen dengan beberapa panel per pihak).
+    onlyListedTypes?: boolean;
+    // Tampilan satu baris setinggi input, untuk dipakai sebagai isian di dalam form.
+    compact?: boolean;
   }>(),
   {
+    compact: false,
+    onlyListedTypes: false,
     documentTypes: () => [{ value: 'SUPPORTING_DOC', label: 'Dokumen pendukung' }],
     canUpload: false,
   }
 );
+
+// Jumlah lampiran yang tampil, dikirim setiap daftar berubah (misalnya untuk syarat simpan di form induk).
+const emit = defineEmits<{ (e: 'change', count: number): void }>();
 
 interface Attachment {
   id: string;
@@ -39,6 +48,8 @@ const errorMsg = ref('');
 const docType = ref(props.documentTypes[0]?.value || 'SUPPORTING_DOC');
 const fileInput = ref<HTMLInputElement | null>(null);
 
+watch(() => items.value.length, (n) => emit('change', n), { immediate: true });
+
 const typeLabel = computed(() => Object.fromEntries(props.documentTypes.map((t) => [t.value, t.label])));
 
 async function load() {
@@ -47,7 +58,9 @@ async function load() {
   errorMsg.value = '';
   try {
     const qs = new URLSearchParams({ module: props.module, entityId: props.entityId });
-    items.value = (await apiFetch<Attachment[]>(`/reports/attachments?${qs.toString()}`)).data;
+    const all = (await apiFetch<Attachment[]>(`/reports/attachments?${qs.toString()}`)).data;
+    const listed = new Set(props.documentTypes.map((t) => t.value));
+    items.value = props.onlyListedTypes ? all.filter((a) => listed.has(a.documentType)) : all;
   } catch (err: any) {
     items.value = [];
     errorMsg.value = err.message || 'Gagal memuat lampiran.';
@@ -124,7 +137,26 @@ watch(() => [props.module, props.entityId], load, { immediate: true });
 </script>
 
 <template>
-  <div class="lp">
+  <div v-if="compact" class="lp-c-wrap">
+    <div class="lp-c" :class="{ empty: !items.length }">
+      <svg class="lp-c-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg>
+      <div class="lp-c-files">
+        <span v-if="loading" class="lp-c-placeholder">Memuat...</span>
+        <span v-else-if="!items.length" class="lp-c-placeholder">Belum ada file · JPG, PNG, WebP, atau PDF, maks 4 MB</span>
+        <span v-for="att in items" v-else :key="att.id" class="lp-c-chip">
+          <button type="button" class="lp-c-name" :title="att.displayName" @click="openFile(att)">{{ att.displayName }}</button>
+          <span class="lp-c-size">{{ size(att.sizeBytes) }}</span>
+          <button v-if="canUpload" type="button" class="lp-c-x" :disabled="busy" :aria-label="`Hapus ${att.displayName}`" @click="remove(att)">×</button>
+        </span>
+      </div>
+      <button v-if="canUpload" type="button" class="lp-c-btn" :disabled="busy" @click="fileInput?.click()">
+        {{ busy ? 'Mengunggah...' : items.length ? 'Tambah' : 'Unggah' }}
+      </button>
+      <input ref="fileInput" type="file" :accept="ACCEPT" class="lp-hidden" @change="onPick" />
+    </div>
+    <span v-if="errorMsg" class="lp-c-err" role="alert">{{ errorMsg }}</span>
+  </div>
+  <div v-else class="lp">
     <div v-if="errorMsg" class="lp-alert" role="alert">{{ errorMsg }}</div>
 
     <div v-if="canUpload" class="lp-upload">
@@ -169,4 +201,21 @@ watch(() => [props.module, props.entityId], load, { immediate: true });
 .lp-name:hover { text-decoration: underline; }
 .lp-name:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
 .lp-meta { font-size: 0.76rem; color: #64748b; }
+.lp-c-wrap { display: flex; flex-direction: column; gap: 4px; }
+.lp-c { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px 6px 5px 12px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; }
+.lp-c.empty { border-style: dashed; }
+.lp-c-icon { flex: none; color: #94a3b8; }
+.lp-c-files { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.lp-c-placeholder { font-size: 0.82rem; color: #94a3b8; }
+.lp-c-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 4px 3px 10px; border-radius: 999px; background: #eff6ff; border: 1px solid #dbeafe; }
+.lp-c-name { all: unset; cursor: pointer; color: #1d4ed8; font-size: 0.82rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+.lp-c-name:hover { text-decoration: underline; }
+.lp-c-name:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; border-radius: 4px; }
+.lp-c-size { font-size: 0.72rem; color: #64748b; white-space: nowrap; }
+.lp-c-x { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: none; border-radius: 999px; background: transparent; color: #64748b; font-size: 15px; line-height: 1; cursor: pointer; }
+.lp-c-x:hover:not(:disabled) { background: #fee2e2; color: #b91c1c; }
+.lp-c-btn { flex: none; height: 32px; padding: 0 12px; border: 1px solid #e5e7eb; border-radius: 6px; background: #f8fafc; color: #0b2144; font-size: 0.8rem; font-weight: 500; cursor: pointer; }
+.lp-c-btn:hover:not(:disabled) { background: #eef2f7; }
+.lp-c-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.lp-c-err { font-size: 0.74rem; color: #b91c1c; }
 </style>

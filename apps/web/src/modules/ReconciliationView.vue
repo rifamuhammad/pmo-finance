@@ -3,7 +3,7 @@ import { ref, computed, watch, onMounted } from "vue";
 import { useAuthStore } from "../stores/auth";
 import { useRoute } from "vue-router";
 import { apiFetch, downloadApiBlob } from "../services/api";
-import { formatRupiah, formatDate } from "../utils/format";
+import { formatRupiah, formatDate, formatDateTime } from "../utils/format";
 import StateBanner from "../components/StateBanner.vue";
 import ModalDialog from "../components/ModalDialog.vue";
 import AlertBanner from "../components/AlertBanner.vue";
@@ -179,8 +179,50 @@ const accountImports = computed(() => {
   );
 });
 
+// Riwayat upload mutasi (menu Mutasi Bank): daftar batch impor rekening terpilih, terbaru dulu.
+const historyModalOpen = ref(false);
+const historyPage = ref(1);
+const historyPageSize = ref(10);
+const paginatedImportHistory = computed(() => {
+  const start = (historyPage.value - 1) * historyPageSize.value;
+  return accountImports.value.slice(start, start + historyPageSize.value);
+});
+watch(selectedAccountId, () => {
+  historyPage.value = 1;
+});
+function viewImportFromHistory(imp: any) {
+  selectedImport.value = imp;
+  showAllImports.value = false;
+  lineStatusFilter.value = "ALL";
+  lineSearch.value = "";
+  historyModalOpen.value = false;
+}
+
+// Menu Mutasi Bank: tampilkan semua file upload rekening ini sekaligus, atau satu file saja.
+const showAllImports = ref(true);
+const viewAllImports = computed(() => mutasiOnly.value && showAllImports.value && accountImports.value.length > 0);
+const fileFilter = computed<string>({
+  get: () => (viewAllImports.value ? "ALL" : selectedImport.value?.id || "ALL"),
+  set: (v) => {
+    if (v === "ALL") {
+      showAllImports.value = true;
+      return;
+    }
+    showAllImports.value = false;
+    selectedImport.value = accountImports.value.find((x) => x.id === v) || selectedImport.value;
+  },
+});
+/** Baris mutasi yang ditampilkan: gabungan semua file (terbaru dulu) atau baris file terpilih. */
+const tableLines = computed<any[]>(() => {
+  if (!viewAllImports.value) return selectedImport.value?.lines || [];
+  return accountImports.value
+    .flatMap((imp) => (imp.lines || []).map((l: any) => ({ ...l, _fileName: imp.fileName, _importStatus: imp.status })))
+    .sort((a, b) => String(b.transactionDate).localeCompare(String(a.transactionDate)));
+});
+const lineLocked = (line: any) => (line._importStatus ?? selectedImport.value?.status) === "FINALIZED";
+
 const selectedImportStats = computed(() => {
-  const lines = selectedImport.value?.lines || [];
+  const lines = tableLines.value;
   let matched = 0;
   let unmatched = 0;
   let exception = 0;
@@ -211,7 +253,7 @@ const previewTotals = computed(() => {
 });
 
 const filteredStatementLines = computed(() => {
-  const lines = selectedImport.value?.lines || [];
+  const lines = tableLines.value;
   const q = lineSearch.value.trim().toLowerCase();
   return lines.filter((l: any) => {
     if (
@@ -231,7 +273,7 @@ const paginatedStatementLines = computed(() => {
   return filteredStatementLines.value.slice(start, start + reconPageSize.value);
 });
 
-watch([lineStatusFilter, lineSearch, () => selectedImport.value?.id], () => {
+watch([lineStatusFilter, lineSearch, () => selectedImport.value?.id, viewAllImports], () => {
   reconPage.value = 1;
 });
 
@@ -1135,7 +1177,10 @@ onMounted(loadReconciliation);
       <div class="recon-card-head">
         <div class="card-head-row">
           <div class="batch-meta-col">
-            <div class="batch-title-row">
+            <div v-if="viewAllImports" class="batch-title-row">
+              <span class="tag-pill info">{{ accountImports.length }} file</span>
+            </div>
+            <div v-else class="batch-title-row">
               <span class="mono-pill">{{ selectedImport.importNumber }}</span>
               <span
                 class="tag-pill"
@@ -1150,7 +1195,7 @@ onMounted(loadReconciliation);
               <span class="batch-period">{{ selectedImport.periodLabel }}</span>
             </div>
             <h2 class="card-title">
-              Mutasi Rekening Koran: {{ selectedImport.fileName }}
+              Mutasi Rekening Koran: {{ viewAllImports ? "Semua file" : selectedImport.fileName }}
             </h2>
             <span class="card-sub">
               Total {{ selectedImportStats.total }} baris &middot; Cocok:
@@ -1159,7 +1204,7 @@ onMounted(loadReconciliation);
               <strong>{{ selectedImportStats.unmatched }}</strong> &middot;
               Catatan Khusus:
               <strong>{{ selectedImportStats.exception }}</strong>
-              <template v-if="selectedImport.duplicateCount > 0">
+              <template v-if="!viewAllImports && selectedImport.duplicateCount > 0">
                 &middot; Duplikat dilewati:
                 <strong>{{ selectedImport.duplicateCount }}</strong>
               </template>
@@ -1168,7 +1213,32 @@ onMounted(loadReconciliation);
 
           <div class="batch-actions">
             <select
-              v-if="accountImports.length > 1"
+              v-if="mutasiOnly"
+              v-model="fileFilter"
+              class="pill-select batch-select"
+              aria-label="Tampilkan mutasi dari file"
+            >
+              <option value="ALL">Semua file ({{ accountImports.length }})</option>
+              <option v-for="imp in accountImports" :key="imp.id" :value="imp.id">
+                {{ imp.fileName }} · {{ imp.periodLabel }}
+              </option>
+            </select>
+            <button
+              v-if="mutasiOnly"
+              type="button"
+              class="history-btn"
+              title="Lihat riwayat upload mutasi bank rekening ini"
+              @click="historyModalOpen = true"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <polyline points="3 3 3 8 8 8" />
+                <polyline points="12 7 12 12 15 14" />
+              </svg>
+              Riwayat Upload
+            </button>
+            <select
+              v-if="!mutasiOnly && accountImports.length > 1"
               v-model="selectedImport"
               class="pill-select batch-select"
               aria-label="Pilih batch impor mutasi"
@@ -1197,6 +1267,7 @@ onMounted(loadReconciliation);
 
             <button
               v-if="
+                !viewAllImports &&
                 selectedImport.status !== 'FINALIZED' &&
                 auth.hasPermission('reconciliation:manage')
               "
@@ -1295,6 +1366,9 @@ onMounted(loadReconciliation);
                 <div class="cell-sub">
                   {{ formatDate(line.transactionDate) }}
                 </div>
+                <div v-if="viewAllImports" class="cell-sub file-sub" :title="line._fileName">
+                  {{ line._fileName }}
+                </div>
               </td>
               <td>
                 <div
@@ -1357,7 +1431,7 @@ onMounted(loadReconciliation);
                 <button
                   v-else-if="
                     mutasiOnly &&
-                    selectedImport.status !== 'FINALIZED' &&
+                    !lineLocked(line) &&
                     auth.hasPermission('reconciliation:manage')
                   "
                   type="button"
@@ -1535,6 +1609,94 @@ onMounted(loadReconciliation);
     </section>
 
     <!-- ==================== MODAL 1: UPLOAD / INPUT MUTASI BANK ==================== -->
+    <!-- Riwayat upload mutasi bank untuk rekening terpilih (menu Mutasi Bank), hanya untuk dicek -->
+    <ModalDialog
+      :open="historyModalOpen"
+      title="Riwayat Upload Mutasi Bank"
+      maxWidth="980px"
+      @close="historyModalOpen = false"
+    >
+      <div class="history-intro">
+        <span class="history-intro-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
+        </span>
+        <div>
+          <strong>{{ accountImports.length }} kali upload</strong> di
+          {{ getFriendlyAccountTitle(selectedAccount) }}
+          <div class="cell-sub">Klik Lihat untuk menampilkan baris mutasi dari upload tersebut.</div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="clean-table">
+          <thead>
+            <tr>
+              <th>No. Impor</th>
+              <th>Nama File</th>
+              <th>Periode</th>
+              <th>Diupload</th>
+              <th class="col-num">Baris</th>
+              <th class="col-num">Duplikat Dilewati</th>
+              <th>Status</th>
+              <th class="col-num">Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="imp in paginatedImportHistory"
+              :key="imp.id"
+              :class="{ 'history-active': !viewAllImports && imp.id === selectedImport?.id }"
+            >
+              <td><span class="mono-code">{{ imp.importNumber }}</span></td>
+              <td>{{ imp.fileName }}</td>
+              <td>{{ imp.periodLabel }}</td>
+              <td>
+                <div>{{ formatDateTime(imp.createdAt) }}</div>
+                <div class="cell-sub">{{ imp.importedByName }}</div>
+              </td>
+              <td class="col-num">{{ imp.totalLines }}</td>
+              <td class="col-num">
+                <span v-if="imp.duplicateCount > 0" class="history-dup">{{ imp.duplicateCount }}</span>
+                <span v-else class="cell-sub">0</span>
+              </td>
+              <td>
+                <span
+                  class="history-status"
+                  :class="imp.status === 'FINALIZED' ? 'is-final' : 'is-open'"
+                >
+                  <span class="history-dot" aria-hidden="true"></span>
+                  {{ imp.status === "FINALIZED" ? "Terkunci Resmi" : "Sedang Dicocokkan" }}
+                </span>
+              </td>
+              <td class="col-num">
+                <span v-if="!viewAllImports && imp.id === selectedImport?.id" class="history-shown">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+                  Ditampilkan
+                </span>
+                <button
+                  v-else
+                  type="button"
+                  class="mini-action-btn navy"
+                  @click="viewImportFromHistory(imp)"
+                >
+                  Lihat
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <TablePagination
+        v-model:page="historyPage"
+        v-model:pageSize="historyPageSize"
+        :total-items="accountImports.length"
+        item-label="upload"
+      />
+    </ModalDialog>
+
     <ModalDialog
       :open="importModalOpen"
       title="Upload & Pratinjau Mutasi Rekening Koran"
@@ -2499,6 +2661,43 @@ onMounted(loadReconciliation);
     0 1px 2px -1px rgba(0, 0, 0, 0.05);
 }
 
+.file-sub {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.history-active td {
+  background: #eff6ff;
+}
+.history-btn {
+  display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 14px;
+  border: 1px solid #034693; border-radius: 8px; background: #034693; color: #ffffff;
+  font-size: 0.8rem; font-weight: 650; cursor: pointer; white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.history-btn:hover { background: #02386f; border-color: #02386f; }
+.history-intro {
+  display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding: 12px 14px;
+  border-radius: 12px; background: linear-gradient(135deg, #eff6ff, #f8fafc); border: 1px solid #dbeafe;
+  font-size: 0.86rem; color: #0f172a;
+}
+.history-intro-icon {
+  width: 36px; height: 36px; flex-shrink: 0; border-radius: 10px; background: #034693; color: #fff;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.history-status {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 9999px;
+  font-size: 0.74rem; font-weight: 650; white-space: nowrap;
+}
+.history-status.is-open { background: #fef3c7; color: #92400e; }
+.history-status.is-final { background: #dcfce7; color: #166534; }
+.history-dot { width: 7px; height: 7px; border-radius: 9999px; background: currentColor; }
+.history-dup {
+  display: inline-block; min-width: 22px; padding: 1px 7px; border-radius: 9999px;
+  background: #fee2e2; color: #b91c1c; font-weight: 700; font-size: 0.75rem; text-align: center;
+}
+.history-shown { display: inline-flex; align-items: center; gap: 4px; color: #047857; font-size: 0.78rem; font-weight: 650; }
 .table-card-flush {
   padding: 0;
   overflow: hidden;

@@ -3852,7 +3852,7 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
               description: 'Ruang Rapat 2 Ruangan x 3 Hari',
               quantity: 2,
               duration: 3,
-              durationUnit: 'Hari',
+              durationUnit: 'HRI',
               unitPrice: 1000000,
             },
           ],
