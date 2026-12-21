@@ -72,6 +72,7 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/penerimaan/laporan')) return 'rev-laporan';
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
   if (p.startsWith('/pengeluaran/master')) return 'out-master';
+  if (p.startsWith('/pengeluaran/pengaturan')) return 'out-pengaturan';
   if (p.startsWith('/budgets')) return 'budgets';
   if (/^\/pengeluaran\/(pengajuan|pengadaan|pencatatan|buku-pajak)/.test(p)) return 'out-belanja';
   if (p.startsWith('/pengeluaran/block-grant')) return 'out-recon';
@@ -416,6 +417,10 @@ const sidebarSections = computed<SidebarSection[]>(() => {
               : []),
           ],
         },
+        // Honorarium bulanan punya menu sendiri, terpisah dari Belanja (pengadaan ke vendor). Dipakai HRD, Manager Keuangan, GM, Bendahara, dan Pajak.
+        ...(['costrequest:view', 'procurement:view', 'procurement:approve', 'accounting:view', 'expense:view'].some((p) => auth.hasPermission(p))
+          ? [{ id: 'out-honorarium', label: 'Honorarium', to: '/pengeluaran/honorarium', icon: 'users' }]
+          : []),
         {
           id: 'out-laporan',
           label: 'Riwayat dan Laporan',
@@ -439,6 +444,11 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             { id: 'out-master-vendor', label: 'Vendor', to: '/pengeluaran/master/vendor', icon: 'tag', permission: 'procurement:view' },
             { id: 'out-master-coa', label: 'Akun Beban', to: '/pengeluaran/master/coa', icon: 'list', permission: 'accounting:view' },
             { id: 'out-master-bank', label: 'Rekening Bank', to: '/pengeluaran/master/bank', icon: 'card', permission: 'reconciliation:view' },
+            ...(['costrequest:view', 'procurement:view', 'procurement:approve', 'accounting:view', 'expense:view'].some((p) => auth.hasPermission(p))
+              ? [
+                  { id: 'out-master-karyawan', label: 'Karyawan', to: '/pengeluaran/master/karyawan', icon: 'users' },
+                ]
+              : []),
           ],
         },
       ],
@@ -447,6 +457,19 @@ const sidebarSections = computed<SidebarSection[]>(() => {
       id: 'sistem-out',
       title: 'SISTEM',
       items: [
+        // Pengaturan hanya untuk yang boleh mengubah: Manager Keuangan (dan Super Admin).
+        ...(auth.hasPermission('procurement:approve') && auth.hasAnyRole('FINANCE_MANAGER', 'SUPER_ADMIN')
+          ? [
+              {
+                id: 'out-pengaturan',
+                label: 'Pengaturan',
+                icon: 'settings',
+                children: [
+                  { id: 'out-pengaturan-honorarium', label: 'Aturan Hitung Honorarium', to: '/pengeluaran/pengaturan/honorarium', icon: 'users' },
+                ],
+              },
+            ]
+          : []),
         {
           id: 'admin',
           label: 'Manajemen Akses',
@@ -545,6 +568,10 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     return base;
   }
   const belanja: Record<string, string> = { '/pengeluaran/pengajuan': 'Pengajuan Cost', '/pengeluaran/pengadaan': 'Pengadaan', '/pengeluaran/pencatatan': 'Pembayaran', '/pengeluaran/buku-pajak': 'Buku Pajak' };
+  if (route.path === '/pengeluaran/honorarium') {
+    base.push({ label: 'Honorarium' });
+    return base;
+  }
   if (belanja[route.path]) {
     base.push({ label: 'Belanja' });
     base.push({ label: belanja[route.path] });
@@ -575,9 +602,14 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     base.push({ label: sec === 'aging' ? 'Aging Piutang' : 'Realisasi RAB' });
     return base;
   }
+  if (route.path.startsWith('/pengeluaran/pengaturan')) {
+    base.push({ label: 'Pengaturan' });
+    base.push({ label: 'Aturan Hitung Honorarium' });
+    return base;
+  }
   if (route.path.startsWith('/pengeluaran/master')) {
-    const sec = String(route.params.section || 'unit');
-    const labels: Record<string, string> = { unit: 'Unit Bisnis', vendor: 'Vendor', coa: 'Akun Beban', bank: 'Rekening Bank' };
+    const sec = String(route.params.section || route.path.split('/').pop() || 'unit');
+    const labels: Record<string, string> = { unit: 'Unit Bisnis', vendor: 'Vendor', coa: 'Akun Beban', bank: 'Rekening Bank', karyawan: 'Karyawan' };
     base.push({ label: 'Master Pengeluaran' });
     base.push({ label: labels[sec] ?? 'Unit Bisnis' });
     return base;

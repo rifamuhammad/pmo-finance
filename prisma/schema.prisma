@@ -1451,6 +1451,11 @@ model Employee {
   bpjsKesehatanNo       String?
   bpjsKetenagakerjaanNo String?
   status                String        @default("ACTIVE") // ACTIVE, ON_LEAVE, RESIGNED
+  // Honorarium: nama persis di mesin absen (kalau beda dari fullName), kelompok pos DRAUK, tanggal keluar, ikut BPJS.
+  absenName             String?
+  honorGroup            String        @default("KARYAWAN") // GM_MANAGER, KARYAWAN, PEGAWAI_UT
+  exitDate              DateTime?     @db.Date
+  ikutBpjs              Boolean       @default(true)
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @default(now()) @updatedAt
 
@@ -1625,4 +1630,167 @@ model TaxRemittance {
   createdAt     DateTime    @default(now())
 
   @@index([period, pphType])
+}
+
+// ------------------------------------------------------------------------------------------------
+// Honorarium bulanan karyawan PMO. Alur: HRD ajukan (upload absen) -> Manager Keuangan verifikasi
+// -> GM PMO sahkan -> Manager Keuangan pengesahan -> Bendahara catat bayar dan rekonsiliasi
+// -> Manager Keuangan approval rekonsiliasi -> Pajak unggah bukti PPh 21. Lihat modules/honorarium.
+// Pos DRAUK dan karyawan disimpan sebagai ID biasa (tanpa relasi) supaya model bersama tidak diubah.
+// ------------------------------------------------------------------------------------------------
+
+/// Parameter hitung honorarium (satu baris, id "default"). Persen memakai 2 angka desimal.
+model HonorariumSetting {
+  id              String   @id @default("default")
+  minHadir        Int      @default(20)
+  pembagiHari     Int      @default(30)
+  pajakPersen     Decimal  @default(5) @db.Decimal(5, 2)
+  bpjsKesPmo      Decimal  @default(4) @db.Decimal(5, 2)
+  bpjsKesKaryawan Decimal  @default(1) @db.Decimal(5, 2)
+  jhtPmo          Decimal  @default(3.7) @db.Decimal(5, 2)
+  jhtKaryawan     Decimal  @default(2) @db.Decimal(5, 2)
+  jpPmo           Decimal  @default(2) @db.Decimal(5, 2)
+  jpKaryawan      Decimal  @default(1) @db.Decimal(5, 2)
+  jkkJkmPmo       Decimal  @default(0.54) @db.Decimal(5, 2)
+  /// Batas upah iuran (rupiah). 0 = tanpa batas. BPJS Kesehatan dan JP dihitung dari gaji, paling tinggi batas ini.
+  batasUpahKes    Decimal  @default(12000000) @db.Decimal(18, 2)
+  batasUpahJp     Decimal  @default(11086300) @db.Decimal(18, 2)
+  /// Batas bawah upah BPJS Kesehatan = UMK Tangerang Selatan (rupiah). 0 = tanpa batas bawah. Gaji di bawahnya, iuran Kesehatan dihitung dari UMK.
+  upahMinKes      Decimal  @default(5556970) @db.Decimal(18, 2)
+  updatedByName   String?
+  updatedAt       DateTime @default(now()) @updatedAt
+}
+
+/// Satu pengajuan honorarium untuk satu bulan, semua unit.
+model Honorarium {
+  id                  String    @id @default(uuid())
+  docNumber           String    @unique
+  periodYear          Int
+  periodMonth         Int
+  businessUnitId      String // unit pengaju (Keuangan dan Umum)
+  budgetId            String // DRAUK unit pengaju, dasar rekening sumber pembayaran
+  status              String    @default("DRAFT")
+  /// Parameter yang dipakai saat dihitung, supaya perubahan Master tidak mengubah pengajuan lama.
+  parameter           Json
+  /// Pembebanan per unit dan kelompok: [{ unitKey, group, honorLineId, bpjsLineId }].
+  pembebanan          Json
+  totalGaji           Decimal   @default(0) @db.Decimal(18, 2)
+  totalPotongan       Decimal   @default(0) @db.Decimal(18, 2)
+  totalBruto          Decimal   @default(0) @db.Decimal(18, 2)
+  totalPph21          Decimal   @default(0) @db.Decimal(18, 2)
+  totalBpjsKaryawan   Decimal   @default(0) @db.Decimal(18, 2)
+  totalBpjsPmo        Decimal   @default(0) @db.Decimal(18, 2)
+  totalBersih         Decimal   @default(0) @db.Decimal(18, 2)
+  createdById         String
+  createdByName       String
+  submittedAt         DateTime?
+  revisiNote          String?
+  revisiByName        String?
+  mkApprovedByName    String?
+  mkApprovedAt        DateTime?
+  gmApprovedByName    String?
+  gmApprovedAt        DateTime?
+  pengesahanNo        String?
+  pengesahanByName    String?
+  pengesahanAt        DateTime?
+  paidAt              DateTime?
+  paidFromAccountId   String?
+  paymentRef          String?
+  paymentJournalId    String?
+  paidByName          String?
+  rekonTanggal        DateTime?
+  rekonRef            String?
+  rekonNote           String?
+  rekonByName         String?
+  rekonApprovedByName String?
+  rekonApprovedAt     DateTime?
+  rekonReturnNote     String?
+  pajakTanggalSetor   DateTime?
+  pajakNtpn           String?
+  pajakBuktiPotong    String?
+  pajakNote           String?
+  pajakByName         String?
+  pajakAt             DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  lines      HonorariumLine[]
+  absenFiles HonorariumAbsenFile[]
+  logs       HonorariumLog[]
+
+  @@unique([periodYear, periodMonth])
+  @@index([status])
+}
+
+/// Hasil hitung satu karyawan di satu pengajuan. Nama, unit, dan gaji disalin dari Master saat dihitung.
+model HonorariumLine {
+  id               String     @id @default(uuid())
+  honorariumId     String
+  honorarium       Honorarium @relation(fields: [honorariumId], references: [id], onDelete: Cascade)
+  employeeId       String
+  nama             String
+  businessUnitId   String?
+  unitLabel        String
+  jabatan          String
+  noKontrak        String?
+  kelompok         String
+  aturan           String // NORMAL atau PRORATA
+  gaji             Decimal    @db.Decimal(18, 2)
+  hariAktif        Int
+  hariKerja        Int
+  hadir            Int
+  izin             Int        @default(0)
+  sakit            Int        @default(0)
+  cuti             Int        @default(0)
+  alpa             Int        @default(0)
+  scanTidakLengkap Int        @default(0)
+  telatMenit       Int        @default(0)
+  potonganHari     Int        @default(0)
+  potongan         Decimal    @default(0) @db.Decimal(18, 2)
+  bruto            Decimal    @db.Decimal(18, 2)
+  pph21            Decimal    @db.Decimal(18, 2)
+  pph21Diubah      Boolean    @default(false)
+  bpjsKaryawan     Decimal    @default(0) @db.Decimal(18, 2)
+  bpjsPmo          Decimal    @default(0) @db.Decimal(18, 2)
+  /// Bagian BPJS Kesehatan dari bpjsKaryawan dan bpjsPmo. Sisanya BPJS Ketenagakerjaan (JHT, JP, JKK, JKM).
+  bpjsKesKaryawan  Decimal    @default(0) @db.Decimal(18, 2)
+  bpjsKesPmo       Decimal    @default(0) @db.Decimal(18, 2)
+  bersih           Decimal    @db.Decimal(18, 2)
+  honorLineId      String
+  bpjsLineId       String?
+  catatan          String?
+
+  @@index([honorariumId])
+  @@index([honorLineId])
+  @@index([bpjsLineId])
+}
+
+/// File tarikan mesin absen yang diunggah HRD. Isi file disimpan sebagai baris harian supaya bisa dilihat lagi.
+model HonorariumAbsenFile {
+  id             String     @id @default(uuid())
+  honorariumId   String
+  honorarium     Honorarium @relation(fields: [honorariumId], references: [id], onDelete: Cascade)
+  fileName       String
+  rowCount       Int
+  rows           Json
+  uploadedByName String
+  uploadedAt     DateTime   @default(now())
+
+  @@index([honorariumId])
+}
+
+/// Riwayat aksi pengajuan honorarium (siapa, kapan, catatan, perubahan PPh 21).
+model HonorariumLog {
+  id           String     @id @default(uuid())
+  honorariumId String
+  honorarium   Honorarium @relation(fields: [honorariumId], references: [id], onDelete: Cascade)
+  aksi         String
+  label        String
+  actorName    String
+  actorRole    String
+  catatan      String?
+  detail       Json?
+  createdAt    DateTime   @default(now())
+
+  @@index([honorariumId, createdAt])
 }
