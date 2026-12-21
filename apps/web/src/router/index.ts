@@ -23,6 +23,9 @@ import ReconciliationView from '../modules/ReconciliationView.vue';
 import BukuPajakPage from '../modules/laporan/BukuPajakPage.vue';
 import RingkasanPengeluaranPage from '../modules/costrequest/RingkasanPengeluaranPage.vue';
 import AntreanTugasPage from '../modules/costrequest/AntreanTugasPage.vue';
+import HonorariumPage from '../modules/honorarium/HonorariumPage.vue';
+import HonorariumMasterPage from '../modules/honorarium/HonorariumMasterPage.vue';
+import PengaturanPage from '../modules/pengaturan/PengaturanPage.vue';
 import AdminAuditView from '../modules/AdminAuditView.vue';
 
 export const router = createRouter({
@@ -96,6 +99,8 @@ export const router = createRouter({
         },
         // FIN-54: Buku Pajak di Pengeluaran. Izin dicek di API (report:view, accounting:view, atau procurement:finalize).
         { path: 'pengeluaran/buku-pajak', name: 'pengeluaran-buku-pajak', component: BukuPajakPage, meta: { title: 'Buku Pajak' } },
+        // Honorarium bulanan karyawan. Izin dicek di API (pengajuan cost, procurement, atau akuntansi).
+        { path: 'pengeluaran/honorarium', name: 'pengeluaran-honorarium', component: HonorariumPage, meta: { title: 'Honorarium' } },
         // FIN-58: modul Akuntansi ditunda (Coming Soon di halaman Pilih Modul). Halamannya tetap di repo.
         { path: 'laporan/buku-pajak', redirect: '/pengeluaran/buku-pajak' },
         { path: 'laporan/:rest(.*)*', redirect: '/' },
@@ -151,6 +156,11 @@ export const router = createRouter({
           component: PenerimaanLaporanView,
           meta: { title: 'Laporan Penerimaan', permission: 'revenue:view' },
         },
+        // Master untuk honorarium. Ditaruh sebelum rute master umum supaya tidak tertangkap :section.
+        { path: 'pengeluaran/master/karyawan', name: 'pengeluaran-master-karyawan', component: HonorariumMasterPage, meta: { title: 'Karyawan' } },
+        // Pengaturan Pengeluaran (angka acuan per bagian). Hanya Manager Keuangan yang mengubah, dicek di API.
+        { path: 'pengeluaran/pengaturan', redirect: '/pengeluaran/pengaturan/honorarium' },
+        { path: 'pengeluaran/pengaturan/:section(honorarium)', name: 'pengeluaran-pengaturan', component: PengaturanPage, meta: { title: 'Pengaturan', permission: 'procurement:approve' } },
         {
           // Izin dicek per bagian di dalam halaman (unit, vendor, akun beban, rekening bank).
           path: 'pengeluaran/master/:section?',
