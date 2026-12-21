@@ -45,6 +45,7 @@ interface DailyRevenue {
   rincianLabel: string;
   businessUnitId: string | null;
   productServiceId: string | null;
+  isAdhoc?: boolean;
   serviceSku: string | null;
   customerInvoiceId: string | null;
   invoiceDocNumber: string | null;
@@ -133,6 +134,9 @@ function emptyForm() {
     activityTitle: '',
     rincianLabel: '',
     productServiceId: '',
+    // Adhoc: layanan di luar DRAUK/RAB. Rincian diketik, Akun COA dipilih dari master (hanya Eksternal).
+    isAdhoc: false,
+    adhocAccountCode: '',
     notes: '',
   };
 }
@@ -203,7 +207,39 @@ async function loadServiceOptions(unitId: string | null | undefined) {
   }
 }
 
+/** Akun COA pendapatan untuk layanan adhoc. Dimuat saat mode adhoc pertama kali dibuka. */
+interface CoaOption {
+  code: string;
+  name: string;
+}
+const adhocCoaOptions = ref<CoaOption[]>([]);
+const adhocCoaSelectOptions = computed(() => adhocCoaOptions.value.map((c) => ({ code: c.code, optionLabel: `${c.code} · ${c.name}` })));
+async function loadAdhocCoaOptions() {
+  if (adhocCoaOptions.value.length) return;
+  try {
+    adhocCoaOptions.value = (await apiFetch<CoaOption[]>('/revenue/daily-revenues/adhoc-coa-options')).data;
+  } catch (err: any) {
+    serviceLoadError.value = err.message || 'Gagal memuat daftar Akun COA.';
+  }
+}
+function toggleAdhoc() {
+  form.value.isAdhoc = !form.value.isAdhoc;
+  if (form.value.isAdhoc) {
+    form.value.productServiceId = '';
+    void loadAdhocCoaOptions();
+  } else {
+    form.value.adhocAccountCode = '';
+  }
+}
+
 const form = ref(emptyForm());
+// Adhoc hanya untuk Eksternal: pindah ke Internal UT kembali ke Tarif Layanan.
+watch(
+  () => form.value.revenueType,
+  (t) => {
+    if (t !== 'EKSTERNAL' && form.value.isAdhoc) toggleAdhoc();
+  }
+);
 const rows = ref<SourceRow[]>([{ key: nextKey(), source: '', amount: 0 }]);
 const pendingProofs = ref<Record<number, FilePick>>({});
 const newDocs = ref<NewDoc[]>([]);
@@ -304,6 +340,8 @@ function fillFrom(data: DailyRevenue) {
     activityTitle: data.activityTitle || '',
     rincianLabel: data.rincianLabel || '',
     productServiceId: data.productServiceId || '',
+    isAdhoc: Boolean(data.isAdhoc),
+    adhocAccountCode: data.isAdhoc ? data.revenueAccountCode || '' : '',
     notes: data.notes || '',
   };
   rows.value = data.lines.length
@@ -333,8 +371,9 @@ watch(
       if (res.data.status === 'DRAFT' && auth.hasPermission('revenue:create')) {
         await Promise.all([loadServiceOptions(res.data.businessUnitId), loadCustomers()]);
         matchPayerToMaster();
+        if (form.value.isAdhoc) await loadAdhocCoaOptions();
         // Rincian lama yang namanya sama persis dengan layanan langsung terpilih.
-        if (!form.value.productServiceId && res.data.rincianLabel) {
+        if (!form.value.isAdhoc && !form.value.productServiceId && res.data.rincianLabel) {
           const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
           const hit = serviceOptions.value.find((o) => norm(o.name) === norm(res.data.rincianLabel) || norm(o.sku) === norm(res.data.rincianLabel));
           if (hit) form.value.productServiceId = hit.id;
@@ -424,7 +463,12 @@ function validate(): string {
   }
   if (form.value.payerMode === 'MANUAL' && form.value.payerName.trim().length < 3) return 'Isi nama pembayar minimal 3 huruf.';
   if (form.value.payerMode === 'MANUAL' && !form.value.payerKind) return 'Pilih kategori pembayar: Perorangan atau Bisnis.';
-  if (!form.value.productServiceId) return 'Pilih rincian layanan dari Tarif Layanan.';
+  if (form.value.isAdhoc) {
+    if (form.value.rincianLabel.trim().length < 2) return 'Isi nama layanan adhoc minimal 2 huruf.';
+    if (!form.value.adhocAccountCode) return 'Pilih Akun COA pendapatan untuk layanan adhoc.';
+  } else if (!form.value.productServiceId) {
+    return 'Pilih rincian layanan dari Tarif Layanan, atau klik Di luar DRAUK untuk layanan adhoc.';
+  }
   if (filledRows.value.length === 0) return 'Pilih sumber pembayaran dan isi nominalnya.';
   const bad = newDocs.value.find((d) => (d.name.trim() || d.file) && (d.name.trim().length < 2 || !d.file));
   if (bad) return 'Setiap dokumen pendukung wajib punya nama (minimal 2 huruf) dan file.';
@@ -446,8 +490,9 @@ function buildPayload() {
           newCustomer: { name: form.value.payerName.trim(), ...customerKindPayload(form.value.payerKind as CustomerKind) },
         }),
     activityTitle: form.value.activityTitle.trim(),
-    productServiceId: form.value.productServiceId,
-    rincianLabel: selectedService.value?.name ?? form.value.rincianLabel.trim(),
+    ...(form.value.isAdhoc
+      ? { isAdhoc: true, productServiceId: null, adhocAccountCode: form.value.adhocAccountCode, rincianLabel: form.value.rincianLabel.trim() }
+      : { productServiceId: form.value.productServiceId, rincianLabel: selectedService.value?.name ?? form.value.rincianLabel.trim() }),
     ...(form.value.notes.trim() ? { notes: form.value.notes.trim() } : {}),
     lines: filledRows.value.map((r) => ({ source: r.source, amount: toMoneyString(r.amount) })),
   };
@@ -641,9 +686,33 @@ async function onSubmit() {
             </div>
             <div class="ph-span-full ph-pair">
               <div class="ph-field">
-                <span>Rincian layanan <span class="ph-req">*</span></span>
+                <span class="ph-label-row">
+                  <span>
+                    Rincian layanan <span class="ph-req">*</span>
+                    <span v-if="form.isAdhoc" class="ph-adhoc-tag" title="Layanan di luar DRAUK/RAB">Adhoc</span>
+                  </span>
+                  <button v-if="canEdit && form.revenueType === 'EKSTERNAL'" type="button" class="ph-link-btn" @click="toggleAdhoc">
+                    {{ form.isAdhoc ? 'Pilih dari Tarif Layanan' : 'Di luar DRAUK (adhoc)' }}
+                  </button>
+                </span>
+                <template v-if="canEdit && form.isAdhoc">
+                  <input v-model="form.rincianLabel" type="text" class="input" maxlength="120" placeholder="Nama layanan adhoc, mis. Sewa Aula Tambahan" />
+                  <Select
+                    v-model="form.adhocAccountCode"
+                    :options="adhocCoaSelectOptions"
+                    optionLabel="optionLabel"
+                    optionValue="code"
+                    filter
+                    filterPlaceholder="Cari kode / nama akun..."
+                    emptyFilterMessage="Akun tidak ditemukan"
+                    placeholder="Pilih Akun COA pendapatan"
+                    class="ph-pv-select ph-adhoc-coa"
+                    aria-label="Akun COA layanan adhoc"
+                  />
+                  <small class="ph-svc-hint">Layanan di luar DRAUK/RAB. Realisasi masuk Eksternal unit; skema pajak mengikuti COA dan dicek Bendahara.</small>
+                </template>
                 <Select
-                  v-if="canEdit"
+                  v-else-if="canEdit"
                   v-model="form.productServiceId"
                   :options="serviceSelectOptions"
                   optionLabel="optionLabel"
@@ -658,11 +727,12 @@ async function onSubmit() {
                   aria-label="Rincian layanan"
                 />
                 <input v-else type="text" class="input" :value="form.rincianLabel" disabled />
-                <small v-if="selectedService" class="ph-svc-hint">
+                <small v-if="!canEdit && form.isAdhoc" class="ph-svc-hint">Akun COA {{ form.adhocAccountCode || entry?.revenueAccountCode || '-' }}</small>
+                <small v-if="selectedService && !form.isAdhoc" class="ph-svc-hint">
                   Akun COA {{ selectedService.revenueAccountCode }}<template v-if="selectedService.revenueAccountName"> · {{ selectedService.revenueAccountName }}</template>
                   · tarif {{ Number(selectedService.unitPrice).toLocaleString('id-ID') }} / {{ selectedService.unit }}
                 </small>
-                <small v-else-if="canEdit && legacyRincian" class="ph-svc-warn">Rincian lama "{{ legacyRincian }}" belum terhubung ke layanan. Pilih layanan yang sesuai.</small>
+                <small v-else-if="canEdit && legacyRincian && !form.isAdhoc" class="ph-svc-warn">Rincian lama "{{ legacyRincian }}" belum terhubung ke layanan. Pilih layanan yang sesuai.</small>
                 <small v-if="serviceLoadError" class="ph-svc-warn">{{ serviceLoadError }}</small>
               </div>
               <label class="ph-field">
@@ -862,6 +932,8 @@ async function onSubmit() {
 }
 .ph-svc-hint { font-size: 0.74rem; color: #64748b; margin-top: 2px; }
 .ph-svc-warn { font-size: 0.74rem; color: #b45309; margin-top: 2px; }
+.ph-adhoc-tag { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #fef3c7; color: #92400e; font-size: 0.68rem; font-weight: 700; vertical-align: middle; }
+.ph-adhoc-coa { margin-top: 6px; }
 .ph-pair { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); gap: 12px; align-items: start; }
 .ph-pv-select { width: 100%; min-width: 0; min-height: 44px; display: flex; align-items: center; border-radius: var(--radius-md) !important; border: 1px solid var(--border-subtle) !important; background: var(--bg-surface) !important; font-size: 0.9rem; box-shadow: none !important; }
 .ph-pv-select.p-focus { border-color: var(--focus-ring) !important; box-shadow: 0 0 0 3px rgba(3, 70, 147, 0.14) !important; }

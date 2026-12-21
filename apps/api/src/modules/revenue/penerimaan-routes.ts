@@ -3154,6 +3154,7 @@ async function loadMonthlyBukuHarianData(params: {
       taxInclusive: boolean;
       paymentProof: { id: string; displayName: string; mimeType: string; sizeBytes: number } | null;
       revenueType: string | null;
+      isAdhoc: boolean;
       kwitansiNumber: string | null;
       kwitansiType: string | null;
       customerDataPending: boolean;
@@ -3245,6 +3246,7 @@ async function loadMonthlyBukuHarianData(params: {
       status: p.status,
       // Lengkapi Data Pelanggan: pelanggan Bisnis baru di invoice belum dilengkapi Staf Unit.
       customerDataPending: Boolean(p.customerDataPending),
+      isAdhoc: Boolean(p.isAdhoc),
       invoiceCustomerId: inv?.customerId || null,
       // Item jadwal invoice yang dibayar catatan ini (DP / Termin ke-n / Pelunasan).
       invoiceInstallmentId: p.invoiceInstallmentId || null,

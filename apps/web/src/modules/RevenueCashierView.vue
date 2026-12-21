@@ -282,6 +282,14 @@ function lengkapiCreateNew() {
 }
 /** Jenis pendapatan Buku Harian yang sedang dilengkapi invoicenya: invoice baru harus berjenis sama. */
 const linkRevenueType = ref<'EKSTERNAL' | 'INTERNAL_UT' | null>(null);
+/** Invoice dari Buku Harian adhoc (layanan di luar DRAUK): baris tanpa layanan Tarif Layanan, COA dari Buku Harian. */
+const invoiceAdhoc = ref(false);
+watch(
+  () => entryModalOpen.value,
+  (open) => {
+    if (!open) invoiceAdhoc.value = false;
+  }
+);
 // Invoice yang sudah ada dan belum lunas (untuk DP, termin, pelunasan), termasuk yang belum disetujui Bendahara.
 const LINKABLE_INVOICE_STATUSES = ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE', 'SENT', 'PENDING_APPROVAL'];
 const linkableInvoices = computed(() => {
@@ -1259,8 +1267,9 @@ function formatTaxFootNote(taxScheme?: string | null, collector?: string | null)
   return formatCollectorShort(collector);
 }
 
+// Skema pajak sudah pasti: dari layanan Tarif Layanan, atau dari COA Buku Harian adhoc.
 const invoiceHasCatalogProduct = computed(() =>
-  invoiceForm.value.lines.some((l) => Boolean(l.productServiceId))
+  invoiceAdhoc.value || invoiceForm.value.lines.some((l) => Boolean(l.productServiceId))
 );
 
 const invoiceCustomerOptions = computed(() =>
@@ -2114,6 +2123,7 @@ function openCreateInvoice(fromOrder?: any) {
   invoiceProofFileName.value = '';
   linkDailyRevenueId.value = null;
   linkRevenueType.value = null;
+  invoiceAdhoc.value = false;
   openBukuHarianModal('INVOICE', { fromOrder });
 }
 
@@ -2125,6 +2135,7 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
   modalErrorMsg.value = '';
   entryMode.value = 'INVOICE';
   resetInvoiceForm();
+  invoiceAdhoc.value = Boolean(bhRaw.isAdhoc);
 
   const unitId = bhRaw.businessUnitId || operationalUnits.value[0]?.id || '';
   invoiceForm.value.businessUnitId = unitId;
@@ -2164,8 +2175,8 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
     addDaysIso(invoiceForm.value.dueInDays || 14)
   );
 
-  // Best-match Master Service for Line 1
-  const unitProds = products.value.filter((p) => p.isActive !== false && p.businessUnitId === unitId);
+  // Best-match Master Service for Line 1. Buku Harian adhoc tidak dicocokkan ke layanan mana pun.
+  const unitProds = invoiceAdhoc.value ? [] : products.value.filter((p) => p.isActive !== false && p.businessUnitId === unitId);
   const titleLow = String(bhRaw.activityTitle || '').trim().toLowerCase();
   const matchedProd =
     unitProds.find((p) => String(p.name || '').trim().toLowerCase() === titleLow) ||
@@ -2176,7 +2187,9 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
   invoiceForm.value.lines = [
     {
       productServiceId: matchedProd?.id || '',
-      description: bhRaw.activityTitle || matchedProd?.name || bhRaw.rincianLabel || 'Layanan Unit',
+      description: invoiceAdhoc.value
+        ? bhRaw.rincianLabel || bhRaw.activityTitle || 'Layanan Adhoc'
+        : bhRaw.activityTitle || matchedProd?.name || bhRaw.rincianLabel || 'Layanan Unit',
       quantity: 1,
       duration: 1,
       durationUnit: toSatuanCode(matchedProd?.unit),
@@ -2192,6 +2205,10 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
     invoiceForm.value.revenueAccountCode = matchedProd.revenueAccountCode;
     invoiceForm.value.taxScheme = matchedProd.taxScheme || invoiceForm.value.taxScheme;
     invoiceForm.value.taxInclusive = matchedProd.taxInclusive !== false;
+  } else if (invoiceAdhoc.value) {
+    // Adhoc: skema pajak mengikuti COA yang dipilih di Buku Harian (sama dengan server), dicek Bendahara saat rekonsiliasi.
+    handleInvoiceCoaChange();
+    invoiceForm.value.lines[0].durationUnit = toSatuanCode('Paket');
   }
   // FIN-70: nominal Buku Harian adalah uang bersih. Pelunasan: harga satuan dihitung mundur dari nominal itu.
   if (stage === 'PELUNASAN') {
@@ -2346,7 +2363,7 @@ function invoiceFormProblems(): string[] {
   const many = f.lines.length > 1;
   f.lines.forEach((l, i) => {
     const at = many ? `Baris ${i + 1}: ` : '';
-    if (!l.productServiceId) out.push(`${at}pilih Layanan dari Master Tarif.`);
+    if (!l.productServiceId && !invoiceAdhoc.value) out.push(`${at}pilih Layanan dari Master Tarif.`);
     if (String(l.description || '').trim().length < 2) out.push(`${at}isi Uraian Item minimal 2 huruf.`);
     if (!Number.isInteger(Number(l.quantity)) || Number(l.quantity) < 1) out.push(`${at}Jumlah harus bilangan bulat minimal 1.`);
     if (!/^[A-Z]{1,3}$/.test(toSatuanCode(l.durationUnit))) out.push(`${at}Satuan diisi 1 sampai 3 huruf, mis. PAX atau JAM.`);
@@ -2427,6 +2444,7 @@ async function submitCreateInvoice() {
     const linkId = linkDailyRevenueId.value;
     linkDailyRevenueId.value = null;
     linkRevenueType.value = null;
+    invoiceAdhoc.value = false;
     if (linkId) {
       // Lengkapi Invoice: tautkan invoice ke catatan harian, COA catatan ikut invoice.
       try {
@@ -3692,6 +3710,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                 <div class="payer-line">
                   <strong class="payer-name-trim" :title="item.payerName">{{ item.payerName }}</strong>
                   <span class="unit-mini-tag">{{ item.unitCode.replace('BU-', '') }}</span>
+                  <span v-if="item.raw.isAdhoc" class="adhoc-mini-tag" title="Layanan di luar DRAUK/RAB. Cek skema pajak sesuai COA.">Adhoc</span>
                 </div>
                 <div class="cell-sub desc-single" :title="formatActivitySub(item.activityTitle, item.rincianLabel)">
                   {{ formatActivitySub(item.activityTitle, item.rincianLabel) }}
@@ -4610,7 +4629,16 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             <div class="line-card-top" :class="{ 'has-del': invoiceForm.lines.length > 1 }">
               <div class="field">
                 <label>Layanan Master Tarif <span class="req-star">*</span></label>
+                <input
+                  v-if="invoiceAdhoc"
+                  type="text"
+                  class="input"
+                  value="Adhoc · di luar DRAUK"
+                  disabled
+                  title="Buku Harian adhoc: layanan tidak ada di Tarif Layanan. COA dan skema pajak mengikuti Buku Harian."
+                />
                 <Select
+                  v-else
                   v-model="line.productServiceId"
                   :options="invoiceCatalogOptions"
                   optionLabel="optionLabel"
@@ -7296,6 +7324,10 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
 .unit-mini-tag {
   display: inline-block; padding: 1px 7px; border-radius: 9999px;
   background: #f3f4f6; color: #4b5563; font-size: 11px; font-weight: 500;
+}
+.adhoc-mini-tag {
+  display: inline-block; padding: 1px 7px; border-radius: 9999px;
+  background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 600;
 }
 
 /* DropX True Borderless Soft Rounded-Full Status Pills */

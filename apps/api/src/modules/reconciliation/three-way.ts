@@ -315,6 +315,10 @@ function evaluate(
     grossAmount: fromCents(grossCents),
     result,
     rincianLabel: p.rincianLabel,
+    // Adhoc (di luar DRAUK): Bendahara mengecek skema pajak terhadap COA; kalau salah, dikembalikan ke Staf Unit.
+    isAdhoc: p.isAdhoc,
+    revenueAccountCode: p.revenueAccountCode,
+    taxScheme: p.taxScheme,
     receivedByName: p.receivedByName,
     paymentStage: p.paymentStage,
     reasons,

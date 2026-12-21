@@ -189,6 +189,9 @@ const dailyRevenueBodySchema = z
     activityTitle: z.string().trim().min(3, 'Uraian kegiatan wajib diisi.').max(300),
     rincianLabel: z.string().trim().min(2, 'Rincian wajib diisi.').max(120),
     productServiceId: idSchema.optional().nullable(),
+    // Pendapatan adhoc (di luar DRAUK/RAB): tanpa layanan Tarif Layanan, rincian diketik dan Akun COA dipilih dari master.
+    isAdhoc: z.boolean().optional(),
+    adhocAccountCode: z.string().trim().max(20).optional().nullable(),
     customerId: idSchema.optional().nullable(),
     // Nama pembayar yang belum ada di Master Pelanggan: diketik manual dengan kategori, langsung tersimpan ke master.
     newCustomer: newCustomerSchema.optional().nullable(),
@@ -203,6 +206,17 @@ const dailyRevenueBodySchema = z
   })
   .strict()
   .superRefine((val, ctx) => {
+    if (val.isAdhoc) {
+      if (val.revenueType !== 'EKSTERNAL') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['isAdhoc'], message: 'Pendapatan adhoc hanya untuk jenis Eksternal.' });
+      }
+      if (val.productServiceId) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['productServiceId'], message: 'Pendapatan adhoc tidak memakai layanan dari Tarif Layanan.' });
+      }
+      if (!val.adhocAccountCode) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['adhocAccountCode'], message: 'Pilih Akun COA pendapatan untuk layanan adhoc.' });
+      }
+    }
     const seen = new Set<string>();
     val.lines.forEach((line, i) => {
       if (seen.has(line.source)) {
@@ -406,6 +420,17 @@ async function invoiceTaxShare(tx: any, invoice: any, grossStr: string, paymentI
   };
 }
 
+/** Akun COA yang boleh dipilih untuk pendapatan adhoc: akun pendapatan resmi 12 digit berawalan 4, aktif, bukan akun induk. */
+const ADHOC_COA_WHERE = { type: 'REVENUE', isActive: true, isControlAccount: false, code: { startsWith: '4' } } as const;
+const isOfficialRevenueCode = (code: string) => /^4\d{11}$/.test(code);
+
+async function assertAdhocRevenueAccount(tx: any, code: string | null | undefined): Promise<string> {
+  const c = String(code ?? '').trim();
+  const coa = c && isOfficialRevenueCode(c) ? await tx.chartOfAccount.findFirst({ where: { ...ADHOC_COA_WHERE, code: c } }) : null;
+  if (!coa) throw new AppError(400, 'ADHOC_COA_INVALID', `Akun COA ${c || '-'} bukan akun pendapatan aktif. Pilih dari daftar Akun COA pendapatan.`);
+  return coa.code;
+}
+
 /** Hitung semua kolom turunan (total, pajak, metode, rekening) dari input. Dipakai saat buat dan ubah Draft. */
 async function buildDerivedFields(
   tx: any,
@@ -423,6 +448,9 @@ async function buildDerivedFields(
     throw new AppError(400, 'PRODUCT_UNIT_MISMATCH', `Layanan ${prod.sku} bukan milik unit ${unit.code}. Pilih layanan dari Tarif Layanan unit ini.`);
   }
   if (input.customerId && !customer) throw new AppError(400, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
+  const isAdhoc = Boolean(input.isAdhoc);
+  // Sudah berinvoice: COA mengikuti invoice, jadi COA adhoc tidak perlu diperiksa lagi.
+  const adhocCoa = isAdhoc && !input.customerInvoiceId ? await assertAdhocRevenueAccount(tx, input.adhocAccountCode) : null;
   const invoice = input.customerInvoiceId
     ? await loadLinkableInvoice(tx, unit.id, input.customerInvoiceId, { allowPending: overrides?.allowPendingInvoice })
     : null;
@@ -435,6 +463,7 @@ async function buildDerivedFields(
     overrides?.revenueAccountCode?.trim() ||
     invoice?.revenueAccountCode ||
     prod?.revenueAccountCode ||
+    adhocCoa ||
     getDefaultRevenueCoaForUnit(unit.code);
   const taxScheme = normalizeTaxScheme(
     overrides?.taxScheme || (invoice ? invoice.taxScheme : null) || prod?.taxScheme || getDefaultTaxSchemeForCoa(coaCode, unit.code)
@@ -477,6 +506,7 @@ async function buildDerivedFields(
     // Kalau layanan dipilih, rincian = nama layanan di master supaya laporan per layanan konsisten.
     rincianLabel: prod ? prod.name : input.rincianLabel,
     productServiceId: prod?.id ?? null,
+    isAdhoc,
     customerId: input.customerId || invoice?.customerId || null,
     customerInvoiceId: invoice?.id ?? null,
     externalInvoiceNo: input.externalInvoiceNo || null,
@@ -565,6 +595,7 @@ function serialize(payment: any, proofs: Map<string, any>, docs?: Map<string, Su
     activityTitle: payment.activityTitle,
     rincianLabel: payment.rincianLabel,
     productServiceId: payment.productServiceId ?? null,
+    isAdhoc: Boolean(payment.isAdhoc),
     serviceSku: payment.productService?.sku ?? null,
     serviceName: payment.productService?.name ?? null,
     customerId: payment.customerId,
@@ -822,6 +853,18 @@ dailyRevenueRouter.get('/service-options', requirePermission('revenue:create'), 
       })),
       meta: { total: rows.length, requestId: req.requestId },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Akun COA pendapatan untuk layanan adhoc (di luar DRAUK). COA baru tidak bisa dibuat dari sini. */
+dailyRevenueRouter.get('/adhoc-coa-options', requirePermission('revenue:create'), async (req, res, next) => {
+  try {
+    z.object({}).strict().parse(req.query);
+    const rows = await prisma.chartOfAccount.findMany({ where: ADHOC_COA_WHERE, select: { code: true, name: true }, orderBy: { code: 'asc' } });
+    const data = rows.filter((r) => isOfficialRevenueCode(r.code));
+    res.json({ success: true, data, meta: { total: data.length, requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
@@ -1124,6 +1167,8 @@ export async function linkInvoiceToDailyRevenue(
         activityTitle: before.activityTitle ?? '',
         rincianLabel: before.rincianLabel ?? '',
         productServiceId: before.productServiceId ?? null,
+        isAdhoc: before.isAdhoc,
+        adhocAccountCode: before.revenueAccountCode,
         // Pelanggan mengikuti invoice.
         customerId: null,
         customerInvoiceId: body.customerInvoiceId,

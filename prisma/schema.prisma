@@ -834,6 +834,9 @@ model Payment {
   /// Layanan dari master Tarif Layanan yang dipilih di Buku Harian. Rincian dan Akun COA mengikuti layanan ini.
   productServiceId    String?
   productService      ProductService?  @relation(fields: [productServiceId], references: [id], onDelete: SetNull)
+  /// Pendapatan adhoc: layanan di luar DRAUK/RAB, tidak ada di Tarif Layanan. Rincian diketik Staf Unit dan
+  /// Akun COA dipilih dari master. Hanya Eksternal; realisasinya ikut capaian unit tapi dipisah di laporan.
+  isAdhoc             Boolean          @default(false)
   revenueAccountCode  String?
   externalInvoiceNo   String?
   taxScheme           String           @default("PPN12_PMK131")
