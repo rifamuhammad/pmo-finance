@@ -5,6 +5,7 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, formatIdrCompact, compactParts, shortActorName } from '../../shared/notifications.js';
 import { AppError, enforceUnitScope, enforceSeparationOfDuties } from '../../middleware/auth.js';
 import { releasedCentsForBudget } from '../budget/blockGrantAllocation.js';
+import { honorReservedRows } from '../honorarium/reserved.js';
 
 /**
  * Alur pengajuan sampai pencatatan pengeluaran, satu dokumen dari awal sampai selesai (disepakati Syah, 9 Des 2026):
@@ -178,7 +179,12 @@ export async function unitFunds(db: Db, budgetId: string, excludeRequestId?: str
   const budget = await db.budget.findUniqueOrThrow({ where: { id: budgetId }, select: { totalCommitted: true, totalActual: true } });
   const released = await releasedCentsForBudget(db, budgetId);
   const used = toCents(budget.totalCommitted) + toCents(budget.totalActual);
-  const reserved = (await reservedItems(db, { budgetLine: { budgetId } }, excludeRequestId)).reduce((s, i) => s + toCents(i.totalAmount), 0n);
+  // Honorarium yang sudah disetujui Manager Keuangan ikut memesan dana.
+  const rows = [
+    ...(await reservedItems(db, { budgetLine: { budgetId } }, excludeRequestId)),
+    ...(await honorReservedRows(db, { budgetId }, excludeRequestId)),
+  ];
+  const reserved = rows.reduce((s, i) => s + toCents(i.totalAmount), 0n);
   return { released, used, reserved, available: released - used - reserved };
 }
 
@@ -191,7 +197,10 @@ type ShiftLike = { fromLineId: string; toLineId: string; amount: Prisma.Decimal;
  */
 export async function lineFunds(db: Db, lineIds: string[], excludeRequestId?: string, ownShifts: ShiftLike[] = []) {
   const lines = await db.budgetLine.findMany({ where: { id: { in: lineIds } } });
-  const reserved = await reservedItems(db, { budgetLineId: { in: lineIds } }, excludeRequestId);
+  const reserved = [
+    ...(await reservedItems(db, { budgetLineId: { in: lineIds } }, excludeRequestId)),
+    ...(await honorReservedRows(db, { lineIds }, excludeRequestId)),
+  ];
   const others = await db.costRequestShift.findMany({
     where: {
       appliedAt: null,
