@@ -1,8 +1,11 @@
+import { notYetForReviewerWhere } from './review-visibility.js';
+import { findOrCreateManualCustomer, newCustomerSchema } from './customer-manual.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents, addMoney, subMoney, mulMoney } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
+import { assertActiveBusinessUnit } from '../../shared/business-unit.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import {
   pushNotification,
@@ -13,8 +16,15 @@ import {
   compactParts,
 } from '../../shared/notifications.js';
 import { AppError, requirePermission, enforceUnitScope } from '../../middleware/auth.js';
+import { createSchedule, ensureInstallments, replaceSchedule, scheduleInputSchema, scheduleView, stageLabel } from './installments.js';
+import { isUnitScopedRole } from '../master/syncRoles.js';
+
+/** FIN-37: persetujuan dan finalisasi pendapatan dipegang Bendahara (sebelumnya Manager Keuangan). */
+export const REVENUE_APPROVER_ROLE = 'BENDAHARA';
 import {
   computePtnbhRevenueTax,
+  solvePtnbhAmountForNet,
+  utRemitFromAmounts,
   normalizeTaxScheme,
   normalizeCollectorProfile,
   terbilangRupiah,
@@ -24,6 +34,8 @@ import {
   buildAgingReceivablesWorkbook,
   type BukuHarianRowExport,
 } from './penerimaan-export.js';
+import { loadRevenueTargetsForPeriod, currentJakartaPeriod } from './revenue-target.js';
+import { parseReceivableKind, receivableKindOf, receivableKindWhere, type ReceivableKind } from './receivables.js';
 import {
   savePaymentProofFromDataUrl,
   loadPaymentProofBinary,
@@ -64,7 +76,7 @@ async function resolveSafeCoa(tx: any, preferred: string, fallback: string): Pro
   return fb ? fallback : preferred;
 }
 
-async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM' | 'TT' | 'BH', refDate = new Date()): Promise<string> {
+export async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM' | 'TT' | 'BH', refDate = new Date()): Promise<string> {
   const mm = String(refDate.getMonth() + 1).padStart(2, '0');
   const yyyy = refDate.getFullYear();
   if (kind === 'INV') {
@@ -87,11 +99,17 @@ async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM' | 'TT
     return docNumber;
   }
 
-  const rows = await tx.payment.findMany({ select: { receiptNumber: true } });
+  // Antre per transaksi supaya dua finalisasi bersamaan tidak mendapat nomor yang sama.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('payment-official-doc-no'))`;
+  // Nomor Kwitansi pendapatan harian disimpan di kwitansiNumber (nomor BH tetap), jadi ikut dihitung.
+  const rows = await tx.payment.findMany({ select: { receiptNumber: true, kwitansiNumber: true } });
+  const numbers: string[] = rows.flatMap((r: { receiptNumber: string; kwitansiNumber: string | null }) =>
+    r.kwitansiNumber ? [r.receiptNumber, r.kwitansiNumber] : [r.receiptNumber]
+  );
   const isBhKind = kind === 'BH';
   let maxSeq = 0;
-  for (const r of rows) {
-    const s = String(r.receiptNumber || '');
+  for (const num of numbers) {
+    const s = String(num || '');
     const rowIsBh = /^No\.\d+\/BH\//i.test(s);
     if (isBhKind !== rowIsBh) continue;
     const m = s.match(/^No\.(\d+)\//i) || s.match(/^[A-Z]+-\d{4}-(\d+)$/i);
@@ -103,14 +121,36 @@ async function generateOfficialDocNo(tx: any, kind: 'INV' | 'KU' | 'KU-UM' | 'TT
   const prefix = kind === 'BH' ? 'BH' : kind === 'KU-UM' ? 'KU-UM' : kind === 'TT' ? 'TT' : 'KU';
   let seq = maxSeq + 1;
   let receiptNumber = `No.${String(seq).padStart(3, '0')}/${prefix}/PMO/${mm}-${yyyy}`;
-  while (await tx.payment.findUnique({ where: { receiptNumber }, select: { id: true } })) {
+  while (await tx.payment.findFirst({ where: { OR: [{ receiptNumber }, { kwitansiNumber: receiptNumber }] }, select: { id: true } })) {
     seq++;
     receiptNumber = `No.${String(seq).padStart(3, '0')}/${prefix}/PMO/${mm}-${yyyy}`;
   }
   return receiptNumber;
 }
 
-function getDefaultRevenueCoaForUnit(unitCode?: string | null): string {
+/**
+ * FIN-30: Kwitansi pendapatan harian. Terbit otomatis saat Final dengan nomor sendiri (nomor BH tetap).
+ * Jenisnya mengikuti tahap bayar: DP dan Termin = Kwitansi Uang Muka (KU-UM), Pelunasan = Kwitansi (KU).
+ * Pembayaran yang membuat invoice lunas (misalnya termin terakhir) terbit sebagai Kwitansi (KU).
+ * Dipanggil setelah jurnal pelunasan diposting, jadi sisa tagihan invoice sudah dikurangi catatan ini.
+ * Tidak menerbitkan ulang kalau sudah ada.
+ */
+export async function issueDailyKwitansi(
+  tx: any,
+  payment: { id: string; paymentStage: string | null; paymentDate: Date | null; kwitansiNumber?: string | null; customerInvoiceId?: string | null }
+) {
+  if (payment.kwitansiNumber) return tx.payment.findUniqueOrThrow({ where: { id: payment.id } });
+  const inv = payment.customerInvoiceId
+    ? await tx.customerInvoice.findUnique({ where: { id: payment.customerInvoiceId }, select: { balanceDue: true } })
+    : null;
+  const settlesInvoice = Boolean(inv) && toCents(inv.balanceDue) <= 0n;
+  const partial = payment.paymentStage === 'UANG_MUKA' || payment.paymentStage === 'TERMIN';
+  const kwitansiType = partial && !settlesInvoice ? 'KUITANSI_UM' : 'KUITANSI';
+  const kwitansiNumber = await generateOfficialDocNo(tx, kwitansiType === 'KUITANSI_UM' ? 'KU-UM' : 'KU', payment.paymentDate || new Date());
+  return tx.payment.update({ where: { id: payment.id }, data: { kwitansiNumber, kwitansiType } });
+}
+
+export function getDefaultRevenueCoaForUnit(unitCode?: string | null): string {
   if (unitCode === 'BU-MICE') return '420301070200';
   if (unitCode === 'BU-KLINIK') return '420301069900';
   if (unitCode === 'BU-ITS') return '420301040200';
@@ -123,12 +163,13 @@ function getDeferredCoaForUnit(unitCode?: string | null): string {
   return '210401020900';
 }
 
-// Target RAB Pendapatan Cash-Earning Resmi (Sumber: COA PMO per Unit 5 sheet v4.xlsx - Sheet RAB Pendapatan 2027)
-const OFFICIAL_UNIT_RAB_TARGETS: Record<string, { unitName: string; annualTarget: number; internalValuation: number }> = {
-  'BU-MICE': { unitName: 'Divisi MICE (Wisma, Ballroom & F&B)', annualTarget: 19599150364, internalValuation: 1567932029 },
-  'BU-ITS': { unitName: 'Divisi IT Solution', annualTarget: 12776000000, internalValuation: 0 },
-  'BU-TCI': { unitName: 'Divisi TCI (Training, Certification & Innovation)', annualTarget: 8050000000, internalValuation: 0 },
-  'BU-KLINIK': { unitName: 'Divisi Klinik Pratama', annualTarget: 1387750008, internalValuation: 0 },
+// 4 unit operasional yang selalu tampil di laporan target vs realisasi.
+// FIN-29: nilai target tidak lagi disimpan di sini, tetapi di tabel RevenueTarget (per unit, bulan, jenis).
+const OFFICIAL_REVENUE_UNITS: Record<string, { unitName: string }> = {
+  'BU-MICE': { unitName: 'Divisi MICE (Wisma, Ballroom & F&B)' },
+  'BU-ITS': { unitName: 'Divisi IT Solution' },
+  'BU-TCI': { unitName: 'Divisi TCI (Training, Certification & Innovation)' },
+  'BU-KLINIK': { unitName: 'Divisi Klinik Pratama' },
 };
 
 const PENERIMAAN_MASTER_SETTING_KEY = 'PENERIMAAN_MASTER_CONFIG';
@@ -149,7 +190,6 @@ interface PenerimaanMasterConfig {
     recipientTitle: string;
     letterPrefix: string;
   };
-  rabTargets: Record<string, number>;
 }
 
 const DEFAULT_PENERIMAAN_MASTER_CONFIG: PenerimaanMasterConfig = {
@@ -168,15 +208,9 @@ const DEFAULT_PENERIMAAN_MASTER_CONFIG: PenerimaanMasterConfig = {
     recipientTitle: 'Kepala Pusat Pengelolaan Keuangan, Universitas Terbuka',
     letterPrefix: 'UN31.PMO/KU',
   },
-  rabTargets: {
-    'BU-MICE': OFFICIAL_UNIT_RAB_TARGETS['BU-MICE'].annualTarget,
-    'BU-ITS': OFFICIAL_UNIT_RAB_TARGETS['BU-ITS'].annualTarget,
-    'BU-TCI': OFFICIAL_UNIT_RAB_TARGETS['BU-TCI'].annualTarget,
-    'BU-KLINIK': OFFICIAL_UNIT_RAB_TARGETS['BU-KLINIK'].annualTarget,
-  },
 };
 
-function getDefaultTaxSchemeForCoa(coaCode?: string | null, unitCode?: string | null): string {
+export function getDefaultTaxSchemeForCoa(coaCode?: string | null, unitCode?: string | null): string {
   const code = String(coaCode || '').trim();
   if (code.startsWith('42030106') || unitCode === 'BU-KLINIK') return 'BEBAS_PAJAK';
   if (code === '420301070400') return 'PB1_10';
@@ -210,10 +244,6 @@ async function loadPenerimaanMasterConfig(): Promise<PenerimaanMasterConfig> {
           ...DEFAULT_PENERIMAAN_MASTER_CONFIG.signatory,
           ...(parsed.signatory || {}),
         },
-        rabTargets: {
-          ...DEFAULT_PENERIMAAN_MASTER_CONFIG.rabTargets,
-          ...(parsed.rabTargets || {}),
-        },
       };
     }
   } catch {
@@ -222,7 +252,6 @@ async function loadPenerimaanMasterConfig(): Promise<PenerimaanMasterConfig> {
   return {
     taxRemittanceBank: { ...DEFAULT_PENERIMAAN_MASTER_CONFIG.taxRemittanceBank },
     signatory: { ...DEFAULT_PENERIMAAN_MASTER_CONFIG.signatory },
-    rabTargets: { ...DEFAULT_PENERIMAAN_MASTER_CONFIG.rabTargets },
   };
 }
 
@@ -230,12 +259,14 @@ function inferPreferredMandiriCode(_unitCode?: string | null, _rincianOrTitle?: 
   return 'BNK-MDR-01'; // Rekening tunggal Bank Mandiri Penerimaan (164-00-2022-999-5)
 }
 
-async function resolveDefaultPenerimaanBankAccount(tx: any, unitCode?: string | null, rincianOrTitle?: string | null): Promise<string | null> {
+export async function resolveDefaultPenerimaanBankAccount(tx: any, unitCode?: string | null, rincianOrTitle?: string | null): Promise<string | null> {
   const preferredCode = inferPreferredMandiriCode(unitCode, rincianOrTitle);
   const preferred = await tx.bankAccount.findFirst({ where: { code: preferredCode, isActive: true } });
   if (preferred) return preferred.id;
+  // FIN-40: cadangan = rekening aktif yang memang ditetapkan untuk Pendapatan.
   const fallback = await tx.bankAccount.findFirst({
-    where: { OR: [{ code: 'BNK-MDR-01' }, { glAccountCode: '110102010100' }] },
+    where: { domain: 'PENERIMAAN', isActive: true },
+    orderBy: { code: 'asc' },
   });
   return fallback?.id || null;
 }
@@ -374,7 +405,7 @@ async function postOfficialInvoiceRecognitionJournal(
   return null;
 }
 
-async function postDirectReceiptJournal(
+export async function postDirectReceiptJournal(
   tx: any,
   payment: any,
   actor: { userId: string; fullName: string }
@@ -395,10 +426,15 @@ async function postDirectReceiptJournal(
     taxAlreadyProcessed: Boolean(payment.taxAlreadyProcessed),
   });
 
-  const cashOrBankCoa =
-    payment.method === 'CASH'
-      ? await resolveSafeCoa(tx, '110101010100', '1-1110')
-      : await resolveSafeCoa(tx, '110102010100', '1-1120');
+  const cashCoa = await resolveSafeCoa(tx, '110101010100', '1-1110');
+  const bankCoa = await resolveSafeCoa(tx, '110102010100', '1-1120');
+  // FIN-30: rincian per sumber. Porsi Tunai didebit ke Kas, sisanya ke Bank.
+  const sourceLines: Array<{ source: string; amount: any }> = await tx.paymentSourceLine.findMany({ where: { paymentId: payment.id } });
+  const cashPortionCents = sourceLines.length > 0
+    ? sourceLines.filter((l) => l.source === 'TUNAI').reduce((sum, l) => sum + toCents(l.amount), 0n)
+    : payment.method === 'CASH' ? toCents(netStr) : 0n;
+  const cashDebitCents = cashPortionCents > toCents(netStr) ? toCents(netStr) : cashPortionCents;
+  const bankDebitCents = toCents(netStr) - cashDebitCents;
   const feeCoa = await resolveSafeCoa(tx, '590101010300', '5-1500');
   const ppnCoa = await resolveSafeCoa(tx, '210202010100', '2-1210');
   const pb1Coa = await resolveSafeCoa(tx, '210203010100', '210202010100');
@@ -409,14 +445,14 @@ async function postDirectReceiptJournal(
       ? await resolveSafeCoa(tx, getDeferredCoaForUnit(unitCode), '210401020900')
       : await resolveSafeCoa(tx, coaCode, '420301090100');
 
-  const jLines: Array<{ accountCode: string; description: string; debit: string; credit: string }> = [
-    {
-      accountCode: cashOrBankCoa,
-      description: `Penerimaan langsung ${payment.receiptNumber} (${payment.payerName || 'Pelanggan'}) - ${payment.rincianLabel || 'Layanan'}`,
-      debit: netStr,
-      credit: '0.00',
-    },
-  ];
+  const debitDesc = `Penerimaan langsung ${payment.receiptNumber} (${payment.payerName || 'Pelanggan'}) - ${payment.rincianLabel || 'Layanan'}`;
+  const jLines: Array<{ accountCode: string; description: string; debit: string; credit: string }> = [];
+  if (cashDebitCents > 0n) {
+    jLines.push({ accountCode: cashCoa, description: `${debitDesc} [Tunai]`, debit: fromCents(cashDebitCents), credit: '0.00' });
+  }
+  if (bankDebitCents > 0n || cashDebitCents === 0n) {
+    jLines.push({ accountCode: bankCoa, description: debitDesc, debit: fromCents(bankDebitCents), credit: '0.00' });
+  }
   if (toCents(feeStr) > 0n) {
     jLines.push({
       accountCode: feeCoa,
@@ -427,7 +463,9 @@ async function postDirectReceiptJournal(
   }
 
   const taxSum = tax.utRemitPpn + tax.utRemitPph42 + tax.utRemitPph23Rate15 + tax.utRemitPph21 + tax.utRemitPb1;
-  const principalCredit = Math.max(0, Math.round(grossNum) - overpayNum - taxSum);
+  // FIN-30: hitung dalam sen supaya nominal berdesimal (mis. 250000.50) tetap seimbang dengan sisi debit.
+  const principalCreditCents = toCents(payment.grossAmount) - toCents(overpayNum) - toCents(taxSum);
+  const principalCredit = Number(fromCents(principalCreditCents > 0n ? principalCreditCents : 0n));
 
   if (principalCredit > 0) {
     jLines.push({
@@ -482,6 +520,130 @@ async function postDirectReceiptJournal(
       createdById: actor.userId,
       createdByName: actor.fullName,
       lines: jLines,
+    },
+    tx
+  );
+}
+
+/**
+ * FIN-33: jurnal penyesuaian rekonsiliasi saat Final (nilai dalam sen).
+ * - MDR dan uang masuk kurang: Beban Administrasi Rekening (590101010300) di debit, Bank di kredit.
+ * - Uang masuk lebih: Bank di debit, Pendapatan Lainnya dari Unit Bisnis (420301090100) di kredit.
+ * Mengembalikan null kalau tidak ada penyesuaian.
+ */
+export async function postReconAdjustmentJournal(
+  tx: any,
+  payment: any,
+  adj: { mdr: bigint; shortfall: bigint; excess: bigint },
+  actor: { userId: string; fullName: string }
+) {
+  if (adj.mdr === 0n && adj.shortfall === 0n && adj.excess === 0n) return null;
+  const bankCoa = await resolveSafeCoa(tx, '110102010100', '1-1120');
+  const feeCoa = await resolveSafeCoa(tx, '590101010300', '5-1500');
+  const otherIncomeCoa = await resolveSafeCoa(tx, '420301090100', '4-9000');
+  const lines: Array<{ accountCode: string; description: string; debit: string; credit: string }> = [];
+  const ref = payment.receiptNumber;
+  if (adj.mdr > 0n) {
+    lines.push({ accountCode: feeCoa, description: `Potongan MDR ${ref}`, debit: fromCents(adj.mdr), credit: '0.00' });
+  }
+  if (adj.shortfall > 0n) {
+    lines.push({ accountCode: feeCoa, description: `Selisih kurang rekonsiliasi ${ref} (Belum Terverifikasi)`, debit: fromCents(adj.shortfall), credit: '0.00' });
+  }
+  if (adj.mdr + adj.shortfall > 0n) {
+    lines.push({ accountCode: bankCoa, description: `Penyesuaian mutasi bank ${ref}`, debit: '0.00', credit: fromCents(adj.mdr + adj.shortfall) });
+  }
+  if (adj.excess > 0n) {
+    lines.push({ accountCode: bankCoa, description: `Selisih lebih mutasi bank ${ref}`, debit: fromCents(adj.excess), credit: '0.00' });
+    lines.push({ accountCode: otherIncomeCoa, description: `Selisih lebih rekonsiliasi ${ref} (Belum Terverifikasi)`, debit: '0.00', credit: fromCents(adj.excess) });
+  }
+  return createOrGetBalancedJournal(
+    {
+      entryDate: new Date(payment.paymentDate),
+      businessUnitId: payment.businessUnitId,
+      sourceType: 'DAILY_REVENUE_RECON_ADJ',
+      sourceId: payment.id,
+      sourceDocNumber: ref,
+      idempotencyKey: `JRN_DAILY_RECON_ADJ_${payment.id}`,
+      description: `Penyesuaian rekonsiliasi pendapatan harian ${ref}`,
+      createdById: actor.userId,
+      createdByName: actor.fullName,
+      lines,
+    },
+    tx
+  );
+}
+
+/**
+ * FIN-32: pendapatan harian yang ditautkan ke invoice tidak diakui lagi sebagai pendapatan, karena invoice
+ * yang disetujui sudah mencatat Piutang ke Pendapatan. Saat Final dicatat sebagai pelunasan piutang:
+ * Kas (porsi Tunai) dan Bank di debit, Piutang di kredit, kelebihan bayar ke utang pengembalian.
+ */
+export async function postDailyRevenueInvoiceSettlement(
+  tx: any,
+  payment: any,
+  actor: { userId: string; fullName: string }
+) {
+  const inv = await tx.customerInvoice.findUnique({
+    where: { id: payment.customerInvoiceId },
+    include: { customer: true },
+  });
+  if (!inv) throw new AppError(404, 'INVOICE_NOT_FOUND', 'Invoice yang ditautkan tidak ditemukan.');
+  if (inv.status === 'VOID') throw new AppError(409, 'INVOICE_VOIDED', `Invoice ${inv.docNumber} sudah dibatalkan.`);
+  if (inv.approvalStatus !== 'APPROVED') {
+    throw new AppError(409, 'INVOICE_NOT_APPROVED', `Invoice ${inv.docNumber} belum disetujui.`);
+  }
+
+  const grossCents = toCents(payment.grossAmount);
+  const balanceCents = toCents(inv.balanceDue);
+  const appliedCents = grossCents > balanceCents ? (balanceCents > 0n ? balanceCents : 0n) : grossCents;
+  const overpayCents = grossCents - appliedCents;
+  const applied = fromCents(appliedCents);
+
+  const newPaid = addMoney(inv.paidAmount, applied);
+  const newBalance = subMoney(inv.totalAmount, newPaid);
+  const newStatus = toCents(newBalance) <= 0n ? 'PAID' : 'PARTIALLY_PAID';
+  await tx.customerInvoice.update({
+    where: { id: inv.id },
+    data: { paidAmount: newPaid, balanceDue: newBalance, status: newStatus },
+  });
+  if (inv.salesOrderId) {
+    await tx.salesOrder.update({ where: { id: inv.salesOrderId }, data: { status: newStatus } });
+  }
+  if (overpayCents > 0n) {
+    await tx.payment.update({ where: { id: payment.id }, data: { overpaymentAmount: fromCents(overpayCents) } });
+  }
+
+  const cashCoa = await resolveSafeCoa(tx, '110101010100', '1-1110');
+  const bankCoa = await resolveSafeCoa(tx, '110102010100', '1-1120');
+  const arCoa = await resolveSafeCoa(tx, '110302030100', '1-1210');
+  const overpayCoa = await resolveSafeCoa(tx, '210101010200', '210301010200');
+
+  const sourceLines: Array<{ source: string; amount: any }> = await tx.paymentSourceLine.findMany({ where: { paymentId: payment.id } });
+  const cashCents = sourceLines.filter((l) => l.source === 'TUNAI').reduce((sum, l) => sum + toCents(l.amount), 0n);
+  const cashDebit = cashCents > grossCents ? grossCents : cashCents;
+  const bankDebit = grossCents - cashDebit;
+  const desc = `Pelunasan ${inv.docNumber} (${inv.customer?.name || payment.payerName || 'Pelanggan'}) lewat ${payment.receiptNumber}`;
+
+  const lines: Array<{ accountCode: string; description: string; debit: string; credit: string }> = [];
+  if (cashDebit > 0n) lines.push({ accountCode: cashCoa, description: `${desc} [Tunai]`, debit: fromCents(cashDebit), credit: '0.00' });
+  if (bankDebit > 0n) lines.push({ accountCode: bankCoa, description: desc, debit: fromCents(bankDebit), credit: '0.00' });
+  if (appliedCents > 0n) lines.push({ accountCode: arCoa, description: `Pelunasan piutang ${inv.docNumber}`, debit: '0.00', credit: applied });
+  if (overpayCents > 0n) {
+    lines.push({ accountCode: overpayCoa, description: `Kelebihan bayar ${inv.docNumber} (${payment.receiptNumber})`, debit: '0.00', credit: fromCents(overpayCents) });
+  }
+
+  return createOrGetBalancedJournal(
+    {
+      entryDate: new Date(payment.paymentDate),
+      businessUnitId: payment.businessUnitId,
+      sourceType: 'DAILY_REVENUE_SETTLEMENT',
+      sourceId: payment.id,
+      sourceDocNumber: payment.receiptNumber,
+      idempotencyKey: `JRN_DAILY_INV_SETTLE_${payment.id}`,
+      description: `Pelunasan invoice ${inv.docNumber} dari pendapatan harian ${payment.receiptNumber}`,
+      createdById: actor.userId,
+      createdByName: actor.fullName,
+      lines,
     },
     tx
   );
@@ -597,11 +759,38 @@ const taxPreviewSchema = z.object({
   taxScheme: z.string().default('PPN12_PMK131'),
   taxInclusive: z.boolean().default(true),
   taxCollectorProfile: z.string().default('FP_040_UMUM'),
+  // FIN-70: diisi untuk hitung mundur dari nominal diterima; subtotal dan diskon diabaikan.
+  receivedAmount: z.number().positive().optional(),
 });
 
 penerimaanRouter.post('/tax-preview', requirePermission('revenue:view'), async (req, res, next) => {
   try {
     const p = taxPreviewSchema.parse(req.body);
+    if (p.receivedAmount !== undefined) {
+      const solved = solvePtnbhAmountForNet({
+        targetNet: p.receivedAmount,
+        taxScheme: p.taxScheme,
+        taxInclusive: p.taxInclusive,
+        taxCollectorProfile: p.taxCollectorProfile,
+      });
+      const total = solved.tax.netReceivableAmount + solved.roundingAmount;
+      res.json({
+        success: true,
+        data: {
+          subtotal: solved.amountAfterDiscount,
+          discountAmount: 0,
+          amountAfterDiscount: solved.amountAfterDiscount,
+          ...solved.tax,
+          brutoDocumentAmount: solved.tax.brutoDocumentAmount + solved.roundingAmount,
+          netReceivableAmount: total,
+          roundingAmount: solved.roundingAmount,
+          terbilangGrandTotal: terbilangRupiah(solved.tax.brutoDocumentAmount + solved.roundingAmount),
+          terbilangNetReceivable: terbilangRupiah(total),
+        },
+        meta: { requestId: req.requestId },
+      });
+      return;
+    }
     const discFromPct = p.discountPercent > 0 ? Math.round((p.subtotal * p.discountPercent) / 100) : 0;
     const totalDisc = Math.min(p.subtotal, p.discountAmount > 0 ? p.discountAmount : discFromPct);
     const afterDisc = Math.max(0, p.subtotal - totalDisc);
@@ -633,7 +822,9 @@ penerimaanRouter.post('/tax-preview', requirePermission('revenue:view'), async (
 // ============================================================================
 const createOfficialInvoiceSchema = z.object({
   salesOrderId: z.string().optional().nullable(),
-  customerId: z.string().min(1),
+  // Pelanggan dari master, atau pelanggan baru yang diketik manual (newCustomer).
+  customerId: z.string().min(1).optional().nullable(),
+  newCustomer: newCustomerSchema.optional().nullable(),
   businessUnitId: z.string().min(1),
   invoiceType: z
     .enum(['UANG_MUKA', 'TERMIN', 'PELUNASAN', 'SEWA_TAMBAHAN', 'SERVICE_CHARGE', 'BERKALA'])
@@ -648,6 +839,9 @@ const createOfficialInvoiceSchema = z.object({
     .enum(['FP_040_UMUM', 'FP_020_INSTANSI', 'FP_030_BUMN', 'BADAN_POTONG_PPH', 'INTERNAL_UT'])
     .optional(),
   autoFitTax: z.boolean().optional().default(false),
+  // FIN-70: HARGA = harga baris dihitung pajaknya; DITERIMA = harga dicari dari nominal diterima (uang bersih).
+  amountBasis: z.enum(['HARGA', 'DITERIMA']).default('HARGA'),
+  receivedAmount: z.number().positive().optional().nullable(),
   discountPercent: z.number().min(0).max(100).default(0),
   discountAmount: z.number().nonnegative().default(0),
   dpPercent: z.number().min(0).max(100).default(0),
@@ -659,14 +853,23 @@ const createOfficialInvoiceSchema = z.object({
   proofImageDataUrl: z.string().optional().nullable(),
   proofFileName: z.string().optional().nullable(),
   notes: z.string().optional(),
+  // Jadwal pembayaran (DP opsional, Termin 1..n, Pelunasan sisa). Kosong: satu item Pelunasan sebesar total.
+  installments: scheduleInputSchema.optional().nullable(),
   lines: z
     .array(
       z.object({
         productServiceId: z.string().optional().nullable(),
         description: z.string().min(2),
-        quantity: z.number().positive(),
+        // Jumlah bilangan bulat, satuan maksimal 3 huruf kapital (mis. PAX, JAM, HRI).
+        quantity: z.number().int('Jumlah harus bilangan bulat.').positive('Jumlah minimal 1.'),
         duration: z.number().positive().default(1),
-        durationUnit: z.string().optional().nullable(),
+        durationUnit: z
+          .string()
+          .trim()
+          .transform((v) => v.toUpperCase())
+          .pipe(z.string().regex(/^[A-Z]{1,3}$/, 'Satuan diisi 1 sampai 3 huruf, mis. PAX atau JAM.'))
+          .optional()
+          .nullable(),
         unitPrice: z.number().nonnegative(),
       })
     )
@@ -677,13 +880,20 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
   try {
     const parsed = createOfficialInvoiceSchema.parse(req.body);
     enforceUnitScope(req.user, parsed.businessUnitId);
+    if (!parsed.customerId && !parsed.newCustomer) {
+      throw new AppError(400, 'CUSTOMER_REQUIRED', 'Pilih pelanggan dari master atau isi nama pelanggan baru.');
+    }
+    if (parsed.customerId && parsed.newCustomer) {
+      throw new AppError(400, 'CUSTOMER_AMBIGUOUS', 'Pilih salah satu: pelanggan dari master atau pelanggan baru.');
+    }
 
-    const [customer, unit] = await Promise.all([
-      prisma.customer.findUnique({ where: { id: parsed.customerId } }),
-      prisma.businessUnit.findUnique({ where: { id: parsed.businessUnitId } }),
-    ]);
-    if (!customer) throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
+    const unit = await prisma.businessUnit.findUnique({ where: { id: parsed.businessUnitId } });
     if (!unit) throw new AppError(404, 'UNIT_NOT_FOUND', 'Unit bisnis tidak ditemukan.');
+    await assertActiveBusinessUnit(prisma, unit.id); // FIN-38
+    const customer = parsed.newCustomer
+      ? await findOrCreateManualCustomer(req, parsed.newCustomer)
+      : await prisma.customer.findUnique({ where: { id: parsed.customerId! } });
+    if (!customer) throw new AppError(404, 'CUSTOMER_NOT_FOUND', 'Pelanggan tidak ditemukan.');
 
     // Resolve default taxScheme & COA from first catalog item if omitted
     let firstProd: any = null;
@@ -711,6 +921,26 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
     const effectiveRincian =
       parsed.rincianLabel?.trim() || firstProd?.location || firstProd?.category || parsed.lines[0].description;
 
+    // FIN-70: nominal diterima. Satu baris, harga dicari dari nominal itu; tanpa diskon dan DP persen.
+    const byReceived = parsed.amountBasis === 'DITERIMA';
+    let solved: ReturnType<typeof solvePtnbhAmountForNet> | null = null;
+    if (byReceived) {
+      if (!parsed.receivedAmount) throw new AppError(400, 'RECEIVED_AMOUNT_REQUIRED', 'Isi nominal diterima.');
+      if (parsed.lines.length !== 1) {
+        throw new AppError(400, 'RECEIVED_SINGLE_LINE', 'Invoice dari nominal diterima hanya boleh satu baris layanan.');
+      }
+      solved = solvePtnbhAmountForNet({
+        targetNet: parsed.receivedAmount,
+        taxScheme: effectiveTaxScheme,
+        taxInclusive: effectiveTaxInclusive,
+        taxCollectorProfile: effectiveCollector,
+      });
+      parsed.lines = [{ ...parsed.lines[0], quantity: 1, duration: 1, unitPrice: solved.amountAfterDiscount }];
+      parsed.discountAmount = 0;
+      parsed.discountPercent = 0;
+      parsed.dpPercent = 0;
+    }
+
     let subtotalNum = 0;
     const normalizedLines = parsed.lines.map((l) => {
       const dur = Number(l.duration || 1);
@@ -736,20 +966,24 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
     const effectiveDpPct = parsed.invoiceType === 'UANG_MUKA' && parsed.dpPercent > 0 && parsed.dpPercent < 100 ? parsed.dpPercent : 0;
     const taxableBasis = effectiveDpPct > 0 ? Math.round((afterDisc * effectiveDpPct) / 100) : afterDisc;
 
-    const tax = computePtnbhRevenueTax({
-      amountAfterDiscount: taxableBasis,
-      taxScheme: effectiveTaxScheme,
-      taxInclusive: effectiveTaxInclusive,
-      taxCollectorProfile: effectiveCollector,
-    });
+    const tax = solved
+      ? solved.tax
+      : computePtnbhRevenueTax({
+          amountAfterDiscount: taxableBasis,
+          taxScheme: effectiveTaxScheme,
+          taxInclusive: effectiveTaxInclusive,
+          taxCollectorProfile: effectiveCollector,
+        });
+    const roundingAmount = solved?.roundingAmount ?? 0;
 
     const issueDate = parsed.issueDate ? new Date(parsed.issueDate) : new Date();
     const dueDate = new Date(issueDate.getTime() + parsed.dueInDays * 86400000);
 
     const created = await prisma.$transaction(async (tx) => {
       const docNumber = await generateOfficialDocNo(tx, 'INV', issueDate);
-      const totalStr = fromCents(toCents(tax.netReceivableAmount));
-      const brutoStr = fromCents(toCents(tax.brutoDocumentAmount));
+      // Pembulatan hitung mundur membuat tagihan tepat sama dengan nominal diterima.
+      const totalStr = fromCents(toCents(tax.netReceivableAmount + roundingAmount));
+      const brutoStr = fromCents(toCents(tax.brutoDocumentAmount + roundingAmount));
       const resolvedBankId =
         parsed.bankAccountId ||
         (await resolveDefaultPenerimaanBankAccount(tx, unit.code, `${effectiveRincian} ${parsed.activityTitle}`));
@@ -793,6 +1027,8 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
           totalAmount: totalStr,
           netReceivableAmount: totalStr,
           taxWithheldByCustomer: tax.taxWithheldByCustomer,
+          amountBasis: parsed.amountBasis,
+          roundingAmount: fromCents(toCents(roundingAmount)),
           paidAmount: '0.00',
           balanceDue: totalStr,
           status: 'PENDING_APPROVAL',
@@ -817,9 +1053,10 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
         },
         include: { customer: true, businessUnit: true, salesOrder: true, lines: true, payments: true },
       });
+      await createSchedule(tx, inv, parsed.installments);
 
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_REQUIRED',
         title: `Invoice ${inv.docNumber}`,
         message: compactParts([
@@ -844,7 +1081,7 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
           entityType: 'CustomerInvoice',
           entityId: inv.id,
           entityCode: inv.docNumber,
-          summary: `Mengajukan Invoice ${inv.invoiceType} ${inv.docNumber} (${unit.code}, ${customer.name}) Bruto Rp ${Number(brutoStr).toLocaleString('id-ID')} / Tagihan Neto Rp ${Number(totalStr).toLocaleString('id-ID')} untuk persetujuan Manajer Keuangan`,
+          summary: `Mengajukan Invoice ${inv.invoiceType} ${inv.docNumber} (${unit.code}, ${customer.name}) Bruto Rp ${Number(brutoStr).toLocaleString('id-ID')} / Tagihan Neto Rp ${Number(totalStr).toLocaleString('id-ID')} untuk persetujuan Bendahara`,
           afterData: { docNumber: inv.docNumber, invoiceType: inv.invoiceType, taxScheme: inv.taxScheme, bruto: brutoStr, netReceivable: totalStr, approvalStatus: 'PENDING_APPROVAL' },
           requestId: req.requestId,
         },
@@ -884,6 +1121,7 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
         taxAmount: Number(created.taxAmount),
         totalAmount: Number(created.totalAmount),
         netReceivableAmount: Number(created.netReceivableAmount),
+        roundingAmount: Number(created.roundingAmount),
         paidAmount: Number(created.paidAmount),
         balanceDue: Number(created.balanceDue),
         invoiceProof,
@@ -910,6 +1148,10 @@ penerimaanRouter.post('/customer-invoices/:id/void', requirePermission('revenue:
       include: { customer: true, businessUnit: true },
     });
     if (!inv) throw new AppError(404, 'INVOICE_NOT_FOUND', 'Invoice tidak ditemukan.');
+    // Role unit hanya boleh meng-HANGUS-kan invoice unitnya sendiri.
+    if (isUnitScopedRole(req.user!.roleCode) && inv.businessUnitId !== req.user!.businessUnitId) {
+      throw new AppError(404, 'INVOICE_NOT_FOUND', 'Invoice tidak ditemukan.');
+    }
     if (inv.status === 'VOID') throw new AppError(409, 'ALREADY_VOID', `Invoice ${inv.docNumber} sudah berstatus HANGUS.`);
     if (toCents(inv.paidAmount) > 0n) {
       throw new AppError(409, 'INVOICE_HAS_PAYMENTS', 'Invoice yang sudah memiliki pembayaran tidak dapat di-HANGUS-kan. Gunakan mekanisme Refund.');
@@ -978,6 +1220,60 @@ penerimaanRouter.post('/customer-invoices/:id/void', requirePermission('revenue:
     });
 
     res.json({ success: true, data: updated, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Ubah jadwal pembayaran invoice. Item yang sudah dibayar atau sedang diproses Buku Harian dikunci;
+ * item lain boleh diubah selama totalnya tetap sama dengan total invoice.
+ */
+penerimaanRouter.put('/customer-invoices/:id/installments', requirePermission('revenue:create'), async (req, res, next) => {
+  try {
+    const id = z.string().uuid().parse(req.params.id);
+    const body = z.object({ installments: scheduleInputSchema }).strict().parse(req.body);
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "CustomerInvoice" WHERE id = ${id} FOR UPDATE`;
+      const inv = await tx.customerInvoice.findUnique({ where: { id } });
+      if (!inv) throw new AppError(404, 'INVOICE_NOT_FOUND', 'Invoice tidak ditemukan.');
+      enforceUnitScope(req.user, inv.businessUnitId);
+      if (['VOID', 'PAID', 'REJECTED'].includes(inv.status) || toCents(inv.balanceDue) <= 0n) {
+        throw new AppError(409, 'INVOICE_NOT_EDITABLE', `Invoice ${inv.docNumber} sudah lunas atau batal; jadwalnya tidak bisa diubah.`);
+      }
+      const before = scheduleView({ ...inv, installments: await ensureInstallments(tx, id) });
+      await replaceSchedule(tx, inv, body.installments);
+      const after = await tx.customerInvoice.findUniqueOrThrow({
+        where: { id },
+        include: {
+          installments: true,
+          payments: {
+            where: { status: { not: 'VOID' } },
+            select: { id: true, receiptNumber: true, status: true, approvalStatus: true, invoiceInstallmentId: true, grossAmount: true, paymentStage: true, paymentDate: true, createdAt: true },
+          },
+        },
+      });
+      const schedule = scheduleView(after);
+      await recordAuditLog(
+        {
+          actorId: req.user!.userId,
+          actorName: req.user!.fullName,
+          actorRole: req.user!.roleCode,
+          action: 'INVOICE_SCHEDULE_UPDATED',
+          module: 'REVENUE',
+          entityType: 'CustomerInvoice',
+          entityId: inv.id,
+          entityCode: inv.docNumber,
+          summary: `Mengubah jadwal pembayaran Invoice ${inv.docNumber}`,
+          beforeData: { schedule: before.map((r) => ({ label: r.label, amount: r.amount, dueDate: r.dueDate })) },
+          afterData: { schedule: schedule.map((r) => ({ label: r.label, amount: r.amount, dueDate: r.dueDate })) },
+          requestId: req.requestId,
+        },
+        tx as any
+      );
+      return schedule;
+    });
+    res.json({ success: true, data: { schedule: result }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
@@ -1054,7 +1350,7 @@ penerimaanRouter.post('/customer-invoices/:id/reissue', requirePermission('reven
       });
 
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_REQUIRED',
         title: `Invoice ${clone.docNumber}`,
         message: compactParts([
@@ -1078,7 +1374,7 @@ penerimaanRouter.post('/customer-invoices/:id/reissue', requirePermission('reven
           entityType: 'CustomerInvoice',
           entityId: clone.id,
           entityCode: clone.docNumber,
-          summary: `Mengajukan terbit ulang Invoice ${clone.docNumber} menggantikan ${oldInv.docNumber} (Menunggu Approval Manajer Keuangan)`,
+          summary: `Mengajukan terbit ulang Invoice ${clone.docNumber} menggantikan ${oldInv.docNumber} (Menunggu Approval Bendahara)`,
           requestId: req.requestId,
         },
         tx as any
@@ -1092,6 +1388,78 @@ penerimaanRouter.post('/customer-invoices/:id/reissue', requirePermission('reven
     next(err);
   }
 });
+
+/**
+ * Menyetujui invoice: jurnal pengakuan (Piutang/Pendapatan/Pajak), status ISSUED, notifikasi, audit.
+ * Dipakai tombol Setujui di menu Invoice dan finalisasi Buku Harian (invoice dari Lengkapi Invoice
+ * ikut disetujui saat Bendahara memfinalisasi catatannya).
+ */
+export async function approveCustomerInvoiceInTx(
+  tx: any,
+  inv: any,
+  actor: { userId: string; fullName: string; roleCode: string; requestId?: string }
+) {
+  await postOfficialInvoiceRecognitionJournal(tx, inv, {
+    userId: actor.userId,
+    fullName: actor.fullName,
+  });
+
+  const nextInv = await tx.customerInvoice.update({
+    where: { id: inv.id },
+    data: {
+      status: 'ISSUED',
+      approvalStatus: 'APPROVED',
+      approvedById: actor.userId,
+      approvedByName: actor.fullName,
+      approvedAt: new Date(),
+      rejectedById: null,
+      rejectedByName: null,
+      rejectedAt: null,
+      rejectionReason: null,
+    },
+    include: { customer: true, businessUnit: true, lines: true },
+  });
+
+  // Auto-clear stale pending/reminder notifications for this invoice
+  await resolveEntityNotifications(tx, 'CustomerInvoice', inv.id);
+
+  if (inv.createdById && inv.createdById !== actor.userId) {
+    await pushNotification(tx, {
+      userId: inv.createdById,
+      category: 'APPROVAL_APPROVED',
+      title: `Invoice ${inv.docNumber}`,
+      message: compactParts([
+        `Disetujui ${shortActorName(actor.fullName)}`,
+        inv.customer.name,
+        formatIdrCompact(inv.totalAmount),
+        'Siap dicetak.',
+      ]),
+      severity: 'INFO',
+      targetUrl: '/revenue?tab=invoices',
+      entityType: 'CustomerInvoice',
+      entityId: inv.id,
+    });
+  }
+
+  await recordAuditLog(
+    {
+      actorId: actor.userId,
+      actorName: actor.fullName,
+      actorRole: actor.roleCode,
+      action: 'OFFICIAL_INVOICE_APPROVED',
+      module: 'REVENUE',
+      entityType: 'CustomerInvoice',
+      entityId: inv.id,
+      entityCode: inv.docNumber,
+      summary: `Menyetujui penerbitan Invoice ${inv.docNumber} (${inv.businessUnit.code}, ${inv.customer.name}) sebesar Rp ${Number(inv.totalAmount).toLocaleString('id-ID')}`,
+      afterData: { status: 'ISSUED', approvalStatus: 'APPROVED', approvedByName: actor.fullName },
+      requestId: actor.requestId,
+    },
+    tx as any
+  );
+
+  return nextInv;
+}
 
 // Approve Invoice (Manager Finance) -> posts balanced AR/Revenue/Tax GL journal & unlocks print/payment
 penerimaanRouter.post('/customer-invoices/:id/approve', requirePermission('payment:approve'), async (req, res, next) => {
@@ -1111,68 +1479,14 @@ penerimaanRouter.post('/customer-invoices/:id/approve', requirePermission('payme
       throw new AppError(409, 'INVALID_APPROVAL_STATE', `Invoice ${inv.docNumber} berstatus ${inv.approvalStatus}. Ajukan ulang terlebih dahulu sebelum disetujui.`);
     }
 
-    const updated = await prisma.$transaction(async (tx) => {
-      await postOfficialInvoiceRecognitionJournal(tx, inv, {
+    const updated = await prisma.$transaction((tx) =>
+      approveCustomerInvoiceInTx(tx, inv, {
         userId: req.user!.userId,
         fullName: req.user!.fullName,
-      });
-
-      const nextInv = await tx.customerInvoice.update({
-        where: { id: inv.id },
-        data: {
-          status: 'ISSUED',
-          approvalStatus: 'APPROVED',
-          approvedById: req.user!.userId,
-          approvedByName: req.user!.fullName,
-          approvedAt: new Date(),
-          rejectedById: null,
-          rejectedByName: null,
-          rejectedAt: null,
-          rejectionReason: null,
-        },
-        include: { customer: true, businessUnit: true, lines: true },
-      });
-
-      // Auto-clear stale pending/reminder notifications for this invoice
-      await resolveEntityNotifications(tx, 'CustomerInvoice', inv.id);
-
-      if (inv.createdById && inv.createdById !== req.user!.userId) {
-        await pushNotification(tx, {
-          userId: inv.createdById,
-          category: 'APPROVAL_APPROVED',
-          title: `Invoice ${inv.docNumber}`,
-          message: compactParts([
-            `Disetujui ${shortActorName(req.user!.fullName)}`,
-            inv.customer.name,
-            formatIdrCompact(inv.totalAmount),
-            'Siap dicetak.',
-          ]),
-          severity: 'INFO',
-          targetUrl: '/revenue?tab=invoices',
-          entityType: 'CustomerInvoice',
-          entityId: inv.id,
-        });
-      }
-
-      await recordAuditLog(
-        {
-          actorId: req.user!.userId,
-          actorName: req.user!.fullName,
-          actorRole: req.user!.roleCode,
-          action: 'OFFICIAL_INVOICE_APPROVED',
-          module: 'REVENUE',
-          entityType: 'CustomerInvoice',
-          entityId: inv.id,
-          entityCode: inv.docNumber,
-          summary: `Menyetujui penerbitan Invoice ${inv.docNumber} (${inv.businessUnit.code}, ${inv.customer.name}) sebesar Rp ${Number(inv.totalAmount).toLocaleString('id-ID')}`,
-          afterData: { status: 'ISSUED', approvalStatus: 'APPROVED', approvedByName: req.user!.fullName },
-          requestId: req.requestId,
-        },
-        tx as any
-      );
-
-      return nextInv;
-    });
+        roleCode: req.user!.roleCode,
+        requestId: req.requestId,
+      })
+    );
 
     res.json({ success: true, data: updated, meta: { requestId: req.requestId } });
   } catch (err) {
@@ -1258,7 +1572,7 @@ penerimaanRouter.post('/customer-invoices/:id/remind', requirePermission('revenu
       throw new AppError(
         400,
         'APPROVER_CANNOT_REMIND_SELF',
-        'Sebagai Manajer Keuangan/Approver, Anda dapat langsung menyetujui atau meminta revisi tanpa perlu mengirim pengingat ke diri sendiri.'
+        'Sebagai Bendahara, Anda dapat langsung menyetujui atau meminta revisi tanpa perlu mengirim pengingat ke diri sendiri.'
       );
     }
     const inv = await prisma.customerInvoice.findUnique({
@@ -1288,7 +1602,7 @@ penerimaanRouter.post('/customer-invoices/:id/remind', requirePermission('revenu
       });
 
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_REMINDER',
         title: `Invoice ${inv.docNumber}`,
         message: compactParts([
@@ -1315,7 +1629,7 @@ penerimaanRouter.post('/customer-invoices/:id/remind', requirePermission('revenu
           entityType: 'CustomerInvoice',
           entityId: inv.id,
           entityCode: inv.docNumber,
-          summary: `Mengirim pengingat ke-${nextInv.reminderCount} kepada Manajer Keuangan untuk approval Invoice ${inv.docNumber}`,
+          summary: `Mengirim pengingat ke-${nextInv.reminderCount} kepada Bendahara untuk approval Invoice ${inv.docNumber}`,
           requestId: req.requestId,
         },
         tx as any
@@ -1369,7 +1683,7 @@ penerimaanRouter.post('/customer-invoices/:id/resubmit', requirePermission('reve
       });
 
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_RESUBMIT',
         title: `Invoice ${inv.docNumber}`,
         message: compactParts([
@@ -1507,6 +1821,7 @@ const directReceiptSchema = z.object({
 async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directReceiptSchema>, req: any) {
   const unit = await tx.businessUnit.findUnique({ where: { id: parsed.businessUnitId } });
   if (!unit) throw new AppError(404, 'UNIT_NOT_FOUND', 'Unit bisnis tidak ditemukan.');
+  await assertActiveBusinessUnit(tx, unit.id); // FIN-38
 
   const [prod, customer] = await Promise.all([
     parsed.productServiceId
@@ -1628,7 +1943,7 @@ async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directR
 
   const docKindLabel = paymentShortDocLabel(parsed.receiptType);
   await pushNotification(tx, {
-    roleCode: 'FINANCE_MANAGER',
+    roleCode: REVENUE_APPROVER_ROLE,
     category: 'APPROVAL_REQUIRED',
     title: `${docKindLabel} ${payment.receiptNumber}`,
     message: compactParts([
@@ -1653,7 +1968,7 @@ async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directR
       entityType: 'Payment',
       entityId: payment.id,
       entityCode: payment.receiptNumber,
-      summary: `Mengajukan ${docKindLabel} ${payment.receiptNumber} (${unit.code} - ${parsed.rincianLabel}) sebesar Rp ${Number(grossStr).toLocaleString('id-ID')} untuk persetujuan Manajer Keuangan`,
+      summary: `Mengajukan ${docKindLabel} ${payment.receiptNumber} (${unit.code} - ${parsed.rincianLabel}) sebesar Rp ${Number(grossStr).toLocaleString('id-ID')} untuk persetujuan Bendahara`,
       afterData: { receiptNumber: payment.receiptNumber, gross: grossStr, coaCode, taxScheme: tax.taxScheme, approvalStatus: 'PENDING_APPROVAL' },
       requestId: req.requestId,
     },
@@ -1666,6 +1981,10 @@ async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directR
 penerimaanRouter.post('/direct-receipts', requirePermission('payment:create'), async (req, res, next) => {
   try {
     const parsed = directReceiptSchema.parse(req.body);
+    if (parsed.receiptType === 'LANGSUNG') {
+      // FIN-30: Buku Harian dicatat per sumber bayar dengan status Draft lewat /revenue/daily-revenues.
+      throw new AppError(400, 'USE_DAILY_REVENUE', 'Pendapatan harian dicatat lewat menu Input Pendapatan Harian (rincian per sumber bayar).');
+    }
     enforceUnitScope(req.user, parsed.businessUnitId);
 
     const payment = await prisma.$transaction((tx) => recordSingleDirectReceipt(tx, parsed, req));
@@ -1704,76 +2023,8 @@ penerimaanRouter.post('/direct-receipts', requirePermission('payment:create'), a
   }
 });
 
-// Bulk CSV/TSV Import for high-frequency daily receipts (Wisma, Laundry, Klinik)
-const importDirectCsvSchema = z.object({
-  businessUnitId: z.string().min(1),
-  rawContent: z.string().min(5, 'Isi file CSV tidak boleh kosong.'),
-  defaultTaxScheme: z.enum(['PB1_10', 'PPN12_PMK131', 'PPN12_PPH4_2', 'PPN12_PPH23', 'PPN12_PPH23_15', 'PPH21_5', 'BEBAS_PAJAK']).default('PB1_10'),
-  defaultRevenueAccountCode: z.string().optional(),
-});
+// FIN-30: import CSV Buku Harian dipindah ke POST /revenue/daily-revenues/import-csv (menghasilkan Draft per sumber).
 
-penerimaanRouter.post('/direct-receipts/import-csv', requirePermission('payment:create'), async (req, res, next) => {
-  try {
-    const parsed = importDirectCsvSchema.parse(req.body);
-    enforceUnitScope(req.user, parsed.businessUnitId);
-
-    const lines = parsed.rawContent
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0 && !l.startsWith('#'));
-    if (lines.length === 0) throw new AppError(400, 'EMPTY_CSV', 'Data CSV kosong.');
-
-    const sep = (lines[0].match(/;/g) || []).length > (lines[0].match(/,/g) || []).length ? ';' : ',';
-    const firstCols = lines[0].toLowerCase();
-    const startIdx = firstCols.includes('tanggal') || firstCols.includes('nama') || firstCols.includes('nominal') ? 1 : 0;
-
-    const createdList: any[] = [];
-    await prisma.$transaction(async (tx) => {
-      for (let i = startIdx; i < lines.length; i++) {
-        const cols = lines[i].split(sep).map((c) => c.trim().replace(/^"|"$/g, ''));
-        if (cols.length < 4) continue;
-        // Expected columns: Tanggal, Nama, Kegiatan, Rincian, Nominal, [COA], [TaxScheme], [NoInvoiceEksternal], [Ref]
-        const [rawDate, payerName, activityTitle, rincianLabel, rawAmt, optCoa, optScheme, optExtInv, optRef] = cols;
-        const cleanAmt = parseFloat((rawAmt || '0').replace(/[^0-9.-]/g, ''));
-        if (!cleanAmt || cleanAmt <= 0) continue;
-
-        const rowPayload = directReceiptSchema.parse({
-          businessUnitId: parsed.businessUnitId,
-          paymentDate: rawDate && /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : new Date().toISOString().slice(0, 10),
-          payerName: payerName || 'Tamu Umum',
-          activityTitle: activityTitle || `Penerimaan Harian ${rincianLabel || 'Unit'}`,
-          rincianLabel: rincianLabel || 'Kamar',
-          revenueAccountCode: optCoa || parsed.defaultRevenueAccountCode,
-          taxScheme: optScheme ? normalizeTaxScheme(optScheme) : parsed.defaultTaxScheme,
-          taxInclusive: true,
-          taxCollectorProfile: 'FP_040_UMUM',
-          grossAmount: cleanAmt,
-          externalInvoiceNo: optExtInv || undefined,
-          referenceNo: optRef || `IMP-BH-${Date.now().toString().slice(-5)}-${i}`,
-          method: 'BANK_TRANSFER',
-          receiptType: 'LANGSUNG',
-          paymentStage: 'PELUNASAN',
-        });
-        const rec = await recordSingleDirectReceipt(tx, rowPayload, req);
-        createdList.push(rec);
-      }
-    });
-
-    if (createdList.length === 0) {
-      throw new AppError(400, 'NO_VALID_ROWS', 'Tidak ada baris valid. Format kolom: Tanggal(YYYY-MM-DD),Nama,Kegiatan,Rincian,Nominal,[COA],[SkemaPajak],[NoInvEksternal]');
-    }
-
-    res.status(201).json({
-      success: true,
-      data: { importedCount: createdList.length, receipts: createdList.map((r) => r.receiptNumber) },
-      meta: { requestId: req.requestId },
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-// Issue an official Kwitansi (KU-001 Pelunasan or KU-UM DP) from an existing plain Buku Harian entry without duplicating amounts/journals
 penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:create'), async (req, res, next) => {
   try {
     const schema = z.object({
@@ -1789,28 +2040,59 @@ penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:
     if (existing.status === 'VOID') {
       throw new AppError(400, 'PAYMENT_VOID', 'Transaksi yang sudah dibatalkan tidak dapat diterbitkan Kwitansi.');
     }
-    if (existing.receiptType === 'KUITANSI' || existing.receiptType === 'KUITANSI_UM') {
-      throw new AppError(409, 'RECEIPT_ALREADY_ISSUED', `Kwitansi resmi (${existing.receiptNumber}) sudah pernah diterbitkan untuk transaksi ini.`);
+    if (existing.approvalStatus === 'DRAFT') {
+      throw new AppError(409, 'PAYMENT_DRAFT', 'Catatan masih Draft. Kirim catatan dulu sebelum menerbitkan Kwitansi.');
+    }
+    // Pendapatan harian: Kwitansi terbit begitu catatan Final (otomatis saat finalisasi), termasuk DP dan termin.
+    if (existing.revenueType && existing.approvalStatus !== 'APPROVED') {
+      throw new AppError(409, 'RECEIPT_NOT_SETTLED', 'Kwitansi baru bisa dibuat setelah pendapatan Final.');
+    }
+    const receiptType = parsed.receiptType;
+    if (existing.receiptType === 'KUITANSI' || existing.receiptType === 'KUITANSI_UM' || existing.kwitansiNumber) {
+      throw new AppError(409, 'RECEIPT_ALREADY_ISSUED', `Kwitansi resmi (${existing.kwitansiNumber || existing.receiptNumber}) sudah pernah diterbitkan untuk transaksi ini.`);
+    }
+    // Pendapatan harian Final sebelum Kwitansi otomatis berlaku: terbitkan dengan nomor sendiri, nomor BH tetap.
+    if (existing.revenueType) {
+      const issued = await prisma.$transaction(async (tx) => {
+        const row = await issueDailyKwitansi(tx, existing);
+        await recordAuditLog(
+          {
+            actorId: req.user!.userId,
+            actorName: req.user!.fullName,
+            actorRole: req.user!.roleCode,
+            action: 'RECEIPT_ISSUED_FROM_BUKU_HARIAN',
+            module: 'REVENUE',
+            entityType: 'Payment',
+            entityId: row.id,
+            entityCode: row.kwitansiNumber || row.receiptNumber,
+            summary: `Menerbitkan Kwitansi ${row.kwitansiNumber} untuk Buku Harian ${row.receiptNumber}`,
+            afterData: { kwitansiNumber: row.kwitansiNumber, kwitansiType: row.kwitansiType },
+          },
+          tx as typeof prisma
+        );
+        return row;
+      });
+      return res.json({ success: true, data: issued, meta: { requestId: req.requestId } });
     }
 
     const updated = await prisma.$transaction(async (tx) => {
-      const kind = parsed.receiptType === 'KUITANSI_UM' ? 'KU-UM' : 'KU';
+      const kind = receiptType === 'KUITANSI_UM' ? 'KU-UM' : 'KU';
       const newReceiptNo = await generateOfficialDocNo(tx, kind, existing.paymentDate || new Date());
-      const nextStage = parsed.receiptType === 'KUITANSI_UM' ? 'UANG_MUKA' : 'PELUNASAN';
+      const nextStage = receiptType === 'KUITANSI_UM' ? 'UANG_MUKA' : 'PELUNASAN';
       const row = await tx.payment.update({
         where: { id: existing.id },
         data: {
           receiptNumber: newReceiptNo,
-          receiptType: parsed.receiptType,
+          receiptType,
           paymentStage: nextStage,
         },
         include: { businessUnit: true, bankAccount: true },
       });
 
       if (row.approvalStatus === 'PENDING_APPROVAL') {
-        const docLabel = paymentShortDocLabel(parsed.receiptType);
+        const docLabel = paymentShortDocLabel(receiptType);
         await pushNotification(tx, {
-          roleCode: 'FINANCE_MANAGER',
+          roleCode: REVENUE_APPROVER_ROLE,
           category: 'APPROVAL_REQUIRED',
           title: `${docLabel} ${row.receiptNumber}`,
           message: compactParts([
@@ -1820,7 +2102,7 @@ penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:
             formatIdrCompact(row.grossAmount),
           ]),
           severity: 'INFO',
-          targetUrl: paymentTabUrl(parsed.receiptType, 'PENDING_APPROVAL'),
+          targetUrl: paymentTabUrl(receiptType, 'PENDING_APPROVAL'),
           entityType: 'Payment',
           entityId: row.id,
           supersedePending: true,
@@ -1837,7 +2119,7 @@ penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:
           entityType: 'Payment',
           entityId: row.id,
           entityCode: row.receiptNumber,
-          summary: `Menerbitkan ${parsed.receiptType === 'KUITANSI_UM' ? 'Kwitansi Uang Muka (DP)' : 'Kwitansi Pelunasan'} ${row.receiptNumber} dari catatan Buku Harian ${existing.receiptNumber}`,
+          summary: `Menerbitkan ${receiptType === 'KUITANSI_UM' ? 'Kwitansi Uang Muka (DP)' : 'Kwitansi Pelunasan'} ${row.receiptNumber} dari catatan Buku Harian ${existing.receiptNumber}`,
           beforeData: { receiptNumber: existing.receiptNumber, receiptType: existing.receiptType, paymentStage: existing.paymentStage },
           afterData: { receiptNumber: row.receiptNumber, receiptType: row.receiptType, paymentStage: row.paymentStage },
           requestId: req.requestId,
@@ -1922,6 +2204,10 @@ penerimaanRouter.post('/payments/:id/approve', requirePermission('payment:approv
       },
     });
     if (!payment) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Data penerimaan tidak ditemukan.');
+    if (payment.revenueType) {
+      // FIN-34: catatan pendapatan harian memakai verifikasi dua level di /revenue/daily-revenues.
+      throw new AppError(409, 'USE_DAILY_REVENUE_VERIFICATION', `Dokumen ${payment.receiptNumber} diverifikasi lewat menu Pendapatan Harian (Manager Unit lalu Bendahara).`);
+    }
     if (payment.status === 'VOID') {
       throw new AppError(409, 'PAYMENT_VOIDED', `Dokumen ${payment.receiptNumber} sudah dibatalkan.`);
     }
@@ -1953,7 +2239,7 @@ penerimaanRouter.post('/payments/:id/approve', requirePermission('payment:approv
           throw new AppError(409, 'INVOICE_VOIDED', `Invoice ${inv.docNumber} sudah HANGUS sehingga pembayaran tidak dapat disetujui.`);
         }
         if (inv.approvalStatus !== 'APPROVED') {
-          throw new AppError(409, 'INVOICE_NOT_APPROVED', `Invoice ${inv.docNumber} belum disetujui Manajer Keuangan.`);
+          throw new AppError(409, 'INVOICE_NOT_APPROVED', `Invoice ${inv.docNumber} belum disetujui Bendahara.`);
         }
 
         const gross = fromCents(toCents(payment.grossAmount));
@@ -2148,6 +2434,10 @@ penerimaanRouter.post('/payments/:id/reject', requirePermission('payment:approve
     }
     const payment = await prisma.payment.findUnique({ where: { id: req.params.id } });
     if (!payment) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Data penerimaan tidak ditemukan.');
+    if (payment.revenueType) {
+      // FIN-34: catatan pendapatan harian memakai verifikasi dua level di /revenue/daily-revenues.
+      throw new AppError(409, 'USE_DAILY_REVENUE_VERIFICATION', `Dokumen ${payment.receiptNumber} diverifikasi lewat menu Pendapatan Harian (Manager Unit lalu Bendahara).`);
+    }
     if (payment.approvalStatus !== 'PENDING_APPROVAL') {
       throw new AppError(409, 'INVALID_APPROVAL_STATE', `Dokumen ${payment.receiptNumber} tidak sedang menunggu approval.`);
     }
@@ -2214,7 +2504,7 @@ penerimaanRouter.post('/payments/:id/remind', async (req, res, next) => {
       throw new AppError(
         400,
         'APPROVER_CANNOT_REMIND_SELF',
-        'Sebagai Manajer Keuangan/Approver, Anda dapat langsung menyetujui atau meminta revisi tanpa perlu mengirim pengingat ke diri sendiri.'
+        'Sebagai Bendahara, Anda dapat langsung menyetujui atau meminta revisi tanpa perlu mengirim pengingat ke diri sendiri.'
       );
     }
     if (!perms.includes('*') && !perms.includes('payment:create') && !perms.includes('revenue:create')) {
@@ -2249,7 +2539,7 @@ penerimaanRouter.post('/payments/:id/remind', async (req, res, next) => {
       });
 
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_REMINDER',
         title: `${docLabel} ${payment.receiptNumber}`,
         message: compactParts([
@@ -2276,7 +2566,7 @@ penerimaanRouter.post('/payments/:id/remind', async (req, res, next) => {
           entityType: 'Payment',
           entityId: payment.id,
           entityCode: payment.receiptNumber,
-          summary: `Mengirim pengingat ke-${nextPay.reminderCount} kepada Manajer Keuangan untuk approval ${docLabel} ${payment.receiptNumber}`,
+          summary: `Mengirim pengingat ke-${nextPay.reminderCount} kepada Bendahara untuk approval ${docLabel} ${payment.receiptNumber}`,
           requestId: req.requestId,
         },
         tx as any
@@ -2363,7 +2653,7 @@ penerimaanRouter.post('/payments/:id/resubmit', requirePermission('payment:creat
 
       const docLabel = paymentShortDocLabel(existing.receiptType);
       await pushNotification(tx, {
-        roleCode: 'FINANCE_MANAGER',
+        roleCode: REVENUE_APPROVER_ROLE,
         category: 'APPROVAL_RESUBMIT',
         title: `${docLabel} ${existing.receiptNumber}`,
         message: compactParts([
@@ -2423,7 +2713,7 @@ penerimaanRouter.post('/payments/:id/void', async (req, res, next) => {
     const isCreatorPerm = perms.includes('*') || perms.includes('payment:create');
 
     if (payment.status === 'CONFIRMED' && !isApprover) {
-      throw new AppError(403, 'FORBIDDEN_PERMISSION', 'Pembatalan dokumen yang sudah disetujui hanya dapat dilakukan oleh Manajer Keuangan.');
+      throw new AppError(403, 'FORBIDDEN_PERMISSION', 'Pembatalan dokumen yang sudah disetujui hanya dapat dilakukan oleh Bendahara.');
     }
     if (!isCreatorPerm && !isApprover) {
       throw new AppError(403, 'FORBIDDEN_PERMISSION', 'Anda tidak memiliki izin untuk membatalkan transaksi ini.');
@@ -2602,8 +2892,10 @@ async function loadMonthlyBukuHarianData(params: {
   const { start, end, label, ym } = formatMonthPeriodLabel(params.month);
   const where: any = params.includeUnapproved
     ? {
-        status: { in: ['PENDING_APPROVAL', 'CONFIRMED', 'REJECTED', 'VOID'] },
+        // DRAFT dan UNIT_VERIFIED dari pendapatan harian (FIN-30, FIN-34) ikut tampil di tabel Buku Harian.
+        status: { in: ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'CONFIRMED', 'REJECTED', 'VOID'] },
         paymentDate: { gte: start, lt: end },
+        ...notYetForReviewerWhere(params.user?.roleCode),
       }
     : {
         status: 'CONFIRMED',
@@ -2612,7 +2904,7 @@ async function loadMonthlyBukuHarianData(params: {
       };
 
   let scopedUnitId: string | undefined;
-  if (params.user?.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(params.user.roleCode)) {
+  if (params.user?.businessUnitId && isUnitScopedRole(params.user.roleCode)) {
     scopedUnitId = params.user.businessUnitId;
   } else if (params.businessUnitId) {
     scopedUnitId = params.businessUnitId;
@@ -2625,6 +2917,7 @@ async function loadMonthlyBukuHarianData(params: {
         businessUnit: true,
         customer: true,
         bankAccount: true,
+        invoiceInstallment: true,
         customerInvoice: {
           include: {
             customer: true,
@@ -2632,18 +2925,30 @@ async function loadMonthlyBukuHarianData(params: {
             lines: true,
             payments: {
               where: { status: 'CONFIRMED' },
-              select: { id: true, grossAmount: true, createdAt: true },
-              orderBy: { createdAt: 'asc' },
+              select: {
+                id: true,
+                grossAmount: true,
+                createdAt: true,
+                paymentDate: true,
+                paymentStage: true,
+                approvalStatus: true,
+                receiptNumber: true,
+                kwitansiNumber: true,
+                invoiceInstallment: { select: { stage: true, terminNo: true } },
+              },
+              orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }],
             },
           },
         },
+        sourceLines: { select: { id: true, source: true, cashCheckStatus: true } },
       },
       orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }],
     }),
     prisma.chartOfAccount.findMany({ select: { code: true, name: true } }),
     prisma.bankStatementLine.findMany({
       where: {
-        matchedEntityType: 'Payment',
+        // FIN-32: rekonsiliasi tiga sumber memasangkan mutasi ke sumber bayar (PaymentSourceLine), bukan ke Payment.
+        matchedEntityType: { in: ['Payment', 'PaymentSourceLine'] },
         matchStatus: 'MATCHED',
         matchedEntityId: { not: null },
       },
@@ -2657,8 +2962,21 @@ async function loadMonthlyBukuHarianData(params: {
   const bankByCode = new Map(allBanks.map((b) => [b.code, b]));
   const coaNameMap = new Map(coaList.map((c) => [c.code, c.name]));
   const reconByPaymentId = new Map<string, (typeof matchedBankLines)[number]>();
+  const cashOnlyReconciled = new Set<string>();
+  const bankLineBySourceLine = new Map<string, (typeof matchedBankLines)[number]>();
   for (const ml of matchedBankLines) {
-    if (ml.matchedEntityId) reconByPaymentId.set(ml.matchedEntityId, ml);
+    if (!ml.matchedEntityId) continue;
+    if (ml.matchedEntityType === 'PaymentSourceLine') bankLineBySourceLine.set(ml.matchedEntityId, ml);
+    else reconByPaymentId.set(ml.matchedEntityId, ml);
+  }
+  // Sudah rekon kalau setiap sumber bayar sudah dicek: non-Tunai cocok dengan mutasi bank, Tunai sudah dicek manual.
+  for (const p of payments) {
+    if (reconByPaymentId.has(p.id) || !p.sourceLines.length) continue;
+    const bankLines = p.sourceLines.map((l) => bankLineBySourceLine.get(l.id));
+    const allChecked = p.sourceLines.every((l, i) => (l.source === 'TUNAI' ? Boolean(l.cashCheckStatus) : Boolean(bankLines[i])));
+    const firstBank = bankLines.find(Boolean);
+    if (allChecked && firstBank) reconByPaymentId.set(p.id, firstBank);
+    else if (allChecked) cashOnlyReconciled.add(p.id);
   }
   const proofMap = await getPaymentProofMap(payments.map((p) => p.id));
 
@@ -2717,7 +3035,7 @@ async function loadMonthlyBukuHarianData(params: {
 
     const bankReceivedAmount = Number(p.grossAmount);
     const reconLine = reconByPaymentId.get(p.id) || null;
-    const isReconciled = Boolean(reconLine);
+    const isReconciled = Boolean(reconLine) || cashOnlyReconciled.has(p.id);
 
     if (isApprovedConfirmed) {
       allScopeCount++;
@@ -2768,13 +3086,33 @@ async function loadMonthlyBukuHarianData(params: {
     const pph21Amount = Number(p.pph21Amount || 0) > 0 ? Number(p.pph21Amount) : computed.pph21Amount;
     const pb1Amount = Number(p.pb1Amount) > 0 ? Number(p.pb1Amount) : computed.pb1Amount;
 
-    // Prior payments on the same invoice before this receipt (for KU-001 DP/Pelunasan print block)
+    // Keterangan kwitansi: riwayat pembayaran invoice (DP, Termin, Pelunasan) yang sudah Final sampai kwitansi ini,
+    // dan sisa tagihan setelah kwitansi ini. Bukan sisa tagihan invoice sekarang, supaya kwitansi DP yang dicetak
+    // ulang setelah invoice lunas tetap menunjukkan sisa saat DP dibayar.
+    const invoicePaymentHistory: Array<{ id: string; label: string; date: string; amount: number; documentNo: string; current: boolean }> = [];
     let invoicePreviousPaidAmount = 0;
-    if (inv?.payments?.length) {
-      for (const prev of inv.payments) {
-        if (prev.id === p.id) break;
-        invoicePreviousPaidAmount += Number(prev.grossAmount || 0);
+    let invoiceBalanceAfter = 0;
+    if (inv) {
+      const finals = (inv.payments || []).filter((o) => o.approvalStatus === 'APPROVED' || o.id === p.id);
+      const upTo = finals.findIndex((o) => o.id === p.id);
+      const chain = upTo >= 0 ? finals.slice(0, upTo + 1) : finals;
+      let terminSeq = 0;
+      for (const o of chain) {
+        const stage = o.invoiceInstallment?.stage || o.paymentStage || 'PELUNASAN';
+        if (stage === 'TERMIN') terminSeq++;
+        const label = stageLabel(stage, o.invoiceInstallment?.terminNo ?? (stage === 'TERMIN' ? terminSeq : null));
+        invoicePaymentHistory.push({
+          id: o.id,
+          label,
+          date: o.paymentDate.toISOString().slice(0, 10),
+          amount: Number(o.grossAmount || 0),
+          documentNo: o.kwitansiNumber || o.receiptNumber,
+          current: o.id === p.id,
+        });
+        if (o.id !== p.id) invoicePreviousPaidAmount += Number(o.grossAmount || 0);
       }
+      const paidThroughHere = invoicePaymentHistory.reduce((sum, h) => sum + h.amount, 0);
+      invoiceBalanceAfter = Math.max(0, Math.round((Number(inv.totalAmount) - paidThroughHere) * 100) / 100);
     }
     const resolvedBankObj = p.bankAccount || bankByCode.get(effectiveBankCode);
 
@@ -2783,6 +3121,7 @@ async function loadMonthlyBukuHarianData(params: {
       id: string;
       createdAt: string;
       customerInvoiceId: string | null;
+      customerId: string | null;
       businessUnitId: string | null;
       bankAccountId: string | null;
       bankAccountNumber: string;
@@ -2790,6 +3129,8 @@ async function loadMonthlyBukuHarianData(params: {
       invoiceTotalAmount: number;
       invoicePaidAmount: number;
       invoicePreviousPaidAmount: number;
+      invoicePaymentHistory: typeof invoicePaymentHistory;
+      invoiceBalanceAfter: number;
       refundBankName: string;
       refundAccountNumber: string;
       refundAccountHolder: string;
@@ -2812,10 +3153,19 @@ async function loadMonthlyBukuHarianData(params: {
       receivedByName: string;
       taxInclusive: boolean;
       paymentProof: { id: string; displayName: string; mimeType: string; sizeBytes: number } | null;
+      revenueType: string | null;
+      kwitansiNumber: string | null;
+      kwitansiType: string | null;
+      customerDataPending: boolean;
+      invoiceCustomerId: string | null;
+      invoiceInstallmentId: string | null;
+      installmentLabel: string | null;
+      installmentAmount: number | null;
     } = {
       id: p.id,
       createdAt: p.createdAt.toISOString(),
       customerInvoiceId: p.customerInvoiceId,
+      customerId: p.customerId || null,
       businessUnitId: bu?.id || null,
       bankAccountId: p.bankAccountId || resolvedBankObj?.id || null,
       bankAccountCode: effectiveBankCode,
@@ -2825,6 +3175,8 @@ async function loadMonthlyBukuHarianData(params: {
       paymentDate: p.paymentDate.toISOString().slice(0, 10),
       receiptNumber: p.receiptNumber,
       receiptType: recType,
+      kwitansiNumber: p.kwitansiNumber || null,
+      kwitansiType: p.kwitansiType || null,
       picName: p.picName || inv?.picName || '',
       subCategory: p.subCategory || inv?.subCategory || (taxCollectorProfile === 'INTERNAL_UT' ? 'Internal UT' : 'Umum'),
       businessUnitCode: bu?.code || 'PMO',
@@ -2855,11 +3207,17 @@ async function loadMonthlyBukuHarianData(params: {
       pph23Rate15Amount,
       pph21Amount,
       pb1Amount,
-      utRemitPpn: computed.utRemitPpn,
-      utRemitPph42: computed.utRemitPph42,
-      utRemitPph23Rate15: computed.utRemitPph23Rate15,
-      utRemitPph21: computed.utRemitPph21,
-      utRemitPb1: computed.utRemitPb1,
+      // FIN-70: pajak yang disetor UT dari rincian tersimpan (porsi invoice), bukan hitung ulang dari bruto.
+      ...utRemitFromAmounts({
+        taxScheme,
+        taxCollectorProfile,
+        taxAlreadyProcessed: p.taxAlreadyProcessed,
+        ppnAmount,
+        pph42Amount,
+        pph23Rate15Amount,
+        pph21Amount,
+        pb1Amount,
+      }),
       feeAmount,
       overpaymentAmount,
       refundBankName: p.refundBankName || '',
@@ -2875,6 +3233,8 @@ async function loadMonthlyBukuHarianData(params: {
       invoiceTotalAmount: inv ? Number(inv.totalAmount) : bankReceivedAmount,
       invoicePaidAmount: inv ? Number(inv.paidAmount) : bankReceivedAmount,
       invoicePreviousPaidAmount,
+      invoicePaymentHistory,
+      invoiceBalanceAfter,
       invoiceBalanceDue: inv ? Number(inv.balanceDue) : 0,
       isReconciled,
       reconciliationStatus: isReconciled ? 'RECONCILED' : 'UNRECONCILED',
@@ -2883,6 +3243,13 @@ async function loadMonthlyBukuHarianData(params: {
       reconciledImportNumber: reconLine?.statementImport?.importNumber || null,
       reconciledImportFinalized: reconLine?.statementImport?.status === 'FINALIZED',
       status: p.status,
+      // Lengkapi Data Pelanggan: pelanggan Bisnis baru di invoice belum dilengkapi Staf Unit.
+      customerDataPending: Boolean(p.customerDataPending),
+      invoiceCustomerId: inv?.customerId || null,
+      // Item jadwal invoice yang dibayar catatan ini (DP / Termin ke-n / Pelunasan).
+      invoiceInstallmentId: p.invoiceInstallmentId || null,
+      installmentLabel: p.invoiceInstallment ? stageLabel(p.invoiceInstallment.stage, p.invoiceInstallment.terminNo) : null,
+      installmentAmount: p.invoiceInstallment ? Number(p.invoiceInstallment.amount) : null,
       approvalStatus: p.approvalStatus || 'APPROVED',
       approvedByName: p.approvedByName || null,
       approvedAt: p.approvedAt ? p.approvedAt.toISOString() : null,
@@ -2895,6 +3262,7 @@ async function loadMonthlyBukuHarianData(params: {
       receivedByName: p.receivedByName || '',
       taxInclusive: p.taxInclusive !== false,
       paymentProof: proofMap.get(p.id) || null,
+      revenueType: p.revenueType || null, // FIN-30: catatan pendapatan harian per sumber
     };
     if (isApprovedConfirmed) {
       rows.push(item);
@@ -2918,31 +3286,45 @@ async function loadMonthlyBukuHarianData(params: {
       netClean: number;
       targetRabAnnual: number;
       targetRabMonthly: number;
+      receivedEksternal: number;
+      receivedInternalUt: number;
       realizationPercentAnnual: number;
       realizationPercentMonthly: number;
     }
   >();
   const masterConfig = await loadPenerimaanMasterConfig();
 
-  // Pre-seed all 4 official operational units so Target RAB vs Realisasi is always visible when unfiltered
+  // FIN-29: target per unit per bulan per jenis dari RevenueTarget (ditetapkan GM PMO).
+  const [targetYear, targetMonth] = ym.split('-').map(Number);
+  // FIN-36: angka target hanya untuk pemegang revenuetarget:view.
+  const userPerms: string[] = params.user?.permissions ?? [];
+  const canSeeTarget = userPerms.includes('revenuetarget:view') || userPerms.includes('*');
+  const targetsByUnit = canSeeTarget ? await loadRevenueTargetsForPeriod(targetYear, targetMonth) : new Map();
+  const newUnitRow = (unitCode: string, unitName: string) => {
+    const t = targetsByUnit.get(unitCode);
+    return {
+      unitCode,
+      unitName,
+      count: 0,
+      reconciledCount: 0,
+      totalReceived: 0,
+      totalBruto: 0,
+      totalTaxUt: 0,
+      totalOverpayment: 0,
+      netClean: 0,
+      targetRabAnnual: t?.annualTotal ?? 0,
+      targetRabMonthly: t?.monthTotal ?? 0,
+      receivedEksternal: 0,
+      receivedInternalUt: 0,
+      realizationPercentAnnual: 0,
+      realizationPercentMonthly: 0,
+    };
+  };
+
+  // Pre-seed all 4 official operational units so Target vs Realisasi is always visible when unfiltered
   if (!scopedUnitId) {
-    for (const [uCode, meta] of Object.entries(OFFICIAL_UNIT_RAB_TARGETS)) {
-      const annualTarget = Number(masterConfig.rabTargets[uCode] ?? meta.annualTarget);
-      unitMap.set(uCode, {
-        unitCode: uCode,
-        unitName: meta.unitName,
-        count: 0,
-        reconciledCount: 0,
-        totalReceived: 0,
-        totalBruto: 0,
-        totalTaxUt: 0,
-        totalOverpayment: 0,
-        netClean: 0,
-        targetRabAnnual: annualTarget,
-        targetRabMonthly: Math.round(annualTarget / 12),
-        realizationPercentAnnual: 0,
-        realizationPercentMonthly: 0,
-      });
+    for (const [uCode, meta] of Object.entries(OFFICIAL_REVENUE_UNITS)) {
+      unitMap.set(uCode, newUnitRow(uCode, meta.unitName));
     }
   }
   const coaTaxMatrix: Record<string, { ppn: number; pph42: number; pph23: number; pph23Rate15: number; pph21: number; pb1: number }> = {};
@@ -2977,28 +3359,18 @@ async function loadMonthlyBukuHarianData(params: {
     pv.totalTaxUt += taxUt;
 
     if (!unitMap.has(r.businessUnitCode)) {
-      const rabMeta = OFFICIAL_UNIT_RAB_TARGETS[r.businessUnitCode];
-      const annualTarget = Number(masterConfig.rabTargets[r.businessUnitCode] ?? rabMeta?.annualTarget ?? 0);
-      unitMap.set(r.businessUnitCode, {
-        unitCode: r.businessUnitCode,
-        unitName: r.businessUnitName,
-        count: 0,
-        reconciledCount: 0,
-        totalReceived: 0,
-        totalBruto: 0,
-        totalTaxUt: 0,
-        totalOverpayment: 0,
-        netClean: 0,
-        targetRabAnnual: annualTarget,
-        targetRabMonthly: annualTarget > 0 ? Math.round(annualTarget / 12) : 0,
-        realizationPercentAnnual: 0,
-        realizationPercentMonthly: 0,
-      });
+      unitMap.set(r.businessUnitCode, newUnitRow(r.businessUnitCode, r.businessUnitName));
     }
     const uv = unitMap.get(r.businessUnitCode)!;
     uv.count += 1;
     if (r.isReconciled) uv.reconciledCount += 1;
     uv.totalReceived += r.bankReceivedAmount;
+    // Jenis pendapatan FIN-30; catatan lama tanpa jenis memakai profil pemungut Internal UT.
+    if (r.revenueType === 'INTERNAL_UT' || (!r.revenueType && r.taxCollectorProfile === 'INTERNAL_UT')) {
+      uv.receivedInternalUt += r.bankReceivedAmount;
+    } else {
+      uv.receivedEksternal += r.bankReceivedAmount;
+    }
     uv.totalBruto += r.brutoDocumentAmount;
     uv.totalTaxUt += taxUt;
     uv.totalOverpayment += r.overpaymentAmount;
@@ -3128,6 +3500,8 @@ async function loadMonthlyBukuHarianData(params: {
       totalNetClean,
       totalRabAnnualTarget: byUnit.reduce((s, u) => s + u.targetRabAnnual, 0),
       totalRabMonthlyTarget: byUnit.reduce((s, u) => s + u.targetRabMonthly, 0),
+      totalReceivedEksternal: byUnit.reduce((s, u) => s + u.receivedEksternal, 0),
+      totalReceivedInternalUt: byUnit.reduce((s, u) => s + u.receivedInternalUt, 0),
       totalUangMuka: rows.filter((r) => r.paymentStage === 'UANG_MUKA').reduce((s, r) => s + r.bankReceivedAmount, 0),
       totalPelunasan: rows.filter((r) => r.paymentStage !== 'UANG_MUKA').reduce((s, r) => s + r.bankReceivedAmount, 0),
       directReceiptCount: rawRecords.filter((r) => !r.customerInvoiceId && r.status === 'CONFIRMED' && r.approvalStatus === 'APPROVED').length,
@@ -3232,12 +3606,13 @@ penerimaanRouter.get('/tax-recap/export.xlsx', requirePermission('revenue:view')
 // ============================================================================
 // 7. AGING PENERIMAAN (UMUR PIUTANG) + EXCEL EXPORT
 // ============================================================================
-async function computeAgingReceivables(params: { businessUnitId?: string; bucket?: string; search?: string; user: any }) {
+async function computeAgingReceivables(params: { businessUnitId?: string; bucket?: string; search?: string; jenis?: ReceivableKind; user: any }) {
   const where: any = {
+    ...receivableKindWhere(params.jenis),
     status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
     approvalStatus: 'APPROVED',
   };
-  if (params.user?.businessUnitId && ['UNIT_MANAGER', 'CASHIER'].includes(params.user.roleCode)) {
+  if (params.user?.businessUnitId && isUnitScopedRole(params.user.roleCode)) {
     where.businessUnitId = params.user.businessUnitId;
   } else if (params.businessUnitId) {
     where.businessUnitId = params.businessUnitId;
@@ -3250,7 +3625,7 @@ async function computeAgingReceivables(params: { businessUnitId?: string; bucket
   });
 
   const nowMs = Date.now();
-  const buckets = { current: 0, days31to60: 0, days61to90: 0, over90: 0, totalOutstanding: 0, openCount: 0 };
+  const buckets = { current: 0, days31to60: 0, days61to90: 0, over90: 0, totalOutstanding: 0, openCount: 0, totalEksternal: 0, totalInternal: 0, countEksternal: 0, countInternal: 0 };
   const unitMap = new Map<string, { unitId: string; unitCode: string; unitName: string; count: number; current: number; days31to60: number; days61to90: number; over90: number; total: number }>();
   const custMap = new Map<string, { customerId: string; customerCode: string; customerName: string; organizationType: string; count: number; current: number; days31to60: number; days61to90: number; over90: number; total: number }>();
   const detailedInvoices: any[] = [];
@@ -3284,6 +3659,14 @@ async function computeAgingReceivables(params: { businessUnitId?: string; bucket
     buckets[bucketKey] += balance;
     buckets.totalOutstanding += balance;
     buckets.openCount += 1;
+    const kind = receivableKindOf(inv);
+    if (kind === 'INTERNAL_UT') {
+      buckets.totalInternal += balance;
+      buckets.countInternal += 1;
+    } else {
+      buckets.totalEksternal += balance;
+      buckets.countEksternal += 1;
+    }
 
     if (!unitMap.has(inv.businessUnitId)) {
       unitMap.set(inv.businessUnitId, {
@@ -3342,6 +3725,9 @@ async function computeAgingReceivables(params: { businessUnitId?: string; bucket
         totalAmount: Number(inv.totalAmount),
         paidAmount: Number(inv.paidAmount),
         balanceDue: balance,
+        kind,
+        collectionReminderCount: inv.collectionReminderCount,
+        lastCollectionRemindedAt: inv.lastCollectionRemindedAt ? inv.lastCollectionRemindedAt.toISOString() : null,
       });
     }
   }
@@ -3355,12 +3741,14 @@ async function computeAgingReceivables(params: { businessUnitId?: string; bucket
   };
 }
 
-penerimaanRouter.get('/aging', requirePermission('revenue:view'), async (req, res, next) => {
+// FIN-35: piutang hanya dipantau Manajer Keuangan.
+penerimaanRouter.get('/aging', requirePermission('receivable:view'), async (req, res, next) => {
   try {
     const data = await computeAgingReceivables({
       businessUnitId: typeof req.query.businessUnitId === 'string' ? req.query.businessUnitId : undefined,
       bucket: typeof req.query.bucket === 'string' ? req.query.bucket : undefined,
       search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      jenis: parseReceivableKind(req.query.jenis),
       user: req.user,
     });
     res.json({ success: true, data, meta: { requestId: req.requestId } });
@@ -3369,15 +3757,18 @@ penerimaanRouter.get('/aging', requirePermission('revenue:view'), async (req, re
   }
 });
 
-penerimaanRouter.get('/aging/export.xlsx', requirePermission('revenue:view'), async (req, res, next) => {
+penerimaanRouter.get('/aging/export.xlsx', requirePermission('receivable:view'), async (req, res, next) => {
   try {
     const data = await computeAgingReceivables({
       businessUnitId: typeof req.query.businessUnitId === 'string' ? req.query.businessUnitId : undefined,
+      jenis: parseReceivableKind(req.query.jenis),
       user: req.user,
     });
     const buffer = await buildAgingReceivablesWorkbook(data);
+    const kind = parseReceivableKind(req.query.jenis);
+    const kindTag = kind === 'INTERNAL_UT' ? 'Internal-UT' : kind === 'EKSTERNAL' ? 'Eksternal' : 'Semua';
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="Aging-Penerimaan-${data.asOfDate}.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="Aging-Piutang-${kindTag}-${data.asOfDate}.xlsx"`);
     res.send(buffer);
   } catch (err) {
     next(err);
@@ -3487,11 +3878,9 @@ penerimaanRouter.get('/master/overview', requirePermission('revenue:view'), asyn
         },
         orderBy: { code: 'asc' },
       }),
+      // FIN-39: rekening Pendapatan dibaca dari peruntukan (domain), bukan dari kode atau akun GL.
       prisma.bankAccount.findMany({
-        where: {
-          isActive: true,
-          OR: [{ code: { contains: 'MDR' } }, { glAccountCode: '110102010100' }],
-        },
+        where: { isActive: true, domain: 'PENERIMAAN' },
         include: { businessUnit: true },
         orderBy: { code: 'asc' },
       }),
@@ -3503,6 +3892,13 @@ penerimaanRouter.get('/master/overview', requirePermission('revenue:view'), asyn
 
     const unitOrder = ['BU-MICE', 'BU-KLINIK', 'BU-ITS', 'BU-TCI'];
     const orderedUnits = [...units].sort((a, b) => unitOrder.indexOf(a.code) - unitOrder.indexOf(b.code));
+    const nowPeriod = currentJakartaPeriod();
+    // FIN-36: angka target hanya untuk pemegang revenuetarget:view.
+    const perms = req.user!.permissions;
+    const currentTargets =
+      perms.includes('revenuetarget:view') || perms.includes('*')
+        ? await loadRevenueTargetsForPeriod(nowPeriod.year, nowPeriod.month)
+        : new Map<string, never>();
 
     res.json({
       success: true,
@@ -3531,13 +3927,14 @@ penerimaanRouter.get('/master/overview', requirePermission('revenue:view'), asyn
         taxSchemes: PENERIMAAN_TAX_SCHEMES_CATALOG,
         collectorProfiles: PENERIMAAN_COLLECTOR_PROFILES_CATALOG,
         businessUnits: orderedUnits.map((u) => {
-          const annualTarget = Number(config.rabTargets[u.code] ?? OFFICIAL_UNIT_RAB_TARGETS[u.code]?.annualTarget ?? 0);
+          // FIN-29: target tahun berjalan dari RevenueTarget, bulan berjalan sebagai target bulanan.
+          const t = currentTargets.get(u.code);
           return {
             id: u.id,
             code: u.code,
             name: u.name,
-            annualTarget,
-            monthlyTarget: Math.round(annualTarget / 12),
+            annualTarget: t?.annualTotal ?? 0,
+            monthlyTarget: t?.monthTotal ?? 0,
           };
         }),
       },
@@ -3568,15 +3965,6 @@ const updateMasterConfigSchema = z.object({
       letterPrefix: z.string().min(2),
     })
     .optional(),
-  rabTargets: z.record(z.string(), z.number().nonnegative()).optional(),
-  primaryBankAccount: z
-    .object({
-      id: z.string().min(1),
-      bankName: z.string().min(3),
-      accountNumberMasked: z.string().min(5),
-      accountHolder: z.string().min(3),
-    })
-    .optional(),
 });
 
 penerimaanRouter.put('/master/config', requirePermission('payment:approve'), async (req, res, next) => {
@@ -3604,14 +3992,6 @@ penerimaanRouter.put('/master/config', requirePermission('payment:approve'), asy
             letterPrefix: parsed.signatory.letterPrefix.trim(),
           }
         : current.signatory,
-      rabTargets: parsed.rabTargets
-        ? {
-            ...current.rabTargets,
-            ...Object.fromEntries(
-              Object.entries(parsed.rabTargets).map(([k, v]) => [k, Math.round(Number(v) || 0)])
-            ),
-          }
-        : current.rabTargets,
     };
 
     await prisma.$transaction(async (tx) => {
@@ -3625,21 +4005,11 @@ penerimaanRouter.put('/master/config', requirePermission('payment:approve'), asy
           key: PENERIMAAN_MASTER_SETTING_KEY,
           value: JSON.stringify(nextConfig),
           category: 'PENERIMAAN',
-          description: 'Master Data Penerimaan: Rekening Tujuan Pajak, Pejabat Penandatangan, dan Target RAB 4 Unit',
+          description: 'Master Data Penerimaan: Rekening Tujuan Pajak dan Pejabat Penandatangan',
           updatedById: req.user!.userId,
         },
       });
 
-      if (parsed.primaryBankAccount) {
-        await tx.bankAccount.update({
-          where: { id: parsed.primaryBankAccount.id },
-          data: {
-            bankName: parsed.primaryBankAccount.bankName.trim(),
-            accountNumberMasked: parsed.primaryBankAccount.accountNumberMasked.trim(),
-            accountHolder: parsed.primaryBankAccount.accountHolder.trim(),
-          },
-        });
-      }
 
       await recordAuditLog(
         {

@@ -68,6 +68,7 @@ function setSingleOpenGroup(groupId: string | null) {
 
 function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/revenue')) return 'rev-transaksi';
+  if (p === '/penerimaan/mutasi-bank' || p === '/penerimaan/rekonsiliasi') return 'rev-rekonsiliasi';
   if (p.startsWith('/penerimaan/pembukuan')) return 'rev-pembukuan';
   if (p.startsWith('/penerimaan/laporan')) return 'rev-laporan';
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
@@ -163,6 +164,25 @@ const sidebarSections = computed<SidebarSection[]>(() => {
       },
     ]);
   }
+  // Staf Unit hanya menginput pendapatan: tanpa dashboard, menu Buku Harian, Invoice, Kwitansi, dan Master Pelanggan.
+  if (effectiveWorkspace.value === 'PENERIMAAN' && auth.user?.roleCode === 'STAFF_UNIT') {
+    return filterSectionsByPermission([
+      {
+        id: 'operasional',
+        title: 'TRANSAKSI',
+        items: [
+          { id: 'rev-buku-harian', label: 'Buku Harian', to: '/revenue?tab=buku_harian', icon: 'journal', permission: 'revenue:view' },
+          { id: 'rev-invoices', label: 'Invoice', to: '/revenue?tab=invoices', icon: 'file-text', permission: 'revenue:view' },
+          { id: 'rev-kwitansi', label: 'Kwitansi', to: '/revenue?tab=kwitansi', icon: 'receipt-sub', permission: 'revenue:view' },
+        ],
+      },
+      {
+        id: 'master-penerimaan',
+        title: 'MASTER DATA',
+        items: [{ id: 'master-pelanggan', label: 'Pelanggan', to: '/penerimaan/master/pelanggan', icon: 'user-simple', permission: 'revenue:create' }],
+      },
+    ]);
+  }
   if (effectiveWorkspace.value === 'PENERIMAAN') {
     const sections: SidebarSection[] = [
       {
@@ -171,7 +191,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
         items: [
           {
             id: 'dashboard',
-            label: 'Ringkasan Penerimaan',
+            label: 'Ringkasan Pendapatan',
             to: '/dashboard',
             icon: 'dashboard',
           },
@@ -211,11 +231,33 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             ],
           },
           {
-            id: 'reconciliation',
+            id: 'rev-rekonsiliasi',
             label: 'Rekonsiliasi Bank',
-            to: '/reconciliation',
             icon: 'bank',
-            permission: 'reconciliation:view',
+            children: [
+              {
+                id: 'rev-mutasi-bank',
+                label: 'Mutasi Bank',
+                to: '/penerimaan/mutasi-bank',
+                icon: 'transfer',
+                permission: 'reconciliation:view',
+              },
+              {
+                id: 'rev-rekon-pendapatan',
+                label: 'Rekonsiliasi Pendapatan',
+                to: '/penerimaan/rekonsiliasi',
+                icon: 'match',
+                permission: 'revenue:reconcile',
+              },
+            ],
+          },
+          {
+            // FIN-33: Bendahara dan Manajer Unit
+            id: 'rev-selisih',
+            label: 'Selisih Rekonsiliasi',
+            to: '/penerimaan/selisih',
+            icon: 'check',
+            permission: 'discrepancy:create',
           },
         ],
       },
@@ -266,10 +308,17 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             permission: 'revenue:view',
             children: [
               {
+                id: 'laporan-periodik',
+                label: 'Laporan Periodik',
+                to: '/penerimaan/laporan/periodik',
+                icon: 'chart-bars',
+                permission: 'revenuereport:view',
+              },
+              {
                 id: 'laporan-realisasi',
                 label: 'Realisasi RAB',
                 to: '/penerimaan/laporan?section=realisasi',
-                icon: 'target',
+                icon: 'target-arrow',
                 permission: 'revenue:view',
               },
               {
@@ -277,7 +326,14 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 label: 'Aging Piutang',
                 to: '/penerimaan/laporan?section=aging',
                 icon: 'clock',
-                permission: 'revenue:view',
+                permission: 'receivable:view',
+              },
+              {
+                id: 'laporan-rekap-sumber',
+                label: 'Rekap Sumber Bayar',
+                to: '/penerimaan/laporan/rekap-sumber',
+                icon: 'money',
+                permission: 'revenuerecap:view',
               },
             ],
           },
@@ -289,7 +345,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
         items: [
           {
             id: 'rev-master',
-            label: 'Master Penerimaan',
+            label: 'Master Pendapatan',
             icon: 'database',
             permission: 'revenue:view',
             children: [
@@ -329,11 +385,11 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 permission: 'revenue:view',
               },
               {
-                id: 'master-target-rab',
-                label: 'Target RAB',
-                to: '/penerimaan/master/target-rab',
-                icon: 'target',
-                permission: 'revenue:view',
+                id: 'target-pendapatan',
+                label: 'Target Pendapatan',
+                to: '/penerimaan/master/target',
+                icon: 'target-arrow',
+                permission: 'revenuetarget:view',
               },
             ],
           },
@@ -348,6 +404,20 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             label: 'Manajemen Akses',
             to: '/admin',
             icon: 'shield',
+            permission: 'admin:view',
+          },
+          {
+            id: 'master-unit-bisnis',
+            label: 'Unit Bisnis',
+            to: '/master/unit-bisnis',
+            icon: 'database',
+            permission: 'admin:view',
+          },
+          {
+            id: 'master-rekening-bank',
+            label: 'Rekening Bank',
+            to: '/master/rekening-bank',
+            icon: 'card',
             permission: 'admin:view',
           },
         ],
@@ -477,6 +547,20 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           icon: 'shield',
           permission: 'admin:view',
         },
+        {
+          id: 'master-unit-bisnis',
+          label: 'Unit Bisnis',
+          to: '/master/unit-bisnis',
+          icon: 'database',
+          permission: 'admin:view',
+        },
+        {
+          id: 'master-rekening-bank',
+          label: 'Rekening Bank',
+          to: '/master/rekening-bank',
+          icon: 'card',
+          permission: 'admin:view',
+        },
       ],
     },
   ];
@@ -587,6 +671,14 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     base.push({ label: 'Dana Block Grant' });
     return base;
   }
+  if (route.path === '/penerimaan/mutasi-bank') {
+    base.push({ label: 'Rekonsiliasi Bank' }, { label: 'Mutasi Bank' });
+    return base;
+  }
+  if (route.path === '/penerimaan/rekonsiliasi') {
+    base.push({ label: 'Rekonsiliasi Bank' }, { label: 'Rekonsiliasi Pendapatan' });
+    return base;
+  }
   if (route.path === '/penerimaan/pembukuan') {
     const sec = String(route.query.section || 'bku');
     base.push({ label: 'Pembukuan' });
@@ -594,6 +686,20 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     else if (sec === 'perincian') base.push({ label: 'Perincian Pajak' });
     else if (sec === 'surat') base.push({ label: 'Surat Penarikan Pajak' });
     else base.push({ label: 'Buku Kas Umum' });
+    return base;
+  }
+  if (route.path === '/penerimaan/selisih') {
+    base.push({ label: 'Selisih Rekonsiliasi' });
+    return base;
+  }
+  if (route.path === '/penerimaan/laporan/periodik') {
+    base.push({ label: 'Laporan' });
+    base.push({ label: 'Laporan Periodik' });
+    return base;
+  }
+  if (route.path === '/penerimaan/laporan/rekap-sumber') {
+    base.push({ label: 'Laporan' });
+    base.push({ label: 'Rekap Sumber Bayar' });
     return base;
   }
   if (route.path === '/penerimaan/laporan') {
@@ -615,13 +721,13 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     return base;
   }
   if (route.path.startsWith('/penerimaan/master')) {
-    const sec = String(route.params.section || route.query.section || 'layanan');
-    base.push({ label: 'Master Penerimaan' });
-    if (sec === 'pelanggan') base.push({ label: 'Pelanggan' });
+    const sec = route.path === '/penerimaan/master/target' ? 'target' : String(route.params.section || route.query.section || 'layanan');
+    base.push({ label: 'Master Pendapatan' });
+    if (sec === 'target') base.push({ label: 'Target Pendapatan' });
+    else if (sec === 'pelanggan') base.push({ label: 'Pelanggan' });
     else if (sec === 'coa' || sec === 'coa-pajak') base.push({ label: 'Akun COA' });
     else if (sec === 'bank' || sec === 'bank-pejabat') base.push({ label: 'Rekening Bank' });
     else if (sec === 'penandatangan') base.push({ label: 'Penandatangan' });
-    else if (sec === 'target-rab') base.push({ label: 'Target RAB' });
     else base.push({ label: 'Tarif Layanan' });
     return base;
   }

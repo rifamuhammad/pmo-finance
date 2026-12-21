@@ -10,6 +10,8 @@ import AlertBanner from '../components/AlertBanner.vue';
 import PenerimaanPrintModal, { type PrintDocMode } from '../components/PenerimaanPrintModal.vue';
 
 const auth = useAuthStore();
+// Role unit hanya melihat unitnya sendiri: filter unit disembunyikan.
+const isUnitScopedUser = computed(() => ['STAFF_UNIT', 'UNIT_MANAGER'].includes(auth.user?.roleCode || ''));
 const route = useRoute();
 
 type PembukuanSection = 'bku' | 'jurnal' | 'perincian' | 'surat';
@@ -25,10 +27,10 @@ function applySectionFromQuery() {
 watch(() => route.query.section, applySectionFromQuery);
 
 const pageTitle = computed(() => {
-  if (activeSection.value === 'jurnal') return 'Jurnal Umum Penerimaan';
-  if (activeSection.value === 'perincian') return 'Perincian Pajak Penerimaan';
+  if (activeSection.value === 'jurnal') return 'Jurnal Umum Pendapatan';
+  if (activeSection.value === 'perincian') return 'Perincian Pajak Pendapatan';
   if (activeSection.value === 'surat') return 'Surat Penarikan Pajak';
-  return 'Buku Kas Umum Penerimaan';
+  return 'Buku Kas Umum Pendapatan';
 });
 
 const pageSubtitle = computed(() => {
@@ -137,7 +139,7 @@ async function loadData() {
     }
     recapData.value = recapRes.data;
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal memuat data Pembukuan Penerimaan.';
+    errorMsg.value = err.message || 'Gagal memuat data Pembukuan Pendapatan.';
   } finally {
     loading.value = false;
   }
@@ -251,7 +253,7 @@ onMounted(() => {
     </div>
 
     <!-- Filter Row: 4 Units + Reconciliation Gate Toggle -->
-    <div class="unit-filter-bar">
+    <div v-if="!isUnitScopedUser" class="unit-filter-bar">
       <div class="unit-filter-row" role="tablist" aria-label="Filter Unit Bisnis">
         <button type="button" class="unit-pill" :class="{ active: selectedUnitId === '' }" @click="selectedUnitId = ''">
           Semua Unit
@@ -352,7 +354,7 @@ onMounted(() => {
       />
     </div>
 
-    <StateBanner v-if="loading" state="loading" title="Menyusun Pembukuan" message="Mengambil Buku Kas Umum, Jurnal Penerimaan, dan Perincian Pajak..." />
+    <StateBanner v-if="loading" state="loading" title="Menyusun Pembukuan" message="Mengambil Buku Kas Umum, Jurnal Pendapatan, dan Perincian Pajak..." />
 
     <!-- ==================== 1A: BUKU KAS UMUM (BKU) ==================== -->
     <div v-else-if="activeSection === 'bku' || activeSection === 'jurnal'" class="rev-stack">
@@ -360,7 +362,7 @@ onMounted(() => {
       <section v-if="activeSection === 'bku'" class="poital-card table-card-flush">
         <div class="card-head-pad">
           <div>
-            <h2 class="card-title">Buku Kas Umum (BKU) Penerimaan · {{ recapData?.period?.label }}</h2>
+            <h2 class="card-title">Buku Kas Umum (BKU) Pendapatan · {{ recapData?.period?.label }}</h2>
             <span class="card-sub">Mutasi penerimaan Bank Mandiri beserta potongan pajak UT dan saldo bersih berjalan PMO</span>
           </div>
         </div>
@@ -419,11 +421,11 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- 1B: Jurnal Buku Besar Penerimaan -->
+      <!-- 1B: Jurnal Buku Besar Pendapatan -->
       <section v-else class="poital-card">
         <div class="card-head-row">
           <div>
-            <h2 class="card-title">Jurnal Buku Besar Penerimaan · {{ recapData?.period?.label }}</h2>
+            <h2 class="card-title">Jurnal Buku Besar Pendapatan · {{ recapData?.period?.label }}</h2>
             <span class="card-sub">Jurnal otomatis berimbang (Debet = Kredit) untuk seluruh penerbitan invoice, pembayaran, dan penerimaan langsung</span>
           </div>
         </div>
@@ -476,7 +478,7 @@ onMounted(() => {
       <section v-if="activeSection === 'perincian'" class="poital-card">
         <div class="card-head-row">
           <div>
-            <h2 class="card-title">Perincian Pajak Penerimaan · {{ recapData?.period?.label }}</h2>
+            <h2 class="card-title">Perincian Pajak Pendapatan · {{ recapData?.period?.label }}</h2>
             <span class="card-sub">PB1 10% · PPN 12% (DPP 11/12) · PPh 4(2) 10% · PPh 23 2% · Kontrol Tampungan &amp; Bukti Potong</span>
           </div>
         </div>

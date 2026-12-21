@@ -46,7 +46,14 @@ const ICONS: Record<string, string> = {
   "bar-chart": "<path d=\"M3 3v18h18\"/><rect x=\"7\" y=\"12\" width=\"3\" height=\"6\" rx=\"0.5\"/><rect x=\"12\" y=\"8\" width=\"3\" height=\"10\" rx=\"0.5\"/><rect x=\"17\" y=\"5\" width=\"3\" height=\"13\" rx=\"0.5\"/>",
   "coins": "<circle cx=\"9\" cy=\"9\" r=\"6\"/><path d=\"M18.1 10.4A6 6 0 1 1 10.4 18.1\"/><path d=\"M8 7h1.5v4\"/>",
   "calendar-check": "<rect x=\"3\" y=\"4\" width=\"18\" height=\"18\" rx=\"2\"/><line x1=\"16\" y1=\"2\" x2=\"16\" y2=\"6\"/><line x1=\"8\" y1=\"2\" x2=\"8\" y2=\"6\"/><line x1=\"3\" y1=\"10\" x2=\"21\" y2=\"10\"/><path d=\"m9 16 2 2 4-4\"/>",
-  "building": "<rect x=\"4\" y=\"2\" width=\"16\" height=\"20\" rx=\"2\"/><path d=\"M9 22v-4h6v4\"/><path d=\"M8 6h.01M12 6h.01M16 6h.01M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01\"/>"
+  "building": "<rect x=\"4\" y=\"2\" width=\"16\" height=\"20\" rx=\"2\"/><path d=\"M9 22v-4h6v4\"/><path d=\"M8 6h.01M12 6h.01M16 6h.01M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01\"/>",
+  // Ikon modul Penerimaan (integrasi penerimaan ke main), gambar sama dengan versi penerimaan.
+  "transfer": "<path d=\"M8 3 4 7l4 4\"/><path d=\"M4 7h16\"/><path d=\"m16 21 4-4-4-4\"/><path d=\"M20 17H4\"/>",
+  "match": "<rect x=\"8\" y=\"2\" width=\"8\" height=\"4\" rx=\"1\"/><path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\"/><path d=\"m9 14 2 2 4-4\"/>",
+  "money": "<rect x=\"2\" y=\"6\" width=\"20\" height=\"12\" rx=\"2\"/><circle cx=\"12\" cy=\"12\" r=\"2.5\"/><path d=\"M6 12h.01M18 12h.01\"/>",
+  "chart-bars": "<path d=\"M3 3v18h18\"/><rect x=\"7\" y=\"12\" width=\"3\" height=\"5\" rx=\"0.5\"/><rect x=\"12\" y=\"8\" width=\"3\" height=\"9\" rx=\"0.5\"/><rect x=\"17\" y=\"5\" width=\"3\" height=\"12\" rx=\"0.5\"/>",
+  "target-arrow": "<path d=\"M20.5 10.5A8.5 8.5 0 1 1 13.5 3.6\"/><path d=\"M16 11.6A4 4 0 1 1 12.4 8\"/><path d=\"M12 12l7.5-7.5\"/><path d=\"M16 4.5h3.5V8\"/>",
+  "user-simple": "<path d=\"M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/>"
 };
 
 const body = computed(() => ICONS[props.name] ?? ICONS['chart-line']);

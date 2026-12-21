@@ -11,6 +11,8 @@ import {
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
 import { isUnitScoped, rateLimit } from '../../shared/guards.js';
 import { periodRange } from '../../shared/periodFilter.js';
+import { attachmentsRouter } from '../attachments/routes.js';
+import { isInternalUtInvoice } from '../revenue/receivables.js';
 import { queryQwenAiAssistant } from '../../shared/qwen.js';
 
 export const reportsRouter = Router();
@@ -144,6 +146,7 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
     const totalCashReceivedNet = payments.reduce((acc, p) => acc + Number(p.netAmount), 0);
     const netCashflow = totalCashReceivedNet - totalExpenseActual;
 
+    // Piutang = Eksternal + Internal UT, sama dengan saldo akun piutang (keputusan 20 Desember 2026).
     const totalReceivablesOutstanding = customerInvoices.reduce((acc, inv) => acc + Number(inv.balanceDue), 0);
     const totalPayablesOutstanding = vendorInvoices.reduce(
       (acc, inv) => acc + (Number(inv.totalAmount) - Number(inv.paidAmount)),
@@ -791,13 +794,11 @@ reportsRouter.get('/dashboard', async (req, res, next) => {
       profileType = 'UNIT_MANAGER';
       const myUnit = businessUnits.find((u) => u.id === req.user!.businessUnitId);
       scopeLabel = myUnit ? `Lingkup Unit: ${myUnit.name}` : 'Lingkup Manager Unit';
-    } else if (roleCode === 'REVENUE_OPERATOR' || roleCode === 'CASHIER') {
+    } else if (roleCode === 'STAFF_UNIT') {
+      // FIN-37: Staff Unit menginput pendapatan harian dan membuat pengajuan cost unitnya.
       profileType = 'REVENUE_OPS';
-      allowedWorkspaces = ['PENERIMAAN'];
-      scopeLabel =
-        roleCode === 'REVENUE_OPERATOR'
-          ? 'Operasional Modul Penerimaan (4 Unit Bisnis)'
-          : 'Operasional Loket & Buku Harian Penerimaan';
+      const myUnit = businessUnits.find((u) => u.id === req.user!.businessUnitId);
+      scopeLabel = myUnit ? `Staf Unit: ${myUnit.name}` : 'Staf Unit';
     } else if (roleCode === 'PROCUREMENT') {
       profileType = 'PROCUREMENT_OPS';
       allowedWorkspaces = ['PENGELUARAN'];
@@ -1549,75 +1550,11 @@ reportsRouter.get('/audit-logs', requirePermission('audit:view'), async (req, re
   }
 });
 
-// Safe File Attachment Metadata Registration (Validating MIME, Extension, and Size Limit)
-const ALLOWED_MIME_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'text/csv'];
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
-
-const attachmentSchema = z.object({
-  displayName: z.string().min(3),
-  mimeType: z.string(),
-  sizeBytes: z.number().int().positive(),
-  module: z.string().min(2),
-  entityId: z.string().min(1),
-  documentType: z.string().default('SUPPORTING_DOC'),
-});
-
-reportsRouter.post('/attachments', uploadLimit, async (req, res, next) => {
-  try {
-    const parsed = attachmentSchema.parse(req.body);
-
-    if (!ALLOWED_MIME_TYPES.includes(parsed.mimeType)) {
-      throw new AppError(
-        400,
-        'UNSUPPORTED_FILE_TYPE',
-        `Tipe file "${parsed.mimeType}" ditolak. Hanya mendukung PDF, PNG, JPEG, atau CSV.`
-      );
-    }
-
-    if (parsed.sizeBytes > MAX_UPLOAD_BYTES) {
-      throw new AppError(
-        400,
-        'FILE_TOO_LARGE',
-        `Ukuran file (${(parsed.sizeBytes / 1048576).toFixed(2)} MB) melebihi batas maksimum 10 MB.`
-      );
-    }
-
-    // Never trust user-supplied path in storageKey
-    const safeExt = parsed.displayName.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'bin';
-    const storageKey = `priv_${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${safeExt}`;
-
-    const created = await prisma.fileAttachment.create({
-      data: {
-        displayName: parsed.displayName.replace(/[\\/]/g, '_'),
-        storageKey,
-        mimeType: parsed.mimeType,
-        sizeBytes: parsed.sizeBytes,
-        module: parsed.module,
-        entityId: parsed.entityId,
-        documentType: parsed.documentType,
-        uploadedById: req.user!.userId,
-        uploadedByName: req.user!.fullName,
-      },
-    });
-
-    await recordAuditLog({
-      actorId: req.user!.userId,
-      actorName: req.user!.fullName,
-      actorRole: req.user!.roleCode,
-      action: 'ATTACHMENT_UPLOADED',
-      module: parsed.module,
-      entityType: 'FileAttachment',
-      entityId: created.id,
-      entityCode: created.displayName,
-      summary: `Mengunggah dokumen pendukung "${created.displayName}" (${(created.sizeBytes / 1024).toFixed(1)} KB)`,
-      requestId: req.requestId,
-    });
-
-    res.status(201).json({ success: true, data: created, meta: { requestId: req.requestId } });
-  } catch (err) {
-    next(err);
-  }
-});
+// FIN-41: lampiran umum menyimpan file sungguhan lewat komponen upload bersama. Sebelumnya endpoint ini hanya
+// mencatat data lampiran tanpa file, dan tanpa pengecekan permission.
+// Batas jumlah upload (FIN-43) tetap berlaku untuk unggah lampiran.
+reportsRouter.post('/attachments', uploadLimit);
+reportsRouter.use('/attachments', attachmentsRouter);
 
 // 6. STRATEGIC EVALUATION & NEXT-PERIOD BUDGET CEILING RECOMMENDATION
 reportsRouter.get('/strategy/evaluations', requirePermission('strategy:view'), async (req, res, next) => {
@@ -2037,7 +1974,7 @@ async function buildAiAssistantContext(user: NonNullable<Express.Request['user']
         status: p.status,
       })),
       unpaidInvoices: customerInvoices
-        .filter((i) => i.status !== 'PAID')
+        .filter((i) => i.status !== 'PAID' && !isInternalUtInvoice(i))
         .slice(0, 10)
         .map((i) => ({
           docNumber: i.docNumber,

@@ -38,6 +38,8 @@ model BusinessUnit {
   pettyCashSubmissions PettyCashSubmission[]
   employees            Employee[]
   costRequests         CostRequest[]
+  revenueTargets       RevenueTarget[]
+  revenueTargetDetails RevenueTargetDetail[]
 }
 
 model CostCenter {
@@ -750,6 +752,11 @@ model Customer {
   code                String   @unique
   name                String
   organizationType    String   @default("CORPORATE")
+  /// Kategori pelanggan: BISNIS atau PERORANGAN.
+  category            String   @default("BISNIS")
+  /// Pelanggan Bisnis yang diketik manual saat membuat invoice belum lengkap datanya (PIC, kontak, alamat).
+  /// Selama belum lengkap, Buku Harian yang invoicenya ke pelanggan ini belum terkirim ke Bendahara.
+  dataComplete        Boolean  @default(true)
   taxCollectorProfile String   @default("FP_040_UMUM")
   taxIdNpwp           String?
   contactPerson       String
@@ -788,6 +795,8 @@ model ProductService {
 
   priceHistories  ProductPriceHistory[]
   salesOrderLines SalesOrderLine[]
+  targetDetails   RevenueTargetDetail[]
+  payments        Payment[]
 }
 
 model ProductPriceHistory {
@@ -893,6 +902,10 @@ model CustomerInvoice {
   totalAmount           Decimal      @db.Decimal(18, 2)
   netReceivableAmount   Decimal      @default(0) @db.Decimal(18, 2)
   taxWithheldByCustomer Boolean      @default(false)
+  // FIN-70: HARGA = angka input adalah harga; DITERIMA = hitung mundur dari nominal diterima (uang bersih).
+  amountBasis           String       @default("HARGA")
+  // FIN-70: selisih pembulatan hitung mundur (nominal diterima - neto mesin pajak), ikut ke pendapatan.
+  roundingAmount        Decimal      @default(0) @db.Decimal(18, 2)
   paidAmount            Decimal      @default(0) @db.Decimal(18, 2)
   balanceDue            Decimal      @db.Decimal(18, 2)
   status                String       @default("ISSUED")
@@ -906,6 +919,9 @@ model CustomerInvoice {
   rejectionReason       String?
   lastRemindedAt        DateTime?
   reminderCount         Int          @default(0)
+  /// FIN-35: pengingat penagihan dari Manajer Keuangan (terpisah dari pengingat persetujuan invoice).
+  collectionReminderCount  Int       @default(0)
+  lastCollectionRemindedAt DateTime?
   serviceDelivered      Boolean      @default(false)
   bankAccountId         String?
   voidReason            String?
@@ -918,8 +934,32 @@ model CustomerInvoice {
   updatedAt             DateTime     @updatedAt
 
   lines    CustomerInvoiceLine[]
+  fakturPajak FakturPajak?
   payments Payment[]
   refunds  Refund[]
+  installments InvoiceInstallment[]
+}
+
+/// Jadwal pembayaran invoice: invoice selalu bernilai total, dibayar lewat DP (opsional), Termin 1..n,
+/// lalu Pelunasan (sisa). Tiap item dibayar oleh satu Buku Harian; nominalnya harus sama persis saat rekon.
+/// Invoice lama tanpa jadwal dianggap satu item Pelunasan; jadwalnya dibuat saat pertama kali ditautkan.
+model InvoiceInstallment {
+  id                String          @id @default(uuid())
+  customerInvoiceId String
+  customerInvoice   CustomerInvoice @relation(fields: [customerInvoiceId], references: [id], onDelete: Cascade)
+  /// Urutan 1..n di dalam invoice.
+  seq               Int
+  /// UANG_MUKA, TERMIN, PELUNASAN
+  stage             String
+  /// Termin ke-n (hanya untuk TERMIN).
+  terminNo          Int?
+  amount            Decimal         @db.Decimal(18, 2)
+  dueDate           DateTime
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  payments          Payment[]
+
+  @@unique([customerInvoiceId, seq])
 }
 
 model CustomerInvoiceLine {
@@ -940,9 +980,18 @@ model Payment {
   id                  String           @id @default(uuid())
   receiptNumber       String           @unique
   receiptType         String           @default("KUITANSI")
+  /// Invoice tertaut ke pelanggan Bisnis yang datanya belum lengkap: status Lengkapi Data Pelanggan,
+  /// belum terkirim ke Bendahara sampai Staf Unit melengkapi data pelanggan.
+  customerDataPending Boolean          @default(false)
+  /// Pendapatan harian (FIN-30): Kwitansi terbit otomatis saat Final dengan nomor sendiri, nomor BH tetap.
+  kwitansiNumber      String?          @unique
+  kwitansiType        String?
   paymentStage        String           @default("PELUNASAN")
   customerInvoiceId   String?
   customerInvoice     CustomerInvoice? @relation(fields: [customerInvoiceId], references: [id])
+  /// Item jadwal invoice (DP / Termin ke-n / Pelunasan) yang dibayar catatan ini.
+  invoiceInstallmentId String?
+  invoiceInstallment  InvoiceInstallment? @relation(fields: [invoiceInstallmentId], references: [id], onDelete: SetNull)
   businessUnitId      String?
   businessUnit        BusinessUnit?    @relation(fields: [businessUnitId], references: [id])
   customerId          String?
@@ -962,6 +1011,9 @@ model Payment {
   activityTitle       String?
   activityDate        String?
   rincianLabel        String?
+  /// Layanan dari master Tarif Layanan yang dipilih di Buku Harian. Rincian dan Akun COA mengikuti layanan ini.
+  productServiceId    String?
+  productService      ProductService?  @relation(fields: [productServiceId], references: [id], onDelete: SetNull)
   revenueAccountCode  String?
   externalInvoiceNo   String?
   taxScheme           String           @default("PPN12_PMK131")
@@ -1006,10 +1058,96 @@ model Payment {
   receivedById        String
   receivedByName      String
   notes               String?
+  /// FIN-30: jenis pendapatan EKSTERNAL atau INTERNAL_UT. Null untuk data lama sebelum FIN-30.
+  revenueType         String?
+  /// FIN-34: verifikasi level 1 oleh Manager Unit sebelum finalisasi Bendahara.
+  unitVerifiedById    String?
+  unitVerifiedByName  String?
+  unitVerifiedAt      DateTime?
   isDemoData          Boolean          @default(true)
   createdAt           DateTime         @default(now())
 
-  refunds Refund[]
+  refunds     Refund[]
+  discrepancies RevenueDiscrepancy[]
+  sourceLines PaymentSourceLine[]
+
+  @@index([productServiceId])
+  @@index([invoiceInstallmentId])
+}
+
+/// FIN-30: rincian nominal pendapatan harian per sumber bayar. Bukti bayar disimpan di FileAttachment
+/// (module REVENUE_PAYMENT, documentType PAYMENT_PROOF, entityId = id baris ini).
+model PaymentSourceLine {
+  id        String   @id @default(uuid())
+  paymentId String
+  payment   Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  /// TRANSFER, QRIS, DEBIT, KREDIT, TUNAI
+  source    String
+  amount    Decimal  @db.Decimal(18, 2)
+  /// FIN-32: hasil pemeriksaan bukti Tunai oleh Bendahara (COCOK atau SELISIH). Kosong = belum diperiksa.
+  cashCheckStatus   String?
+  cashCheckNote     String?
+  cashCheckedById   String?
+  cashCheckedByName String?
+  cashCheckedAt     DateTime?
+  /// FIN-33: potongan MDR yang dicatat Bendahara (nominal pendapatan dikurangi mutasi bank). Dijurnal ke beban admin bank saat Final.
+  mdrFeeAmount      Decimal?  @db.Decimal(18, 2)
+  mdrRecordedById   String?
+  mdrRecordedByName String?
+  mdrRecordedAt     DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([paymentId, source])
+}
+
+/// FIN-33: selisih hasil rekonsiliasi tiga sumber satu pendapatan harian.
+/// Status: SELISIH (dicatat Bendahara, menunggu Manager Unit) > DIKONFIRMASI_MU (dijawab Manager Unit)
+/// > DIKOREKSI (data diperbaiki Staf Unit dan diverifikasi ulang) atau BELUM_TERVERIFIKASI (diterima Bendahara apa adanya).
+model RevenueDiscrepancy {
+  id                    String    @id @default(uuid())
+  docNumber             String    @unique
+  paymentId             String
+  payment               Payment   @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  businessUnitId        String
+  status                String    @default("SELISIH")
+  amount                Decimal   @db.Decimal(18, 2)
+  cause                 String
+  reasonsSnapshot       Json?
+  createdById           String
+  createdByName         String
+  unitExplanation       String?
+  unitRespondedById     String?
+  unitRespondedByName   String?
+  unitRespondedAt       DateTime?
+  returnedForCorrection Boolean   @default(false)
+  correctedAt           DateTime?
+  resolutionNote        String?
+  resolvedById          String?
+  resolvedByName        String?
+  resolvedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([paymentId])
+  @@index([businessUnitId, status])
+}
+
+/// FIN-32: faktur pajak keluaran per invoice, diisi Bendahara untuk rekonsiliasi tiga sumber.
+model FakturPajak {
+  id                String          @id @default(uuid())
+  customerInvoiceId String          @unique
+  customerInvoice   CustomerInvoice @relation(fields: [customerInvoiceId], references: [id], onDelete: Cascade)
+  nomorFaktur       String          @unique
+  tanggalFaktur     DateTime
+  dpp               Decimal         @db.Decimal(18, 2)
+  ppn               Decimal         @db.Decimal(18, 2)
+  createdById       String
+  createdByName     String
+  updatedById       String
+  updatedByName     String
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
 }
 
 model Refund {
@@ -1095,6 +1233,8 @@ model BankAccount {
   businessUnitId      String
   businessUnit        BusinessUnit @relation(fields: [businessUnitId], references: [id])
   glAccountCode       String       @default("1-1120")
+  /// FIN-40: peruntukan rekening, PENERIMAAN (Pendapatan) atau PENGELUARAN. Ditetapkan pasti, tidak ditebak dari nama.
+  domain              String
   currentBalance      Decimal      @default(0) @db.Decimal(18, 2)
   currency            String       @default("IDR")
   isActive            Boolean      @default(true)
@@ -1793,4 +1933,51 @@ model HonorariumLog {
   createdAt    DateTime   @default(now())
 
   @@index([honorariumId, createdAt])
+}
+
+/// FIN-29: target pendapatan per unit, per bulan, per jenis (EKSTERNAL / INTERNAL_UT). Ditetapkan GM PMO.
+/// Hanya bisa diubah sebelum bulannya berjalan.
+model RevenueTarget {
+  id             String       @id @default(uuid())
+  businessUnitId String
+  businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
+  year           Int
+  month          Int
+  revenueType    String
+  amount         Decimal      @default(0) @db.Decimal(18, 2)
+  createdById    String
+  updatedById    String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([businessUnitId, year, month, revenueType])
+  @@index([year, month])
+}
+
+/// Rincian target dari upload Excel RAB: satu baris per rincian, terikat ke layanan (Tarif Layanan) dan akun COA-nya.
+/// Target Eksternal unit per bulan di RevenueTarget = jumlah rincian bulan itu.
+model RevenueTargetDetail {
+  id               String         @id @default(uuid())
+  businessUnitId   String
+  businessUnit     BusinessUnit   @relation(fields: [businessUnitId], references: [id])
+  year             Int
+  productServiceId String
+  productService   ProductService @relation(fields: [productServiceId], references: [id])
+  serviceSku       String
+  serviceName      String
+  accountCode      String
+  accountName      String
+  description      String
+  unitPrice        Decimal?       @db.Decimal(18, 2)
+  annualTarget     Decimal        @db.Decimal(18, 2)
+  /// 12 angka, Januari s.d. Desember.
+  monthlyAmounts   Json
+  note             String?
+  sortOrder        Int            @default(0)
+  sourceFileName   String?
+  createdById      String
+  createdAt        DateTime       @default(now())
+
+  @@index([businessUnitId, year])
+  @@index([year])
 }

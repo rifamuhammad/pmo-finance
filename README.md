@@ -117,11 +117,13 @@ Kata sandi standar seluruh akun uji coba demo: **`DemoErp!2026`**
 | :--- | :--- | :--- | :--- |
 | `SUPER_ADMIN` | `admin@pmoutama.demo.id` | Seluruh Unit | Pemeliharaan data master, manajemen akun pengguna, matriks hak akses, dan parameter konfigurasi sistem |
 | `GM_PMO` | `gm@pmoutama.demo.id` | Seluruh Unit (Konsolidasi) | Persetujuan plafon anggaran RKAP, approval pengadaan/PR >= Rp 25.000.000, evaluasi strategis periode |
-| `FINANCE_MANAGER` | `finance@pmoutama.demo.id` | Seluruh Unit (Konsolidasi) | Verifikasi & persetujuan PR < Rp 25.000.000, verifikasi pengeluaran kas operasional, otorisasi refund, rekonsiliasi bank |
-| `UNIT_MANAGER` | `unit.manager@pmoutama.demo.id` | `BU-TCI` (Divisi TCI) | Penyusunan usulan anggaran unit, pembuatan purchase request (PR), pengajuan beban operasional, dan penerbitan pesanan layanan |
+| `FINANCE_MANAGER` | `finance@pmoutama.demo.id` | Seluruh Unit (Konsolidasi) | Manajer Keuangan: persetujuan pengadaan, piutang, laporan pendapatan |
+| `BENDAHARA` | `bendahara@pmoutama.demo.id` | Seluruh Unit | Finalisasi pendapatan, persetujuan Kwitansi dan Invoice, upload mutasi rekening, rekap per sumber bayar, pembayaran pengeluaran |
+| `UNIT_MANAGER` | `unit.manager@pmoutama.demo.id` | `BU-TCI` (Divisi TCI) | Manajer Unit TCI: verifikasi pendapatan harian unitnya, persetujuan permintaan biaya unit |
 | `PROCUREMENT` | `procurement@pmoutama.demo.id` | Seluruh Unit | Manajemen vendor rekanan, input perbandingan penawaran kuotasi (minimal 3 vendor), penerbitan PO, dan pencatatan Goods Receipt (GR) |
 | `ACCOUNTING` | `accounting@pmoutama.demo.id` | Seluruh Unit | Pengelolaan Bagan Akun (COA), pencatatan jurnal umum manual, pembukuan buku besar, penyesuaian neraca, dan penutupan periode fiskal |
-| `CASHIER` | `kasir@pmoutama.demo.id` | `BU-TCI` (Divisi TCI) | Pembukaan sesi kasir, penerimaan kas/transfer/QRIS, validasi fisik kas akhir shift (closeout), dan pencatatan setoran ke bank |
+| `STAFF_UNIT` | `staf.tci@pmoutama.demo.id` | `BU-TCI` (Divisi TCI) | Staf Unit TCI: input pendapatan harian per sumber bayar, unggah bukti, kirim untuk verifikasi |
+| `STAFF_UNIT` | `staf.its@pmoutama.demo.id` | `BU-ITS` (IT Solution) | Staf Unit IT Solution: sama seperti Staf Unit TCI, untuk unit IT Solution |
 | `TAX_OFFICER` | `tax@pmoutama.demo.id` | Seluruh Unit | Konfigurasi tarif pajak (PPN, PPh 21, PPh 23, PPh Final 4(2)), rekapitulasi bukti potong, dan verifikasi faktur pajak masukan/keluaran |
 | `AUDITOR` | `auditor@pmoutama.demo.id` | Seluruh Unit | Hak akses baca seluruh transaksi keuangan, dokumen pengadaan, laporan laba rugi/neraca, dan pelacakan riwayat pada jejak audit (`AuditLog`) |
 

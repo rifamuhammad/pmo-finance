@@ -17,6 +17,13 @@ const emit = defineEmits<{
   (e: 'close'): void;
 }>();
 
+// Tanggal kegiatan baru disimpan YYYY-MM-DD, data lama berupa teks bebas.
+const activityDateLabel = computed(() => {
+  const v = String(props.data?.activityDate || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+  return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${v}T00:00:00Z`));
+});
+
 const signConfig = ref({
   managerTitle: 'Manajer Keuangan, Sumber Daya, dan Umum',
   managerName: 'Husain Husin Mamonto, S.M.',
@@ -91,7 +98,7 @@ const modalTitle = computed(() => {
   if (props.mode === 'INVOICE') return `Pratinjau Invoice KU-003 (${props.data?.docNumber || ''})`;
   if (props.mode === 'TANDA_TERIMA') return `Pratinjau Tanda Terima KU-002 (${props.data?.receiptNumber || ''})`;
   if (props.mode === 'SURAT_PAJAK') return `Draft Surat Penarikan Dana Pajak (${props.data?.periodLabel || ''})`;
-  return `Pratinjau Kuitansi KU-001 (${props.data?.receiptNumber || ''})`;
+  return `Pratinjau Kuitansi KU-001 (${props.data?.kwitansiNumber || props.data?.receiptNumber || ''})`;
 });
 
 const invoiceBruto = computed(() => {
@@ -99,9 +106,40 @@ const invoiceBruto = computed(() => {
   const nj = Number(props.data.nilaiJual || 0);
   const ppn = Number(props.data.ppnAmount || 0);
   const pb1 = Number(props.data.pb1Amount || 0);
-  if (nj > 0 || ppn > 0 || pb1 > 0) return nj + ppn + pb1;
+  // FIN-70: pembulatan hitung mundur dari nominal diterima ikut dalam nilai bruto.
+  if (nj > 0 || ppn > 0 || pb1 > 0) return nj + ppn + pb1 + Number(props.data.roundingAmount || 0);
   return Number(props.data.totalAmount || 0);
 });
+
+// Jadwal pembayaran invoice. Tahap yang dicetak mengikuti Buku Harian: item yang dibayar Buku Harian
+// tempat cetak dibuka, item yang sedang diproses, atau item berikutnya yang belum dibayar.
+const invoiceSchedule = computed<any[]>(() => (props.mode === 'INVOICE' ? props.data?.schedule || [] : []));
+const currentScheduleItem = computed<any | null>(() => {
+  const s = invoiceSchedule.value;
+  if (!s.length) return null;
+  const pinned = props.data?.printInstallmentId && s.find((it) => it.id === props.data.printInstallmentId);
+  return pinned || s.find((it) => it.state === 'DIPROSES') || s.find((it) => it.state === 'BELUM') || s[s.length - 1];
+});
+const showSchedule = computed(() => invoiceSchedule.value.length > 1 || (currentScheduleItem.value && currentScheduleItem.value.stage !== 'PELUNASAN'));
+const SCHEDULE_STATE: Record<string, string> = { LUNAS: 'Lunas', DIPROSES: 'Diproses', BELUM: 'Belum dibayar' };
+
+// Riwayat pembayaran invoice sampai kwitansi ini (dari server), dan sisa tagihan setelah kwitansi ini.
+const paymentHistory = computed<any[]>(() => (props.mode === 'KUITANSI' ? props.data?.invoicePaymentHistory || [] : []));
+const balanceAfter = computed(() => Number(props.data?.invoiceBalanceAfter ?? props.data?.invoiceBalanceDue ?? 0));
+
+// Baris kedua judul kuitansi mengikuti tahap: Uang Muka (DP), Termin n, atau kosong kalau pembayaran ini melunasi invoice.
+const kuitansiStage = computed(() => {
+  const current = paymentHistory.value.find((h) => h.current);
+  if (current) {
+    if (balanceAfter.value <= 0) return '';
+    if (current.label === 'DP') return 'Uang Muka';
+    return current.label.startsWith('Termin') ? current.label : '';
+  }
+  return isKuitansiUm.value ? 'Uang Muka' : '';
+});
+function spaced(text: string): string {
+  return text.toUpperCase().split(' ').map((w) => w.split('').join(' ')).join('\u00a0\u00a0\u00a0');
+}
 
 const isKuitansiUm = computed(() => props.data?.receiptType === 'KUITANSI_UM' || props.data?.paymentStage === 'UANG_MUKA');
 
@@ -150,7 +188,7 @@ function printDocument() {
             type="button"
             class="btn-navy"
             :disabled="!isApprovedToPrint"
-            :title="isApprovedToPrint ? 'Cetak atau Simpan PDF' : 'Dokumen belum disetujui Manajer Keuangan'"
+            :title="isApprovedToPrint ? 'Cetak atau Simpan PDF' : 'Dokumen belum disetujui Bendahara'"
             @click="printDocument"
           >
             {{ isApprovedToPrint ? 'Cetak / Simpan PDF' : 'Terkunci (Belum Disetujui)' }}
@@ -159,7 +197,7 @@ function printDocument() {
       </div>
 
       <div v-if="!isApprovedToPrint" class="approval-lock-banner no-print">
-        <strong>Cetak Terkunci:</strong> Dokumen ini belum mendapat persetujuan (Approval) dari Manajer Keuangan sehingga tidak dapat dicetak atau diterbitkan resmi.
+        <strong>Cetak Terkunci:</strong> Dokumen ini belum mendapat persetujuan (Approval) dari Bendahara sehingga tidak dapat dicetak atau diterbitkan resmi.
       </div>
 
       <!-- ==================== 1. INVOICE KU-003 ==================== -->
@@ -175,6 +213,7 @@ function printDocument() {
         <div class="doc-head-center">
           <h2>INVOICE</h2>
           <div class="doc-num">{{ data.docNumber }}</div>
+          <div v-if="showSchedule && currentScheduleItem" class="doc-stage">Tagihan {{ currentScheduleItem.label }}</div>
           <div v-if="data.status === 'VOID'" class="stamp-void">HANGUS / DIBATALKAN</div>
         </div>
 
@@ -187,21 +226,16 @@ function printDocument() {
           <div>
             <div class="meta-row"><span>Tanggal Terbit</span><span>{{ formatDate(data.issueDate) }}</span></div>
             <div class="meta-row"><span>Jatuh Tempo</span><span>{{ formatDate(data.dueDate) }}</span></div>
-            <div class="meta-row"><span>Jenis / Unit</span><span>{{ data.invoiceType || 'PELUNASAN' }} · {{ data.businessUnit?.code }}</span></div>
-            <div class="meta-row"><span>Faktur Pajak</span><span>Kode {{ data.fakturPajakCode || '040' }}</span></div>
+            <div class="meta-row"><span>Jenis / Unit</span><span>{{ currentScheduleItem ? currentScheduleItem.label : data.invoiceType || 'PELUNASAN' }} · {{ data.businessUnit?.code }}</span></div>
           </div>
         </div>
 
-        <div v-if="data.activityTitle" class="activity-box">
-          <strong>Kegiatan:</strong> {{ data.activityTitle }}
-          <span v-if="data.activityDate"> · Tanggal {{ data.activityDate }}</span>
-        </div>
-
+        <div class="box-title section-title">Kegiatan</div>
         <table class="doc-table">
           <thead>
             <tr>
               <th>Uraian</th>
-              <th class="num">Volume</th>
+              <th class="num">Jumlah</th>
               <th class="num">Harga Satuan</th>
               <th class="num">Jumlah (Rp)</th>
             </tr>
@@ -210,10 +244,8 @@ function printDocument() {
             <tr v-for="line in data.lines" :key="line.id">
               <td>{{ line.description }}</td>
               <td class="num money">
-                {{ Number(line.quantity) }}
-                <template v-if="Number(line.duration || 1) !== 1">
-                  &times; {{ Number(line.duration) }}{{ line.durationUnit ? ` ${line.durationUnit}` : '' }}
-                </template>
+                {{ Number(line.quantity) }}{{ line.durationUnit ? ` ${line.durationUnit}` : '' }}
+                <template v-if="Number(line.duration || 1) !== 1">&times; {{ Number(line.duration) }}</template>
               </td>
               <td class="num money">{{ formatRupiah(line.unitPrice) }}</td>
               <td class="num money">{{ formatRupiah(line.lineTotal) }}</td>
@@ -221,6 +253,30 @@ function printDocument() {
           </tbody>
         </table>
 
+        <!-- Jadwal pembayaran: DP / Termin / Pelunasan beserta tanggal dan statusnya -->
+        <div v-if="showSchedule" class="schedule-box">
+          <div class="box-title">Jadwal Pembayaran</div>
+          <table class="doc-table">
+            <thead>
+              <tr>
+                <th>Tahap</th>
+                <th>Tanggal Pembayaran</th>
+                <th class="num">Nominal (Rp)</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="it in invoiceSchedule" :key="it.id || it.seq" :class="{ 'row-current': currentScheduleItem && it.seq === currentScheduleItem.seq }">
+                <td>{{ it.label }}</td>
+                <td>{{ formatDate(it.dueDate) }}</td>
+                <td class="num money">{{ formatRupiah(it.amount) }}</td>
+                <td>{{ SCHEDULE_STATE[it.state] || it.state }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Rincian total dan pajak setelah jadwal pembayaran -->
         <div class="tax-calc-box">
           <div class="calc-row"><span>Sub Total</span><strong class="money">{{ formatRupiah(data.subtotal) }}</strong></div>
           <div v-if="Number(data.discountAmount) > 0" class="calc-row">
@@ -258,6 +314,9 @@ function printDocument() {
           <div v-if="Number(data.pph21Amount) > 0" class="calc-row">
             <span>PPh Pasal 21 (5%)</span><span class="money">{{ formatRupiah(data.pph21Amount) }}</span>
           </div>
+          <div v-if="Number(data.roundingAmount || 0) !== 0" class="calc-row">
+            <span>Pembulatan</span><span class="money">{{ formatRupiah(data.roundingAmount) }}</span>
+          </div>
           <div class="calc-row grand">
             <span>{{ data.taxWithheldByCustomer ? 'Total Transfer Neto (Setelah Potong Pajak Klien)' : 'Grand Total' }}</span>
             <strong class="money">{{ formatRupiah(data.totalAmount) }}</strong>
@@ -266,10 +325,6 @@ function printDocument() {
             <span>Nilai Bruto Dokumen</span>
             <span class="money">{{ formatRupiah(invoiceBruto) }}</span>
           </div>
-        </div>
-
-        <div class="terbilang-box">
-          Terbilang: <em>{{ terbilang(Number(data.totalAmount)) }}</em>
         </div>
 
         <div v-if="data.notes" class="notes-box">
@@ -311,8 +366,12 @@ function printDocument() {
         </div>
 
         <div class="doc-head-center">
-          <h2>{{ isKuitansiUm ? 'K U I T A N S I   U A N G   M U K A' : 'K U I T A N S I' }}</h2>
-          <div class="doc-num">{{ data.receiptNumber }}</div>
+          <h2>
+            K U I T A N S I
+            <span v-if="kuitansiStage" class="doc-title-line2">{{ spaced(kuitansiStage) }}</span>
+          </h2>
+          <div class="doc-num">{{ data.kwitansiNumber || data.receiptNumber }}</div>
+          <div v-if="data.kwitansiNumber" class="doc-ref">Buku Harian {{ data.receiptNumber }}</div>
         </div>
 
         <div class="kuitansi-rows">
@@ -324,7 +383,7 @@ function printDocument() {
             <span>Untuk Pembayaran</span>
             <div>
               : <strong>{{ data.activityTitle }}</strong>
-              <div v-if="data.activityDate" class="k-sub">Tanggal {{ data.activityDate }} di Universitas Terbuka</div>
+              <div v-if="data.activityDate" class="k-sub">Tanggal {{ activityDateLabel }} di Universitas Terbuka</div>
               <div class="k-sub">{{ data.rincianLabel }} · COA {{ data.revenueAccountCode }}</div>
               <div v-if="data.invoiceDocNumber" class="k-sub">Referensi Invoice: {{ data.invoiceDocNumber }}</div>
             </div>
@@ -334,7 +393,26 @@ function printDocument() {
         <!-- Official Keterangan Block: DP / Pelunasan / Sisa -->
         <div class="kuitansi-summary">
           <div class="ks-title">Keterangan:</div>
-          <template v-if="isKuitansiUm">
+          <!-- Kwitansi dari invoice: riwayat DP / Termin / Pelunasan sampai kwitansi ini, lalu sisa atau LUNAS. -->
+          <template v-if="paymentHistory.length">
+            <div class="ks-row">
+              <span>Total Tagihan Invoice</span>
+              <span class="money">{{ formatRupiah(data.invoiceTotalAmount) }}</span>
+            </div>
+            <div v-for="h in paymentHistory" :key="h.id" class="ks-row" :class="{ 'ks-current': h.current }">
+              <span>
+                {{ h.label }} tanggal {{ formatDate(h.date) }}
+                <small class="ks-doc">{{ h.documentNo }}<template v-if="h.current"> · kuitansi ini</template></small>
+              </span>
+              <component :is="h.current ? 'strong' : 'span'" class="money">{{ formatRupiah(h.amount) }}</component>
+            </div>
+            <div class="ks-row ks-total">
+              <span>Sisa Pembayaran</span>
+              <strong v-if="balanceAfter <= 0" class="ks-lunas">LUNAS</strong>
+              <strong v-else class="money">{{ formatRupiah(balanceAfter) }}</strong>
+            </div>
+          </template>
+          <template v-else-if="isKuitansiUm">
             <div class="ks-row">
               <span>Rincian Awal</span>
               <span class="money">{{ formatRupiah(data.invoiceTotalAmount || data.brutoDocumentAmount || data.bankReceivedAmount) }}</span>
@@ -424,7 +502,7 @@ function printDocument() {
             <span>Untuk Pembayaran</span>
             <div>
               : <strong>{{ data.activityTitle }}</strong>
-              <div v-if="data.activityDate" class="k-sub">Tanggal {{ data.activityDate }}</div>
+              <div v-if="data.activityDate" class="k-sub">Tanggal {{ activityDateLabel }}</div>
               <div v-if="data.invoiceDocNumber" class="k-sub">No. Invoice: {{ data.invoiceDocNumber }}</div>
               <div class="k-sub">{{ data.rincianLabel }} · Diterimakan</div>
             </div>
@@ -611,6 +689,7 @@ function printDocument() {
 }
 .doc-head-center { text-align: center; margin: 16px 0 14px; }
 .doc-head-center h2 { margin: 0; font-size: 1.18rem; font-weight: 800; letter-spacing: 0.08em; color: #0b2144; }
+.doc-title-line2 { display: block; margin-top: 2px; }
 .doc-num {
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
@@ -643,7 +722,7 @@ function printDocument() {
 .doc-table .total-line td { background: #eff6ff; border-top: 2px solid #0b2144; }
 
 .tax-calc-box {
-  margin-left: auto; max-width: 400px; display: flex; flex-direction: column; gap: 4px;
+  margin-left: auto; margin-top: 12px; max-width: 400px; display: flex; flex-direction: column; gap: 4px;
   padding: 12px 14px; border-radius: 12px; background: #f8fafc;
 }
 .calc-row { display: flex; justify-content: space-between; gap: 12px; font-size: 0.8rem; }
@@ -652,6 +731,10 @@ function printDocument() {
 }
 .calc-row.muted { color: #64748b; font-size: 0.76rem; }
 
+.schedule-box { margin-top: 12px; }
+.schedule-box .doc-table { margin: 6px 0 8px; }
+.doc-table tr.row-current td { background: #eff6ff; font-weight: 700; }
+.doc-stage { margin-top: 4px; font-size: 0.86rem; font-weight: 700; letter-spacing: 0.04em; color: #034693; text-transform: uppercase; }
 .terbilang-box {
   margin-top: 12px; padding: 8px 12px; border-radius: 10px; background: #eff6ff; color: #034693; font-size: 0.82rem;
 }
@@ -672,9 +755,15 @@ function printDocument() {
   margin: 14px 0; padding: 12px 14px; border-radius: 12px; background: #f8fafc;
   display: flex; flex-direction: column; gap: 5px;
 }
+.doc-ref { margin-top: 2px; font-size: 0.72rem; color: #64748b; }
 .ks-title { font-size: 0.76rem; font-weight: 700; color: #475569; margin-bottom: 2px; }
 .ks-row { display: flex; justify-content: space-between; font-size: 0.82rem; }
 .ks-row.warn { color: #b45309; }
+.ks-row > span:first-child { display: flex; flex-direction: column; }
+.ks-doc { font-size: 0.68rem; color: #94a3b8; font-family: 'Geist Mono', ui-monospace, monospace; }
+.ks-current { color: #0f172a; }
+.ks-total { margin-top: 4px; padding-top: 6px; border-top: 1px dashed #cbd5e1; font-weight: 600; }
+.ks-lunas { padding: 1px 10px; border: 1.5px solid #047857; border-radius: 4px; color: #047857; letter-spacing: 0.12em; font-size: 0.8rem; }
 
 .letter-body { margin: 12px 0; font-size: 0.83rem; }
 
@@ -689,6 +778,7 @@ function printDocument() {
 .tt-foot-note { margin-top: 14px; font-size: 0.76rem; color: #475569; font-style: italic; }
 .bank-box { font-size: 0.78rem; display: flex; flex-direction: column; gap: 3px; }
 .box-title { font-weight: 700; color: #0b2144; margin-bottom: 2px; }
+.box-title.section-title { margin: 12px 0 6px; }
 .sign-box { text-align: center; font-size: 0.8rem; }
 .sign-space { height: 54px; }
 .sign-nip { font-size: 0.74rem; color: #475569; margin-top: 2px; }

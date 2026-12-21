@@ -1587,3 +1587,40 @@ tr.is-sorot > td {
 tr.is-sorot > td:first-child {
   box-shadow: inset 3px 0 0 var(--primary-accent, #f59e0b);
 }
+
+/* Dropdown native: gaya dasar untuk semua <select> (kelas komponen tetap bisa menimpa),
+   chevron seragam menggantikan panah bawaan browser. */
+:where(select) {
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: 0.875rem;
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+:where(select):hover:not(:disabled) {
+  border-color: #93c5fd;
+}
+:where(select):focus {
+  outline: none;
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px rgba(3, 70, 147, 0.14);
+}
+:where(select):disabled {
+  background-color: var(--bg-subtle, #f1f5f9);
+  cursor: not-allowed;
+}
+select:not([multiple]):not([size]) {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  padding-right: 34px !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 12px center !important;
+  background-size: 14px 14px !important;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}

@@ -164,7 +164,7 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     // A menerima block grant untuk DRAUK ini. B aktif tapi tidak pernah menerima block grant.
     const mkBank = (k: string) =>
       prisma.bankAccount.create({
-        data: { code: `TST-${tag}-${k}`, bankName: `Bank Tes ${k}`, accountNumberMasked: '000-****-0000', accountHolder: 'PMO Tes FIN-27', businessUnitId: units[1].id, glAccountCode: bankCoa },
+        data: { domain: 'PENGELUARAN', code: `TST-${tag}-${k}`, bankName: `Bank Tes ${k}`, accountNumberMasked: '000-****-0000', accountHolder: 'PMO Tes FIN-27', businessUnitId: units[1].id, glAccountCode: bankCoa },
       });
     bank.A = (await mkBank('A')).id;
     bank.B = (await mkBank('B')).id;

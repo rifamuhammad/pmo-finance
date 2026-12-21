@@ -52,7 +52,8 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Sudah sesuai:** tambah unit bisnis.
 - **Tambah:** ubah dan nonaktifkan unit; halaman master unit.
 - **Titik mulai:** model `BusinessUnit`, `CostCenter`; `POST /master/business-units`.
-- **Aturan:** unit yang sudah punya transaksi dinonaktifkan, tidak dihapus (usulan).
+- **Keputusan (10 Desember 2026):** dikelola Super Admin saja (`admin:manage`). Daftar unit tetap 5 unit di seed (BU-ITS, BU-MICE, BU-TCI, BU-KLINIK, PMO-MGMT). Tidak ada hapus unit, termasuk unit tanpa transaksi; unit hanya dinonaktifkan dan bisa diaktifkan lagi.
+- **Hasil:** `GET /master/business-units` (bawaan hanya unit aktif, `includeInactive=true` untuk `admin:view`), `POST`, `PUT /:id` (kode tidak bisa diubah), `POST /:id/deactivate` dan `/:id/activate` dengan alasan. Helper `assertActiveBusinessUnit` di `apps/api/src/shared/business-unit.ts` untuk endpoint yang membuat data baru. Halaman `/master/unit-bisnis` (menu Sistem > Unit Bisnis).
 
 ### FIN-39 Master Rekening Bank (High)
 
@@ -60,6 +61,8 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Ubah:** halaman bank di menu Penerimaan (`/penerimaan/master/bank`) dijadikan master bersama.
 - **Tambah:** tambah dan ubah rekening.
 - **Titik mulai:** model `BankAccount`; `GET /reconciliation/bank-accounts`.
+- **Keputusan (10 Desember 2026):** dikelola Super Admin saja (`admin:manage`). Daftar awal tetap 2 rekening seed (BNK-MDR-01 Pendapatan, BNK-BTN-01 Pengeluaran). Rekening bisa dinonaktifkan dan diaktifkan lagi dengan alasan; tidak ada hapus. Akun GL dipilih dari COA aktif berawalan 1101 (Kas dan Bank).
+- **Hasil:** `GET/POST /master/bank-accounts`, `PUT /:id`, `POST /:id/deactivate` dan `/:id/activate`, `GET /gl-options`. Kode rekening tidak bisa diubah; peruntukan hanya bisa diubah selama rekening belum dipakai; rekening aktif terakhir per peruntukan tidak bisa dinonaktifkan. Halaman `/master/rekening-bank` (menu Sistem > Rekening Bank). Halaman bank di Master Pendapatan menjadi hanya baca untuk rekening PMO dan menaut ke master bersama; rekening tujuan setor pajak tetap diatur di sana.
 
 ### FIN-40 Import Rekening Koran (Low)
 
@@ -82,7 +85,9 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Ubah:** target tahunan yang disimpan sebagai pengaturan (`rabTargets`) diubah menjadi data target per unit per bulan; hak menetapkan target dipindah ke GM PMO.
 - **Tambah:** daftar target per unit dan periode; ubah target selama periode belum berjalan (usulan).
 - **Titik mulai:** `penerimaan-routes.ts` (`OFFICIAL_UNIT_RAB_TARGETS`, `PUT /revenue/master/config`), halaman `/penerimaan/master/target-rab`, `PenerimaanLaporanView.vue`.
-- **TODO:** penetap target GM PMO saja atau Manager Keuangan input lalu GM PMO approve; target dipisah per jenis Eksternal/Internal UT atau total.
+- **Keputusan (10 Desember 2026):** target ditetapkan GM PMO saja, tanpa approval. Target per unit, per bulan, dipisah per jenis Eksternal dan Internal UT. Target hanya bisa diubah sebelum bulannya berjalan; bulan berjalan dan bulan lalu terkunci.
+- **Keputusan (14 Desember 2026):** target tidak lagi dipisah per jenis. Satu angka per unit per bulan (diisi lewat upload RAB). Realisasi tetap dipecah Eksternal dan Internal UT; capaian = realisasi Eksternal + Internal UT dibanding target. Saat laporan difilter per jenis atau per sumber bayar, target tidak dibandingkan. Internal UT tetap bisa dibayar dan mengikuti alur yang sama, tetapi tidak menjadi piutang.
+- **Hasil:** tabel `RevenueTarget`, API `GET/PUT /revenue/targets`, halaman `/penerimaan/master/target` (menu Master Pendapatan > Target Pendapatan; `/penerimaan/target` dialihkan ke sini). Pengaturan `rabTargets` dan halaman `/penerimaan/master/target-rab` dihapus.
 
 ### FIN-30 Input Pendapatan Harian
 
@@ -90,7 +95,41 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Ubah:** satu metode bayar per catatan menjadi rincian nominal per sumber (Transfer, QRIS, Debit, Kredit, Tunai); kartu EDC dipisah jadi Debit dan Kredit; catatan diberi status Draft dulu, bukan langsung menunggu approval; penanda Internal UT yang lewat profil pajak diubah menjadi pilihan jenis pendapatan Eksternal atau Internal UT.
 - **Tambah:** input oleh Staff Unit dengan unit terisi otomatis.
 - **Titik mulai:** `POST /revenue/direct-receipts` di `penerimaan-routes.ts`, model `Payment`, `RevenueCashierView.vue` tab Buku Harian.
-- **TODO:** bukti bayar wajib untuk semua sumber termasuk Tunai.
+- **Keputusan (9 Desember 2026):** bukti bayar wajib untuk semua sumber, termasuk Tunai.
+- **Penyesuaian Staf Unit (10 Desember 2026):**
+  - Staf Unit hanya menginput pendapatan. Tidak ada dashboard, setelah login langsung ke Buku Harian. Sidebar hanya berisi Buku Harian, Invoice, dan Kwitansi. Menu Faktur Pajak dibahas terpisah.
+  - Kartu ringkasan Buku Harian tidak tampil untuk Staf Unit.
+  - Form input berisi jenis pendapatan, tanggal, nama pembayar, rincian, uraian kegiatan, sumber pembayaran (dropdown per baris dengan nominal dan bukti bayar), dokumen pendukung, dan catatan. No. referensi dan pilihan invoice dihapus dari form.
+  - Dokumen pendukung bisa lebih dari satu, maksimal 10 per catatan. Nama diisi manual. Hanya bisa ditambah atau dihapus selama Draft.
+  - Draft dibuka lagi lewat aksi Ubah Draft untuk diubah, disimpan, atau dikirim.
+  - Lengkapi Invoice: aksi ini membuka popup invoice yang sama seperti sekarang, lalu invoice ditautkan ke catatan. Setelah itu COA dan skema pajak catatan mengikuti invoice. Selama belum dilengkapi, COA di detail tampil merah "Lengkapi invoice terlebih dahulu".
+  - Invoice dari Lengkapi Invoice boleh tertaut walau belum disetujui Bendahara. Finalisasi tetap menolak invoice yang belum disetujui.
+  - Alur Staf Unit: Draft lalu Simpan dan Kirim. Catatan yang terkirim tanpa invoice berstatus Lengkapi Invoice dan belum masuk antrean siapa pun. Tombol Lengkapi Invoice hanya muncul di status ini, tidak di Draft.
+  - Setelah invoice dilengkapi, catatan langsung masuk antrean Bendahara tanpa verifikasi Manajer Unit. Bendahara bisa memfinalisasi atau mengembalikan. Catatan lama yang sudah Terverifikasi tetap bisa difinalisasi.
+  - Catatan yang belum dilengkapi invoice (Draft atau Lengkapi Invoice) bisa dihapus beserta bukti dan dokumennya. Setelah invoice dilengkapi, tidak bisa dihapus.
+  - Kwitansi pendapatan harian baru bisa dibuat setelah dilunasi: catatan Final dan invoice tertaut Lunas (`RECEIPT_NOT_SETTLED`).
+  - Pelanggan di invoice bisa diketik manual untuk pelanggan yang belum tercatat. Nama yang sama (tanpa beda huruf besar kecil) memakai pelanggan yang sudah ada.
+  - Dropdown layanan Master Tarif hanya menampilkan nama layanan, tanpa harga.
+  - Cek Bukti ada di Buku Harian (tombol clip dan detail No. Bukti) dan di detail Invoice. Dari invoice, bukti bayar dan dokumen pendukung input harian yang tertaut ikut tampil.
+  - Perbaikan: Draft dan status Terverifikasi sebelumnya tidak tampil di tabel Buku Harian karena filter status di `loadMonthlyBukuHarianData`.
+- **Keputusan (17 Desember 2026), pelanggan dan form invoice:**
+  - Pelanggan punya kategori Bisnis atau Perorangan, dengan filter kategori di Master Pelanggan. Perorangan selalu bertipe Perorangan / Umum. NPWP wajib untuk Bisnis (15 atau 16 digit), opsional untuk Perorangan.
+  - Staf Unit boleh menambah dan mengubah pelanggan di Master Pelanggan (menu Master Data > Pelanggan), tetapi tidak mengubah Tarif Layanan.
+  - Pelanggan yang diketik manual di invoice wajib memilih kategori dan langsung tersimpan ke Master Pelanggan.
+  - Pelanggan Bisnis baru dari ketik manual belum lengkap datanya. Buku Harian yang invoicenya ke pelanggan ini berstatus Lengkapi Data Pelanggan dan belum terkirim ke Bendahara. Setelah Staf Unit melengkapi NPWP, PIC, email, telepon, dan alamat, catatan langsung terkirim ke Bendahara.
+  - Lengkapi Invoice: pilihan invoice adalah invoice unit yang sudah ada dan belum lunas, termasuk yang belum disetujui, dan masih punya item jadwal yang belum dibayar dengan jenis yang sama dengan Buku Harian (lihat keputusan 18 Desember).
+  - Form invoice: Tanggal Kegiatan berupa tanggal, Jumlah bilangan bulat, Satuan maksimal 3 huruf kapital (mis. PAX). Staf Unit tidak memilih unit.
+  - Nama pembayar di input pendapatan harian dipilih dari Master Pelanggan atau diketik manual dengan kategori (tersimpan ke master), sama seperti pelanggan di invoice. Saat Lengkapi Invoice, pelanggan invoice terisi dari nama pembayar Buku Harian.
+- **Keputusan (18 Desember 2026), DP, Termin, dan Pelunasan lewat jadwal invoice:**
+  - Invoice selalu bernilai total kegiatan atau kontrak. Pembayarannya diatur lewat jadwal: DP (opsional), Termin 1..n, lalu Pelunasan. Nominal Pelunasan adalah sisa total dan dihitung otomatis. Kalau termin sudah menutup total, tidak ada item Pelunasan.
+  - Setiap item jadwal wajib punya tanggal pembayaran. Tanggal ini dicetak di invoice.
+  - Jenis pembayaran (Pelunasan, DP, atau Termin) dipilih Staf Unit saat input pendapatan harian. Saat Lengkapi Invoice, catatan membayar item pertama yang belum dibayar dengan jenis yang sama. Kalau ada lebih dari satu, Staf Unit bisa memilih itemnya.
+  - Buat invoice baru dari Buku Harian: jadwal terisi otomatis. DP atau Termin 1 diisi sebesar nominal Buku Harian, lalu Staf Unit mengisi total invoice serta DP, termin, dan tanggalnya. Buku Harian berjenis Pelunasan langsung menjadi satu item Pelunasan sebesar total.
+  - Satu item jadwal hanya dibayar satu Buku Harian. Beberapa Buku Harian boleh berjalan bersamaan di invoice yang sama, asal itemnya berbeda. Item yang sudah dibayar atau sedang diproses tidak bisa dipilih lagi.
+  - Rekon: nominal Buku Harian harus sama persis dengan nominal item yang dibayar. Kalau berbeda, hasilnya Selisih. Bendahara boleh mengganti item, termasuk ke jenis lain, saat Periksa.
+  - Jadwal boleh diubah lewat tombol Jadwal di daftar invoice selama total tetap sama. Item yang sudah dibayar atau sedang diproses dikunci.
+  - Cetak invoice menampilkan tabel Jadwal Pembayaran (tahap, tanggal, nominal, status). Tahap yang ditagih mengikuti Buku Harian: dari Buku Harian, item yang dibayar catatan itu; dari daftar invoice, item yang sedang diproses atau item berikutnya yang belum dibayar.
+  - Invoice lama tanpa jadwal dianggap punya satu item untuk tiap pembayaran yang sudah ada, ditambah Pelunasan untuk sisanya. Jadwal ini disimpan saat invoice pertama kali ditautkan atau diubah.
 
 ### FIN-31 Pemeriksaan Rekening dan Rekap Pembayaran
 
@@ -126,7 +165,8 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Sudah sesuai:** daftar umur piutang, export, sisa tagihan, pengingat.
 - **Ubah:** akses dibatasi sesuai use case: Manager Keuangan.
 - **Titik mulai:** `GET /revenue/aging`, `/accounting/ar-ap-aging`.
-- **TODO:** sumber piutang (dugaan: pendapatan Internal UT); siapa yang mencatat pelunasan.
+- **Keputusan (9 Desember 2026):** pelunasan dicatat lewat pendapatan harian yang ditautkan ke invoice (Staf Unit input, Bendahara finalisasi). Pengingat penagihan dikirim Manajer Keuangan.
+- **Keputusan (13 Desember 2026):** piutang hanya dari invoice Eksternal yang sudah disetujui dan belum lunas. Pendapatan Internal UT hanya dicatat, tidak menjadi piutang dan tidak ditagih. Invoice Internal UT (profil pemungut `INTERNAL_UT`) tidak tampil di daftar piutang, aging, Dashboard Penerimaan, ringkasan laporan, dan tidak bisa diberi pengingat penagihan.
 
 ### FIN-36 Laporan Periodik dan Target vs Realisasi
 
@@ -135,8 +175,85 @@ Target pendapatan adalah rencana di awal periode, sejajar dengan Alokasi Budget 
 - **Tambah:** periode harian, mingguan, triwulan, tahunan; filter jenis pendapatan dan sumber bayar; akses Bendahara, Manager Keuangan, GM PMO.
 - **Titik mulai:** `PenerimaanLaporanView.vue`, `penerimaan-routes.ts`.
 - **Aturan:** laporan hanya menghitung data Final (usulan). Target tidak ditampilkan di laporan harian dan mingguan (usulan).
-- **TODO:** Manager Unit perlu akses laporan unitnya atau tidak.
+- **Keputusan (10 Desember 2026):** Manager Unit boleh melihat laporan dan target unitnya sendiri. Export .xlsx untuk semua periode. Laporan hanya menghitung data Final. Target tampil di laporan bulanan, triwulan, dan tahunan untuk Bendahara, Manager Keuangan, GM PMO, dan Manager Unit (unit sendiri); tidak tampil di harian dan mingguan.
+- **Hasil:** `GET /revenue/reports/periodic` dan `/periodic/export.xlsx`, halaman `/penerimaan/laporan/periodik` (menu Laporan Periodik). `revenuetarget:view` dan `revenuereport:view` diperluas, lihat security.md.
 
-## 6. Di luar cakupan Iterasi 1
+## 6. Tambahan hasil meeting 8 Desember 2026
+
+Poin ini belum ada di diagram FIN-16 dan FIN-17. Sesuai aturan README bagian 5, perubahan requirement dicatat sebagai tiket `[CR]` dulu sebelum dikerjakan. Rincian bertanda (usulan) berasal dari tafsiran catatan meeting, bukan keputusan.
+
+### 6.1 Pengingat data yang belum selesai
+
+Tujuan: data pendapatan cepat selesai sampai Final.
+
+- Sistem mengirim pengingat untuk data yang belum diverifikasi, belum direkonsiliasi, atau masih perlu perbaikan.
+- Pengingat dikirim ke orang yang harus bertindak dan orang yang perlu tahu.
+- Penerima per kondisi (usulan):
+
+| Kondisi | Harus bertindak | Perlu tahu |
+|---------|-----------------|------------|
+| Draft belum dikirim | Staff Unit pembuat | Manager Unit |
+| Dikirim, belum diverifikasi Manager Unit | Manager Unit | Bendahara |
+| Terverifikasi, belum direkonsiliasi atau difinalisasi | Bendahara | Manager Keuangan |
+| Selisih menunggu penjelasan atau koreksi | Manager Unit, Staff Unit pembuat | Bendahara |
+
+- **Titik mulai:** `apps/api/src/shared/notifications.ts`. Terkait FIN-33 dan FIN-34.
+- **TODO:** jadwal pengingat (harian atau H-n sebelum deadline); kanal (notifikasi di aplikasi saja atau juga email).
+
+### 6.2 Deadline dan penguncian (fungsi Outstanding)
+
+- Setiap data yang belum selesai punya batas waktu penyelesaian.
+- Lewat batas waktu, data dikunci. Data terkunci tidak bisa diubah, diverifikasi, atau direkonsiliasi.
+- Data terkunci hanya bisa dibuka oleh GM PMO lewat fungsi Outstanding.
+- Pembukaan kunci wajib menyertakan alasan, dicatat di audit log, dan memberi batas waktu baru (usulan).
+- Permission baru diusulkan `revenue:unlock` untuk GM_PMO. Nama final ditetapkan di FIN-37.
+- **Terkait:** FIN-34 (status dan penguncian), FIN-37 (permission).
+- **TODO:** lama deadline dan dihitung dari kapan (tanggal transaksi, akhir hari, atau akhir bulan); deadline sama untuk semua tahap atau per tahap; isi daftar Outstanding untuk GM PMO.
+
+### 6.3 Kwitansi diterbitkan setelah dana masuk
+
+- Kwitansi tidak diterbitkan sebelum dana benar-benar masuk ke rekening.
+- Tujuan: menghindari kwitansi untuk pembayaran yang baru masuk besoknya atau tidak real time.
+- Kode sekarang: `POST /payments/:id/issue-receipt` di `penerimaan-routes.ts` bisa menerbitkan kwitansi selama status bukan VOID, termasuk saat masih menunggu approval. Ini perlu diubah.
+- **TODO:** "dana masuk" berarti sudah cocok dengan mutasi rekening koran (FIN-32) atau cukup sudah Final; aturan untuk pembayaran Tunai.
+- **Catatan cakupan:** Kwitansi tercatat di luar cakupan Iterasi 1 (bagian 7). Poin ini membuatnya masuk cakupan, jadi perlu `[CR]`.
+
+### 6.4 Catatan di invoice untuk berita transfer
+
+- Bagian catatan di invoice diisi teks: "Mohon untuk berita menggunakan kode".
+- Tujuan: pembayar menulis kode di berita transfer, supaya mutasi bank mudah dicocokkan saat rekonsiliasi (FIN-32).
+- Usulan: kode yang dimaksud adalah nomor invoice, dan teks catatan diisi otomatis.
+- **Titik mulai:** model `CustomerInvoice`, cetak di `apps/web/src/components/PenerimaanPrintModal.vue` (`data.notes`).
+- **TODO:** redaksi final kalimat dan kode yang dipakai (nomor invoice, kode unit, atau kode khusus); auto match di FIN-32 membaca kode dari berita transfer atau tidak.
+- **Catatan cakupan:** Invoice tercatat di luar cakupan Iterasi 1 (bagian 7). Perlu `[CR]`.
+
+### 6.5 Invoice dari nominal diterima dan bukti potong (FIN-70, CR-12)
+
+Keputusan Nafis, 19 Desember 2026:
+
+- Nominal Buku Harian adalah uang bersih yang masuk rekening, sesudah PPN/PPh yang dipotong pelanggan.
+- Form invoice tanpa pilihan mode (keputusan 20 Desember 2026: pilihan Harga/Tarif vs Nominal Diterima membingungkan). Lengkapi Invoice dari Buku Harian Pelunasan mengisi Harga Satuan otomatis dari hitung mundur supaya tagihan neto sama dengan uang bersih. Contoh: diterima Rp1.090.000, PPN exclude + PPh 23 dipotong Badan, harga Rp1.000.000. DP/Termin dan Buat Invoice biasa tetap diisi harga.
+- Kalau tagihan neto berbeda dari nominal Buku Harian, form memberi peringatan sebelum disimpan.
+- Pembulatan: pajak dibulatkan per rupiah, jadi sekitar 10% nominal tidak bisa dicapai persis (skema exclude dan PB1). Selisih Rp1 dicatat sebagai Pembulatan di invoice dan ikut ke pendapatan saat jurnal, bukan selisih rekonsiliasi.
+- Bukti potong wajib: invoice dengan PPN/PPh dipotong/dipungut pelanggan (020 Instansi, 030 BUMN, Badan Potong PPh) wajib dilampiri bukti potong per Buku Harian sebelum Final. Diunggah Bendahara di Periksa Rekonsiliasi, terkunci setelah Final. Tanpa file, hasil rekonsiliasi Belum Lengkap.
+- Rincian pajak Buku Harian (nilai jual, DPP, PPN, PPh, bruto) mengikuti invoice, tidak dihitung ulang dari uang masuk. Invoice bertahap: porsi pajak invoice sebesar nominal catatan / total invoice; catatan yang melunasi mengambil sisa supaya jumlahnya sama dengan invoice. Sebelumnya uang bersih dianggap harga, sehingga PPN exclude terhitung dua kali di Pembukuan Pajak dan Surat Penarikan Dana Pajak. Data lama dibetulkan lewat migration; jurnal tidak berubah karena pajak dijurnal sekali saat invoice disetujui.
+- Diskon tetap ada di form invoice, untuk tagihan yang memang diberi diskon dari tarif.
+- Belum diputuskan: gross-up (UT menanggung PPh milik pelanggan).
+
+### 6.6 Pendapatan Internal UT cukup dicatat (FIN-71, CR-13)
+
+Keputusan Nafis, 20 Desember 2026 (konsep City Ledger dan Potong Anggaran dibatalkan, tidak ada menu terpisah):
+
+- Pendapatan Internal UT adalah uang yang benar-benar masuk, dicatat lewat Buku Harian jenis Internal UT dan dihitung ke realisasi saat Final, sama seperti Eksternal.
+- Kalau ada tagihan ke Satker UT yang belum dibayar, cukup dibuat invoice ke pelanggan Satker Internal UT.
+- Invoice Internal UT yang belum lunas adalah piutang internal. Total piutang (Dashboard, Aging Piutang, AR Aging Akuntansi) = Eksternal + Internal UT dengan rinciannya, supaya sama dengan saldo akun piutang 110302030100 di buku besar (semua invoice dijurnal ke akun itu).
+- Aging Piutang dan Daftar Penagihan Dashboard punya pilihan Semua | Eksternal | Internal UT. Export Excel mengikuti pilihan.
+- Penagihan hanya Eksternal: Internal UT tanpa pengingat dan tidak dihitung di Lewat Jatuh Tempo, Jatuh Tempo 7 Hari, maupun Belum Diingatkan. Tombol Ingatkan unit ada di tabel Rincian Faktur Piutang Terbuka (panel Status Pelunasan Piutang dihapus).
+- Lunas lewat Buku Harian Internal UT yang ditautkan ke invoicenya.
+- Invoice Internal yang tidak akan pernah dibayar di-HANGUS-kan lewat tombol Hangus di menu Invoice (belum ada pembayaran, jurnal piutangnya dibalik).
+- Jenis Buku Harian harus sama dengan jenis invoice: Internal UT hanya ke invoice Satker Internal UT, Eksternal hanya ke invoice Eksternal.
+- Pajak dan pencatat sama seperti alur yang sudah berjalan.
+
+## 7. Di luar cakupan Iterasi 1
 
 Modul lain yang ada di kode (Tagihan, Invoice, Kwitansi, sesi kasir, petty cash, aset, HRIS, AI assistant) tidak masuk use case Iterasi 1. Jangan diubah kecuali terdampak perubahan role di FIN-37. Kalau terdampak, pastikan tetap jalan dan catat di PR.

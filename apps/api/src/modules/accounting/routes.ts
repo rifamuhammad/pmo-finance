@@ -7,6 +7,7 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { createOrGetBalancedJournal, monthPeriodFor } from '../../shared/accounting-engine.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
 import { periodRange } from '../../shared/periodFilter.js';
+import { receivableKindOf } from '../revenue/receivables.js';
 
 export const accountingRouter = Router();
 
@@ -423,6 +424,7 @@ accountingRouter.get('/ar-ap-aging', requirePermission('accounting:view'), async
     const now = Date.now();
     const [arInvoices, apInvoices] = await Promise.all([
       prisma.customerInvoice.findMany({
+        // Eksternal + Internal UT, sama dengan saldo akun piutang. Jenis ditandai per baris.
         where: { status: { in: ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE'] } },
         include: { customer: true, businessUnit: true },
         orderBy: { dueDate: 'asc' },
@@ -459,6 +461,7 @@ accountingRouter.get('/ar-ap-aging', requirePermission('accounting:view'), async
         agingBucket: classifyBucket(inv.dueDate),
         status: inv.status,
         serviceDelivered: inv.serviceDelivered,
+        kind: receivableKindOf(inv),
       };
     });
 
