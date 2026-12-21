@@ -156,7 +156,7 @@ async function resolveRevenueAccounts(tx: any, buCode?: string) {
   else if (buCode === 'BU-ITS') revenueAccount = '420301040200'; // Pendapatan Jasa TI Bidang Nonakademik
   else if (buCode === 'BU-KLINIK') revenueAccount = '420301060100'; // Pendapatan Jasa Dokter Umum
   else if (buCode === 'BU-MICE') revenueAccount = '420301070200'; // Pendapatan Sewa Gedung dan Bangunan
-  else if (buCode === 'BU-PMO-MGMT') revenueAccount = '420301090100';
+  else if (buCode === 'KSU') revenueAccount = '420301090100';
 
   const checkRev = await tx.chartOfAccount.findUnique({ where: { code: revenueAccount } });
   if (!checkRev) revenueAccount = '4-1100';

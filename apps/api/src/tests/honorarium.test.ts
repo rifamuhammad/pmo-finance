@@ -87,7 +87,7 @@ describe('Honorarium', () => {
   const status = async () => (await prisma.honorarium.findUniqueOrThrow({ where: { id: hId } })).status;
 
   beforeAll(async () => {
-    const pusat = await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'PMO-MGMT' } });
+    const pusat = await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'KSU' } });
     pusatId = pusat.id;
     otherUnitId = (await prisma.businessUnit.findUniqueOrThrow({ where: { code: 'BU-ITS' } })).id;
     const cc = await prisma.costCenter.findFirstOrThrow({ where: { businessUnitId: pusatId } });

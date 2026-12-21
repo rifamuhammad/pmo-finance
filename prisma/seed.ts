@@ -390,8 +390,8 @@ async function main() {
 
   const unitPusat = await prisma.businessUnit.create({
     data: {
-      code: 'PMO-MGMT',
-      name: 'Operasional, Manajemen, Keuangan & Umum PMO',
+      code: 'KSU',
+      name: 'Keuangan Sekretariat Umum',
       type: 'COST_CENTER',
       managerName: 'Darmawan Setiadi',
     },
@@ -401,7 +401,7 @@ async function main() {
   const allCreatedUnits = await prisma.businessUnit.findMany();
   const unitIdByCode = new Map(allCreatedUnits.map((bu) => [bu.code, bu.id]));
   for (const [userId, buCode] of userUnitCodes.entries()) {
-    const targetBuId = unitIdByCode.get(buCode) || (buCode === 'BU-PUSAT' ? unitIdByCode.get('PMO-MGMT') : undefined);
+    const targetBuId = unitIdByCode.get(buCode) || (buCode === 'BU-PUSAT' ? unitIdByCode.get('KSU') : undefined);
     if (targetBuId) {
       await prisma.user.update({
         where: { id: userId },

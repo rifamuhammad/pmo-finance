@@ -109,7 +109,7 @@ Operasional PMO UTama terbagi ke dalam **5 Unit Bisnis Resmi**:
 2. **`BU-KLINIK` (Divisi Klinik Pratama)**: Pelayanan kesehatan umum dan gigi, laboratorium medis dasar, serta instalasi obat/farmasi.
 3. **`BU-MICE` (Divisi MICE & Wisma UT)**: Pengelolaan kamar tamu/wisma, penyewaan ballroom/gedung serbaguna, paket rapat, dan jamuan konsumsi.
 4. **`BU-TCI` (Divisi Testing, Certification & Innovation)**: Penyelenggaraan pelatihan profesional, workshop, sertifikasi kompetensi kerja, dan ujian digital.
-5. **`PMO-MGMT` (Operasional, Manajemen, Keuangan & Umum)**: Kantor pusat PMO, akuntansi terpusat, pengadaan barang/jasa lintas divisi, dan koordinasi dengan Holding PBI & Puslakeu UT Pusat.
+5. **`KSU` (Keuangan Sekretariat Umum)**: Kantor pusat PMO, akuntansi terpusat, pengadaan barang/jasa lintas divisi, dan koordinasi dengan Holding PBI & Puslakeu UT Pusat.
 
 Kata sandi standar seluruh akun uji coba demo: **`DemoErp!2026`**
 
