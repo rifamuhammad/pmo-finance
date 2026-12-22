@@ -5,12 +5,15 @@ import { apiFetch } from '../services/api';
 import { formatRupiah } from '../utils/format';
 import StateBanner from '../components/StateBanner.vue';
 import PenerimaanDashboard from '../components/PenerimaanDashboard.vue';
+import StaffUnitDashboard from '../components/StaffUnitDashboard.vue';
 
 type TimeRangeKey = 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 type ChartView = 'pnl' | 'flow';
 
 const auth = useAuthStore();
 /** Dashboard Penerimaan per role (GM PMO, Bendahara, Manajer Keuangan, Manajer Unit). */
+// FIN-73: Staf Unit di Pendapatan memakai Ringkasan Pencatatan.
+const useStaffDashboard = computed(() => auth.activeWorkspace === 'PENERIMAAN' && auth.user?.roleCode === 'STAFF_UNIT');
 const usePenerimaanDashboard = computed(
   () => auth.activeWorkspace === 'PENERIMAAN' && auth.hasPermission('revenuereport:view')
 );
@@ -281,7 +284,7 @@ const showNeraca = computed(() =>
 );
 
 async function loadDashboard() {
-  if (usePenerimaanDashboard.value) return;
+  if (usePenerimaanDashboard.value || useStaffDashboard.value) return;
   loading.value = true;
   errorMsg.value = '';
   try {
@@ -303,7 +306,8 @@ onMounted(loadDashboard);
 </script>
 
 <template>
-  <PenerimaanDashboard v-if="usePenerimaanDashboard" />
+  <StaffUnitDashboard v-if="useStaffDashboard" />
+  <PenerimaanDashboard v-else-if="usePenerimaanDashboard" />
   <div v-else class="poital-dashboard">
     <!-- DropX Page Header -->
     <section class="overview-header">
