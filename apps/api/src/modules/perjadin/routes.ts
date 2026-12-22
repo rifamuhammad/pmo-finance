@@ -22,6 +22,7 @@ import {
   KOMPONEN,
   KOMPONEN_KEYS,
   MODA,
+  batasTransportDarat,
   type ItemMasuk,
   type Kelas,
   type Konteks,
@@ -307,6 +308,8 @@ const pesertaSchema = z
     instansi: z.string().trim().max(120).optional(),
     jabatan: z.string().trim().max(120).optional(),
     kategori: z.enum(KATEGORI_PESERTA, { errorMap: () => ({ message: 'Pilih jenis peserta.' }) }),
+    // Notulen 22 Des 2026: pengaju boleh mengusulkan transport dalam kota, paling tinggi batas atas SBM.
+    usulanTransport: moneyStr('Usulan transport harus lebih dari 0.').nullish(),
   })
   .strict();
 const tujuanSchema = {
@@ -380,7 +383,23 @@ const karyawanAktif = (): Prisma.EmployeeWhereInput => ({
  * Pegawai UT di luar PMO: nama dan unit UT wajib. Dari luar UT: nama dan instansi wajib.
  * Keduanya bukan pegawai PMO: kelasnya sementara IV, dipilih Manager Unit saat menyusun rincian.
  */
-async function siapkanPeserta(db: Db, list: z.infer<typeof pesertaSchema>[]) {
+async function siapkanPeserta(db: Db, list: z.infer<typeof pesertaSchema>[], tujuan: Tujuan) {
+  // Usulan transport hanya untuk dalam kota, dan tidak boleh di atas batas atas SBM kota tujuan.
+  const adaUsulan = list.some((p) => p.usulanTransport);
+  if (adaUsulan && tujuan.jenis !== 'DALAM_KOTA') {
+    throw new AppError(400, 'USULAN_LUAR_KOTA', 'Usulan transport hanya untuk perjalanan dinas dalam kota.');
+  }
+  const batas = adaUsulan ? await batasTransportDarat(db, tujuan.kotaTujuan, tujuan.berangkat) : null;
+  if (adaUsulan && !batas) {
+    throw new AppError(400, 'USULAN_TANPA_BATAS', `${tujuan.kotaTujuan} belum punya batas atas transport di SBM. Kosongkan usulan, nilainya ditentukan Manager Unit.`);
+  }
+  const usulanOf = (p: z.infer<typeof pesertaSchema>, nama: string) => {
+    if (!p.usulanTransport) return null;
+    if (toCents(p.usulanTransport) > toCents(batas!.besaran)) {
+      throw new AppError(400, 'USULAN_LEBIH_BATAS', `Usulan transport ${nama} melebihi batas atas SBM ${rp(toCents(batas!.besaran))} sekali jalan.`);
+    }
+    return fromCents(toCents(p.usulanTransport));
+  };
   const ids = list.filter((p) => p.kategori === 'PMO' && p.employeeId).map((p) => p.employeeId!);
   if (new Set(ids).size !== ids.length) throw new AppError(400, 'PESERTA_GANDA', 'Ada peserta yang dipilih dua kali.');
   if (new Set(list.map((p) => p.key)).size !== list.length) throw new AppError(400, 'PESERTA_GANDA', 'Ada peserta yang dipilih dua kali.');
@@ -391,7 +410,7 @@ async function siapkanPeserta(db: Db, list: z.infer<typeof pesertaSchema>[]) {
     if (p.kategori === 'PMO') {
       const e = p.employeeId ? karyawan.get(p.employeeId) : undefined;
       if (!e) throw new AppError(400, 'PESERTA_TIDAK_ADA', 'Peserta pegawai harus dipilih dari Master Karyawan yang aktif.');
-      return { employeeId: e.id, nama: e.fullName, instansi: null, jabatan: e.position || null, kelas: KELAS_PMO, kategori: 'PMO', pihakLuar: false, urutan };
+      return { employeeId: e.id, nama: e.fullName, instansi: null, jabatan: e.position || null, kelas: KELAS_PMO, kategori: 'PMO', pihakLuar: false, urutan, usulanTransport: usulanOf(p, e.fullName) };
     }
     if (!p.nama || p.nama.length < 2) throw new AppError(400, 'PESERTA_NAMA', 'Isi nama peserta.');
     if (!p.instansi || p.instansi.length < 2) {
@@ -399,7 +418,7 @@ async function siapkanPeserta(db: Db, list: z.infer<typeof pesertaSchema>[]) {
         ? new AppError(400, 'PESERTA_UNIT', `Isi unit UT untuk ${p.nama}.`)
         : new AppError(400, 'PESERTA_INSTANSI', `Isi instansi untuk ${p.nama}.`);
     }
-    return { employeeId: null, nama: p.nama, instansi: p.instansi, jabatan: p.jabatan || null, kelas: KELAS_PMO, kategori: p.kategori, pihakLuar: true, urutan };
+    return { employeeId: null, nama: p.nama, instansi: p.instansi, jabatan: p.jabatan || null, kelas: KELAS_PMO, kategori: p.kategori, pihakLuar: true, urutan, usulanTransport: usulanOf(p, p.nama) };
   });
 }
 
@@ -414,7 +433,7 @@ async function resolveBody(db: Db, user: User, body: z.infer<typeof bodySchema>)
   if (!line) throw new AppError(400, 'LINE_NOT_IN_DRAUK', 'Pos yang dipilih bukan milik DRAUK ini.');
 
   const ctx = await cekTujuan(db, body);
-  const peserta = await siapkanPeserta(db, body.peserta);
+  const peserta = await siapkanPeserta(db, body.peserta, ctx);
   return {
     budget,
     data: {
@@ -564,6 +583,25 @@ perjadinRouter.get('/options', requireView, async (req, res, next) => {
         kelasPmo: KELAS_PMO,
         komponen: Object.entries(KOMPONEN).map(([value, label]) => ({ value, label })),
       },
+      meta: { requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Batas atas transport darat sekali jalan ke kota tujuan (SBM), untuk usulan transport dalam kota di form pengajuan. */
+perjadinRouter.get('/batas-transport', requireView, async (req, res, next) => {
+  try {
+    const q = z
+      .object({ kota: z.string().trim().min(2, 'Isi kota tujuan.').max(120), tanggal: tanggal('Tanggal berangkat').optional() })
+      .strict()
+      .parse(req.query);
+    const berangkat = q.tanggal ? new Date(`${q.tanggal}T00:00:00.000Z`) : new Date();
+    const t = await batasTransportDarat(prisma, q.kota, berangkat);
+    res.json({
+      success: true,
+      data: t ? { besaran: Number(t.besaran), tujuan: t.tujuan, sifat: t.sifat, tahun: t.tahun } : null,
       meta: { requestId: req.requestId },
     });
   } catch (err) {
