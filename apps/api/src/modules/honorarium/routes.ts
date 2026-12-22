@@ -33,7 +33,8 @@ import {
  *          dan pagu  (revisi/setujui)
  *
  * Dana: disetujui Manager Keuangan = dipesan, disahkan GM = komitmen, dicatat Bendahara = realisasi plus jurnal.
- * Tidak ada tolak. Manager Keuangan hanya mengembalikan untuk revisi.
+ * Tidak ada tolak. Satu-satunya jalan balik: Manager Keuangan mengembalikan ke HRD untuk revisi. GM PMO hanya
+ * mengesahkan dan Manager Keuangan hanya menyetujui rekonsiliasi, sesuai drawio (keputusan user 22 Des 2026).
  *
  * Izin sementara sampai FIN-37 menambah izin honorarium: HRD memakai izin pengajuan cost, Manager Keuangan dan GM
  * memakai procurement:approve dengan role masing-masing, Bendahara procurement:finalize, Pajak accounting:manage.
@@ -46,8 +47,11 @@ const MODULE = 'HONORARIUM';
 const ENTITY_TYPE = 'Honorarium';
 const TARGET_URL = '/pengeluaran/honorarium';
 const JOURNAL_SOURCE = 'HONORARIUM_PAYMENT';
-/** Unit pengaju kalau yang membuat tidak terikat unit (misalnya Super Admin): Keuangan dan Umum. */
-const DEFAULT_UNIT_CODE = 'KSU';
+/**
+ * Unit pengaju kalau yang membuat tidak terikat unit (misalnya Super Admin): Keuangan Sekretariat Umum.
+ * BU-PUSAT kode lamanya di database lama, dianggap sama seperti di modul anggaran (drauk.ts).
+ */
+const DEFAULT_UNIT_CODES = ['KSU', 'BU-PUSAT'];
 export const HONOR_GROUPS = ['GM_MANAGER', 'KARYAWAN', 'PEGAWAI_UT'] as const;
 const GROUP_LABEL: Record<string, string> = { GM_MANAGER: 'General Manager dan Manager', KARYAWAN: 'Karyawan PMO', PEGAWAI_UT: 'Pegawai UT di PMO' };
 
@@ -139,7 +143,7 @@ const verifikasiSchema = z
     pph21: z.array(z.object({ lineId: z.string().uuid(), pph21: moneyStr }).strict()).max(1000).optional(),
   })
   .strict();
-const sahkanSchema = z.object({ keputusan: z.enum(['SAHKAN', 'KEMBALIKAN']), catatan: note }).strict();
+const sahkanSchema = z.object({ keputusan: z.enum(['SAHKAN']), catatan: note }).strict();
 const pengesahanSchema = z.object({ nomor: z.string().trim().min(3).max(60).optional(), catatan: note }).strict();
 const bayarSchema = z
   .object({
@@ -158,7 +162,7 @@ const rekonSchema = z
     catatan: note,
   })
   .strict();
-const putuskanRekonSchema = z.object({ keputusan: z.enum(['SETUJUI', 'KEMBALIKAN']), catatan: note }).strict();
+const putuskanRekonSchema = z.object({ keputusan: z.enum(['SETUJUI']), catatan: note }).strict();
 const pajakSchema = z
   .object({
     tanggalSetor: dateOnly,
@@ -195,6 +199,8 @@ const karyawanSchema = z
     noKontrak: z.string().trim().max(60).nullable().optional(),
     kontrakMulai: dateOnly.nullable().optional(),
     kontrakAkhir: dateOnly.nullable().optional(),
+    // Akun login milik karyawan ini (kosong kalau tidak memakai sistem).
+    userId: z.string().uuid('Akun tidak valid.').nullable().optional(),
   })
   .strict()
   .refine((v) => !v.exitDate || v.exitDate >= v.joinDate, { message: 'Tanggal keluar tidak boleh sebelum tanggal masuk.', path: ['exitDate'] })
@@ -283,6 +289,8 @@ const employeeSelect = {
   bankName: true,
   bankAccountNo: true,
   npwp: true,
+  userId: true,
+  user: { select: { id: true, fullName: true, email: true } },
   updatedAt: true,
   contracts: { orderBy: { startDate: 'desc' }, take: 1, select: { id: true, contractNumber: true, startDate: true, endDate: true } },
 } satisfies Prisma.EmployeeSelect;
@@ -354,18 +362,31 @@ async function calculate(db: Db, year: number, month: number, rows: AbsenRow[], 
 type Pembebanan = z.infer<typeof pembebananItem>;
 const comboKey = (unitId: string | null, kelompok: string) => `${unitId ?? '-'}|${kelompok}`;
 
-/** Pos DRAUK yang bisa dipilih: pos honorarium, gaji, atau BPJS di DRAUK aktif tahun itu. */
+/**
+ * Pos gaji bulanan: namanya memuat honor, gaji, upah, atau BPJS, tapi bukan honor kegiatan (narasumber, penulisan,
+ * pelatihan, dst.) dan bukan jasa yang kebetulan menyebut BPJS (sewa sistem, perizinan). Kode akun tidak bisa dipakai
+ * karena pos gaji dan pos narasumber unit sama-sama memakai akun 520901050100.
+ */
+const NOT_SALARY = /NARASUMBER|PENULISAN|PENELAAHAN|FASILITATOR|PELATIHAN|MODUL|PERIZINAN|SEWA/i;
+const isPosGaji = (description: string) => /HONOR|GAJI|UPAH|BPJS/i.test(description) && !NOT_SALARY.test(description);
+const isPosBpjs = (description: string) => /BPJS/i.test(description);
+
+/** Pos DRAUK yang bisa dipilih: pos gaji bulanan (honorarium dan BPJS) di DRAUK aktif tahun itu, urut per unit. */
 async function posOptions(db: Db, year: number) {
   const drauks = await draukForYear(db, year);
   if (drauks.length === 0) return [];
-  const lines = await db.budgetLine.findMany({
-    where: {
-      budgetId: { in: drauks.map((d) => d.id) },
-      OR: ['honor', 'bpjs', 'gaji', 'upah'].flatMap((k) => [{ description: { contains: k, mode: 'insensitive' as const } }]),
-    },
-    select: { id: true, budgetId: true, description: true, subActivity: true, accountCode: true, allocatedAmount: true },
-    orderBy: { description: 'asc' },
-  });
+  const unitCode = (budgetId: string) => drauks.find((d) => d.id === budgetId)?.businessUnit.code ?? '';
+  const lines = (
+    await db.budgetLine.findMany({
+      where: {
+        budgetId: { in: drauks.map((d) => d.id) },
+        OR: ['honor', 'bpjs', 'gaji', 'upah'].flatMap((k) => [{ description: { contains: k, mode: 'insensitive' as const } }]),
+      },
+      select: { id: true, budgetId: true, description: true, subActivity: true, accountCode: true, allocatedAmount: true },
+    })
+  )
+    .filter((l) => isPosGaji(l.description))
+    .sort((a, b) => unitCode(a.budgetId).localeCompare(unitCode(b.budgetId)) || a.description.localeCompare(b.description));
   const funds = await lineFunds(db, lines.map((l) => l.id));
   return lines.map((l) => {
     const d = drauks.find((x) => x.id === l.budgetId)!;
@@ -379,7 +400,7 @@ async function posOptions(db: Db, year: number) {
       description: l.description,
       subActivity: l.subActivity,
       accountCode: l.accountCode,
-      isBpjs: /BPJS/i.test(l.description),
+      isBpjs: isPosBpjs(l.description),
       pagu: num(l.allocatedAmount),
       tersedia: f ? Number(fromCents(f.available)) : 0,
     };
@@ -392,12 +413,11 @@ const GROUP_HINT: Record<string, RegExp> = {
   KARYAWAN: /KARYAWAN|PEGAWAI PMO|NON UT/i,
   PEGAWAI_UT: /PEGAWAI UT|PUT PK/i,
 };
-const NOT_SALARY = /NARASUMBER|PENULISAN|PENELAAHAN|FASILITATOR|PELATIHAN|MODUL|PERIZINAN|SEWA/i;
 
 /** Saran pos untuk satu kombinasi unit dan kelompok: unit yang sama lebih dulu, lalu kata kunci kelompok. */
 function suggest(options: PosOption[], unitId: string | null, kelompok: string, pusatUnitId: string | null) {
   const score = (o: PosOption, bpjs: boolean) => {
-    if (o.isBpjs !== bpjs || NOT_SALARY.test(o.description)) return -1;
+    if (o.isBpjs !== bpjs) return -1;
     let s = 1;
     if (GROUP_HINT[kelompok]?.test(o.description)) s += 4;
     else if (Object.entries(GROUP_HINT).some(([g, re]) => g !== kelompok && re.test(o.description))) s -= 1;
@@ -433,10 +453,16 @@ async function assignPos(db: Db, year: number, lines: HonorLineCalc[], pembebana
   const ids = [...new Set(pembebanan.flatMap((p) => [p.honorLineId, p.bpjsLineId ?? null]).filter((x): x is string => Boolean(x)))];
   const valid = await db.budgetLine.findMany({
     where: { id: { in: ids }, budget: { isDrauk: true, status: { in: DRAUK_ACTIVE_STATUSES }, fiscalPeriod: { code: `FY-${year}` } } },
-    select: { id: true },
+    select: { id: true, description: true },
   });
-  const validIds = new Set(valid.map((v) => v.id));
-  for (const id of ids) if (!validIds.has(id)) errors.push('Ada pos yang dipilih bukan pos DRAUK aktif tahun pengajuan.');
+  const desc = new Map(valid.map((v) => [v.id, v.description]));
+  for (const id of ids) if (!desc.has(id)) errors.push('Ada pos yang dipilih bukan pos DRAUK aktif tahun pengajuan.');
+  for (const p of pembebanan) {
+    const honor = desc.get(p.honorLineId);
+    if (honor !== undefined && (!isPosGaji(honor) || isPosBpjs(honor))) errors.push(`${honor} bukan pos honorarium pegawai.`);
+    const bpjs = p.bpjsLineId ? desc.get(p.bpjsLineId) : undefined;
+    if (bpjs !== undefined && (!isPosGaji(bpjs) || !isPosBpjs(bpjs))) errors.push(`${bpjs} bukan pos iuran BPJS.`);
+  }
   const out: (HonorLineCalc & { honorLineId: string; bpjsLineId: string | null })[] = [];
   for (const c of combos(lines)) {
     const p = map.get(c.key);
@@ -693,7 +719,17 @@ honorariumRouter.get('/karyawan', requireView, async (req, res, next) => {
     });
     const canManage = has(user, 'procurement:approve') && isRole(user, ROLE.FM);
     const units = await prisma.businessUnit.findMany({ where: { isActive: true }, select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } });
-    res.json({ success: true, data: { rows: rows.map(serializeEmployee), canManage, units }, meta: { requestId: req.requestId } });
+    // Pilihan akun login untuk ditautkan ke karyawan. Hanya untuk yang mengelola master.
+    const akun = canManage
+      ? (
+          await prisma.user.findMany({
+            where: { isActive: true },
+            select: { id: true, fullName: true, email: true, employee: { select: { id: true, fullName: true } } },
+            orderBy: { fullName: 'asc' },
+          })
+        ).map(({ employee, ...u }) => ({ ...u, employeeId: employee?.id ?? null, employeeName: employee?.fullName ?? null }))
+      : [];
+    res.json({ success: true, data: { rows: rows.map(serializeEmployee), canManage, units, akun }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
@@ -717,6 +753,7 @@ function employeeData(b: z.infer<typeof karyawanSchema>) {
     ...(b.bankName ? { bankName: b.bankName } : {}),
     bankAccountNo: b.bankAccountNo || null,
     npwp: b.npwp || null,
+    ...(b.userId !== undefined ? { userId: b.userId } : {}),
   };
 }
 
@@ -738,7 +775,18 @@ async function checkEmployee(db: Db, b: z.infer<typeof karyawanSchema>, excludeI
   if (b.businessUnitId && !(await db.businessUnit.findUnique({ where: { id: b.businessUnitId } }))) throw new AppError(400, 'UNIT_NOT_FOUND', 'Unit tidak ditemukan.');
   const dup = await db.employee.findFirst({ where: { nip: b.nip, ...(excludeId ? { id: { not: excludeId } } : {}) }, select: { id: true } });
   if (dup) throw new AppError(409, 'NIP_TAKEN', `NIP ${b.nip} sudah dipakai karyawan lain.`);
+  if (b.userId) {
+    const akun = await db.user.findUnique({ where: { id: b.userId }, select: { isActive: true, fullName: true, employee: { select: { id: true, fullName: true } } } });
+    if (!akun || !akun.isActive) throw new AppError(400, 'AKUN_TIDAK_ADA', 'Akun login tidak ditemukan atau tidak aktif.');
+    if (akun.employee && akun.employee.id !== excludeId) throw new AppError(409, 'AKUN_TERPAKAI', `Akun ${akun.fullName} sudah tertaut ke ${akun.employee.fullName}.`);
+  }
 }
+
+/** Dua simpanan bersamaan menautkan akun yang sama: yang kalah dapat pesan yang jelas, bukan galat server. */
+const akunBentrok = (err: unknown) =>
+  err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002' && JSON.stringify(err.meta?.target ?? '').includes('userId')
+    ? new AppError(409, 'AKUN_TERPAKAI', 'Akun ini sudah tertaut ke karyawan lain. Muat ulang halaman.')
+    : err;
 
 honorariumRouter.post('/karyawan', requirePermission('procurement:approve'), async (req, res, next) => {
   try {
@@ -758,7 +806,7 @@ honorariumRouter.post('/karyawan', requirePermission('procurement:approve'), asy
     });
     res.status(201).json({ success: true, data: serializeEmployee(created), meta: { requestId: req.requestId } });
   } catch (err) {
-    next(err);
+    next(akunBentrok(err));
   }
 });
 
@@ -783,7 +831,7 @@ honorariumRouter.put('/karyawan/:id', requirePermission('procurement:approve'), 
     });
     res.json({ success: true, data: serializeEmployee(updated), meta: { requestId: req.requestId } });
   } catch (err) {
-    next(err);
+    next(akunBentrok(err));
   }
 });
 
@@ -880,11 +928,17 @@ honorariumRouter.get('/opsi', requireView, async (req, res, next) => {
   }
 });
 
+/** Unit default (KSU, atau BU-PUSAT di database lama). */
+async function defaultUnit(db: Db) {
+  const units = await db.businessUnit.findMany({ where: { code: { in: DEFAULT_UNIT_CODES } }, select: { id: true, code: true } });
+  return DEFAULT_UNIT_CODES.map((c) => units.find((u) => u.code === c)).find((u) => u !== undefined) ?? null;
+}
+
 /** Unit pengaju dan DRAUK-nya (dasar rekening sumber pembayaran). */
 async function pengajuOf(db: Db, user: User, year: number) {
   const unit = user.businessUnitId
     ? await db.businessUnit.findUnique({ where: { id: user.businessUnitId }, select: { id: true, code: true } })
-    : await db.businessUnit.findUnique({ where: { code: DEFAULT_UNIT_CODE }, select: { id: true, code: true } });
+    : await defaultUnit(db);
   if (!unit) throw new AppError(400, 'UNIT_NOT_FOUND', 'Unit pengaju tidak ditemukan.');
   const budget = (await draukForYear(db, year)).find((d) => d.businessUnitId === unit.id);
   if (!budget) throw new AppError(409, 'DRAUK_NOT_FOUND', `DRAUK ${unit.code} tahun ${year} belum disetujui, jadi honorarium belum bisa diajukan.`);
@@ -897,7 +951,7 @@ async function preview(db: Db, year: number, month: number, rows: AbsenRow[], fi
   const employees = await employeesForPeriod(db, year, month);
   const calc = hitungHonorarium({ year, month, employees, rows, param });
   const pos = await posOptions(db, year);
-  const pusat = await db.businessUnit.findUnique({ where: { code: DEFAULT_UNIT_CODE }, select: { id: true } });
+  const pusat = await defaultUnit(db);
   const list = combos(calc.lines).map((c) => ({
     ...c,
     bruto: Number(fromCents(c.bruto)),
@@ -1234,7 +1288,7 @@ honorariumRouter.post('/:id/verifikasi', requirePermission('procurement:approve'
   }
 });
 
-/** GM PMO: sahkan (dana jadi komitmen) atau kembalikan ke Manager Keuangan. */
+/** GM PMO: sahkan (dana jadi komitmen). */
 honorariumRouter.post('/:id/sahkan', requirePermission('procurement:approve'), async (req, res, next) => {
   try {
     const user = req.user!;
@@ -1244,20 +1298,7 @@ honorariumRouter.post('/:id/sahkan', requirePermission('procurement:approve'), a
     const h = await load(prisma, id, user);
     enforceSeparationOfDuties(h.createdById, user.userId);
     expectStatus(h, [H.MENUNGGU_GM]);
-    if (body.keputusan === 'KEMBALIKAN' && (!body.catatan || body.catatan.length < 5)) throw new AppError(400, 'NOTE_REQUIRED', 'Tulis apa yang perlu diperbaiki, minimal 5 karakter.');
     await prisma.$transaction(async (tx) => {
-      if (body.keputusan === 'KEMBALIKAN') {
-        await move(tx, h, user, req.requestId, {
-          from: [H.MENUNGGU_GM],
-          to: H.DIAJUKAN,
-          data: { mkApprovedByName: null, mkApprovedAt: null },
-          aksi: 'DIKEMBALIKAN_GM',
-          label: 'Mengembalikan ke Manager Keuangan',
-          catatan: body.catatan,
-          notify: [{ roleCode: 'FINANCE_MANAGER', title: 'Honorarium dikembalikan GM PMO', message: `${h.docNumber}: ${body.catatan}`, category: 'REVISION_REQUIRED' }],
-        });
-        return;
-      }
       await lockBudgets(tx, h.lines);
       const problems = await fundProblems(tx, id, h.lines);
       if (problems.length) throw new AppError(409, 'HONORARIUM_EXCEEDS_FUNDS', `Belum bisa disahkan. ${problems.join(' ')}`);
@@ -1388,7 +1429,7 @@ honorariumRouter.post('/:id/rekonsiliasi', requirePermission('procurement:finali
       await move(tx, h, user, req.requestId, {
         from: [H.MENUNGGU_REKONSILIASI],
         to: H.MENUNGGU_APPROVAL_REKON,
-        data: { rekonTanggal: new Date(`${body.tanggal}T00:00:00.000Z`), rekonRef: body.referensi, rekonNote: body.catatan || null, rekonByName: user.fullName, rekonReturnNote: null },
+        data: { rekonTanggal: new Date(`${body.tanggal}T00:00:00.000Z`), rekonRef: body.referensi, rekonNote: body.catatan || null, rekonByName: user.fullName },
         aksi: 'REKONSILIASI',
         label: 'Rekonsiliasi rekening',
         catatan: body.catatan,
@@ -1414,20 +1455,7 @@ honorariumRouter.post('/:id/rekonsiliasi/putuskan', requirePermission('procureme
     expectStatus(h, [H.MENUNGGU_APPROVAL_REKON]);
     const rekonActor = await lastActorId(prisma, id, 'HONORARIUM_REKONSILIASI');
     if (rekonActor) enforceSeparationOfDuties(rekonActor, user.userId);
-    if (body.keputusan === 'KEMBALIKAN' && (!body.catatan || body.catatan.length < 5)) throw new AppError(400, 'NOTE_REQUIRED', 'Tulis apa yang perlu diperbaiki, minimal 5 karakter.');
     await prisma.$transaction(async (tx) => {
-      if (body.keputusan === 'KEMBALIKAN') {
-        await move(tx, h, user, req.requestId, {
-          from: [H.MENUNGGU_APPROVAL_REKON],
-          to: H.MENUNGGU_REKONSILIASI,
-          data: { rekonReturnNote: body.catatan },
-          aksi: 'REKON_DIKEMBALIKAN',
-          label: 'Mengembalikan rekonsiliasi',
-          catatan: body.catatan,
-          notify: [{ roleCode: 'BENDAHARA', title: 'Rekonsiliasi honorarium dikembalikan', message: `${h.docNumber}: ${body.catatan}`, category: 'REVISION_REQUIRED' }],
-        });
-        return;
-      }
       await move(tx, h, user, req.requestId, {
         from: [H.MENUNGGU_APPROVAL_REKON],
         to: H.MENUNGGU_PAJAK,

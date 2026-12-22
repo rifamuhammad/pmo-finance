@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
  * Master Karyawan untuk honorarium: gaji, unit, kelompok pos DRAUK, dan kontrak. Hanya Manager Keuangan yang mengubah.
+ * Juga sumber peserta perjalanan dinas, dan tempat menautkan akun login milik karyawan.
  * Server tetap memeriksa. Aturan hitung (pajak, BPJS) ada di halaman Pengaturan.
  */
 import { ref, computed, onMounted } from 'vue';
@@ -9,6 +10,7 @@ import { formatRupiah, formatDate } from '../../utils/format';
 import ModalDialog from '../../components/ModalDialog.vue';
 import AlertBanner from '../../components/AlertBanner.vue';
 import StateBanner from '../../components/StateBanner.vue';
+import SearchSelect from '../../components/SearchSelect.vue';
 
 interface Employee {
   id: string;
@@ -33,8 +35,11 @@ interface Employee {
   noKontrak: string | null;
   kontrakMulai: string | null;
   kontrakAkhir: string | null;
+  userId: string | null;
+  user: { id: string; fullName: string; email: string } | null;
 }
 interface Unit { id: string; code: string; name: string }
+interface Akun { id: string; fullName: string; email: string; employeeId: string | null; employeeName: string | null }
 
 const KELOMPOK = [
   { value: 'GM_MANAGER', label: 'General Manager dan Manager' },
@@ -57,6 +62,7 @@ const notice = ref('');
 const rows = ref<Employee[]>([]);
 const canManage = ref(false);
 const units = ref<Unit[]>([]);
+const akun = ref<Akun[]>([]);
 const search = ref('');
 const filtered = computed(() => {
   const q = search.value.trim().toLowerCase();
@@ -82,6 +88,7 @@ const blank = () => ({
   honorGroup: 'KARYAWAN',
   ikutBpjs: true,
   status: 'ACTIVE',
+  userId: '',
   bankName: '',
   bankAccountNo: '',
   npwp: '',
@@ -141,6 +148,7 @@ function openForm(e?: Employee) {
         honorGroup: e.honorGroup,
         ikutBpjs: e.ikutBpjs,
         status: e.status,
+        userId: e.userId ?? '',
         bankName: e.bankName,
         bankAccountNo: e.bankAccountNo ?? '',
         npwp: e.npwp ?? '',
@@ -176,6 +184,7 @@ async function saveEmployee() {
     honorGroup: f.honorGroup,
     ikutBpjs: f.ikutBpjs,
     status: f.status,
+    userId: f.userId || null,
     ...(f.bankName.trim() ? { bankName: f.bankName.trim() } : {}),
     bankAccountNo: f.bankAccountNo.trim() || null,
     npwp: f.npwp.trim() || null,
@@ -195,11 +204,18 @@ async function saveEmployee() {
 }
 
 async function loadKaryawan() {
-  const res = await api.get<{ rows: Employee[]; canManage: boolean; units: Unit[] }>('/honorarium/karyawan');
+  const res = await api.get<{ rows: Employee[]; canManage: boolean; units: Unit[]; akun: Akun[] }>('/honorarium/karyawan');
   rows.value = res.data.rows;
   canManage.value = res.data.canManage;
   units.value = res.data.units;
+  akun.value = res.data.akun;
 }
+
+/** Akun login yang belum tertaut ke karyawan lain. */
+const akunPilihan = computed(() => [
+  { value: '', label: 'Tidak memakai sistem' },
+  ...akun.value.filter((a) => !a.employeeId || a.employeeId === editId.value).map((a) => ({ value: a.id, label: a.fullName, sub: a.email })),
+]);
 
 async function load() {
   loading.value = true;
@@ -220,7 +236,7 @@ onMounted(load);
     <section class="overview-header">
       <div>
         <h1 class="page-title">Karyawan</h1>
-        <p class="page-subtitle">Data karyawan untuk honorarium: gaji, unit, kelompok pos DRAUK, dan nomor kontrak.</p>
+        <p class="page-subtitle">Data karyawan untuk honorarium dan perjalanan dinas.</p>
       </div>
       <div class="header-actions">
         <button type="button" class="ghost-btn" :disabled="loading" @click="load"><i class="pi pi-refresh" :class="{ 'pi-spin': loading }"></i> Muat Ulang</button>
@@ -257,6 +273,7 @@ onMounted(load);
                 <strong>{{ e.fullName }}</strong>
                 <div class="cell-sub">{{ e.nip }} · {{ e.position }}</div>
                 <div v-if="e.absenName" class="cell-sub">Di absen: {{ e.absenName }}</div>
+                <div v-if="e.user" class="cell-sub">Akun: {{ e.user.email }}</div>
               </td>
               <td>{{ e.businessUnit?.code ?? '-' }}</td>
               <td>{{ kelompokLabel(e.honorGroup) }}</td>
@@ -286,6 +303,10 @@ onMounted(load);
             </select>
           </div>
           <div class="field"><label class="form-label" for="k-jab">Jabatan <span class="req">*</span></label><input id="k-jab" :class="{ 'is-invalid': errOf('position') }" :aria-invalid="Boolean(errOf('position'))" @blur="touch('position')" v-model="form.position" class="form-input" maxlength="120" /><small v-if="errOf('position')" class="field-error">{{ errOf('position') }}</small></div>
+          <div class="field">
+            <label class="form-label" for="k-akun">Akun login</label>
+            <SearchSelect id="k-akun" v-model="form.userId" :options="akunPilihan" placeholder="Cari akun" />
+          </div>
           <div class="field">
             <label class="form-label" for="k-kel">Kelompok pos DRAUK</label>
             <select id="k-kel" v-model="form.honorGroup" class="form-input"><option v-for="k in KELOMPOK" :key="k.value" :value="k.value">{{ k.label }}</option></select>

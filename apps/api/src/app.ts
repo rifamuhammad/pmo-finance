@@ -24,6 +24,7 @@ import { antreanRouter } from './modules/costrequest/antrean.js';
 import { siklusRouter } from './modules/accounting/siklus.js';
 import { expenseReportRouter } from './modules/expensereport/routes.js';
 import { honorariumRouter } from './modules/honorarium/routes.js';
+import { perjadinRouter } from './modules/perjadin/routes.js';
 
 export const app = express();
 
@@ -148,6 +149,7 @@ app.use('/api/v1/cost-requests', pengadaanRouter);
 app.use('/api/v1/cost-requests', pembayaranRouter);
 app.use('/api/v1/expense-reports', expenseReportRouter);
 app.use('/api/v1/honorarium', honorariumRouter);
+app.use('/api/v1/perjadin', perjadinRouter);
 // FIN-54: Buku Pajak, rekap PPh dipotong dan setornya.
 app.use('/api/v1/buku-pajak', bukuPajakRouter);
 // FIN-55: antrean tugas dan ringkasan Pengeluaran sesuai alur baru.

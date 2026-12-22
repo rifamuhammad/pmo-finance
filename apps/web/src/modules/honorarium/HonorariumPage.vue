@@ -96,7 +96,6 @@ interface Detail extends Row, BpjsSplit {
   rekonRef: string | null;
   rekonByName: string | null;
   rekonApprovedByName: string | null;
-  rekonReturnNote: string | null;
   pajakTanggalSetor: string | null;
   pajakNtpn: string | null;
   pajakBuktiPotong: string | null;
@@ -139,6 +138,14 @@ const STATUS_LABEL: Record<string, string> = {
 const statusTone = (s: string) => (s === 'SELESAI' ? 'tone-ok' : s === 'DIREVISI' ? 'tone-bad' : s === 'DRAFT' ? 'tone-neutral' : 'tone-warn');
 const stageIndex = (s: string) => (s === 'DIREVISI' ? 0 : Math.max(STAGES.findIndex((x) => x.status === s), 0));
 const KELOMPOK: Record<string, string> = { GM_MANAGER: 'GM dan Manager', KARYAWAN: 'Karyawan PMO', PEGAWAI_UT: 'Pegawai UT' };
+/** Angka tanpa "Rp", untuk keterangan kecil di bawah nominal supaya kolom tidak melebar. */
+const angka = (v: number | string) => new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(Number(v) || 0);
+/** Ketidakhadiran yang ada isinya saja, misalnya "izin 1, telat 30 menit". */
+function absenRingkas(l: Line) {
+  const parts = ([['izin', l.izin], ['sakit', l.sakit], ['alpa', l.alpa], ['cuti', l.cuti]] as const).filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`);
+  if (l.telatMenit) parts.push(`telat ${l.telatMenit} menit`);
+  return parts.join(', ');
+}
 const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 const FILTERS = [
   { key: 'proses', label: 'Dalam proses', test: (r: Row) => r.status !== 'SELESAI' },
@@ -416,8 +423,8 @@ function verifikasi(keputusan: 'REVISI' | 'SETUJUI') {
   const pph21 = keputusan === 'SETUJUI' ? d.lines.filter((l) => pphEdits.value[l.id] !== l.pph21).map((l) => ({ lineId: l.id, pph21: String(pphEdits.value[l.id] ?? 0) })) : undefined;
   act('verifikasi', { keputusan, ...withNote(), ...(pph21?.length ? { pph21 } : {}) }, keputusan === 'REVISI' ? `${doc()} dikembalikan ke HRD untuk revisi.` : `${doc()} disetujui. Dana dipesan, menunggu GM PMO.`);
 }
-function sahkan(keputusan: 'SAHKAN' | 'KEMBALIKAN') {
-  act('sahkan', { keputusan, ...withNote() }, keputusan === 'SAHKAN' ? `${doc()} disahkan. Dana jadi komitmen.` : `${doc()} dikembalikan ke Manager Keuangan.`);
+function sahkan() {
+  act('sahkan', { keputusan: 'SAHKAN', ...withNote() }, `${doc()} disahkan. Dana jadi komitmen.`);
 }
 function pengesahan() {
   act('pengesahan', { ...(pengesahanNo.value.trim() ? { nomor: pengesahanNo.value.trim() } : {}), ...withNote() }, `Pengesahan ${doc()} diterbitkan ke Bendahara.`);
@@ -431,8 +438,8 @@ function rekonsiliasi() {
   if (!tryForm('rekon', rekonErrors.value, [['rkTgl', 'hnr-rk-tgl'], ['rkRef', 'hnr-rk-ref'], ['rkNom', 'hnr-rk-nom']])) return;
   act('rekonsiliasi', { tanggal: rekonForm.value.tanggal, referensi: rekonForm.value.referensi.trim(), nominal: Number(rekonForm.value.nominal).toFixed(2), ...withNote() }, `Rekonsiliasi ${doc()} dikirim ke Manager Keuangan.`);
 }
-function putuskanRekon(keputusan: 'SETUJUI' | 'KEMBALIKAN') {
-  act('rekonsiliasi/putuskan', { keputusan, ...withNote() }, keputusan === 'SETUJUI' ? `Rekonsiliasi ${doc()} disetujui. Menunggu bukti PPh 21 dari Pajak.` : `Rekonsiliasi ${doc()} dikembalikan ke Bendahara.`);
+function putuskanRekon() {
+  act('rekonsiliasi/putuskan', { keputusan: 'SETUJUI', ...withNote() }, `Rekonsiliasi ${doc()} disetujui. Menunggu bukti PPh 21 dari Pajak.`);
 }
 function pajak() {
   if (!tryForm('pajak', pajakErrors.value, [['pjTgl', 'hnr-pj-tgl'], ['pjNtpn', 'hnr-pj-ntpn'], ['pjBp', 'hnr-pj-bp']])) return;
@@ -740,31 +747,29 @@ onMounted(async () => {
               </div>
             </div>
             <div class="table-wrap">
-              <table class="drawer-table">
+              <table class="drawer-table rincian-table">
                 <thead>
                   <tr>
-                    <th>Nama</th><th>Hadir</th><th class="money-col">Gaji</th><th class="money-col">Potongan</th><th class="money-col">Bruto</th><th class="money-col">PPh 21</th><th class="money-col">BPJS Kes</th><th class="money-col">BPJS TK</th><th class="money-col">Bersih</th>
+                    <th>Karyawan</th><th>Hadir</th><th class="money-col">Gaji</th><th class="money-col">Bruto</th><th class="money-col">PPh 21</th><th class="money-col">BPJS</th><th class="money-col col-bersih">Bersih</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="l in preview.lines" :key="l.employeeId">
-                    <td>
+                    <td class="col-nama">
                       <div class="cell-main">{{ l.nama }}</div>
-                      <div class="cell-sub">{{ l.jabatan }} · {{ l.unitLabel }} · {{ KELOMPOK[l.kelompok] ?? l.kelompok }}</div>
-                      <div class="cell-sub">Kontrak: {{ l.noKontrak || 'belum ada' }}</div>
+                      <div class="cell-sub">{{ l.jabatan }} · {{ l.unitLabel }}</div>
+                      <div class="cell-sub">{{ KELOMPOK[l.kelompok] ?? l.kelompok }} · <span :class="{ 'text-warn': !l.noKontrak }">{{ l.noKontrak || 'kontrak belum ada' }}</span></div>
                       <div v-if="l.catatan" class="cell-sub text-blue">{{ l.catatan }}</div>
                     </td>
-                    <td>
-                      {{ l.hadir }} / {{ l.hariKerja }}
-                      <div v-if="l.izin + l.sakit + l.alpa + l.cuti" class="cell-sub">izin {{ l.izin }}, sakit {{ l.sakit }}, alpa {{ l.alpa }}, cuti {{ l.cuti }}</div>
+                    <td class="col-hadir">
+                      {{ l.hadir }}/{{ l.hariKerja }} hari
+                      <div v-if="absenRingkas(l)" class="cell-sub">{{ absenRingkas(l) }}</div>
                     </td>
                     <td class="money-col">{{ formatRupiah(l.gaji) }}</td>
-                    <td class="money-col">{{ l.potongan ? formatRupiah(l.potongan) : '-' }}<div v-if="l.potonganHari" class="cell-sub">{{ l.potonganHari }} hari</div></td>
-                    <td class="money-col">{{ formatRupiah(l.bruto) }}</td>
+                    <td class="money-col">{{ formatRupiah(l.bruto) }}<div v-if="Number(l.potongan)" class="cell-sub text-warn">potong {{ angka(l.potongan) }}<template v-if="l.potonganHari"> ({{ l.potonganHari }} hari)</template></div></td>
                     <td class="money-col">{{ formatRupiah(l.pph21) }}</td>
-                    <td class="money-col">{{ formatRupiah(l.bpjsKesKaryawan) }}</td>
-                    <td class="money-col">{{ formatRupiah(l.bpjsTkKaryawan) }}</td>
-                    <td class="money-col strong">{{ formatRupiah(l.bersih) }}</td>
+                    <td class="money-col">{{ formatRupiah(l.bpjsKaryawan) }}<div class="cell-sub">Kes {{ angka(l.bpjsKesKaryawan) }} · TK {{ angka(l.bpjsTkKaryawan) }}</div><div v-if="Number(l.bpjsPmo)" class="cell-sub">PMO {{ angka(l.bpjsPmo) }}</div></td>
+                    <td class="money-col strong col-bersih">{{ formatRupiah(l.bersih) }}</td>
                   </tr>
                 </tbody>
               </table>
@@ -892,7 +897,6 @@ onMounted(async () => {
         </div>
 
         <p v-if="detail.status === 'DIREVISI' && detail.revisiNote" class="note-box bad"><strong>Catatan revisi dari {{ detail.revisiByName }}:</strong> {{ detail.revisiNote }}</p>
-        <p v-if="detail.status === 'MENUNGGU_REKONSILIASI' && detail.rekonReturnNote" class="note-box bad"><strong>Rekonsiliasi dikembalikan:</strong> {{ detail.rekonReturnNote }}</p>
         <div v-if="detail.problems.length" class="note-box bad">
           <strong>Perlu dibereskan:</strong>
           <ul><li v-for="p in detail.problems" :key="p">{{ p }}</li></ul>
@@ -910,33 +914,30 @@ onMounted(async () => {
             </div>
           </div>
           <div class="table-wrap">
-            <table class="drawer-table">
+            <table class="drawer-table rincian-table">
               <thead>
-                <tr><th>Nama</th><th>Hadir</th><th class="money-col">Gaji</th><th class="money-col">Potongan</th><th class="money-col">Bruto</th><th class="money-col">PPh 21</th><th class="money-col">BPJS Kes</th><th class="money-col">BPJS TK</th><th class="money-col">Bersih</th></tr>
+                <tr><th>Karyawan</th><th>Hadir</th><th class="money-col">Gaji</th><th class="money-col">Bruto</th><th class="money-col">PPh 21</th><th class="money-col">BPJS</th><th class="money-col col-bersih">Bersih</th></tr>
               </thead>
               <tbody>
                 <tr v-for="l in detail.lines" :key="l.id">
-                  <td>
+                  <td class="col-nama">
                     <div class="cell-main">{{ l.nama }}</div>
-                    <div class="cell-sub">{{ l.jabatan }} · {{ l.unitLabel }} · {{ KELOMPOK[l.kelompok] ?? l.kelompok }}</div>
-                    <div class="cell-sub">Kontrak: {{ l.noKontrak || 'belum ada' }}</div>
+                    <div class="cell-sub">{{ l.jabatan }} · {{ l.unitLabel }}</div>
+                    <div class="cell-sub">{{ KELOMPOK[l.kelompok] ?? l.kelompok }} · <span :class="{ 'text-warn': !l.noKontrak }">{{ l.noKontrak || 'kontrak belum ada' }}</span></div>
                     <div v-if="l.catatan" class="cell-sub text-blue">{{ l.catatan }}</div>
                   </td>
-                  <td>
-                    {{ l.hadir }} / {{ l.hariKerja }}
-                    <div v-if="l.izin + l.sakit + l.alpa + l.cuti" class="cell-sub">izin {{ l.izin }}, sakit {{ l.sakit }}, alpa {{ l.alpa }}, cuti {{ l.cuti }}</div>
-                    <div v-if="l.telatMenit" class="cell-sub">telat {{ l.telatMenit }} menit</div>
+                  <td class="col-hadir">
+                    {{ l.hadir }}/{{ l.hariKerja }} hari
+                    <div v-if="absenRingkas(l)" class="cell-sub">{{ absenRingkas(l) }}</div>
                   </td>
                   <td class="money-col">{{ formatRupiah(l.gaji) }}</td>
-                  <td class="money-col">{{ l.potongan ? formatRupiah(l.potongan) : '-' }}<div v-if="l.potonganHari" class="cell-sub">{{ l.potonganHari }} hari</div></td>
-                  <td class="money-col">{{ formatRupiah(l.bruto) }}</td>
+                  <td class="money-col">{{ formatRupiah(l.bruto) }}<div v-if="l.potongan" class="cell-sub text-warn">potong {{ angka(l.potongan) }}<template v-if="l.potonganHari"> ({{ l.potonganHari }} hari)</template></div></td>
                   <td class="money-col">
                     <input v-if="detail.actions.canVerifikasi" v-model.number="pphEdits[l.id]" type="number" min="0" step="1" class="form-input pph-input" :aria-label="`PPh 21 ${l.nama}`" />
                     <template v-else>{{ formatRupiah(l.pph21) }}<div v-if="l.pph21Diubah" class="cell-sub">diubah Manager Keuangan</div></template>
                   </td>
-                  <td class="money-col">{{ formatRupiah(l.bpjsKesKaryawan) }}<div v-if="l.bpjsKesPmo" class="cell-sub">PMO {{ formatRupiah(l.bpjsKesPmo) }}</div></td>
-                  <td class="money-col">{{ formatRupiah(l.bpjsTkKaryawan) }}<div v-if="l.bpjsTkPmo" class="cell-sub">PMO {{ formatRupiah(l.bpjsTkPmo) }}</div></td>
-                  <td class="money-col strong">{{ formatRupiah(l.bersih) }}</td>
+                  <td class="money-col">{{ formatRupiah(l.bpjsKaryawan) }}<div class="cell-sub">Kes {{ angka(l.bpjsKesKaryawan) }} · TK {{ angka(l.bpjsTkKaryawan) }}</div><div v-if="l.bpjsPmo" class="cell-sub">PMO {{ angka(l.bpjsPmo) }}</div></td>
+                  <td class="money-col strong col-bersih">{{ formatRupiah(l.bersih) }}</td>
                 </tr>
               </tbody>
             </table>
@@ -1106,7 +1107,7 @@ onMounted(async () => {
         <div class="drawer-foot">
           <AlertBanner v-if="detailError" variant="danger" title="Gagal" :message="detailError" @dismiss="detailError = ''" />
           <div v-if="hasAction && !detail.actions.canEdit && !detail.actions.canAjukan" class="field">
-            <label class="form-label" for="hnr-note">Catatan (wajib kalau mengembalikan)</label>
+            <label class="form-label" for="hnr-note">{{ detail.actions.canVerifikasi ? 'Catatan (wajib kalau mengembalikan)' : 'Catatan (opsional)' }}</label>
             <textarea id="hnr-note" v-model="note" class="form-input pg-notes" rows="2" maxlength="1000" />
           </div>
           <div class="drawer-actions-bar">
@@ -1122,9 +1123,8 @@ onMounted(async () => {
               <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy || detail.problems.length > 0" @click="verifikasi('SETUJUI')"><i class="pi pi-check"></i> Setujui</button>
             </template>
             <template v-else-if="detail.actions.canSahkan">
-              <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy || !noteNeeded()" @click="sahkan('KEMBALIKAN')"><i class="pi pi-replay"></i> Kembalikan</button>
               <span class="spacer"></span>
-              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy || detail.problems.length > 0" @click="sahkan('SAHKAN')"><i class="pi pi-verified"></i> Sahkan</button>
+              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy || detail.problems.length > 0" @click="sahkan"><i class="pi pi-verified"></i> Sahkan</button>
             </template>
             <template v-else-if="detail.actions.canPengesahan">
               <span class="spacer"></span>
@@ -1139,9 +1139,8 @@ onMounted(async () => {
               <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="rekonsiliasi"><i class="pi pi-check"></i> Kirim Rekonsiliasi</button>
             </template>
             <template v-else-if="detail.actions.canPutuskanRekon">
-              <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy || !noteNeeded()" @click="putuskanRekon('KEMBALIKAN')"><i class="pi pi-replay"></i> Kembalikan</button>
               <span class="spacer"></span>
-              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="putuskanRekon('SETUJUI')"><i class="pi pi-check"></i> Setujui Rekonsiliasi</button>
+              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="putuskanRekon"><i class="pi pi-check"></i> Setujui Rekonsiliasi</button>
             </template>
             <template v-else-if="detail.actions.canPajak">
               <span class="spacer"></span>
@@ -1264,7 +1263,8 @@ onMounted(async () => {
 
 .drawer-flow-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 20px; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
 .drawer-flow-card .section-title-wrap { font-size: 0.9rem; color: #0f172a; }
-.stage-track { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); position: relative; }
+/* satu baris, kolom ikut jumlah tahap; kalau drawer sempit bisa digeser ke samping */
+.stage-track { list-style: none; margin: 0; padding: 4px 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(78px, 1fr); position: relative; overflow-x: auto; scrollbar-width: thin; }
 .stage-track li { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; position: relative; min-width: 0; padding: 0 2px; }
 /* garis penghubung antar tahap */
 .stage-track li:not(:first-child)::before { content: ''; position: absolute; top: 13px; right: 50%; width: 100%; height: 2px; background: #e2e8f0; z-index: 0; }
@@ -1306,6 +1306,13 @@ onMounted(async () => {
 .drawer-table tbody tr:last-child td { border-bottom: none; }
 .drawer-table .money-col { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .drawer-table .strong { font-weight: 600; }
+/* rincian per karyawan: 7 kolom muat di drawer; kalau layar sempit, kolom Bersih tetap kelihatan di kanan */
+.rincian-table th, .rincian-table td { padding-left: 10px; padding-right: 10px; }
+.rincian-table .col-nama { min-width: 210px; }
+.rincian-table .col-hadir { white-space: nowrap; }
+.rincian-table .col-hadir .cell-sub { white-space: normal; max-width: 120px; }
+.rincian-table .col-bersih { position: sticky; right: 0; background: #fff; box-shadow: inset 1px 0 0 #f1f5f9; }
+.text-warn { color: #b45309; }
 .drawer-table tr.picked td { background: #eff6ff; }
 .cell-main { font-weight: 600; color: #0f172a; }
 .cell-sub { font-size: 0.74rem; color: #64748b; margin-top: 2px; }
@@ -1379,8 +1386,6 @@ onMounted(async () => {
 
 @media (max-width: 720px) {
   .drawer-kpi-grid { grid-template-columns: 1fr; }
-  .stage-track { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 12px; }
-  .stage-track li::before { display: none; }
   .quote-row { grid-template-columns: 32px 1fr 1fr; }
   .quote-head { display: none; }
   .compare-bar { grid-template-columns: 1fr; }
@@ -1410,7 +1415,7 @@ onMounted(async () => {
 .drawer-actions-bar.inline { margin-top: 12px; }
 .combo-card { border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; background: #f8fafc; }
 .combo-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
-.pph-input { width: 120px; text-align: right; padding: 4px 8px; }
+.pph-input { width: 104px; text-align: right; padding: 4px 8px; }
 .file-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .file-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 10px; }
 .absen-view { margin-top: 12px; border: 1px solid #e2e8f0; border-radius: 12px; padding: 10px; }

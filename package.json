@@ -14,6 +14,8 @@
     "db:seed": "tsx prisma/seed.ts",
     "db:seed:target-demo": "tsx prisma/seed-target-demo.ts",
     "db:seed:penerimaan-demo": "tsx prisma/seed-penerimaan-demo.ts",
+    "db:seed:sbm-perjadin": "tsx prisma/seeds/sbm-perjadin-sync.ts",
+    "db:seed:perjadin-demo": "tsx prisma/seeds/perjadin-demo.ts",
     "dev": "npm run dev:api & npm run dev:web",
     "dev:api": "npm --workspace=apps/api run dev",
     "dev:web": "npm --workspace=apps/web run dev",

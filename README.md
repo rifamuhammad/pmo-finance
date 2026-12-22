@@ -26,6 +26,7 @@ Dipakai Staf Unit, Manager Unit, Purchasing, Cost Control, Manager Keuangan, GM 
 - **Pengadaan**: Purchasing membandingkan penawaran vendor, menerbitkan PO, dan mencatat penerimaan barang.
 - **Pembayaran**: Bendahara membayar dan mencatat pengeluaran beserta pajaknya. Pajak terkumpul di Buku Pajak.
 - **Honorarium**: Honor bulanan karyawan dihitung dari rekap absen mesin dengan aturan hitung yang bisa diatur, termasuk PPh 21 dan BPJS. Satu pengajuan per bulan untuk semua unit. Pengajuan diverifikasi Manager Keuangan dan disahkan GM PMO, lalu dibayar dan direkonsiliasi Bendahara. Terakhir, Pajak mencatat bukti potong PPh 21.
+- **Perjalanan Dinas**: Staf Unit mengisi tujuan dan peserta. Manager Unit memilih moda dan kelas, lalu menyusun rincian biaya dari SBM Peraturan Rektor UT No. 62 Tahun 2026. Pengajuan diperiksa Manager Keuangan, disahkan GM PMO, lalu dicairkan Bendahara. Sepulang perjalanan, pelaksana mengirim SPJ dan Bendahara menyelesaikannya.
 - **Rekonsiliasi Bank**: Dana Block Grant dicocokkan dengan mutasi masuk rekening BTN. Setiap akhir bulan semua mutasi dicocokkan, lalu bulan dikunci.
 - **Antrean Tugas**: Daftar pekerjaan yang menunggu tindakan setiap role.
 - **Riwayat dan Laporan**: Riwayat pengajuan dan pengeluaran, bisa diekspor.
@@ -97,6 +98,8 @@ Seed tambahan untuk data contoh:
 ```bash
 npm run db:seed:penerimaan-demo   # Buku Harian Final dan piutang contoh, aman diulang
 npm run db:seed:target-demo       # target pendapatan contoh
+npm run db:seed:sbm-perjadin      # tarif SBM perjalanan dinas 2026, wajib untuk Perjalanan Dinas, aman diulang
+npm run db:seed:perjadin-demo     # perjalanan dinas contoh di semua status, butuh DRAUK unit yang sudah menerima dana block grant
 ```
 
 ### Akun demo

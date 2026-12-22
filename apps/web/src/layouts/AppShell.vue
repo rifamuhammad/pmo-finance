@@ -491,6 +491,10 @@ const sidebarSections = computed<SidebarSection[]>(() => {
         ...(['costrequest:view', 'procurement:view', 'procurement:approve', 'accounting:view', 'expense:view'].some((p) => auth.hasPermission(p))
           ? [{ id: 'out-honorarium', label: 'Honorarium', to: '/pengeluaran/honorarium', icon: 'users' }]
           : []),
+        // Perjalanan dinas: Staff Unit, Manager Unit, GM PMO, dan Bendahara. Tarif dari SBM Peraturan Rektor UT 62/2026.
+        ...(['costrequest:view', 'procurement:view'].some((p) => auth.hasPermission(p))
+          ? [{ id: 'out-perjadin', label: 'Perjalanan Dinas', to: '/pengeluaran/perjadin', icon: 'plane' }]
+          : []),
         {
           id: 'out-laporan',
           label: 'Riwayat dan Laporan',
@@ -536,6 +540,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 icon: 'settings',
                 children: [
                   { id: 'out-pengaturan-honorarium', label: 'Aturan Hitung Honorarium', to: '/pengeluaran/pengaturan/honorarium', icon: 'users' },
+                  { id: 'out-pengaturan-perjadin', label: 'Tarif Perjalanan Dinas', to: '/pengeluaran/pengaturan/perjadin', icon: 'plane' },
                 ],
               },
             ]
@@ -656,6 +661,10 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     base.push({ label: 'Honorarium' });
     return base;
   }
+  if (route.path === '/pengeluaran/perjadin') {
+    base.push({ label: 'Perjalanan Dinas' });
+    return base;
+  }
   if (belanja[route.path]) {
     base.push({ label: 'Belanja' });
     base.push({ label: belanja[route.path] });
@@ -710,7 +719,7 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   }
   if (route.path.startsWith('/pengeluaran/pengaturan')) {
     base.push({ label: 'Pengaturan' });
-    base.push({ label: 'Aturan Hitung Honorarium' });
+    base.push({ label: route.path.endsWith('/perjadin') ? 'Tarif Perjalanan Dinas' : 'Aturan Hitung Honorarium' });
     return base;
   }
   if (route.path.startsWith('/pengeluaran/master')) {

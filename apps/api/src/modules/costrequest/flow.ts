@@ -6,6 +6,7 @@ import { pushNotification, formatIdrCompact, compactParts, shortActorName } from
 import { AppError, enforceUnitScope, enforceSeparationOfDuties } from '../../middleware/auth.js';
 import { releasedCentsForBudget } from '../budget/blockGrantAllocation.js';
 import { honorReservedRows } from '../honorarium/reserved.js';
+import { perjadinReservedRows } from '../perjadin/reserved.js';
 
 /**
  * Alur pengajuan sampai pencatatan pengeluaran, satu dokumen dari awal sampai selesai (disepakati Syah, 9 Des 2026):
@@ -179,10 +180,11 @@ export async function unitFunds(db: Db, budgetId: string, excludeRequestId?: str
   const budget = await db.budget.findUniqueOrThrow({ where: { id: budgetId }, select: { totalCommitted: true, totalActual: true } });
   const released = await releasedCentsForBudget(db, budgetId);
   const used = toCents(budget.totalCommitted) + toCents(budget.totalActual);
-  // Honorarium yang sudah disetujui Manager Keuangan ikut memesan dana.
+  // Honorarium yang sudah disetujui Manager Keuangan dan perjadin yang sudah disetujui Manager Unit ikut memesan dana.
   const rows = [
     ...(await reservedItems(db, { budgetLine: { budgetId } }, excludeRequestId)),
     ...(await honorReservedRows(db, { budgetId }, excludeRequestId)),
+    ...(await perjadinReservedRows(db, { budgetId }, excludeRequestId)),
   ];
   const reserved = rows.reduce((s, i) => s + toCents(i.totalAmount), 0n);
   return { released, used, reserved, available: released - used - reserved };
@@ -200,6 +202,7 @@ export async function lineFunds(db: Db, lineIds: string[], excludeRequestId?: st
   const reserved = [
     ...(await reservedItems(db, { budgetLineId: { in: lineIds } }, excludeRequestId)),
     ...(await honorReservedRows(db, { lineIds }, excludeRequestId)),
+    ...(await perjadinReservedRows(db, { lineIds }, excludeRequestId)),
   ];
   const others = await db.costRequestShift.findMany({
     where: {
