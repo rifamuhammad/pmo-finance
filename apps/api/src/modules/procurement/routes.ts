@@ -63,23 +63,33 @@ procurementRouter.get('/vendors', requirePermission('procurement:view'), async (
   }
 });
 
-const createVendorSchema = z.object({
-  name: z.string().min(3),
-  legalName: z.string().min(3),
-  taxIdNpwp: z.string().min(10, 'NPWP vendor wajib diisi minimal 10 karakter.'),
-  category: z.string().min(2),
-  contactName: z.string().min(2),
-  email: z.string().email(),
-  phone: z.string().min(6),
-  address: z.string().min(5),
-  bankName: z.string().min(2),
-  bankAccountNo: z.string().min(5),
-  bankAccountHolder: z.string().min(3),
-  hasConflictOfInterest: z.boolean().default(false),
-  isPkp: z.boolean().default(true),
-  conflictNote: z.string().optional(),
-  status: z.enum(['DRAFT', 'UNDER_REVIEW', 'ACTIVE', 'INACTIVE', 'BLOCKED']).default('ACTIVE'),
-});
+// Tambah vendor dari Master Pengeluaran > Vendor (Purchasing). Batas panjang sama dengan ubah vendor.
+const createVendorSchema = z
+  .object({
+    name: z.string().trim().min(3).max(200),
+    legalName: z.string().trim().min(3).max(200),
+    taxIdNpwp: z.string().trim().min(10, 'NPWP vendor wajib diisi minimal 10 karakter.').max(30),
+    category: z.string().trim().min(2).max(120),
+    contactName: z.string().trim().min(2).max(120),
+    email: z.string().trim().toLowerCase().email().max(200),
+    phone: z.string().trim().min(6).max(30),
+    address: z.string().trim().min(5).max(500),
+    bankName: z.string().trim().min(2).max(120),
+    bankAccountNo: z.string().trim().min(5).max(40),
+    bankAccountHolder: z.string().trim().min(3).max(200),
+    hasConflictOfInterest: z.boolean().default(false),
+    isPkp: z.boolean().default(true),
+    conflictNote: z.string().trim().max(500).nullish(),
+    status: z.enum(['DRAFT', 'UNDER_REVIEW', 'ACTIVE', 'INACTIVE', 'BLOCKED']).default('ACTIVE'),
+  })
+  .strict();
+
+/** Kode vendor berikutnya: VND-xxxx dari nomor terbesar yang ada, bukan dari jumlah vendor (bisa bentrok kalau ada yang dihapus). */
+async function nextVendorCode() {
+  const rows = await prisma.vendor.findMany({ where: { code: { startsWith: 'VND-' } }, select: { code: true } });
+  const max = rows.reduce((m, r) => Math.max(m, Number(r.code.slice(4)) || 0), 0);
+  return `VND-${String(max + 1).padStart(4, '0')}`;
+}
 
 procurementRouter.post('/vendors', requirePermission('procurement:create'), async (req, res, next) => {
   try {
@@ -89,8 +99,7 @@ procurementRouter.post('/vendors', requirePermission('procurement:create'), asyn
       throw new AppError(409, 'DUPLICATE_VENDOR_NPWP', `Vendor dengan NPWP ${parsed.taxIdNpwp} sudah terdaftar (${dup.code} - ${dup.name}).`);
     }
 
-    const count = await prisma.vendor.count();
-    const code = `VND-${String(count + 1).padStart(4, '0')}`;
+    const code = await nextVendorCode();
 
     const created = await prisma.vendor.create({
       data: {
@@ -108,9 +117,14 @@ procurementRouter.post('/vendors', requirePermission('procurement:create'), asyn
         bankAccountHolder: parsed.bankAccountHolder.trim(),
         hasConflictOfInterest: parsed.hasConflictOfInterest,
         isPkp: parsed.isPkp,
-        conflictNote: parsed.conflictNote?.trim() ?? null,
+        conflictNote: parsed.hasConflictOfInterest ? parsed.conflictNote || null : null,
         status: parsed.status,
       },
+    }).catch((e) => {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        throw new AppError(409, 'DUPLICATE_VENDOR', 'NPWP atau kode vendor sudah dipakai. Coba simpan lagi.');
+      }
+      throw e;
     });
 
     await recordAuditLog({
