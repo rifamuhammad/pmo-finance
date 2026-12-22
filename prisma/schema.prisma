@@ -40,6 +40,7 @@ model BusinessUnit {
   costRequests         CostRequest[]
   revenueTargets       RevenueTarget[]
   revenueTargetDetails RevenueTargetDetail[]
+  perjadin             Perjadin[]
 }
 
 model CostCenter {
@@ -116,6 +117,8 @@ model User {
   isDemoData     Boolean       @default(true)
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
+  /// Data karyawan pemilik akun ini (diisi dari Master Karyawan). Kosong untuk akun sistem.
+  employee       Employee?
 }
 
 model ApprovalPolicy {
@@ -268,6 +271,7 @@ model Budget {
   revisions    BudgetRevision[]
   allocations  BudgetAllocation[]
   costRequests CostRequest[]
+  perjadin     Perjadin[]
 
   @@index([businessUnitId, fiscalPeriodId, status])
 }
@@ -275,6 +279,7 @@ model Budget {
 model BudgetLine {
   shiftsOut       CostRequestShift[] @relation("ShiftFrom")
   shiftsIn        CostRequestShift[] @relation("ShiftTo")
+  perjadin        Perjadin[]
   id              String     @id @default(uuid())
   budgetId        String
   budget          Budget     @relation(fields: [budgetId], references: [id], onDelete: Cascade)
@@ -1250,6 +1255,8 @@ model BankAccount {
   blockGrants      BlockGrant[]
   // FIN-27: pengajuan cost yang dibayar dari rekening ini.
   costRequestPayments CostRequest[]
+  perjadinAdvances    Perjadin[]            @relation("PerjadinAdvanceBank")
+  perjadinSettlements Perjadin[]            @relation("PerjadinSettleBank")
   taxRemittances      TaxRemittance[]
 }
 
@@ -1599,12 +1606,16 @@ model Employee {
   honorGroup            String        @default("KARYAWAN") // GM_MANAGER, KARYAWAN, PEGAWAI_UT
   exitDate              DateTime?     @db.Date
   ikutBpjs              Boolean       @default(true)
+  /// Akun login milik karyawan ini, kalau dia memakai sistem. Satu akun hanya untuk satu karyawan.
+  userId                String?       @unique
+  user                  User?         @relation(fields: [userId], references: [id])
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @default(now()) @updatedAt
 
   attendances Attendance[]
   salarySlips SalarySlip[]
   contracts   EmployeeContract[]
+  perjadin    PerjadinPeserta[]
 
   @@index([businessUnitId, department, status])
 }
@@ -1847,7 +1858,6 @@ model Honorarium {
   rekonByName         String?
   rekonApprovedByName String?
   rekonApprovedAt     DateTime?
-  rekonReturnNote     String?
   pajakTanggalSetor   DateTime?
   pajakNtpn           String?
   pajakBuktiPotong    String?
@@ -1983,4 +1993,157 @@ model RevenueTargetDetail {
 
   @@index([businessUnitId, year])
   @@index([year])
+}
+
+// =============================================================
+// Perjalanan Dinas (perjadin). Alur: Staff Unit ajukan -> Manager Unit -> Manager Keuangan -> GM PMO -> Bendahara cairkan
+// -> pelaksana kirim SPJ -> Bendahara selesaikan. Tarif dari SBM Peraturan Rektor UT No. 62 Tahun 2026.
+// Lihat modules/perjadin dan docs/usulan/flow-honorarium-perjadin.drawio halaman 2.
+// =============================================================
+
+/// Tarif SBM perjalanan dinas (Peraturan Rektor UT 62/2026). Diisi lewat prisma/seeds/sbm-perjadin-sync.ts.
+model SbmTarif {
+  id            String         @id @default(uuid())
+  tahun         Int
+  /// UANG_HARIAN_LUAR_KOTA, UANG_HARIAN_DALAM_KOTA, PENGINAPAN, TIKET_PESAWAT, TRANSPORT_TERMINAL, TRANSPORT_UT_PUSAT, TRANSPORT_KAB, ...
+  kategori      String
+  provinsi      String?
+  asal          String?
+  tujuan        String?
+  /// Kolom eselon Tabel 22 (IA, IB, IC, IIA, IIB, IIC, III, IV) untuk penginapan, atau BISNIS / EKONOMI untuk tiket.
+  kelas         String?
+  satuan        String
+  besaran       Decimal        @db.Decimal(18, 2)
+  /// LUMSUM atau AT_COST (dibayar sesuai bukti, maksimal besaran).
+  sifat         String
+  sumber        String
+  perjadinItems PerjadinItem[]
+
+  @@index([tahun, kategori, provinsi])
+}
+
+/// Satu pengajuan perjalanan dinas, bisa beberapa peserta.
+model Perjadin {
+  id                   String            @id @default(uuid())
+  docNumber            String            @unique
+  businessUnitId       String
+  businessUnit         BusinessUnit      @relation(fields: [businessUnitId], references: [id], onDelete: Restrict)
+  budgetId             String
+  budget               Budget            @relation(fields: [budgetId], references: [id], onDelete: Restrict)
+  budgetLineId         String
+  budgetLine           BudgetLine        @relation(fields: [budgetLineId], references: [id], onDelete: Restrict)
+  /// LUAR_KOTA atau DALAM_KOTA (lebih dari 8 jam).
+  jenis                String
+  provinsi             String
+  kotaTujuan           String
+  /// Kota bandara tujuan di tabel tiket SBM (kalau naik pesawat).
+  bandaraTujuan        String?
+  /// PESAWAT, KERETA, DARAT, KENDARAAN_DINAS. Dipilih Manager Unit saat menyusun rincian biaya, kosong sebelum itu.
+  moda                 String?
+  tanggalBerangkat     DateTime
+  tanggalKembali       DateTime
+  keperluan            String
+  output               String?
+  /// UANG_MUKA atau TALANGAN.
+  caraBayar            String            @default("UANG_MUKA")
+  alasanLebihPlafon    String?
+  status               String            @default("DRAFT")
+  totalAmount          Decimal           @default(0) @db.Decimal(18, 2)
+  submittedAmount      Decimal           @default(0) @db.Decimal(18, 2)
+  createdById          String
+  createdByName        String
+  submittedAt          DateTime?
+  unitApprovedByName   String?
+  unitApprovedAt       DateTime?
+  fmApprovedByName     String?
+  fmApprovedAt         DateTime?
+  gmApprovedByName     String?
+  gmApprovedAt         DateTime?
+  rejectNote           String?
+  rejectedByName       String?
+  advanceAmount        Decimal           @default(0) @db.Decimal(18, 2)
+  advancePaidAt        DateTime?
+  advanceRef           String?
+  advanceBankAccountId String?
+  advanceBankAccount   BankAccount?      @relation("PerjadinAdvanceBank", fields: [advanceBankAccountId], references: [id], onDelete: SetNull)
+  advanceJournalId     String?
+  spjReport            String?
+  spjSubmittedAt       DateTime?
+  spjReturnNote        String?
+  realizedAmount       Decimal           @default(0) @db.Decimal(18, 2)
+  settledAt            DateTime?
+  settleRef            String?
+  settledByName        String?
+  settleBankAccountId  String?
+  settleBankAccount    BankAccount?      @relation("PerjadinSettleBank", fields: [settleBankAccountId], references: [id], onDelete: SetNull)
+  settleJournalId      String?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+  peserta              PerjadinPeserta[]
+  items                PerjadinItem[]
+  logs                 PerjadinLog[]
+
+  @@index([budgetId, status])
+  @@index([businessUnitId, status])
+}
+
+/// Peserta perjadin. Pegawai PMO diambil dari akunnya (kelas dari role), pihak luar diisi manual.
+model PerjadinPeserta {
+  id         String         @id @default(uuid())
+  perjadinId String
+  perjadin   Perjadin       @relation(fields: [perjadinId], references: [id], onDelete: Cascade)
+  /// Pegawai PMO dari Master Karyawan. Kosong untuk pihak luar PMO.
+  employeeId String?
+  employee   Employee?      @relation(fields: [employeeId], references: [id])
+  nama       String
+  /// Unit UT (kategori UT) atau instansi asal (kategori LUAR).
+  instansi   String?
+  jabatan    String?
+  /// Kelas Peraturan Rektor 62/2026 (IA sampai IV). Pegawai PMO selalu IV, peserta lain dipilih Manager Unit saat menyusun rincian.
+  kelas      String
+  /// PMO (Master Karyawan), UT (pegawai UT di luar PMO, instansi = unit UT), LUAR (luar UT).
+  kategori   String         @default("PMO")
+  /// Bukan pegawai PMO (kategori UT atau LUAR): kelasnya dipilih Manager Unit.
+  pihakLuar  Boolean        @default(false)
+  urutan     Int            @default(0)
+  items      PerjadinItem[]
+}
+
+/// Rincian biaya per peserta: tiket, hotel, uang harian, transport.
+model PerjadinItem {
+  id          String          @id @default(uuid())
+  perjadinId  String
+  perjadin    Perjadin        @relation(fields: [perjadinId], references: [id], onDelete: Cascade)
+  pesertaId   String
+  peserta     PerjadinPeserta @relation(fields: [pesertaId], references: [id], onDelete: Cascade)
+  komponen    String
+  uraian      String
+  volume      Decimal         @db.Decimal(8, 2)
+  satuan      String
+  sbmTarifId  String?
+  sbmTarif    SbmTarif?       @relation(fields: [sbmTarifId], references: [id], onDelete: SetNull)
+  plafon      Decimal?        @db.Decimal(18, 2)
+  hargaSatuan Decimal         @db.Decimal(18, 2)
+  total       Decimal         @db.Decimal(18, 2)
+  sifat       String
+  /// Diisi pelaksana saat SPJ, maksimal total yang disahkan.
+  realisasi   Decimal?        @db.Decimal(18, 2)
+  buktiRef    String?
+  urutan      Int             @default(0)
+}
+
+/// Riwayat perjadin: siapa, kapan, catatan, dan perubahan rincian (nilai lama dan baru) saat direvisi.
+model PerjadinLog {
+  id         String   @id @default(uuid())
+  perjadinId String
+  perjadin   Perjadin @relation(fields: [perjadinId], references: [id], onDelete: Cascade)
+  aksi       String
+  actorId    String
+  actorName  String
+  actorRole  String
+  catatan    String?
+  perubahan  Json?
+  createdAt  DateTime @default(now())
+
+  @@index([perjadinId, createdAt])
 }

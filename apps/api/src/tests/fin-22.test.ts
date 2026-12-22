@@ -57,7 +57,8 @@ describe('FIN-22 Block Grant', () => {
       ],
     });
 
-    const bank = await prisma.bankAccount.findFirst({ where: { isActive: true }, select: { id: true } });
+    // Rekening paling lama = rekening seed, bukan rekening sementara tes lain yang bisa terhapus saat tes jalan paralel.
+    const bank = await prisma.bankAccount.findFirst({ where: { isActive: true }, orderBy: { createdAt: 'asc' }, select: { id: true } });
     expect(bank, 'Butuh minimal satu rekening bank aktif dari seed').toBeTruthy();
     bankAccountId = bank!.id;
 

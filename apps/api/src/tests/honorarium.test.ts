@@ -161,6 +161,9 @@ describe('Honorarium', () => {
             line('Honorarium Karyawan PMO', '50000000'),
             line('Honorarium BPJS Karyawan semua level', '30000000'),
             line('Honorarium tes pagu kecil', '1000'),
+            // Bukan pos gaji bulanan: tidak boleh muncul di pilihan pos dan ditolak kalau dikirim.
+            line('Honorarium Narasumber Kegiatan Tes', '1000000'),
+            line('Jasa Sewa Sistem dan Biaya Jasa Perizinan BPJS Tes', '1000000'),
           ],
         },
       },
@@ -169,7 +172,9 @@ describe('Honorarium', () => {
     budgetId = b.id;
     pos.gm = b.lines.find((l) => l.description.includes('General'))!.id;
     pos.karyawan = b.lines.find((l) => l.description.includes('Karyawan PMO'))!.id;
-    pos.bpjs = b.lines.find((l) => l.description.includes('BPJS'))!.id;
+    pos.bpjs = b.lines.find((l) => l.description.includes('BPJS Karyawan'))!.id;
+    pos.narasumber = b.lines.find((l) => l.description.includes('Narasumber'))!.id;
+    pos.sewaBpjs = b.lines.find((l) => l.description.includes('Jasa Sewa'))!.id;
     pos.kecil = b.lines.find((l) => l.description.includes('pagu kecil'))!.id;
 
     const mkBank = (k: string) =>
@@ -274,6 +279,11 @@ describe('Honorarium', () => {
     expect(line(names.f)).toMatchObject({ aturan: 'PRORATA', hariAktif: 15, bruto: 3000000, pph21: 150000, bpjsKaryawan: 0, bpjsPmo: 0, bersih: 2850000 });
     expect(res.body.data.totals.totalBersih).toBe(16310000);
     expect(res.body.data.combos).toHaveLength(2);
+    // Pilihan pos hanya pos gaji bulanan: pos narasumber dan jasa yang menyebut BPJS tidak muncul.
+    const posIds = res.body.data.pos.map((p: { id: string }) => p.id);
+    expect(posIds).toEqual(expect.arrayContaining([pos.gm, pos.karyawan, pos.bpjs, pos.kecil]));
+    expect(posIds).not.toContain(pos.narasumber);
+    expect(posIds).not.toContain(pos.sewaBpjs);
   });
 
   it('nama absen yang belum cocok dipasangkan HRD lewat popup, file bukan Excel ditolak', async () => {
@@ -305,6 +315,23 @@ describe('Honorarium', () => {
     const noPos = await request(app).post(url()).set(as('hrd')).send({ periodYear: fiscalYear, periodMonth: 11, files: [file], pembebanan: [] });
     expect(noPos.status).toBe(400);
     expect((await request(app).post(url()).set(as('hrd')).send({ periodYear: fiscalYear, periodMonth: 11, files: [file], pembebanan: pembebanan(), status: 'SELESAI' })).status).toBe(400);
+    // Pos bukan gaji bulanan, atau pos BPJS dipakai untuk honor, ditolak meski dikirim langsung ke API.
+    const salahPos = await request(app)
+      .post(url())
+      .set(as('hrd'))
+      .send({
+        periodYear: fiscalYear,
+        periodMonth: 11,
+        files: [file],
+        pembebanan: [
+          { unitId: pusatId, kelompok: 'KARYAWAN', honorLineId: pos.narasumber, bpjsLineId: pos.sewaBpjs },
+          { unitId: pusatId, kelompok: 'GM_MANAGER', honorLineId: pos.bpjs, bpjsLineId: pos.bpjs },
+        ],
+      });
+    expect([salahPos.status, salahPos.body.error?.code]).toEqual([400, 'HONORARIUM_INVALID']);
+    expect(salahPos.body.error.message).toContain('Honorarium Narasumber Kegiatan Tes bukan pos honorarium pegawai.');
+    expect(salahPos.body.error.message).toContain('Jasa Sewa Sistem dan Biaya Jasa Perizinan BPJS Tes bukan pos iuran BPJS.');
+    expect(salahPos.body.error.message).toContain('Honorarium BPJS Karyawan semua level bukan pos honorarium pegawai.');
     const res = await request(app).post(url()).set(as('hrd')).send({ periodYear: fiscalYear, periodMonth: 11, files: [file], pembebanan: pembebanan() });
     expect(res.status).toBe(201);
     hId = res.body.data.id;
@@ -359,6 +386,8 @@ describe('Honorarium', () => {
 
   it('GM PMO mengesahkan, dana jadi komitmen; Manager Keuangan menerbitkan pengesahan', async () => {
     expect((await request(app).post(url(`/${hId}/sahkan`)).set(as('fm')).send({ keputusan: 'SAHKAN' })).status).toBe(403);
+    // Sesuai drawio, GM PMO hanya mengesahkan, tidak ada pilihan mengembalikan.
+    expect((await request(app).post(url(`/${hId}/sahkan`)).set(as('gm')).send({ keputusan: 'KEMBALIKAN', catatan: 'Coba kembalikan' })).status).toBe(400);
     expect((await request(app).post(url(`/${hId}/sahkan`)).set(as('gm')).send({ keputusan: 'SAHKAN' })).status).toBe(200);
     const b = await prisma.budget.findUniqueOrThrow({ where: { id: budgetId } });
     expect(Number(b.totalCommitted)).toBe(19336000);
@@ -398,9 +427,9 @@ describe('Honorarium', () => {
     expect((await request(app).post(url(`/${hId}/rekonsiliasi`)).set(as('bendahara')).send({ ...body, nominal: '1' })).status).toBe(409);
     expect((await request(app).post(url(`/${hId}/rekonsiliasi`)).set(as('bendahara')).send({ ...body, tanggal: `${payYear}-03-01` })).status).toBe(400);
     expect((await request(app).post(url(`/${hId}/rekonsiliasi`)).set(as('bendahara')).send(body)).status).toBe(200);
-    expect((await request(app).post(url(`/${hId}/rekonsiliasi/putuskan`)).set(as('fm')).send({ keputusan: 'KEMBALIKAN', catatan: 'Referensi rekening koran salah' })).status).toBe(200);
-    expect(await status()).toBe('MENUNGGU_REKONSILIASI');
-    expect((await request(app).post(url(`/${hId}/rekonsiliasi`)).set(as('bendahara')).send({ ...body, referensi: 'RK-0316-B' })).status).toBe(200);
+    // Sesuai drawio, rekonsiliasi hanya bisa disetujui, tidak ada pilihan mengembalikan.
+    expect((await request(app).post(url(`/${hId}/rekonsiliasi/putuskan`)).set(as('fm')).send({ keputusan: 'KEMBALIKAN', catatan: 'Referensi rekening koran salah' })).status).toBe(400);
+    expect(await status()).toBe('MENUNGGU_APPROVAL_REKON');
     expect((await request(app).post(url(`/${hId}/rekonsiliasi/putuskan`)).set(as('bendahara')).send({ keputusan: 'SETUJUI' })).status).toBe(403);
     expect((await request(app).post(url(`/${hId}/rekonsiliasi/putuskan`)).set(as('fm')).send({ keputusan: 'SETUJUI' })).status).toBe(200);
     expect(await status()).toBe('MENUNGGU_PAJAK');

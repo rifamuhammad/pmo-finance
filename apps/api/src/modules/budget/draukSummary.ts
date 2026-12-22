@@ -24,7 +24,7 @@ const twOfMonths = (m: bigint[]) => [0, 1, 2, 3].map((q) => m[q * 3] + m[q * 3 +
 /**
  * Realisasi per bulan tiap pos, dasar kolom Realisasi TW I-IV di laporan RKATU dan grid Lihat Prognosis.
  * Sumbernya pembayaran yang sudah dicatat Bendahara: pengajuan berstatus SELESAI menurut tanggal bayar (FIN-27),
- * ditambah pengeluaran jalur lama (Expense PAID/POSTED) dan honorarium yang sudah dibayar (bruto ke pos honor, BPJS PMO ke pos BPJS). Bulan ditentukan dari tanggal bayar zona Jakarta.
+ * ditambah pengeluaran jalur lama (Expense PAID/POSTED), honorarium yang sudah dibayar (bruto ke pos honor, BPJS PMO ke pos BPJS), dan perjadin yang sudah diselesaikan Bendahara (realisasi SPJ). Bulan ditentukan dari tanggal bayar zona Jakarta.
  * Pembayaran sebelum tahun anggaran masuk Januari, sesudahnya masuk Desember, supaya totalnya tetap sama dengan realisasi pos.
  */
 async function realisasiPerBulan(db: Db, lineIds: string[], fiscalYear: number) {
@@ -37,7 +37,7 @@ async function realisasiPerBulan(db: Db, lineIds: string[], fiscalYear: number) 
     months[i] += toCents(amount);
     out.set(lineId, months);
   };
-  const [items, expenses, honors] = await Promise.all([
+  const [items, expenses, honors, perjadin] = await Promise.all([
     db.costRequestItem.findMany({
       where: { budgetLineId: { in: lineIds }, costRequest: { status: CR_STATUS.SELESAI } },
       select: { budgetLineId: true, totalAmount: true, costRequest: { select: { paidAt: true, updatedAt: true } } },
@@ -50,9 +50,14 @@ async function realisasiPerBulan(db: Db, lineIds: string[], fiscalYear: number) 
       where: { honorarium: { paidAt: { not: null } }, OR: [{ honorLineId: { in: lineIds } }, { bpjsLineId: { in: lineIds } }] },
       select: { honorLineId: true, bpjsLineId: true, bruto: true, bpjsPmo: true, honorarium: { select: { paidAt: true } } },
     }),
+    db.perjadin.findMany({
+      where: { budgetLineId: { in: lineIds }, status: 'SELESAI', settledAt: { not: null } },
+      select: { budgetLineId: true, realizedAmount: true, settledAt: true },
+    }),
   ]);
   for (const i of items) add(i.budgetLineId, i.costRequest.paidAt ?? i.costRequest.updatedAt, i.totalAmount);
   for (const e of expenses) add(e.budgetLineId, e.paidAt ?? e.transactionDate, e.totalAmount);
+  for (const p of perjadin) if (!p.realizedAmount.isZero()) add(p.budgetLineId, p.settledAt!, p.realizedAmount);
   const wanted = new Set(lineIds);
   for (const h of honors) {
     if (wanted.has(h.honorLineId)) add(h.honorLineId, h.honorarium.paidAt!, h.bruto);
