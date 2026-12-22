@@ -70,8 +70,9 @@ const route = useRoute();
 const auth = useAuthStore();
 
 const section = computed<Section>(() => {
-  const s = String(route.params.section || 'unit');
-  return (['unit', 'vendor', 'coa', 'bank'] as const).includes(s as Section) ? (s as Section) : 'unit';
+  // Unit Bisnis dan Rekening Bank sekarang di master bersama (/master/unit-bisnis, /master/rekening-bank).
+  const s = String(route.params.section || 'vendor');
+  return (['vendor', 'coa'] as const).includes(s as 'vendor' | 'coa') ? (s as Section) : 'vendor';
 });
 const meta = computed(() => SECTIONS[section.value]);
 const allowed = computed(() => auth.hasPermission(meta.value.permission));
