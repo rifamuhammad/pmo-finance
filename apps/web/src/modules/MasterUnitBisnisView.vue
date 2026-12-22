@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * FIN-38 Master Unit Bisnis.
- * Dilihat pemegang admin:view, dikelola Super Admin (admin:manage). Tidak ada hapus unit:
+ * Satu master untuk Pendapatan dan Pengeluaran. Pemegang admin:view melihat semua unit, pemegang allocation:view
+ * melihat unit aktif saja. Dikelola Super Admin (admin:manage). Tidak ada hapus unit:
  * unit hanya dinonaktifkan dan bisa diaktifkan lagi. Unit nonaktif tidak muncul di pilihan form baru.
  */
 import { ref, computed, onMounted } from 'vue';
@@ -27,6 +28,8 @@ const TYPE_LABEL: Record<string, string> = {
 
 const auth = useAuthStore();
 const canManage = computed(() => auth.hasPermission('admin:manage'));
+/** Unit nonaktif dan jumlah pemakaian hanya untuk pengelola master. */
+const isMasterViewer = computed(() => auth.hasPermission('admin:view'));
 
 const units = ref<Unit[]>([]);
 const loading = ref(false);
@@ -53,7 +56,7 @@ async function load() {
   loading.value = true;
   errorMsg.value = '';
   try {
-    units.value = (await apiFetch<Unit[]>('/master/business-units?includeInactive=true')).data;
+    units.value = (await apiFetch<Unit[]>(`/master/business-units${isMasterViewer.value ? '?includeInactive=true' : ''}`)).data;
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal memuat unit bisnis.';
   } finally {

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * FIN-39 Master Rekening Bank, dipakai bersama Pendapatan dan Pengeluaran.
- * Dilihat pemegang admin:view, dikelola Super Admin (admin:manage). Tidak ada hapus: rekening dinonaktifkan
+ * Satu master untuk Pendapatan dan Pengeluaran. Pemegang admin:view melihat semua rekening, pemegang
+ * reconciliation:view atau revenue:view melihat rekening aktif saja. Dikelola Super Admin (admin:manage). Tidak ada hapus: rekening dinonaktifkan
  * dan bisa diaktifkan lagi. Akun GL dipilih dari COA Kas dan Bank (1101).
  */
 import { ref, computed, onMounted } from 'vue';
@@ -31,6 +32,8 @@ const DOMAIN_LABEL: Record<Domain, string> = { PENERIMAAN: 'Penerimaan', PENGELU
 
 const auth = useAuthStore();
 const canManage = computed(() => auth.hasPermission('admin:manage'));
+/** Rekening nonaktif, pilihan akun GL, dan jumlah pemakaian hanya untuk pengelola master. */
+const isMasterViewer = computed(() => auth.hasPermission('admin:view'));
 
 const accounts = ref<Account[]>([]);
 const glOptions = ref<Array<{ code: string; name: string }>>([]);
@@ -70,6 +73,10 @@ async function load() {
   loading.value = true;
   errorMsg.value = '';
   try {
+    if (!isMasterViewer.value) {
+      accounts.value = (await apiFetch<Account[]>('/master/bank-accounts')).data;
+      return;
+    }
     const [acc, gl, ov] = await Promise.all([
       apiFetch<Account[]>('/master/bank-accounts?includeInactive=true'),
       apiFetch<Array<{ code: string; name: string }>>('/master/bank-accounts/gl-options'),
