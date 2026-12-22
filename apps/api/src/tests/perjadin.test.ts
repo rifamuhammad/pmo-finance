@@ -616,4 +616,34 @@ describe('Perjalanan dinas', () => {
       await prisma.businessUnit.update({ where: { id: units[1].id }, data: { isActive: semula } });
     }
   });
+
+  it('19. Dalam kota: pengaju boleh mengusulkan transport, paling tinggi batas atas SBM, dan jadi nilai awal susun rincian', async () => {
+    const dalamKota = { jenis: 'DALAM_KOTA', provinsi: 'JAWA BARAT', kotaTujuan: 'Depok', tanggalBerangkat: '2026-11-10', tanggalKembali: '2026-11-10' };
+    const batas = await get('staff', `/batas-transport?kota=Depok&tanggal=2026-11-10`);
+    expect(batas.status).toBe(200);
+    const plafon = batas.body.data.besaran as number;
+    expect(plafon).toBeGreaterThan(0);
+    // Kota tanpa tarif SBM: tidak ada batas atas.
+    expect((await get('staff', `/batas-transport?kota=Kota Antah Berantah`)).body.data).toBeNull();
+
+    const peserta = (usulan?: string) => [{ key: 'p1', employeeId: empId.staff, kategori: 'PMO', ...(usulan ? { usulanTransport: usulan } : {}) }];
+    const lebih = await post('staff', '', staffBody('UANG_MUKA', { ...dalamKota, peserta: peserta(String(plafon + 1)) }));
+    expect([lebih.status, lebih.body.error?.code]).toEqual([400, 'USULAN_LEBIH_BATAS']);
+    const luarKota = await post('staff', '', staffBody('UANG_MUKA', { peserta: peserta('100000') }));
+    expect([luarKota.status, luarKota.body.error?.code]).toEqual([400, 'USULAN_LUAR_KOTA']);
+    const tanpaBatas = await post('staff', '', staffBody('UANG_MUKA', { ...dalamKota, kotaTujuan: 'Kota Antah Berantah', peserta: peserta('100000') }));
+    expect([tanpaBatas.status, tanpaBatas.body.error?.code]).toEqual([400, 'USULAN_TANPA_BATAS']);
+
+    const usulan = Math.min(150000, plafon - 1000);
+    const ok = await post('staff', '', staffBody('UANG_MUKA', { ...dalamKota, peserta: peserta(String(usulan)) }));
+    expect(ok.status).toBe(201);
+    expect(Number(ok.body.data.peserta[0].usulanTransport)).toBe(usulan);
+    // Pengaju masih melihat usulannya sendiri walau rincian biaya belum boleh dilihat.
+    expect(ok.body.data.biayaTersembunyi).toBe(true);
+    // Susun rincian tetap memakai tarif SBM sebagai plafon transport darat.
+    const r = await post('manager', '/rincian', { ...dalamKota, moda: 'DARAT', peserta: [{ key: ok.body.data.peserta[0].id }] });
+    expect(r.status).toBe(200);
+    const darat = r.body.data.items.find((i: any) => i.komponen === 'TRANSPORT_DARAT');
+    expect(Number(darat.plafon)).toBe(plafon);
+  });
 });

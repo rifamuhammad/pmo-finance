@@ -2106,6 +2106,8 @@ model PerjadinPeserta {
   /// Bukan pegawai PMO (kategori UT atau LUAR): kelasnya dipilih Manager Unit.
   pihakLuar  Boolean        @default(false)
   urutan     Int            @default(0)
+  /// Usulan pengaju untuk transport dalam kota sekali jalan, paling tinggi batas atas SBM. Dipakai sebagai nilai awal saat Manager Unit menyusun rincian.
+  usulanTransport Decimal?  @db.Decimal(18, 2)
   items      PerjadinItem[]
 }
 

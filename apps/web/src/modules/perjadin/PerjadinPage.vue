@@ -26,7 +26,7 @@ type Kelas = 'IA' | 'IB' | 'IC' | 'IIA' | 'IIB' | 'IIC' | 'III' | 'IV';
 /** PMO: Master Karyawan. UT: pegawai UT di luar PMO (instansi = unit UT). LUAR: dari luar UT. */
 type KategoriPeserta = 'PMO' | 'UT' | 'LUAR';
 const KATEGORI_LABEL: Record<KategoriPeserta, string> = { PMO: 'pegawai PMO', UT: 'pegawai UT', LUAR: 'luar UT' };
-interface Peserta { id: string; employeeId: string | null; nama: string; instansi: string | null; jabatan: string | null; kelas: Kelas; kelasLabel: string; kategori: KategoriPeserta; pihakLuar: boolean }
+interface Peserta { id: string; employeeId: string | null; nama: string; instansi: string | null; jabatan: string | null; kelas: Kelas; kelasLabel: string; kategori: KategoriPeserta; pihakLuar: boolean; usulanTransport: string | null }
 interface Item {
   id: string;
   pesertaId: string;
@@ -293,7 +293,8 @@ async function ambilOptions(unitId = '') {
 // =====================================================================
 // Form pengajuan staff (popup): tujuan, tanggal, peserta, pos DRAUK, cara bayar. Tanpa moda dan rincian biaya.
 // =====================================================================
-interface FormPeserta { key: string; kategori: KategoriPeserta; employeeId: string; nama: string; instansi: string; jabatan: string }
+/** usulanTransport: usulan transport dalam kota sekali jalan, 0 = tidak diusulkan. */
+interface FormPeserta { key: string; kategori: KategoriPeserta; employeeId: string; nama: string; instansi: string; jabatan: string; usulanTransport: number }
 const formOpen = ref(false);
 const formError = ref('');
 const formBusy = ref(false);
@@ -321,6 +322,37 @@ const GRUP_NON_PMO = [
   { kategori: 'LUAR' as const, label: 'Luar UT', instansi: 'Instansi', contoh: 'Contoh: Universitas Gadjah Mada' },
 ];
 const pesertaGrup = (k: KategoriPeserta) => form.value.peserta.filter((p) => p.kategori === k);
+
+// Notulen 22 Des 2026: untuk dalam kota, pengaju boleh mengusulkan transport tiap peserta, paling tinggi batas atas SBM.
+const batasTransport = ref<{ besaran: number; tujuan: string } | null>(null);
+const batasMemuat = ref(false);
+const usulanAktif = computed(() => form.value.jenis === 'DALAM_KOTA');
+let batasSeq = 0;
+async function muatBatasTransport() {
+  const kota = form.value.kotaTujuan.trim();
+  const seq = ++batasSeq;
+  if (!formOpen.value || !usulanAktif.value || kota.length < 2) {
+    batasTransport.value = null;
+    return;
+  }
+  batasMemuat.value = true;
+  try {
+    const q = new URLSearchParams({ kota, ...(form.value.tanggalBerangkat ? { tanggal: form.value.tanggalBerangkat } : {}) });
+    const res = await api.get<{ besaran: number; tujuan: string } | null>(`/perjadin/batas-transport?${q}`);
+    if (seq === batasSeq) batasTransport.value = res.data ?? null;
+  } catch {
+    if (seq === batasSeq) batasTransport.value = null;
+  } finally {
+    if (seq === batasSeq) batasMemuat.value = false;
+  }
+}
+watch(() => [form.value.jenis, form.value.kotaTujuan, form.value.tanggalBerangkat, formOpen.value], muatBatasTransport);
+const batasHint = computed(() => {
+  if (batasMemuat.value) return 'Memeriksa batas atas SBM...';
+  if (!form.value.kotaTujuan.trim()) return 'Pilih kota tujuan dulu untuk melihat batas atasnya.';
+  if (!batasTransport.value) return 'Kota ini belum punya batas atas transport di SBM. Nilainya ditentukan Manager Unit.';
+  return `Batas atas SBM ${formatRupiah(batasTransport.value.besaran)} sekali jalan. Kosongkan kalau mengikuti tarif SBM.`;
+});
 
 const drauk = computed(() => options.value?.drauks.find((d) => d.budgetId === form.value.budgetId) ?? null);
 const unitPilihan = computed<SearchOption[]>(() => (options.value?.units ?? []).map((u) => ({ value: u.id, label: `${u.code} · ${u.name}` })));
@@ -374,6 +406,10 @@ const formErrors = computed<Errs>(() => {
   if (!f.peserta.length) e.peserta = 'Tambahkan minimal satu peserta.';
   else if (f.peserta.length > MAX_PESERTA) e.peserta = `Maksimal ${MAX_PESERTA} peserta dalam satu pengajuan.`;
   for (const p of f.peserta) {
+    if (usulanAktif.value && p.usulanTransport > 0) {
+      if (!batasTransport.value) e[`usulan-${p.key}`] = 'Kota ini belum punya batas atas SBM. Kosongkan usulannya.';
+      else if (p.usulanTransport > batasTransport.value.besaran) e[`usulan-${p.key}`] = `Paling tinggi ${formatRupiah(batasTransport.value.besaran)}.`;
+    }
     if (p.kategori === 'PMO') {
       if (!p.employeeId) e[`peserta-${p.key}`] = 'Pilih pegawai.';
       continue;
@@ -396,6 +432,7 @@ const formOrder = computed<[string, string][]>(() => [
   ...form.value.peserta.flatMap((p): [string, string][] => [
     [`peserta-${p.key}`, `pj-peserta-${p.key}`],
     [`instansi-${p.key}`, `pj-instansi-${p.key}`],
+    [`usulan-${p.key}`, `pj-usulan-${p.key}`],
   ]),
   ['drauk', 'pj-drauk'],
   ['pos', 'pj-pos'],
@@ -434,7 +471,7 @@ async function openForm(existing?: Perjadin) {
       keperluan: existing.keperluan,
       output: existing.output ?? '',
       caraBayar: existing.caraBayar,
-      peserta: existing.peserta.map((p) => ({ key: p.id, kategori: p.kategori, employeeId: p.employeeId ?? '', nama: p.nama, instansi: p.instansi ?? '', jabatan: p.jabatan ?? '' })),
+      peserta: existing.peserta.map((p) => ({ key: p.id, kategori: p.kategori, employeeId: p.employeeId ?? '', nama: p.nama, instansi: p.instansi ?? '', jabatan: p.jabatan ?? '', usulanTransport: Number(p.usulanTransport ?? 0) })),
     });
   }
   form.value = f;
@@ -442,7 +479,7 @@ async function openForm(existing?: Perjadin) {
     await loadOptions(f.businessUnitId);
     if (!existing) {
       const me = options.value?.pegawaiSaya ?? '';
-      form.value.peserta = [{ key: kunci(), kategori: 'PMO', employeeId: me, nama: '', instansi: '', jabatan: '' }];
+      form.value.peserta = [{ key: kunci(), kategori: 'PMO', employeeId: me, nama: '', instansi: '', jabatan: '', usulanTransport: 0 }];
     }
     formOpen.value = true;
   } catch (err) {
@@ -472,7 +509,7 @@ watch(
 watch(() => form.value.budgetId, () => formOpen.value && pilihPosAwal());
 
 function tambahPeserta(kategori: KategoriPeserta) {
-  form.value.peserta.push({ key: kunci(), kategori, employeeId: '', nama: '', instansi: '', jabatan: '' });
+  form.value.peserta.push({ key: kunci(), kategori, employeeId: '', nama: '', instansi: '', jabatan: '', usulanTransport: 0 });
 }
 function hapusPeserta(key: string) {
   form.value.peserta = form.value.peserta.filter((p) => p.key !== key);
@@ -546,7 +583,7 @@ function tambahkanExcel() {
     excelErrors.value = [`Maksimal ${MAX_PESERTA} peserta. Sekarang ada ${sisa.length}, di file ${baru.length} peserta baru.`];
     return;
   }
-  form.value.peserta = [...sisa, ...baru.map((r) => ({ key: kunci(), kategori: 'LUAR' as const, employeeId: '', nama: r.nama, instansi: r.instansi, jabatan: r.jabatan ?? '' }))];
+  form.value.peserta = [...sisa, ...baru.map((r) => ({ key: kunci(), kategori: 'LUAR' as const, employeeId: '', nama: r.nama, instansi: r.instansi, jabatan: r.jabatan ?? '', usulanTransport: 0 }))];
   const lewat = excelRows.value.length - baru.length;
   uploadInfo.value = `${baru.length} peserta luar UT ditambahkan dari ${excelFile.value}${lewat ? `, ${lewat} sudah ada di daftar` : ''}.`;
   excelOpen.value = false;
@@ -566,11 +603,12 @@ async function saveForm(submit: boolean) {
     keperluan: form.value.keperluan.trim(),
     output: form.value.output.trim() || undefined,
     caraBayar: form.value.caraBayar,
-    peserta: form.value.peserta.map((p) =>
-      p.kategori === 'PMO'
-        ? { key: p.key, kategori: p.kategori, employeeId: p.employeeId }
-        : { key: p.key, kategori: p.kategori, nama: p.nama.trim(), instansi: p.instansi.trim(), jabatan: p.jabatan.trim() || undefined }
-    ),
+    peserta: form.value.peserta.map((p) => {
+      const usulan = usulanAktif.value && p.usulanTransport > 0 ? (Math.round(p.usulanTransport * 100) / 100).toFixed(2) : undefined;
+      return p.kategori === 'PMO'
+        ? { key: p.key, kategori: p.kategori, employeeId: p.employeeId, usulanTransport: usulan }
+        : { key: p.key, kategori: p.kategori, nama: p.nama.trim(), instansi: p.instansi.trim(), jabatan: p.jabatan.trim() || undefined, usulanTransport: usulan };
+    }),
   };
   formBusy.value = true;
   let saved: Perjadin | null = null;
@@ -769,19 +807,28 @@ async function susunRincian() {
         peserta: p.peserta.map((x) => ({ key: x.id, kelas: kelasSusun(x) })),
       }
     );
-    susun.value.items = (res.data?.items ?? []).map(({ pesertaKey, ...i }) => ({
-      ...i,
-      key: kunci(),
-      pesertaId: pesertaKey,
-      plafon: i.plafon === null ? null : Number(i.plafon),
-      hargaSatuan: Number(i.hargaSatuan),
-    }));
+    susun.value.items = (res.data?.items ?? []).map(({ pesertaKey, ...i }) => {
+      // Usulan transport pengaju (dalam kota) jadi nilai awal transport darat. Manager Unit tetap bisa mengubahnya.
+      const usulan = i.komponen === 'TRANSPORT_DARAT' ? usulanPeserta(pesertaKey) : null;
+      return {
+        ...i,
+        key: kunci(),
+        pesertaId: pesertaKey,
+        plafon: i.plafon === null ? null : Number(i.plafon),
+        hargaSatuan: usulan ?? Number(i.hargaSatuan),
+      };
+    });
     susunTanda.value = tandaSusun.value;
   } catch (err) {
     detailError.value = errMsg(err, 'Gagal menyusun rincian.');
   } finally {
     susunBusy.value = false;
   }
+}
+/** Usulan transport dalam kota dari pengaju untuk satu peserta, null kalau tidak diusulkan. */
+function usulanPeserta(pesertaId: string): number | null {
+  const v = detail.value?.peserta.find((x) => x.id === pesertaId)?.usulanTransport;
+  return v ? Number(v) : null;
 }
 function hapusSusunItem(key: string) {
   susun.value.items = susun.value.items.filter((i) => i.key !== key);
@@ -1195,6 +1242,7 @@ onMounted(async () => {
             </div>
           </div>
           <small v-if="fErr('peserta')" class="field-error">{{ fErr('peserta') }}</small>
+          <small v-if="usulanAktif" class="field-hint usulan-hint"><i class="pi pi-info-circle"></i> Dalam kota: boleh mengusulkan transport tiap peserta. {{ batasHint }}</small>
 
           <div v-if="pesertaPmo.length" class="peserta-group">
             <span class="group-label">Pegawai PMO</span>
@@ -1213,6 +1261,13 @@ onMounted(async () => {
                 <span class="jabatan-static" :title="`Semua pegawai PMO ${kelasPmoLabel} (PUTPK, Peraturan Rektor 62 hal. 11)`">{{ p.employeeId ? kelasPmoLabel : '-' }}</span>
               </div>
               <button type="button" class="icon-btn" aria-label="Hapus peserta" :disabled="form.peserta.length === 1" @click="hapusPeserta(p.key)"><i class="pi pi-trash"></i></button>
+              <div v-if="usulanAktif" class="field usulan-field">
+                <label class="form-label" :for="`pj-usulan-${p.key}`">Usulan transport sekali jalan</label>
+                <div :id="`pj-usulan-${p.key}`" class="money-cell" :class="{ invalid: fErr(`usulan-${p.key}`) }">
+                  <CurrencyInput v-model="p.usulanTransport" :min="0" :disabled="!batasTransport" @focusout="touchKey(`usulan-${p.key}`)" />
+                </div>
+                <small v-if="fErr(`usulan-${p.key}`)" class="field-error">{{ fErr(`usulan-${p.key}`) }}</small>
+              </div>
             </div>
           </div>
 
@@ -1239,6 +1294,13 @@ onMounted(async () => {
                   <span class="jabatan-static kelas-nanti" title="Manager Unit memilih kelasnya sesuai eselon/golongan orang ini saat menyusun rincian.">Dipilih Manager Unit</span>
                 </div>
                 <button type="button" class="icon-btn" :aria-label="`Hapus peserta ${p.nama || g.label}`" :disabled="form.peserta.length === 1" @click="hapusPeserta(p.key)"><i class="pi pi-trash"></i></button>
+                <div v-if="usulanAktif" class="field usulan-field">
+                  <label class="form-label" :for="`pj-usulan-${p.key}`">Usulan transport sekali jalan</label>
+                  <div :id="`pj-usulan-${p.key}`" class="money-cell" :class="{ invalid: fErr(`usulan-${p.key}`) }">
+                    <CurrencyInput v-model="p.usulanTransport" :min="0" :disabled="!batasTransport" @focusout="touchKey(`usulan-${p.key}`)" />
+                  </div>
+                  <small v-if="fErr(`usulan-${p.key}`)" class="field-error">{{ fErr(`usulan-${p.key}`) }}</small>
+                </div>
               </div>
             </div>
           </template>
@@ -1483,6 +1545,7 @@ onMounted(async () => {
                       </div>
                       <small v-if="sErr(`item-${i.key}`)" class="field-error">{{ sErr(`item-${i.key}`) }}</small>
                       <small v-else-if="lebihItem(i)" class="field-warn">{{ lebihItem(i) }}</small>
+                      <small v-else-if="i.komponen === 'TRANSPORT_DARAT' && usulanPeserta(i.pesertaId)" class="field-hint">Usulan pengaju {{ formatRupiah(usulanPeserta(i.pesertaId)!) }}</small>
                     </td>
                     <td class="money-col strong">{{ formatRupiah(itemTotal(i)) }}</td>
                     <td><button type="button" class="icon-btn" :aria-label="`Hapus ${i.uraian || 'rincian'}`" @click="hapusSusunItem(i.key)"><i class="pi pi-times"></i></button></td>
@@ -1912,6 +1975,8 @@ onMounted(async () => {
 .seg-btn.active { background: #0b2144; color: #fff; }
 .peserta-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) minmax(120px, 0.6fr) 32px; gap: 10px; align-items: start; }
 .peserta-row .icon-btn { margin-top: 26px; }
+.usulan-field { grid-column: 1 / -1; max-width: 320px; }
+.usulan-hint { display: block; margin-bottom: 6px; }
 .peserta-block { display: flex; flex-direction: column; gap: 6px; border: 1px solid #e2e8f0; border-radius: 12px; padding: 10px 12px; }
 .peserta-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .add-wrap { display: flex; gap: 8px; flex-wrap: wrap; }

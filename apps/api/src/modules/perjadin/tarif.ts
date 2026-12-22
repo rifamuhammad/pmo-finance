@@ -140,6 +140,28 @@ export interface RincianDraft {
 
 const money = (d: Prisma.Decimal) => d.toFixed(2);
 
+const KATEGORI_DARAT = ['TRANSPORT_UT_PUSAT', 'TRANSPORT_DKI_SEKITAR', 'TRANSPORT_DARAT_ESTIMASI'];
+
+/** Tarif transport darat dari UT Pusat ke kota tujuan: estimasi darat dulu, lalu tarif dari UT Pusat, lalu DKI dan sekitarnya. */
+export function pilihTarifDarat(all: SbmTarif[], kota: string): SbmTarif | null {
+  return (
+    all.find((t) => t.kategori === 'TRANSPORT_DARAT_ESTIMASI' && cocokTujuan(t.tujuan, kota)) ??
+    all.find((t) => t.kategori === 'TRANSPORT_UT_PUSAT' && t.tujuan !== BANDARA_UT_PUSAT && cocokTujuan(t.tujuan, kota)) ??
+    all.find((t) => t.kategori === 'TRANSPORT_DKI_SEKITAR' && cocokTujuan(t.tujuan, kota)) ??
+    null
+  );
+}
+
+/**
+ * Batas atas transport darat sekali jalan ke kota tujuan, dasar usulan pengaju untuk perjalanan dalam kota.
+ * Null kalau kota itu tidak punya tarif SBM.
+ */
+export async function batasTransportDarat(db: Db, kota: string, berangkat: Date) {
+  const tahun = await tahunTarif(db, berangkat);
+  const all = await db.sbmTarif.findMany({ where: { tahun, kategori: { in: KATEGORI_DARAT } } });
+  return pilihTarifDarat(all, kota);
+}
+
 /**
  * Susun rincian biaya otomatis tiap peserta dari tarif SBM. Hasilnya usulan: staff boleh menghapus komponen
  * yang tidak dipakai atau menurunkan nilainya sebelum mengajukan.
@@ -152,7 +174,7 @@ export async function susunRincian(db: Db, ctx: Konteks, peserta: { key: string;
       tahun,
       OR: [
         { provinsi: ctx.provinsi },
-        { kategori: { in: ['TRANSPORT_UT_PUSAT', 'TRANSPORT_DKI_SEKITAR', 'TRANSPORT_DARAT_ESTIMASI'] } },
+        { kategori: { in: KATEGORI_DARAT } },
         ...(ctx.bandaraTujuan ? [{ kategori: 'TIKET_PESAWAT', asal: ASAL_TIKET, tujuan: ctx.bandaraTujuan }] : []),
       ],
     },
@@ -174,10 +196,7 @@ export async function susunRincian(db: Db, ctx: Konteks, peserta: { key: string;
   const kePelabuhan = find((t) => t.kategori === 'TRANSPORT_UT_PUSAT' && t.tujuan === BANDARA_UT_PUSAT);
   const terminalTujuan = find((t) => t.kategori === 'TRANSPORT_TERMINAL' && t.provinsi === ctx.provinsi);
   const kab = find((t) => t.kategori === 'TRANSPORT_KAB' && t.provinsi === ctx.provinsi && cocokTujuan(t.tujuan, ctx.kotaTujuan));
-  const darat =
-    find((t) => t.kategori === 'TRANSPORT_DARAT_ESTIMASI' && cocokTujuan(t.tujuan, ctx.kotaTujuan)) ??
-    find((t) => t.kategori === 'TRANSPORT_UT_PUSAT' && t.tujuan !== BANDARA_UT_PUSAT && cocokTujuan(t.tujuan, ctx.kotaTujuan)) ??
-    find((t) => t.kategori === 'TRANSPORT_DKI_SEKITAR' && cocokTujuan(t.tujuan, ctx.kotaTujuan));
+  const darat = pilihTarifDarat(all, ctx.kotaTujuan);
   const uh = find((t) => t.kategori === (ctx.jenis === 'LUAR_KOTA' ? 'UANG_HARIAN_LUAR_KOTA' : 'UANG_HARIAN_DALAM_KOTA') && t.provinsi === ctx.provinsi);
 
   const items: RincianDraft[] = [];
