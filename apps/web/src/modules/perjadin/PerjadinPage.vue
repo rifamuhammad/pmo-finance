@@ -20,6 +20,8 @@ import StateBanner from '../../components/StateBanner.vue';
 import CurrencyInput from '../../components/CurrencyInput.vue';
 import TablePagination from '../../components/TablePagination.vue';
 import SearchSelect, { type SearchOption } from '../../components/SearchSelect.vue';
+import { unitName } from '../../utils/unitName';
+import LampiranPanel from '../../components/LampiranPanel.vue';
 
 /** Kelas Peraturan Rektor 62/2026 (eselon/golongan). Pegawai PMO selalu IV. */
 type Kelas = 'IA' | 'IB' | 'IC' | 'IIA' | 'IIB' | 'IIC' | 'III' | 'IV';
@@ -180,6 +182,20 @@ const MAX_PESERTA = 30;
 
 const auth = useAuthStore();
 const canCreate = computed(() => auth.hasPermission('costrequest:create'));
+
+// Lampiran (notulen 22 Des 2026): bukti transfer dari Bendahara ke pelaksana, dan dokumen SPJ dari pengaju.
+const LAMPIRAN_BUKTI = [{ value: 'BUKTI_TRANSFER', label: 'Bukti transfer' }];
+const LAMPIRAN_SPJ = [{ value: 'SPJ_DOC', label: 'Dokumen SPJ' }];
+const STATUS_BUKTI = ['MENUNGGU_PENCAIRAN', 'BERJALAN', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'];
+const STATUS_SPJ = ['BERJALAN', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'];
+const bisaUnggahBukti = computed(
+  () => auth.hasPermission('procurement:finalize') && ['MENUNGGU_PENCAIRAN', 'BERJALAN', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN'].includes(detail.value?.status ?? '')
+);
+/** Sebelum dicairkan, bagian bukti transfer hanya untuk Bendahara. */
+const tampilBukti = computed(() => {
+  const st = detail.value?.status ?? '';
+  return STATUS_BUKTI.includes(st) && (st !== 'MENUNGGU_PENCAIRAN' || bisaUnggahBukti.value);
+});
 
 const loading = ref(true);
 const errorMsg = ref('');
@@ -355,7 +371,7 @@ const batasHint = computed(() => {
 });
 
 const drauk = computed(() => options.value?.drauks.find((d) => d.budgetId === form.value.budgetId) ?? null);
-const unitPilihan = computed<SearchOption[]>(() => (options.value?.units ?? []).map((u) => ({ value: u.id, label: `${u.code} · ${u.name}` })));
+const unitPilihan = computed<SearchOption[]>(() => (options.value?.units ?? []).map((u) => ({ value: u.id, label: unitName(u) })));
 const draukPilihan = computed<SearchOption[]>(() =>
   (options.value?.drauks ?? []).map((d) => ({ value: d.budgetId, label: d.docNumber, sub: `Tahun ${d.fiscalYear} · dana unit tersedia ${formatRupiah(d.funds.available)}` }))
 );
@@ -372,14 +388,20 @@ const kotaPilihan = computed<SearchOption[]>(() => {
   };
   o.bandara.filter((b) => b.provinsi === prov).forEach((b) => tambah(judul(b.kota), 'Kota bandara'));
   o.kabupaten.filter((k) => k.provinsi === prov).forEach((k) => tambah(k.kota, judul(k.provinsi)));
-  if (form.value.jenis === 'DALAM_KOTA' || PROVINSI_DARAT.includes(prov)) o.darat.forEach((d) => tambah(d, 'Tujuan darat dari UT Pusat'));
+  // Tujuan darat SBM ditulis tanpa awalan ("Depok"), daftar kabupaten memakai "Kota Depok". Kalau kotanya sudah ada,
+  // jangan tampilkan dua kali: batas atas transport untuk "Kota Depok" tetap dibaca dari tarif darat yang sama.
+  const tanpaAwalan = (k: string) => k.replace(/^(kota|kab\.?|kabupaten)\s+/i, '');
+  if (form.value.jenis === 'DALAM_KOTA' || PROVINSI_DARAT.includes(prov))
+    o.darat.forEach((d) => {
+      if (![...out.keys()].some((x) => sama(tanpaAwalan(x), d))) tambah(d, 'Tujuan darat dari UT Pusat');
+    });
   return [...out.values()];
 });
 const pegawaiPilihan = (p: FormPeserta) =>
   (options.value?.pegawai ?? []).map((g) => ({
     value: g.id,
     label: g.nama,
-    sub: [g.unit, g.jabatan].filter(Boolean).join(' · '),
+    sub: [g.unit ? unitName(g.unit) : null, g.jabatan].filter(Boolean).join(' · '),
     disabled: form.value.peserta.some((x) => x.key !== p.key && x.employeeId === g.id),
   }));
 /** Jabatan pegawai dari Master Karyawan, hanya ditampilkan. */
@@ -1514,6 +1536,16 @@ onMounted(async () => {
               <SearchSelect v-model="susun.kelas[p.id]" :options="kelasPilihan" :aria-label="`Kelas perjalanan ${p.nama}`" />
             </div>
           </div>
+          <div v-if="!susun.items.length" class="kelas-list">
+            <span class="group-label">Peserta ({{ detail.peserta.length }})</span>
+            <ul class="peserta-list">
+              <li v-for="p in detail.peserta" :key="p.id">
+                <strong>{{ p.nama }}</strong>
+                <span class="cell-sub">{{ pesertaSub(p, false) || 'Pegawai PMO' }}</span>
+                <span v-if="p.usulanTransport" class="usulan-badge">Usulan transport pengaju {{ formatRupiah(Number(p.usulanTransport)) }} sekali jalan</span>
+              </li>
+            </ul>
+          </div>
           <small v-if="sErr('rincian')" class="field-error">{{ sErr('rincian') }}</small>
           <p v-else-if="!susun.items.length" class="section-hint">Belum ada rincian. Klik Susun Rincian.</p>
 
@@ -1578,6 +1610,7 @@ onMounted(async () => {
             <li v-for="p in detail.peserta" :key="p.id">
               <strong>{{ p.nama }}</strong>
               <span class="cell-sub">{{ pesertaSub(p, false) || 'Pegawai PMO' }}</span>
+              <span v-if="p.usulanTransport" class="usulan-badge">Usulan transport {{ formatRupiah(Number(p.usulanTransport)) }} sekali jalan</span>
             </li>
           </ul>
         </div>
@@ -1739,6 +1772,32 @@ onMounted(async () => {
         </div>
 
         <!-- Riwayat -->
+        <div v-if="tampilBukti" class="drawer-section">
+          <div class="section-header-custom">
+            <div class="section-title-wrap">
+              <i class="pi pi-receipt text-primary"></i>
+              <div>
+                <h3>Bukti Transfer</h3>
+                <p class="section-hint">{{ bisaUnggahBukti ? 'Unggah bukti transfer ke rekening pelaksana supaya staf bisa melihatnya. PDF atau gambar, paling besar 4 MB.' : 'Bukti transfer dari Bendahara ke rekening pelaksana.' }}</p>
+              </div>
+            </div>
+          </div>
+          <LampiranPanel :key="`bukti-${detail.id}-${detail.status}`" module="PERJADIN" :entity-id="detail.id" :document-types="LAMPIRAN_BUKTI" only-listed-types :can-upload="bisaUnggahBukti" />
+        </div>
+
+        <div v-if="STATUS_SPJ.includes(detail.status)" class="drawer-section">
+          <div class="section-header-custom">
+            <div class="section-title-wrap">
+              <i class="pi pi-paperclip text-primary"></i>
+              <div>
+                <h3>Dokumen SPJ</h3>
+                <p class="section-hint">{{ detail.actions.canSpj ? 'Unggah tiket, kuitansi hotel, daftar hadir, atau dokumen SPJ lain. PDF atau gambar, paling besar 4 MB.' : 'Dokumen SPJ yang diunggah pelaksana.' }}</p>
+              </div>
+            </div>
+          </div>
+          <LampiranPanel :key="`spj-${detail.id}-${detail.status}`" module="PERJADIN" :entity-id="detail.id" :document-types="LAMPIRAN_SPJ" only-listed-types :can-upload="detail.actions.canSpj" />
+        </div>
+
         <div v-if="detail.logs?.length" class="drawer-section">
           <div class="section-header-custom">
             <div class="section-title-wrap"><i class="pi pi-history text-primary"></i><h3>Riwayat ({{ detail.logs.length }})</h3></div>
@@ -1991,7 +2050,8 @@ onMounted(async () => {
 .vol-input { width: 74px; text-align: right; }
 .bukti-input { min-width: 150px; }
 .money-cell { display: flex; align-items: center; min-width: 0; }
-.money-cell.end { justify-content: flex-end; margin-left: auto; max-width: 170px; }
+.money-cell.end { justify-content: flex-end; margin-left: auto; min-width: 150px; max-width: 170px; }
+.usulan-badge { align-self: flex-start; margin-top: 4px; padding: 2px 8px; border-radius: 999px; background: #ecfdf5; color: #047857; font-size: 0.75rem; font-weight: 600; }
 .money-cell.invalid :deep(.currency-input-wrap) { border-color: #ef4444; }
 .money-cell :deep(.currency-input-wrap) { min-height: 34px; border-radius: 10px; }
 .money-cell :deep(.currency-prefix) { padding: 0 8px; font-size: 12px; font-weight: 600; }

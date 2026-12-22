@@ -444,7 +444,7 @@ onMounted(async () => {
             <header>
               <div>
                 <strong>{{ (a.adjustmentType && detail.adjustmentTypes[a.adjustmentType]?.split(' (')[0]) ?? a.adjustmentType }}</strong>
-                <span>{{ a.journalNumber }} · {{ fmtDate(a.entryDate) }} · {{ a.unit }} · {{ a.createdByName }}</span>
+                <span>{{ a.journalNumber }} · {{ fmtDate(a.entryDate) }} · {{ $unit(a.unit) }} · {{ a.createdByName }}</span>
               </div>
               <strong class="sk-amt">{{ formatRupiah(a.amount) }}</strong>
             </header>

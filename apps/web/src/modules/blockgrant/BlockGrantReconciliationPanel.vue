@@ -145,13 +145,27 @@ const formMode = ref<'create' | 'edit'>('create');
 const formError = ref('');
 const editingId = ref<string | null>(null);
 const form = ref({ fiscalYear: new Date().getFullYear(), stage: '', receivedDate: '', amount: 0, description: '' });
+/** Tahun yang DRAUK-nya sudah diimpor, terbaru dulu. Dana hanya bisa dibagi ke unit kalau DRAUK tahun itu ada. */
+const draukYears = ref<number[]>([]);
+async function loadDraukYears() {
+  try {
+    const res = await api.get<{ draukYears?: number[] }>('/block-grants/options');
+    draukYears.value = res.data?.draukYears ?? [];
+  } catch {
+    draukYears.value = [];
+  }
+}
+const tahunTanpaDrauk = computed(
+  () => formMode.value === 'create' && draukYears.value.length > 0 && !draukYears.value.includes(Number(form.value.fiscalYear))
+);
 
-function openCreate() {
+async function openCreate() {
+  await loadDraukYears();
   formMode.value = 'create';
   editingId.value = null;
   formError.value = '';
   form.value = {
-    fiscalYear: new Date().getFullYear(),
+    fiscalYear: draukYears.value[0] ?? new Date().getFullYear(),
     stage: '',
     receivedDate: new Date().toISOString().slice(0, 10),
     amount: 0,
@@ -620,6 +634,7 @@ defineExpose({ reload: loadQueue });
               required
               :disabled="formMode === 'edit'"
             />
+            <small v-if="tahunTanpaDrauk" class="field-warn">DRAUK {{ form.fiscalYear }} belum diimpor, jadi dana ini belum bisa dibagi ke unit. DRAUK yang ada: {{ draukYears.join(', ') }}.</small>
           </div>
           <div class="field">
             <label class="form-label" for="bg-stage">Tahap atau Termin</label>
@@ -818,6 +833,7 @@ defineExpose({ reload: loadQueue });
 </template>
 
 <style scoped>
+.field-warn { display: block; margin-top: 4px; font-size: 0.75rem; line-height: 1.35; color: #b45309; }
 /* Kelas DropX disalin dari ReconciliationView supaya tampilan sama (CSS scoped). */
 .poital-card {
   background: #ffffff;
