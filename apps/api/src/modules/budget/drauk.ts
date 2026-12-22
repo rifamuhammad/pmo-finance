@@ -573,6 +573,14 @@ async function buildImportPlan(input: ImportInput) {
   return { parsed, errors, period, unitPlans, units };
 }
 
+/** Tahun di nama file, misalnya "Data RKATU PMO Tahun 2027.xlsx". Dipakai untuk mengingatkan kalau beda dengan tahun yang dipilih. */
+export function yearFromFileName(name?: string | null): number | null {
+  const m = (name ?? '').match(/(?:^|[^0-9])(20[2-9][0-9])(?![0-9])/g);
+  if (!m) return null;
+  const years = [...new Set(m.map((x) => Number(x.replace(/[^0-9]/g, ''))))];
+  return years.length === 1 ? years[0] : null;
+}
+
 const summarize = (plan: Awaited<ReturnType<typeof buildImportPlan>>, input: ImportInput) => {
   const tw = plan.unitPlans.every((u) => u.triwulan)
     ? [0, 1, 2, 3].map((i) => plan.unitPlans.reduce((s, u) => s + toCents(u.triwulan![i]), 0n)).map((c) => Number(fromCents(c)))
@@ -580,6 +588,7 @@ const summarize = (plan: Awaited<ReturnType<typeof buildImportPlan>>, input: Imp
   return {
     fileName: input.fileName ?? null,
     fiscalYear: input.fiscalYear,
+    fileYear: yearFromFileName(input.fileName),
     sheetName: plan.parsed.sheetName,
     format: plan.parsed.format,
     hasUnitColumn: plan.parsed.hasUnitColumn,
@@ -590,7 +599,19 @@ const summarize = (plan: Awaited<ReturnType<typeof buildImportPlan>>, input: Imp
     totalLines: plan.parsed.lines.length,
     totalPagu: plan.unitPlans.reduce((s, u) => s + u.pagu, 0),
     totalTriwulan: plan.unitPlans.length ? tw : null,
-    units: plan.unitPlans.map(({ lines: _lines, ...rest }) => rest),
+    // Rincian per pos supaya Bendahara bisa mengecek sub kegiatan, detil, dan COA sebelum menyimpan.
+    units: plan.unitPlans.map(({ lines, ...rest }) => ({
+      ...rest,
+      lines: lines.map((l) => ({
+        rowNumber: l.rowNumber,
+        kodeSubKegiatan: l.kodeSubKegiatan,
+        subActivity: l.subActivity,
+        description: l.description,
+        accountCode: l.accountCode,
+        accountName: l.accountName,
+        pagu: Number(fromCents(l.paguCents)),
+      })),
+    })),
     errors: plan.errors.slice(0, 300),
     errorCount: plan.errors.length,
   };

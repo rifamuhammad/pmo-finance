@@ -30,10 +30,13 @@ interface PreviewUnit {
   missingCoaLines: number;
   existingDocNumber: string | null;
   existingInUse: boolean;
+  lines: { rowNumber: number; kodeSubKegiatan: string; subActivity: string; description: string; accountCode: string; accountName: string; pagu: number }[];
 }
 interface Preview {
   fileName: string | null;
   fiscalYear: number;
+  /** Tahun yang tertulis di nama file, kalau ada. */
+  fileYear: number | null;
   sheetName: string;
   format: 'TEMPLATE' | 'SEMULA_MENJADI';
   hasUnitColumn: boolean;
@@ -59,6 +62,34 @@ const importBusy = ref(false);
 const templateBusy = ref(false);
 const dragOver = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
+
+const expanded = ref<Set<string>>(new Set());
+function toggleUnit(id: string) {
+  const next = new Set(expanded.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  expanded.value = next;
+}
+/** Sub kegiatan berurutan, tiap sub kegiatan dengan pos-posnya. */
+function groupBySub(lines: PreviewUnit['lines']) {
+  const groups: { key: string; kode: string; name: string; total: number; lines: PreviewUnit['lines'] }[] = [];
+  for (const l of lines) {
+    const key = `${l.kodeSubKegiatan}|${l.subActivity}`;
+    let g = groups.find((x) => x.key === key);
+    if (!g) groups.push((g = { key, kode: l.kodeSubKegiatan, name: l.subActivity || 'Tanpa sub kegiatan', total: 0, lines: [] }));
+    g.lines.push(l);
+    g.total += l.pagu;
+  }
+  return groups;
+}
+/** Tahun di nama file, misalnya "RKATU 2027". Sama dengan aturan di server. */
+function yearFromName(name: string): number | null {
+  const m = name.match(/(?:^|[^0-9])(20[2-9][0-9])(?![0-9])/g);
+  if (!m) return null;
+  const years = [...new Set(m.map((x) => Number(x.replace(/[^0-9]/g, ''))))];
+  return years.length === 1 ? years[0] : null;
+}
+const yearMismatch = computed(() => Boolean(preview.value?.fileYear && preview.value.fileYear !== preview.value.fiscalYear));
 
 const needsUnit = computed(() => Boolean(preview.value && !preview.value.hasUnitColumn && !preview.value.unitFromSubKegiatan));
 const blockedUnits = computed(() => (preview.value?.units ?? []).filter((u) => u.existingInUse));
@@ -97,6 +128,10 @@ function takeFile(f: File | undefined | null) {
   const reader = new FileReader();
   reader.onload = () => {
     importFile.value = { name: f.name, size: f.size, base64: String(reader.result) };
+    // Tahun anggaran ikut tahun di nama file, supaya RKATU 2027 tidak tersimpan sebagai DRAUK tahun berjalan.
+    const y = yearFromName(f.name);
+    if (y) importYear.value = y;
+    expanded.value = new Set();
     runPreview();
   };
   reader.onerror = () => {
@@ -189,7 +224,7 @@ watch(
 </script>
 
 <template>
-    <ModalDialog :open="importOpen" title="Impor DRAUK" maxWidth="980px" @close="close">
+    <ModalDialog :open="importOpen" title="Impor DRAUK" maxWidth="1280px" @close="close">
       <div class="modal-body">
         <AlertBanner v-if="importError" variant="danger" title="Gagal" :message="importError" @dismiss="importError = ''" />
 
@@ -282,6 +317,11 @@ watch(
             </p>
           </div>
 
+          <p v-if="yearMismatch" class="alk-over-text">
+            Nama file menyebut tahun {{ preview.fileYear }}, tetapi Tahun Anggaran yang dipilih {{ preview.fiscalYear }}. Pastikan tahunnya benar,
+            karena block grant hanya bisa dibagi ke DRAUK tahun yang sama.
+          </p>
+          <p v-if="preview.units.length" class="cell-sub">Klik nama unit untuk melihat rincian pos, sub kegiatan, dan COA-nya.</p>
           <div class="table-scroll">
             <table v-if="preview.units.length" class="clean-table compact">
               <thead>
@@ -295,8 +335,14 @@ watch(
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="u in preview.units" :key="u.businessUnitId">
-                  <td>{{ u.name }}</td>
+                <template v-for="u in preview.units" :key="u.businessUnitId">
+                <tr class="unit-row" :class="{ open: expanded.has(u.businessUnitId) }">
+                  <td>
+                    <button type="button" class="unit-toggle" :aria-expanded="expanded.has(u.businessUnitId)" @click="toggleUnit(u.businessUnitId)">
+                      <i class="pi" :class="expanded.has(u.businessUnitId) ? 'pi-chevron-down' : 'pi-chevron-right'"></i>
+                      {{ u.name }}
+                    </button>
+                  </td>
                   <td class="col-num">{{ u.lineCount }}</td>
                   <td class="col-num">{{ formatRupiah(u.pagu) }}</td>
                   <td v-for="(t, i) in TW" :key="t" class="col-num">{{ u.triwulan ? formatRupiah(u.triwulan[i]) : '-' }}</td>
@@ -312,6 +358,38 @@ watch(
                     <span v-else class="cell-sub">Baru</span>
                   </td>
                 </tr>
+                <tr v-if="expanded.has(u.businessUnitId)" class="detail-row">
+                  <td :colspan="5 + TW.length">
+                    <table class="clean-table compact detail-table">
+                      <thead>
+                        <tr>
+                          <th class="col-row">Baris</th>
+                          <th>Detil</th>
+                          <th>COA</th>
+                          <th class="col-num">Pagu</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <template v-for="g in groupBySub(u.lines)" :key="g.key">
+                          <tr class="sub-row">
+                            <td colspan="3"><span v-if="g.kode" class="sub-code">{{ g.kode }}</span>{{ g.name }}</td>
+                            <td class="col-num">{{ formatRupiah(g.total) }}</td>
+                          </tr>
+                          <tr v-for="l in g.lines" :key="l.rowNumber">
+                            <td class="col-row">{{ l.rowNumber }}</td>
+                            <td>{{ l.description }}</td>
+                            <td>
+                              <template v-if="l.accountCode"><span class="coa-code">{{ l.accountCode }}</span><span class="cell-sub">{{ l.accountName }}</span></template>
+                              <span v-else class="warn-text">Belum ada COA</span>
+                            </td>
+                            <td class="col-num" :class="{ 'warn-text': !l.pagu }">{{ formatRupiah(l.pagu) }}</td>
+                          </tr>
+                        </template>
+                      </tbody>
+                    </table>
+                  </td>
+                </tr>
+                </template>
                 <tr v-if="preview.units.length > 1" class="total-row">
                   <td>Total</td>
                   <td class="col-num">{{ preview.totalLines }}</td>
@@ -454,6 +532,15 @@ watch(
 .err-box { max-height: 260px; overflow: auto; border: 1px solid #fecaca; border-radius: 10px; }
 .err-box .clean-table th { position: sticky; top: 0; background: #fef2f2; color: #991b1b; }
 .err-box .clean-table td { color: #7f1d1d; }
+.unit-toggle { display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: #034693; cursor: pointer; }
+.unit-toggle .pi { font-size: 11px; }
+.unit-row.open td { background: #f5f9ff; }
+.detail-row > td { padding: 0 0 12px 20px; background: #fafbfc; }
+.detail-table { margin-top: 4px; }
+.detail-table td { vertical-align: top; }
+.sub-row td { background: #eef2f7; font-weight: 600; }
+.sub-code { display: inline-block; margin-right: 8px; font-weight: 500; color: #6b7280; font-variant-numeric: tabular-nums; }
+.coa-code { display: block; font-variant-numeric: tabular-nums; }
 .col-row { width: 60px; text-align: right; font-variant-numeric: tabular-nums; }
 .col-col { width: 130px; white-space: nowrap; font-weight: 500; }
 .table-scroll { overflow-x: auto; }
