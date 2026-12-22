@@ -399,7 +399,7 @@ onMounted(async () => {
               </label>
               <label>Unit
                 <select v-model="form.businessUnitId" class="form-input" required>
-                  <option v-for="u in units" :key="u.id" :value="u.id">{{ u.code }} · {{ u.name }}</option>
+                  <option v-for="u in units" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
                 </select>
               </label>
             </div>
@@ -413,7 +413,7 @@ onMounted(async () => {
                   <td>
                     <select v-model="l.accountCode" class="form-input" aria-label="Akun">
                       <option value="">Pilih akun</option>
-                      <option v-for="a in activeCoa" :key="a.code" :value="a.code">{{ a.code }} · {{ a.name }}</option>
+                      <option v-for="a in activeCoa" :key="a.code" :value="a.code">{{ $unit(a) }}</option>
                     </select>
                   </td>
                   <td><input v-model.number="l.debit" type="number" min="0" step="0.01" class="form-input num" aria-label="Debit" @input="l.debit && (l.credit = null)" /></td>
@@ -469,7 +469,7 @@ onMounted(async () => {
         <div class="sk-filters">
           <select v-model="wsUnit" class="form-input sk-select" aria-label="Unit bisnis">
             <option value="">Konsolidasi semua unit</option>
-            <option v-for="u in units" :key="u.id" :value="u.id">{{ u.code }} · {{ u.name }}</option>
+            <option v-for="u in units" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
           </select>
           <select v-model="wsPeriod" class="form-input sk-select" aria-label="Periode">
             <option value="">Seluruh periode</option>

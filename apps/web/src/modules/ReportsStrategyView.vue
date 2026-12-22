@@ -110,7 +110,7 @@
           <div class="erp-row">
             <select v-model="selectedUnitId" class="erp-select" style="min-width: 240px;" aria-label="Filter Unit Bisnis" @change="loadAll">
               <option value="">Konsolidasi Semua Unit Bisnis</option>
-              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
             </select>
           </div>
         </div>
@@ -646,7 +646,7 @@
           <div class="aging-controls">
             <select v-model="selectedUnitId" class="erp-select aging-select" aria-label="Filter Unit Bisnis Aging" @change="loadAll">
               <option value="">Semua Unit Bisnis (4 Unit)</option>
-              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
             </select>
             <input
               v-model="agingSearch"
@@ -754,7 +754,7 @@
                   <tr v-for="u in agingData?.byUnit || []" :key="u.unitId">
                     <td>
                       <div style="font-weight: 600;">{{ u.unitName }}</div>
-                      <code style="font-size: 0.74rem;">{{ u.unitCode }}</code>
+                      <code style="font-size: 0.74rem;">{{ $unit(u.unitCode) }}</code>
                     </td>
                     <td class="num">{{ u.count }}</td>
                     <td class="num">{{ formatIdr(u.current) }}</td>
@@ -875,7 +875,7 @@
                     <code style="font-weight: 600;">{{ inv.docNumber }}</code>
                     <div style="font-size: 0.72rem; color: var(--text-muted);">{{ inv.invoiceType }}</div>
                   </td>
-                  <td><span class="erp-badge erp-badge-neutral">{{ inv.businessUnitCode }}</span></td>
+                  <td><span class="erp-badge erp-badge-neutral">{{ $unit(inv.businessUnitCode) }}</span></td>
                   <td>
                     <div style="font-weight: 600;">{{ inv.customerName }}</div>
                     <div style="font-size: 0.78rem; color: var(--text-secondary);">{{ inv.activityTitle }}</div>
@@ -988,13 +988,13 @@
           <div class="erp-field">
             <label class="erp-label" for="ev-period">Periode Fiskal</label>
             <select id="ev-period" v-model="evalForm.fiscalPeriodId" class="erp-select" required>
-              <option v-for="fp in fiscalPeriods" :key="fp.id" :value="fp.id">{{ fp.code }} - {{ fp.name }}</option>
+              <option v-for="fp in fiscalPeriods" :key="fp.id" :value="fp.id">{{ $unit(fp) }}</option>
             </select>
           </div>
           <div class="erp-field">
             <label class="erp-label" for="ev-unit">Unit Bisnis</label>
             <select id="ev-unit" v-model="evalForm.businessUnitId" class="erp-select" required>
-              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
             </select>
           </div>
         </div>

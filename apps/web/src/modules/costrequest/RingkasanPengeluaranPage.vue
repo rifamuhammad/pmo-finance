@@ -146,7 +146,7 @@ onMounted(load);
             </thead>
             <tbody>
               <tr v-for="u in data.drauk.units" :key="u.budgetId">
-                <td><strong>{{ u.businessUnit.code }}</strong><span class="sub">{{ u.businessUnit.name }}</span></td>
+                <td><strong>{{ $unit(u.businessUnit) }}</strong><span class="sub">{{ u.businessUnit.name }}</span></td>
                 <td class="num">{{ formatRupiah(u.pagu) }}</td>
                 <td class="num">{{ formatRupiah(u.received) }}</td>
                 <td class="num">{{ formatRupiah(u.committed + u.actual) }}</td>

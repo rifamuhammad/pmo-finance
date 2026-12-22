@@ -266,7 +266,7 @@ onMounted(() => {
           :class="{ active: selectedUnitId === u.id }"
           @click="selectedUnitId = u.id"
         >
-          {{ u.code.replace('BU-', '') }}
+          {{ $unit(u) }}
         </button>
       </div>
 
@@ -395,7 +395,7 @@ onMounted(() => {
                 <td>
                   <div class="uraian-line">
                     <strong>{{ r.activityTitle }}</strong>
-                    <span class="unit-mini-tag">{{ r.businessUnitCode.replace('BU-', '') }}</span>
+                    <span class="unit-mini-tag">{{ $unit(r.businessUnitCode) }}</span>
                   </div>
                   <div class="cell-sub">{{ r.payerName }} · COA {{ r.revenueAccountCode }}</div>
                 </td>
@@ -452,7 +452,7 @@ onMounted(() => {
                 </td>
                 <td>
                   <span class="tag-pill info">{{ j.sourceType }}</span>
-                  <span class="unit-mini-tag">{{ j.businessUnitCode.replace('BU-', '') }}</span>
+                  <span class="unit-mini-tag">{{ $unit(j.businessUnitCode) }}</span>
                   <div class="cell-sub">{{ j.sourceDocNumber || '-' }}</div>
                 </td>
                 <td>

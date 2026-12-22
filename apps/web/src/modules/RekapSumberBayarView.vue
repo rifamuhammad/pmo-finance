@@ -151,7 +151,7 @@ onMounted(async () => {
         <span>Unit</span>
         <select v-model="unitId" class="input">
           <option value="">Semua unit</option>
-          <option v-for="u in units" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+          <option v-for="u in units" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
         </select>
       </label>
       <div class="rk-field">
@@ -268,7 +268,7 @@ onMounted(async () => {
             </thead>
             <tbody>
               <tr v-for="u in data.perUnit" :key="u.unitCode">
-                <td><span class="rk-unit">{{ u.unitCode.replace('BU-', '') }}</span> {{ u.unitName }}</td>
+                <td><span class="rk-unit">{{ $unit(u.unitCode) }}</span> {{ u.unitName }}</td>
                 <td v-for="s in visibleSources" :key="s.code" class="rk-num" :class="{ dim: !Number(u.perSource[s.code] ?? 0) }">{{ money(u.perSource[s.code]) }}</td>
                 <td class="rk-num rk-col-total">
                   <strong>{{ money(u.total) }}</strong>

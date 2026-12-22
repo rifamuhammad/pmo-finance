@@ -83,7 +83,6 @@ const importOpen = ref(false);
 const years = computed(() => [...new Set([thisYear + 1, thisYear, ...(summary.value?.yearsWithDrauk ?? [])])].sort((a, b) => b - a));
 const isSingleUnit = computed(() => summary.value?.units.length === 1);
 const shownUnits = computed(() => (summary.value?.units ?? []).filter((u) => !unitFilter.value || u.businessUnit.id === unitFilter.value));
-const shortCode = (code: string) => code.replace('BU-', '');
 const usedPct = (u: { pagu: number; committed: number; actual: number }) => (u.pagu > 0 ? ((u.committed + u.actual) / u.pagu) * 100 : 0);
 const receivedPct = (u: { pagu: number; received: number }) => (u.pagu > 0 ? (u.received / u.pagu) * 100 : 0);
 const usedTone = (pct: number) => (pct > 100 ? 'tone-bad' : pct >= 85 ? 'tone-warn' : '');
@@ -255,7 +254,7 @@ onMounted(async () => {
           :class="{ active: unitFilter === u.businessUnit.id }"
           @click="unitFilter = u.businessUnit.id"
         >
-          {{ shortCode(u.businessUnit.code) }}
+          {{ $unit(u.businessUnit) }}
         </button>
       </div>
     </div>
@@ -462,7 +461,7 @@ onMounted(async () => {
                     <span class="expand-caret" :class="{ open: expanded.has(u.budgetId) }" aria-hidden="true">›</span>
                     <div>
                       <strong>{{ u.businessUnit.name }}</strong>
-                      <span class="unit-mini-tag">{{ shortCode(u.businessUnit.code) }}</span>
+                      <span class="unit-mini-tag">{{ $unit(u.businessUnit) }}</span>
                       <div class="cell-sub">{{ u.docNumber }} · {{ u.lines.length }} pos</div>
                     </div>
                   </div>
@@ -544,7 +543,7 @@ onMounted(async () => {
                     <span class="expand-caret" :class="{ open: expanded.has(u.budgetId) }" aria-hidden="true">›</span>
                     <div>
                       <strong>{{ u.businessUnit.name }}</strong>
-                      <span class="unit-mini-tag">{{ shortCode(u.businessUnit.code) }}</span>
+                      <span class="unit-mini-tag">{{ $unit(u.businessUnit) }}</span>
                       <div class="cell-sub">{{ u.docNumber }} · {{ u.lines.length }} pos</div>
                     </div>
                   </div>

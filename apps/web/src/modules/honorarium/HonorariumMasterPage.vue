@@ -275,7 +275,7 @@ onMounted(load);
                 <div v-if="e.absenName" class="cell-sub">Di absen: {{ e.absenName }}</div>
                 <div v-if="e.user" class="cell-sub">Akun: {{ e.user.email }}</div>
               </td>
-              <td>{{ e.businessUnit?.code ?? '-' }}</td>
+              <td>{{ e.businessUnit ? $unit(e.businessUnit) : '-' }}</td>
               <td>{{ kelompokLabel(e.honorGroup) }}</td>
               <td>{{ e.noKontrak || '-' }}<div v-if="e.kontrakAkhir" class="cell-sub">s.d. {{ formatDate(e.kontrakAkhir) }}</div></td>
               <td>{{ formatDate(e.joinDate) }}<div v-if="e.exitDate" class="cell-sub">Keluar {{ formatDate(e.exitDate) }}</div></td>
@@ -299,7 +299,7 @@ onMounted(load);
             <label class="form-label" for="k-unit">Unit</label>
             <select id="k-unit" v-model="form.businessUnitId" class="form-input">
               <option value="">Tanpa unit</option>
-              <option v-for="u in units" :key="u.id" :value="u.id">{{ u.code }} · {{ u.name }}</option>
+              <option v-for="u in units" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
             </select>
           </div>
           <div class="field"><label class="form-label" for="k-jab">Jabatan <span class="req">*</span></label><input id="k-jab" :class="{ 'is-invalid': errOf('position') }" :aria-invalid="Boolean(errOf('position'))" @blur="touch('position')" v-model="form.position" class="form-input" maxlength="120" /><small v-if="errOf('position')" class="field-error">{{ errOf('position') }}</small></div>

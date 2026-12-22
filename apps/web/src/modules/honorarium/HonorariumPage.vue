@@ -1000,7 +1000,7 @@ onMounted(async () => {
               <thead><tr><th>Unit</th><th>Pos DRAUK</th><th class="money-col">Dibebankan</th><th class="money-col">Sisa pos</th></tr></thead>
               <tbody>
                 <tr v-for="p in detail.posBeban" :key="p.lineId">
-                  <td>{{ p.unitCode }}</td>
+                  <td>{{ $unit(p.unitCode) }}</td>
                   <td>{{ p.description }}<div class="cell-sub">{{ p.accountCode || 'COA belum diisi' }}</div></td>
                   <td class="money-col">{{ formatRupiah(p.amount) }}</td>
                   <td class="money-col">{{ formatRupiah(p.tersedia) }}</td>

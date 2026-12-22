@@ -1090,7 +1090,7 @@ onMounted(async () => {
             <tr v-for="r in paged" :key="r.id" class="unit-row" :class="{ 'is-sorot': r.id === sorotId }" @click="openDetail(r.id)">
               <td class="doc-no">
                 {{ r.docNumber }}
-                <div class="cell-sub">{{ r.businessUnit.code }}</div>
+                <div class="cell-sub">{{ $unit(r.businessUnit) }}</div>
               </td>
               <td>
                 <strong>{{ r.kotaTujuan }}, {{ judul(r.provinsi) }}</strong>
@@ -1355,7 +1355,7 @@ onMounted(async () => {
           <div class="drawer-meta-list">
             <span class="meta-item"><i class="pi pi-calendar"></i> {{ tanggalRentang(detail) }} ({{ detail.hari }} hari{{ detail.malam ? `, ${detail.malam} malam` : '' }})</span>
             <span v-if="detail.moda" class="meta-item"><i class="pi pi-send"></i> {{ MODA_LABEL[detail.moda] }}{{ detail.bandaraTujuan ? ` ke ${judul(detail.bandaraTujuan)}` : '' }}</span>
-            <span class="meta-item"><i class="pi pi-user"></i> Diajukan: <strong>{{ detail.createdByName }}</strong> · {{ detail.businessUnit.code }}</span>
+            <span class="meta-item"><i class="pi pi-user"></i> Diajukan: <strong>{{ detail.createdByName }}</strong> · {{ $unit(detail.businessUnit) }}</span>
           </div>
         </div>
 

@@ -149,7 +149,6 @@ const canAccept = computed(
 /** Selesai: diterima Bendahara, atau sudah dikoreksi dan pendapatannya Final. */
 const isSettled = (d: Discrepancy) => d.status === 'BELUM_TERVERIFIKASI' || (d.status === 'DIKOREKSI' && d.payment.status === 'APPROVED');
 
-const unitShort = (code: string | null | undefined) => (code || '').replace(/^BU-/, '');
 const unitOptions = computed(() => [...new Set(items.value.map((d) => d.payment.businessUnitCode).filter(Boolean) as string[])].sort());
 const scopedItems = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
@@ -269,7 +268,7 @@ onMounted(async () => {
           </div>
           <select v-if="unitOptions.length > 1" v-model="unitFilter" class="sl-select" aria-label="Filter Unit Bisnis">
             <option value="">Semua Unit</option>
-            <option v-for="u in unitOptions" :key="u" :value="u">Unit {{ unitShort(u) }}</option>
+            <option v-for="u in unitOptions" :key="u" :value="u">{{ $unit(u) }}</option>
           </select>
         </div>
         <div class="sl-tabs" role="group" aria-label="Filter Status Selisih">
@@ -309,7 +308,7 @@ onMounted(async () => {
                 <div class="sl-strong mono">{{ d.payment.receiptNumber }}</div>
                 <div class="sl-sub">{{ d.payment.paymentDate }} · {{ d.payment.payerName || '-' }}</div>
               </td>
-              <td><span class="sl-unit">{{ unitShort(d.payment.businessUnitCode) || '-' }}</span></td>
+              <td><span class="sl-unit">{{ d.payment.businessUnitCode ? $unit(d.payment.businessUnitCode) : '-' }}</span></td>
               <td class="num"><strong class="sl-money-bad">{{ idr(d.amount) }}</strong></td>
               <td><div class="sl-cause" :title="d.cause">{{ d.cause }}</div></td>
               <td>
@@ -345,7 +344,7 @@ onMounted(async () => {
               <span>·</span>
               <span>{{ detail.payment.paymentDate }}</span>
               <span>·</span>
-              <span>Unit {{ unitShort(detail.payment.businessUnitCode) || '-' }}</span>
+              <span>{{ detail.payment.businessUnitCode ? $unit(detail.payment.businessUnitCode) : 'Unit -' }}</span>
             </div>
           </div>
           <div class="sl-summary-nums">

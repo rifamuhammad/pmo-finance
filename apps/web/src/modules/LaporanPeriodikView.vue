@@ -212,7 +212,7 @@ onMounted(async () => {
         </div>
         <select v-if="!isUnitScoped" v-model="unitId" class="input" aria-label="Unit">
           <option value="">Semua unit</option>
-          <option v-for="u in units" :key="u.id" :value="u.id" :title="u.name">{{ u.code }}</option>
+          <option v-for="u in units" :key="u.id" :value="u.id" :title="u.name">{{ $unit(u) }}</option>
         </select>
         <select v-model="revenueType" class="input" aria-label="Jenis pendapatan">
           <option value="">Semua jenis</option>
@@ -280,7 +280,7 @@ onMounted(async () => {
             <div v-for="u in data.perUnit" :key="u.unitId" class="lp-unit">
               <div class="lp-unit-top">
                 <span class="lp-unit-ico" :style="{ background: unitLook(u.unitCode).bg, color: unitLook(u.unitCode).color }"><DxIcon :name="unitLook(u.unitCode).icon" :size="18" /></span>
-                <div class="lp-unit-name"><strong>{{ u.unitCode }}</strong><small>{{ u.unitName }}</small></div>
+                <div class="lp-unit-name"><strong>{{ $unit(u.unitCode) }}</strong><small>{{ u.unitName }}</small></div>
                 <span v-if="data.showTarget" class="lp-badge" :class="'tone-' + achievementTone(u.achievement).tone">{{ percent(u.achievement) }}</span>
               </div>
               <div class="lp-unit-val">

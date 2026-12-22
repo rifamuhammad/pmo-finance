@@ -757,7 +757,7 @@ onMounted(loadMasterAndBudgets);
           :class="{ active: unitFilter === u.id || unitFilter === u.code }"
           @click="unitFilter = u.id"
         >
-          {{ u.code.replace('BU-', '') }}
+          {{ $unit(u) }}
         </button>
       </div>
     </div>
@@ -835,7 +835,7 @@ onMounted(loadMasterAndBudgets);
                   <span class="doc-code-pill font-mono" :title="b.docNumber">{{ b.docNumber }}</span>
                   <div class="doc-tags-row">
                     <span class="unit-badge-pill" :class="getUnitBadgeClass(b.businessUnit?.code)">
-                      {{ b.businessUnit?.code || 'BU' }}
+                      {{ $unit(b.businessUnit) }}
                     </span>
                     <span class="version-badge-pill">v{{ b.version }}</span>
                   </div>
@@ -946,7 +946,7 @@ onMounted(loadMasterAndBudgets);
             <span class="doc-code-pill font-mono">{{ selectedBudget.docNumber }}</span>
             <span class="version-badge-pill">Versi {{ selectedBudget.version }}</span>
             <span class="unit-badge-pill" :class="getUnitBadgeClass(selectedBudget.businessUnit?.code)">
-              {{ selectedBudget.businessUnit?.code }} - {{ selectedBudget.businessUnit?.name }}
+              {{ $unit(selectedBudget.businessUnit) }}
             </span>
             <StatusBadge :status="selectedBudget.status" />
           </div>
@@ -1251,7 +1251,7 @@ onMounted(loadMasterAndBudgets);
               :disabled="auth.user?.roleCode === 'UNIT_MANAGER' && !!auth.user?.businessUnitId"
             >
               <option v-for="u in master.businessUnits" :key="u.id" :value="u.id">
-                {{ u.code }} - {{ u.name }}
+                {{ $unit(u) }}
               </option>
             </select>
             <span v-if="auth.user?.roleCode === 'UNIT_MANAGER'" class="input-hint" style="font-size: 0.74rem; color: var(--text-secondary); margin-top: 4px">
@@ -1263,7 +1263,7 @@ onMounted(loadMasterAndBudgets);
             <label for="new-bdg-period" class="form-label">Periode Fiskal</label>
             <select id="new-bdg-period" v-model="createForm.fiscalPeriodId" class="select-pill" required>
               <option v-for="p in master.fiscalPeriods.filter((x: any) => !x.isClosed)" :key="p.id" :value="p.id">
-                {{ p.code }} - {{ p.name }}
+                {{ $unit(p) }}
               </option>
             </select>
           </div>
@@ -1272,7 +1272,7 @@ onMounted(loadMasterAndBudgets);
             <label for="new-bdg-fund" class="form-label">Sumber Dana</label>
             <select id="new-bdg-fund" v-model="createForm.fundSourceId" class="select-pill" required>
               <option v-for="f in master.fundSources" :key="f.id" :value="f.id">
-                {{ f.code }} - {{ f.name }}
+                {{ $unit(f) }}
               </option>
             </select>
           </div>
@@ -1322,7 +1322,7 @@ onMounted(loadMasterAndBudgets);
                   <label :for="`line-cc-${idx}`" class="form-label">Cost Center</label>
                   <select :id="`line-cc-${idx}`" v-model="line.costCenterId" class="select-pill" required>
                     <option v-for="cc in availableCostCenters" :key="cc.id" :value="cc.id">
-                      {{ cc.code }} - {{ cc.name }}
+                      {{ $unit(cc) }}
                     </option>
                   </select>
                 </div>

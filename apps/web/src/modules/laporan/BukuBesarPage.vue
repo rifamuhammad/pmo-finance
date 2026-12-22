@@ -185,7 +185,7 @@ onMounted(async () => {
         <div class="bb-filters">
           <select v-model="unitId" class="form-input bb-select" aria-label="Unit bisnis">
             <option value="">Konsolidasi semua unit</option>
-            <option v-for="u in units" :key="u.id" :value="u.id">{{ u.code }} · {{ u.name }}</option>
+            <option v-for="u in units" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
           </select>
           <select v-model="periodId" class="form-input bb-period" aria-label="Periode">
             <option value="">Seluruh periode</option>
@@ -297,7 +297,7 @@ onMounted(async () => {
                   <td class="date">{{ fmtDate(e.entryDate) }}</td>
                   <td class="mono">{{ e.journalNumber }}</td>
                   <td>{{ e.sourceDocNumber ?? sourceLabel(e.sourceType) }}</td>
-                  <td>{{ e.businessUnitCode }}</td>
+                  <td>{{ e.businessUnitCode ? $unit(e.businessUnitCode) : '-' }}</td>
                   <td class="desc">{{ e.description }}</td>
                   <td class="num">{{ acc(e.debit) }}</td>
                   <td class="num">{{ acc(e.credit) }}</td>

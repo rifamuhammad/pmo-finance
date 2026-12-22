@@ -514,7 +514,7 @@ onMounted(async () => {
                 <strong>{{ r.title }}</strong>
                 <div class="cell-sub">{{ r.createdByName }} · {{ formatDateTime(r.submittedAt ?? r.createdAt) }}</div>
               </td>
-              <td>{{ r.businessUnit.code }}</td>
+              <td>{{ $unit(r.businessUnit) }}</td>
               <td class="col-price">{{ formatRupiah(r.estimatedAmount || r.totalAmount) }}</td>
               <td class="col-price">
                 <strong>{{ formatRupiah(r.totalAmount) }}</strong>
@@ -547,7 +547,7 @@ onMounted(async () => {
         <div v-if="detail" class="drawer-header-meta">
           <span class="doc-code-pill">{{ detail.docNumber }}</span>
           <span class="unit-badge-pill" :class="unitBadgeClass(detail.businessUnit.code)">
-            {{ detail.businessUnit.code }} - {{ detail.businessUnit.name }}
+            {{ $unit(detail.businessUnit) }}
           </span>
           <span class="stage-badge" :class="`tone-${STATUS[detail.status]?.tone}`">
             <span class="stage-dot"></span>{{ STATUS[detail.status]?.label ?? detail.status }}

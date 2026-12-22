@@ -26,6 +26,7 @@ import SideAlert from '../components/SideAlert.vue';
 import TablePagination from '../components/TablePagination.vue';
 import PenerimaanPrintModal, { type PrintDocMode } from '../components/PenerimaanPrintModal.vue';
 import PendapatanHarianModal from '../components/PendapatanHarianModal.vue';
+import { unitName } from '../utils/unitName';
 
 function getLocalTodayIso(): string {
   const d = new Date();
@@ -202,10 +203,10 @@ async function advanceDailyRevenue(row: any, action: 'verify' | 'finalize') {
   }
 }
 
-/** Kode unit singkat untuk keterangan status, misalnya "TCI". */
+/** Nama unit untuk keterangan status, misalnya "PMO TCI". */
 function unitShort(item: any): string {
   const code = item?.unitCode || item?.raw?.businessUnitCode || item?.raw?.businessUnit?.code || '';
-  return String(code).replace(/^BU-/, '');
+  return code ? unitName(String(code)) : '';
 }
 
 const printPayload = ref<any>(null);
@@ -734,7 +735,7 @@ function getCoaUnitCode(coaCode: string): string {
 function getGroupedRevenueCoas(unitIdOrCode?: string, currentCode?: string) {
   const u = businessUnits.value.find((x) => x.id === unitIdOrCode || x.code === unitIdOrCode);
   const targetCode = u?.code || (unitIdOrCode && V7_UNIT_REVENUE_COAS[unitIdOrCode] ? unitIdOrCode : '');
-  const shortName = targetCode ? targetCode.replace('BU-', '') : 'Semua Unit';
+  const shortName = targetCode ? unitName(targetCode) : 'Semua Unit';
   const v7Codes = targetCode
     ? V7_UNIT_REVENUE_COAS[targetCode] || []
     : Object.values(V7_UNIT_REVENUE_COAS).flat();
@@ -3605,7 +3606,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             <select v-if="!isUnitScopedUser" v-model="selectedUnitId" class="pill-select compact" aria-label="Filter Unit Bisnis">
               <option value="">Semua Unit</option>
               <option v-for="u in operationalUnits" :key="u.id" :value="u.id">
-                Unit {{ u.code.replace('BU-', '') }}
+                {{ $unit(u) }}
               </option>
             </select>
           </div>
@@ -3760,7 +3761,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               <td>
                 <div class="payer-line">
                   <strong class="payer-name-trim" :title="item.payerName">{{ item.payerName }}</strong>
-                  <span class="unit-mini-tag">{{ item.unitCode.replace('BU-', '') }}</span>
+                  <span class="unit-mini-tag">{{ $unit(item.unitCode) }}</span>
                   <span v-if="item.raw.isAdhoc" class="adhoc-mini-tag" title="Layanan di luar DRAUK/RAB. Cek skema pajak sesuai COA.">Adhoc</span>
                 </div>
                 <div class="cell-sub desc-single" :title="formatActivitySub(item.activityTitle, item.rincianLabel)">
@@ -4037,7 +4038,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               <select v-if="!isUnitScopedUser" v-model="selectedUnitId" class="pill-select compact" aria-label="Filter Unit Bisnis">
                 <option value="">Semua Unit</option>
                 <option v-for="u in operationalUnits" :key="u.id" :value="u.id">
-                  Unit {{ u.code.replace('BU-', '') }}
+                  {{ $unit(u) }}
                 </option>
               </select>
             </div>
@@ -4129,7 +4130,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                 <td>
                   <div class="payer-line">
                     <strong class="payer-name-trim" :title="inv.customer?.name">{{ inv.customer?.name }}</strong>
-                    <span class="unit-mini-tag">{{ inv.businessUnit?.code?.replace('BU-', '') }}</span>
+                    <span class="unit-mini-tag">{{ $unit(inv.businessUnit) }}</span>
                   </div>
                   <div class="cell-sub desc-single" :title="inv.activityTitle || inv.lines?.[0]?.description">{{ inv.activityTitle || inv.lines?.[0]?.description }}</div>
                 </td>
@@ -4316,7 +4317,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                 <td class="mono-code">{{ so.docNumber }}</td>
                 <td>
                   <strong>{{ so.customer?.name }}</strong>
-                  <span class="unit-mini-tag">{{ so.businessUnit?.code?.replace('BU-', '') }}</span>
+                  <span class="unit-mini-tag">{{ $unit(so.businessUnit) }}</span>
                 </td>
                 <td class="col-num money">{{ formatRupiah(so.totalAmount) }}</td>
                 <td class="col-num">{{ so.customerInvoices?.length || 0 }} faktur</td>
@@ -4361,7 +4362,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             <select v-if="!isUnitScopedUser" v-model="selectedUnitId" class="pill-select compact" aria-label="Filter Unit Bisnis">
               <option value="">Semua Unit</option>
               <option v-for="u in operationalUnits" :key="u.id" :value="u.id">
-                Unit {{ u.code.replace('BU-', '') }}
+                {{ $unit(u) }}
               </option>
             </select>
 
@@ -4454,7 +4455,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               <td>
                 <div class="payer-line">
                   <strong class="payer-name-trim" :title="item.payerName">{{ item.payerName }}</strong>
-                  <span class="unit-mini-tag">{{ item.unitCode.replace('BU-', '') }}</span>
+                  <span class="unit-mini-tag">{{ $unit(item.unitCode) }}</span>
                 </div>
                 <div class="cell-sub desc-single" :title="formatActivitySub(item.activityTitle, item.rincianLabel)">
                   {{ formatActivitySub(item.activityTitle, item.rincianLabel) }}
@@ -5314,7 +5315,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           <div class="field">
             <label>Unit Bisnis</label>
             <select v-model="csvForm.businessUnitId" class="input" required :disabled="Boolean(auth.user?.businessUnitId)" @change="handleCsvUnitChange">
-              <option v-for="u in operationalUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+              <option v-for="u in operationalUnits" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
             </select>
           </div>
           <div class="field">
@@ -5329,10 +5330,10 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           <label>Kode COA Default (Per Unit · v7)</label>
           <select v-model="csvForm.defaultRevenueAccountCode" class="input" required>
             <optgroup :label="csvGroupedCoas.unitGroupLabel">
-              <option v-for="c in csvGroupedCoas.primary" :key="c.code" :value="c.code">{{ c.code }} - {{ c.name }}</option>
+              <option v-for="c in csvGroupedCoas.primary" :key="c.code" :value="c.code">{{ $unit(c) }}</option>
             </optgroup>
             <optgroup v-if="csvGroupedCoas.others.length" :label="csvGroupedCoas.othersGroupLabel">
-              <option v-for="c in csvGroupedCoas.others" :key="c.code" :value="c.code">{{ c.code }} - {{ c.name }}</option>
+              <option v-for="c in csvGroupedCoas.others" :key="c.code" :value="c.code">{{ $unit(c) }}</option>
             </optgroup>
           </select>
         </div>
@@ -5559,10 +5560,10 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           <label>Kode COA Pendapatan (Per Unit · v7)</label>
           <select v-model="editProdForm.revenueAccountCode" class="input" required>
             <optgroup :label="editProdGroupedCoas.unitGroupLabel">
-              <option v-for="c in editProdGroupedCoas.primary" :key="c.code" :value="c.code">{{ c.code }} - {{ c.name }}</option>
+              <option v-for="c in editProdGroupedCoas.primary" :key="c.code" :value="c.code">{{ $unit(c) }}</option>
             </optgroup>
             <optgroup v-if="editProdGroupedCoas.others.length" :label="editProdGroupedCoas.othersGroupLabel">
-              <option v-for="c in editProdGroupedCoas.others" :key="c.code" :value="c.code">{{ c.code }} - {{ c.name }}</option>
+              <option v-for="c in editProdGroupedCoas.others" :key="c.code" :value="c.code">{{ $unit(c) }}</option>
             </optgroup>
           </select>
         </div>
@@ -5600,7 +5601,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               required
               @change="applyUnitDefaultsToAddForm(addProdForm.businessUnitId)"
             >
-              <option v-for="u in operationalUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+              <option v-for="u in operationalUnits" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
             </select>
           </div>
           <div class="field">
@@ -5652,10 +5653,10 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           <label>Kode COA Pendapatan (Per Unit · v7)</label>
           <select v-model="addProdForm.revenueAccountCode" class="input" required>
             <optgroup :label="addProdGroupedCoas.unitGroupLabel">
-              <option v-for="c in addProdGroupedCoas.primary" :key="c.code" :value="c.code">{{ c.code }} - {{ c.name }}</option>
+              <option v-for="c in addProdGroupedCoas.primary" :key="c.code" :value="c.code">{{ $unit(c) }}</option>
             </optgroup>
             <optgroup v-if="addProdGroupedCoas.others.length" :label="addProdGroupedCoas.othersGroupLabel">
-              <option v-for="c in addProdGroupedCoas.others" :key="c.code" :value="c.code">{{ c.code }} - {{ c.name }}</option>
+              <option v-for="c in addProdGroupedCoas.others" :key="c.code" :value="c.code">{{ $unit(c) }}</option>
             </optgroup>
           </select>
         </div>
@@ -5880,10 +5881,10 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           <label>Kode COA Pendapatan (Per Unit · v7) *</label>
           <select v-model="resubmitForm.revenueAccountCode" class="input" required>
             <optgroup :label="resubmitGroupedCoas.unitGroupLabel">
-              <option v-for="c in resubmitGroupedCoas.primary" :key="c.code" :value="c.code">{{ c.code }} - {{ c.name }}</option>
+              <option v-for="c in resubmitGroupedCoas.primary" :key="c.code" :value="c.code">{{ $unit(c) }}</option>
             </optgroup>
             <optgroup v-if="resubmitGroupedCoas.others.length" :label="resubmitGroupedCoas.othersGroupLabel">
-              <option v-for="c in resubmitGroupedCoas.others" :key="c.code" :value="c.code">{{ c.code }} - {{ c.name }}</option>
+              <option v-for="c in resubmitGroupedCoas.others" :key="c.code" :value="c.code">{{ $unit(c) }}</option>
             </optgroup>
           </select>
         </div>

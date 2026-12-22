@@ -775,7 +775,7 @@ onMounted(loadData);
           <select v-model="recapUnitId" class="select" @change="loadUnitRecap">
             <option value="ALL">Semua Unit Bisnis PMO</option>
             <option v-for="u in unitRecapData?.units || []" :key="u.unitId" :value="u.unitId">
-              {{ u.unitCode }} - {{ u.unitName }}
+              {{ $unit(u.unitCode) }}
             </option>
           </select>
         </div>
@@ -837,7 +837,7 @@ onMounted(loadData);
           <div class="panel-header" style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px;">
             <div>
               <div style="display: flex; align-items: center; gap: 8px;">
-                <span class="doc-code">{{ unit.unitCode }}</span>
+                <span class="doc-code">{{ $unit(unit.unitCode) }}</span>
                 <h3 class="section-title" style="margin: 0;">{{ unit.unitName }}</h3>
                 <span
                   class="erp-badge"
