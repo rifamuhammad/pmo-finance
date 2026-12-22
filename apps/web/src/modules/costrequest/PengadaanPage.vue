@@ -15,7 +15,7 @@ import Drawer from 'primevue/drawer';
 import AlertBanner from '../../components/AlertBanner.vue';
 import SimilarRequestsNote from './SimilarRequestsNote.vue';
 import SpecialRequestNote, { type Shift } from './SpecialRequestNote.vue';
-import { PPH_OPTIONS, PRICE_BASIS_OPTIONS, SPEND_OPTIONS, autoTaxPreview, defaultBasis, guessSpendType, previewTax, type TaxInfo } from './pajak';
+import type { TaxInfo } from './pajak';
 import StateBanner from '../../components/StateBanner.vue';
 import CurrencyInput from '../../components/CurrencyInput.vue';
 
@@ -198,62 +198,10 @@ const selectedVendorId = ref<string | null>(null);
 const selectionReason = ref('');
 const prices = ref<Record<string, number>>({});
 const noteOpen = ref(false);
-// Pajak dihitung otomatis dari jenis belanja dan status PKP vendor. Diperiksa Manager Keuangan.
-const spendType = ref('');
-// Koreksi manual: hanya kalau hitungan otomatis tidak sesuai dokumen pajak vendor. Wajib alasan.
-const taxManual = ref(false);
-const taxManualReason = ref('');
-// Isian pajak manual (FIN-49).
-// Dasar harga vendor dan siapa yang menanggung PPh. Kosong = ikut default dari status PKP vendor.
-const priceBasis = ref('');
-const pphBorne = ref(false);
-const taxType = ref('');
-const taxRate = ref(0);
 // FIN-51: termin bayar vendor.
 const termDays = ref(14);
 // Kolom termin disembunyikan sampai Purchasing ingin mengubahnya. Terbuka sendiri kalau nilainya bukan bawaan.
 const termOpen = ref(false);
-function onTaxType() {
-  taxRate.value = PPH_OPTIONS.find((o) => o.value === taxType.value)?.rate ?? 0;
-}
-const selectedVendorIsPkp = computed<boolean | null>(() => {
-  if (!selectedVendorId.value) return null;
-  const v = vendors.value.find((x) => x.id === selectedVendorId.value);
-  return v ? v.isPkp !== false : null;
-});
-/** Tebakan sistem dari nama item dan kategori vendor. Dipakai selama Purchasing tidak memilih sendiri. */
-const spendGuess = computed(() => {
-  const v = vendors.value.find((x) => x.id === selectedVendorId.value);
-  return guessSpendType([...(proc.value?.items ?? []).map((i) => ({ from: `item "${i.name}"`, text: i.name })), { from: `kategori vendor "${v?.category ?? ''}"`, text: v?.category }]);
-});
-const effBasis = computed(() => priceBasis.value || defaultBasis(selectedVendorIsPkp.value));
-function pickBasis(v: string) {
-  priceBasis.value = v === defaultBasis(selectedVendorIsPkp.value) ? '' : v;
-}
-const effSpend = computed(() => spendType.value || spendGuess.value.type);
-const effSpendLabel = computed(() => SPEND_OPTIONS.find((o) => o.value === effSpend.value)?.label ?? effSpend.value);
-function pickSpend(v: string) {
-  spendType.value = v === spendGuess.value.type ? '' : v;
-}
-// Sebelum vendor dipilih, angka ditampilkan dengan anggapan vendor PKP supaya Purchasing langsung melihat potongannya.
-const autoResult = computed(() => autoTaxPreview(effSpend.value, selectedVendorIsPkp.value ?? true));
-/** Pajak yang berlaku di form: hasil otomatis, atau isian manual kalau mode manual aktif. */
-const effTax = computed(() =>
-  taxManual.value
-    ? { pphType: taxType.value, pphRate: taxRate.value }
-    : { pphType: autoResult.value?.pphType ?? '', pphRate: autoResult.value?.pphRate ?? 0 }
-);
-function startManualTax() {
-  taxManual.value = true;
-  if (autoResult.value) {
-    taxType.value = autoResult.value.pphType;
-    taxRate.value = autoResult.value.pphRate;
-  }
-}
-function backToAutoTax() {
-  taxManual.value = false;
-  taxManualReason.value = '';
-}
 
 const editing = computed(() => Boolean(proc.value?.actions.canEditProcurement));
 const finalTotal = computed(() =>
@@ -290,16 +238,34 @@ const formChecks = computed(() => {
       list.push('Vendor terpilih bukan penawaran termurah. Tulis alasan memilihnya, minimal 10 karakter.');
     }
   }
-  if (taxManual.value) {
-    if (!taxType.value) list.push('Isi pajak manual: PPN dan jenis PPh.');
-    else if (taxType.value !== 'NONE' && !(taxRate.value > 0)) list.push('Isi tarif PPh lebih dari 0%.');
-    if (taxManualReason.value.trim().length < 10) list.push('Tulis alasan koreksi pajak manual, minimal 10 karakter.');
-  }
   return list;
 });
-const taxPreview = computed(() => previewTax(finalTotal.value, effBasis.value, effTax.value.pphType, effTax.value.pphRate, pphBorne.value));
 
 const money = (n: number) => String(Math.round((Number(n) || 0) * 100) / 100);
+
+/**
+ * Harga final mengikuti penawaran vendor yang dipilih. Total penawaran dibagi ke item sesuai porsi
+ * estimasi pengajuan, dibulatkan ke bawah per sen supaya totalnya tidak melebihi penawaran.
+ * Purchasing tetap bisa menurunkan harga per item setelahnya (hasil negosiasi).
+ */
+function syncPricesToQuote(total?: number) {
+  const items = proc.value?.items ?? [];
+  const quoteCents = Math.round((total ?? selectedQuote.value?.totalAmount ?? 0) * 100);
+  if (!items.length || quoteCents <= 0) return;
+  const weights = items.map((i) => Math.max(0, Number(i.totalAmount) || 0));
+  const sum = weights.reduce((a, b) => a + b, 0);
+  let left = quoteCents;
+  const next: Record<string, number> = { ...prices.value };
+  items.forEach((i, idx) => {
+    const qty = Number(i.quantity) || 1;
+    const last = idx === items.length - 1;
+    const share = last ? left : Math.floor(sum > 0 ? (quoteCents * weights[idx]) / sum : quoteCents / items.length);
+    const unitCents = Math.floor(share / qty);
+    next[i.id] = unitCents / 100;
+    left -= Math.round(unitCents * qty);
+  });
+  prices.value = next;
+}
 
 async function openDetail(id: string) {
   tandai(id);
@@ -335,13 +301,6 @@ function setProcurement(p: Procurement) {
   selectedVendorId.value = p.selectedVendorId;
   selectionReason.value = p.selectionReason ?? '';
   prices.value = Object.fromEntries(p.items.map((i) => [i.id, i.unitPrice]));
-  spendType.value = p.tax.spendType ?? '';
-  taxManual.value = p.tax.manual;
-  taxManualReason.value = p.tax.manualReason ?? '';
-  priceBasis.value = p.tax.basisSet && p.tax.basis !== p.tax.defaultBasis ? p.tax.basis : '';
-  pphBorne.value = p.tax.pphBorne;
-  taxType.value = p.tax.pphType ?? '';
-  taxRate.value = p.tax.pphRate;
   termDays.value = p.paymentTermDays;
   termOpen.value = false;
 }
@@ -360,14 +319,6 @@ function procurementBody() {
     ...(selectionReason.value.trim() ? { selectionReason: selectionReason.value.trim() } : {}),
     items: (proc.value?.items ?? []).map((i) => ({ id: i.id, unitPrice: money(prices.value[i.id] ?? 0) })),
     paymentTermDays: Math.max(0, Math.min(180, Math.round(Number(termDays.value) || 0))),
-    spendType: spendType.value || null,
-    priceBasis: priceBasis.value || null,
-    pphBorne: pphBorne.value,
-    taxManual: taxManual.value,
-    ...(taxManual.value ? { taxManualReason: taxManualReason.value.trim() } : {}),
-    ...(taxManual.value && taxType.value
-      ? { tax: { ppnIncluded: effBasis.value === 'INCL_PPN', pphType: taxType.value, pphRate: taxType.value === 'NONE' ? '0' : money(taxRate.value) } }
-      : {}),
   };
 }
 
@@ -699,7 +650,7 @@ onMounted(async () => {
                   :aria-label="`Pilih vendor baris ${idx + 1}`"
                   :checked="Boolean(q.vendorId) && selectedVendorId === q.vendorId"
                   :disabled="!q.vendorId || isConflict(q.vendorId)"
-                  @change="selectedVendorId = q.vendorId"
+                  @change="selectedVendorId = q.vendorId; syncPricesToQuote(q.totalAmount)"
                 />
               </label>
               <div class="vendor-cell">
@@ -712,7 +663,12 @@ onMounted(async () => {
                 <span v-if="q.totalAmount > 0 && q.totalAmount === lowestQuote && filledQuotes > 1" class="tag tone-ok small">Termurah</span>
               </div>
               <div class="money-cell">
-                <CurrencyInput v-model="q.totalAmount" :min="0" :aria-label="`Total penawaran baris ${idx + 1}`" />
+                <CurrencyInput
+                  v-model="q.totalAmount"
+                  :min="0"
+                  :aria-label="`Total penawaran baris ${idx + 1}`"
+                  @update:model-value="(v: number) => q.vendorId && q.vendorId === selectedVendorId && syncPricesToQuote(v)"
+                />
               </div>
               <input v-model="q.quotationNumber" class="form-input" maxlength="60" placeholder="Opsional" :aria-label="`Nomor penawaran baris ${idx + 1}`" />
               <input v-model.number="q.deliveryDays" class="form-input" type="number" min="0" max="365" placeholder="-" :aria-label="`Lama kirim baris ${idx + 1}`" />
@@ -770,7 +726,7 @@ onMounted(async () => {
               <span class="step-no">2</span>
               <div>
                 <h3>Harga Final per Item ({{ proc.items.length }} item)</h3>
-                <p v-if="editing" class="section-hint">Totalnya harus sama dengan penawaran vendor yang dipilih.</p>
+                <p v-if="editing" class="section-hint">Terisi otomatis dari penawaran vendor yang dipilih. Boleh diturunkan, tidak boleh melebihi.</p>
               </div>
             </div>
           </div>
@@ -824,175 +780,18 @@ onMounted(async () => {
           </div>
         </div>
 
-        <!-- 3. Pajak (FIN-49) -->
+        <!-- 3. Termin bayar. Pajak (PPN dan PPh) ditentukan Bendahara saat mencatat pembayaran. -->
         <div class="drawer-section">
           <div class="section-header-custom">
             <div class="section-title-wrap">
               <span class="step-no">3</span>
               <div>
-                <h3>Pajak dan Termin Bayar</h3>
-                <p class="section-hint">
-                  Sistem menghitung pajak sendiri dari item dan vendor terpilih, lalu Manager Keuangan memeriksanya. PPh dipotong dari DPP,
-                  jadi yang ditransfer Bendahara ke vendor adalah nilai bersih.
-                </p>
-              </div>
-            </div>
-            <span v-if="!editing && proc.tax.checkedByName" class="tag tone-ok small">Diperiksa {{ proc.tax.checkedByName }}</span>
-          </div>
-          <!-- Panel pajak: ringkasan otomatis di atas, tiga pilihan di bawah. Form manual hanya lewat tombol Koreksi manual. -->
-          <div v-if="editing" class="tax-panel" :class="{ manual: taxManual }">
-            <div class="tax-panel-head">
-              <span v-if="!taxManual" class="tax-auto-badge"><i class="pi pi-bolt" aria-hidden="true"></i> Otomatis</span>
-              <span v-else class="tax-auto-badge warn"><i class="pi pi-exclamation-triangle" aria-hidden="true"></i> Manual</span>
-              <div class="tax-panel-sum">
-                <strong>
-                  {{ effSpendLabel }}
-                  <span class="tax-auto-dot">·</span>
-                  {{ effBasis === 'NON_PKP' ? 'Tanpa PPN' : effBasis === 'EXCL_PPN' ? 'PPN 11% ditambah' : 'PPN 11% termasuk' }}
-                  <span class="tax-auto-dot">·</span>
-                  <template v-if="effTax.pphType && effTax.pphType !== 'NONE'">
-                    {{ (PPH_OPTIONS.find((o) => o.value === effTax.pphType)?.label ?? '').replace(/ \(.*\)$/, '') }} {{ effTax.pphRate.toLocaleString('id-ID') }}%{{ pphBorne ? ' ditanggung PMO' : '' }}
-                  </template>
-                  <template v-else>Tanpa PPh</template>
-                </strong>
-                <span class="tax-panel-why">
-                  <template v-if="taxManual">PPh diisi manual oleh Purchasing.</template>
-                  <template v-else-if="spendType">Jenis belanja dipilih Purchasing.</template>
-                  <template v-else-if="spendGuess.from">Jenis belanja terdeteksi dari {{ spendGuess.from }}.</template>
-                  <template v-else>Tidak ada item jasa atau sewa, jadi dihitung sebagai barang.</template>
-                  {{ selectedVendorIsPkp === null ? 'Vendor belum dipilih, sementara dianggap PKP.' : '' }}
-                </span>
-              </div>
-              <button v-if="!taxManual" type="button" class="tax-manual-btn" @click="startManualTax">
-                <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
-                Koreksi manual
-              </button>
-            </div>
-
-            <div class="tax-opts">
-              <div v-if="!taxManual" class="tax-opt-row">
-                <span class="tax-opt-label">Jenis belanja</span>
-                <div class="seg" role="radiogroup" aria-label="Jenis belanja">
-                  <button
-                    v-for="o in SPEND_OPTIONS"
-                    :key="o.value"
-                    type="button"
-                    role="radio"
-                    class="seg-btn"
-                    :class="{ active: effSpend === o.value }"
-                    :aria-checked="effSpend === o.value"
-                    @click="pickSpend(o.value)"
-                  >
-                    {{ o.label }}<span v-if="o.value === spendGuess.type" class="seg-hint">saran</span>
-                  </button>
-                </div>
-              </div>
-              <div class="tax-opt-row">
-                <span class="tax-opt-label">Harga vendor</span>
-                <div class="seg" role="radiogroup" aria-label="Dasar harga vendor">
-                  <button
-                    v-for="o in PRICE_BASIS_OPTIONS"
-                    :key="o.value"
-                    type="button"
-                    role="radio"
-                    class="seg-btn"
-                    :class="{ active: effBasis === o.value }"
-                    :aria-checked="effBasis === o.value"
-                    :title="o.hint"
-                    @click="pickBasis(o.value)"
-                  >
-                    {{ o.label }}
-                  </button>
-                </div>
-              </div>
-              <div class="tax-opt-row">
-                <span class="tax-opt-label">PPh</span>
-                <div class="seg" role="radiogroup" aria-label="Penanggung PPh">
-                  <button type="button" role="radio" class="seg-btn" :class="{ active: !pphBorne }" :aria-checked="!pphBorne" @click="pphBorne = false">Dipotong dari pembayaran</button>
-                  <button type="button" role="radio" class="seg-btn" :class="{ active: pphBorne }" :aria-checked="pphBorne" @click="pphBorne = true">Ditanggung PMO</button>
-                </div>
-              </div>
-            </div>
-
-            <p v-if="effBasis === 'EXCL_PPN' || pphBorne" class="tax-opt-note">
-              <i class="pi pi-info-circle" aria-hidden="true"></i>
-              Beban ke pagu {{ formatRupiah(taxPreview.beban) }}, lebih besar {{ formatRupiah(taxPreview.beban - taxPreview.price) }} dari harga vendor karena
-              {{ effBasis === 'EXCL_PPN' && pphBorne ? 'PPN ditambah di atas harga dan PPh ditanggung PMO' : effBasis === 'EXCL_PPN' ? 'PPN ditambah di atas harga' : 'PPh ditanggung PMO' }}.
-            </p>
-          </div>
-
-          <!-- Mode manual: hanya kalau hitungan otomatis tidak sesuai dokumen pajak vendor -->
-          <div v-if="editing && taxManual" class="tax-manual">
-            <div class="tax-manual-head">
-              <div>
-                <strong><i class="pi pi-exclamation-triangle" aria-hidden="true"></i> Pajak dikoreksi manual</strong>
-                <p>
-                  Pakai hanya kalau hitungan otomatis tidak sesuai faktur atau dokumen pajak vendor. Alasan wajib diisi, dan Manager Keuangan
-                  melihat koreksi ini saat memeriksa.
-                  <template v-if="autoResult">Hitungan otomatis: {{ autoResult.ppnIncluded ? 'PPN 11%' : 'tanpa PPN' }}, {{ autoResult.pphLabel }} {{ autoResult.pphRate.toLocaleString('id-ID') }}%.</template>
-                </p>
-              </div>
-              <button type="button" class="link-btn" @click="backToAutoTax">Kembali ke otomatis</button>
-            </div>
-            <div class="tax-form">
-              <div class="field">
-                <label class="form-label" for="pgd-pph">PPh yang dipotong</label>
-                <select id="pgd-pph" v-model="taxType" class="form-input" @change="onTaxType">
-                  <option value="" disabled>Pilih jenis PPh</option>
-                  <option v-for="o in PPH_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
-                </select>
-              </div>
-              <div v-if="taxType && taxType !== 'NONE'" class="field tax-rate">
-                <label class="form-label" for="pgd-pph-rate">Tarif PPh (%)</label>
-                <input id="pgd-pph-rate" v-model.number="taxRate" type="number" min="0" max="99" step="0.01" class="form-input" />
-              </div>
-              <div class="field tax-reason">
-                <label class="form-label" for="pgd-tax-reason">Alasan koreksi</label>
-                <textarea
-                  id="pgd-tax-reason"
-                  v-model="taxManualReason"
-                  class="form-input"
-                  rows="2"
-                  maxlength="500"
-                  placeholder="Contoh: faktur pajak vendor mencantumkan PPh 23, bukan PPh 22."
-                ></textarea>
+                <h3>Termin Bayar</h3>
+                <p class="section-hint">Pajak tidak diisi di sini. Bendahara menentukan PPN dan PPh saat mencatat pembayaran.</p>
               </div>
             </div>
           </div>
-
-          <p v-if="!editing && !proc.tax.filled" class="hint-text">Pajak belum dihitung. Purchasing belum memilih jenis belanja.</p>
-          <div v-if="!editing && proc.tax.filled && proc.tax.manual" class="tax-manual-note">
-            <strong><i class="pi pi-exclamation-triangle" aria-hidden="true"></i> Pajak dikoreksi manual oleh Purchasing</strong>
-            <span>Alasan: {{ proc.tax.manualReason || '-' }}</span>
-            <span v-if="proc.tax.auto">
-              Hitungan otomatis: {{ proc.tax.auto.ppnIncluded ? 'PPN 11%' : 'tanpa PPN' }}, {{ proc.tax.auto.pphLabel }} {{ proc.tax.auto.pphRate.toLocaleString('id-ID') }}%.
-            </span>
-          </div>
-          <p v-else-if="!editing && proc.tax.filled && proc.tax.spendLabel" class="hint-text">
-            <span class="tag tone-ok small">Otomatis</span> Jenis belanja: <strong>{{ proc.tax.spendLabel }}</strong>
-          </p>
           <p v-if="!editing" class="hint-text">Termin bayar vendor: <strong>{{ proc.paymentTermDays }} hari</strong> setelah disahkan GM.</p>
-          <p v-if="!editing && proc.tax.filled" class="hint-text">
-            {{ proc.tax.basisLabel }}<template v-if="proc.tax.pphBorne"> · PPh ditanggung PMO</template>
-          </p>
-
-          <div v-if="editing ? effTax.pphType : proc.tax.filled" class="tax-grid">
-            <div><span class="box-label">DPP</span><strong>{{ formatRupiah(editing ? taxPreview.dpp : proc.tax.dpp) }}</strong></div>
-            <div>
-              <span class="box-label">PPN {{ (editing ? effBasis : proc.tax.basis) === 'NON_PKP' ? '(tidak ada)' : '11%' }}</span>
-              <strong>{{ formatRupiah(editing ? taxPreview.ppn : proc.tax.ppn) }}</strong>
-            </div>
-            <div>
-              <span class="box-label">{{ editing ? PPH_OPTIONS.find((o) => o.value === effTax.pphType)?.label : proc.tax.pphLabel }}{{ (editing ? effTax.pphType : proc.tax.pphType) !== 'NONE' ? ` ${(editing ? effTax.pphRate : proc.tax.pphRate).toLocaleString('id-ID')}%` : '' }}</span>
-              <strong>{{ formatRupiah(editing ? taxPreview.pph : proc.tax.pph) }}</strong>
-            </div>
-            <div class="net">
-              <span class="box-label">Dibayar ke vendor</span><strong>{{ formatRupiah(editing ? taxPreview.net : proc.tax.net) }}</strong>
-              <span v-if="editing ? pphBorne || effBasis === 'EXCL_PPN' : proc.tax.pphBorne || proc.tax.basis === 'EXCL_PPN'" class="net-sub">
-                Beban PMO {{ formatRupiah(editing ? taxPreview.beban : proc.tax.beban) }}
-              </span>
-            </div>
-          </div>
           <!-- Termin bayar = batas waktu bayar ke vendor sejak disahkan GM (bukan cicilan). Opsional, default 14 hari. -->
           <div v-if="editing" class="term-row">
             <i class="pi pi-calendar" aria-hidden="true"></i>
@@ -1291,69 +1090,15 @@ onMounted(async () => {
 .compare-bar.warn { background: #fffbeb; border-color: #fef3c7; color: #b45309; }
 .compare-bar.bad { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
 .compare-note { font-size: 0.74rem; font-weight: 500; }
-.tax-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; }
-.tax-form .field { flex: 1 1 220px; }
-.tax-form .tax-rate { flex: 0 1 140px; }
-.tax-check { display: inline-flex; align-items: center; gap: 8px; font-size: 0.84rem; color: #0f172a; height: 36px; flex: 1 1 100%; }
-.tax-auto { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px; background: linear-gradient(135deg, #f0fdf4 0%, #f7fefa 100%); border: 1px solid #bbf7d0; }
-.tax-panel { display: flex; flex-direction: column; border-radius: 14px; border: 1px solid #bbf7d0; background: #fff; overflow: hidden; }
-.tax-panel.manual { border-color: #fcd34d; }
-.tax-panel-head { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; background: linear-gradient(135deg, #f0fdf4 0%, #f7fefa 100%); border-bottom: 1px solid #dcfce7; }
-.tax-panel.manual .tax-panel-head { background: linear-gradient(135deg, #fffbeb 0%, #fffdf5 100%); border-bottom-color: #fef3c7; }
-.tax-panel-sum { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
-.tax-panel-sum strong { font-size: 0.92rem; font-weight: 600; color: #064e3b; line-height: 1.4; }
-.tax-panel.manual .tax-panel-sum strong { color: #78350f; }
-.tax-panel-why { font-size: 0.78rem; color: #4b6b5c; line-height: 1.5; }
-.tax-auto-badge.warn { background: #f59e0b; }
-.tax-opts { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; }
-.seg-hint { margin-left: 6px; padding: 1px 5px; border-radius: 4px; background: #dcfce7; color: #047857; font-size: 0.62rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; vertical-align: 1px; }
-.tax-opt-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.tax-opt-label { width: 104px; flex: none; font-size: 0.78rem; font-weight: 600; color: #475569; }
-.seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 10px; background: #e9eef5; }
-.seg-btn { height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: #475569; font-size: 0.8rem; font-weight: 500; cursor: pointer; transition: background 0.15s, color 0.15s, box-shadow 0.15s; }
-.seg-btn:hover:not(.active) { color: #0f172a; }
-.seg-btn.active { background: #fff; color: #034693; font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.12); }
-.tax-opt-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; padding: 10px 16px; border-top: 1px dashed #fde68a; background: #fffbeb; font-size: 0.78rem; color: #92400e; line-height: 1.5; }
-.tax-opt-note .pi { margin-top: 3px; font-size: 0.75rem; }
-.net-sub { font-size: 0.72rem; color: #64748b; }
 .term-row { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; font-size: 0.82rem; color: #475569; }
 .term-row .pi { color: #94a3b8; }
 .term-row strong { color: #0f172a; }
 .term-row .form-label { margin: 0; }
 .term-input { display: inline-flex; align-items: center; gap: 8px; font-size: 0.82rem; color: #64748b; }
 .term-input .form-input { width: 84px; }
-.tax-auto-main { display: flex; align-items: flex-start; gap: 12px; flex: 1 1 360px; min-width: 0; }
-.tax-auto-badge { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 24px; padding: 0 9px; border-radius: 999px; background: #10b981; color: #fff; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.02em; }
-.tax-auto-badge .pi { font-size: 0.7rem; }
-.tax-auto-lines { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.tax-auto-title { font-size: 0.92rem; font-weight: 600; color: #064e3b; line-height: 1.4; }
-.tax-auto-dot { margin: 0 4px; color: #6ee7b7; }
-.tax-auto-why { font-size: 0.78rem; color: #3f6b57; line-height: 1.5; }
 .tax-link { margin-left: 4px; padding: 0; border: 0; background: none; color: #034693; font-size: 0.78rem; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
-.spend-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.spend-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 999px; border: 1px solid #d1fae5; background: #fff; color: #065f46; font-size: 0.78rem; font-weight: 500; cursor: pointer; }
-.spend-chip:hover { border-color: #6ee7b7; }
-.spend-chip.active { border-color: #059669; background: #059669; color: #fff; }
-.spend-chip-hint { font-size: 0.66rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.75; }
-.tax-auto-text { flex: 1 1 320px; font-size: 0.84rem; color: #14532d; line-height: 1.5; }
-.tax-auto-text .tag { margin-right: 6px; }
-.tax-manual-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid #fcd34d; background: #fffbeb; color: #b45309; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
-.tax-manual-btn:hover { background: #fef3c7; }
-.tax-manual { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; border-radius: 12px; background: #fffbeb; border: 1px solid #fcd34d; }
-.tax-manual-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.tax-manual-head strong { font-size: 0.86rem; color: #92400e; }
-.tax-manual-head p { margin: 4px 0 0; font-size: 0.8rem; color: #78350f; line-height: 1.5; }
-.tax-manual .tax-reason { flex: 1 1 100%; }
-.tax-manual textarea { resize: vertical; min-height: 56px; }
 .link-btn { border: none; background: none; padding: 0; color: #034693; font-size: 0.8rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .link-btn:hover { text-decoration: underline; }
-.tax-manual-note { display: flex; flex-direction: column; gap: 3px; padding: 10px 14px; border-radius: 12px; background: #fffbeb; border: 1px solid #fcd34d; font-size: 0.82rem; color: #78350f; }
-.tax-manual-note strong { color: #92400e; }
-.tax-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 12px 16px; border-radius: 14px; background: #f8fafc; border: 1px solid #e2e8f0; color: #334155; }
-.tax-grid > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.tax-grid strong { font-size: 0.95rem; font-weight: 700; color: #0f172a; font-variant-numeric: tabular-nums; }
-.tax-grid .net strong { color: #034693; }
-@media (max-width: 680px) { .tax-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .total-line { display: flex; justify-content: flex-end; align-items: baseline; gap: 16px; padding: 4px 14px 0; font-size: 0.85rem; color: #64748b; }
 .total-line strong { font-size: 1.05rem; font-weight: 800; color: #0f172a; }
 

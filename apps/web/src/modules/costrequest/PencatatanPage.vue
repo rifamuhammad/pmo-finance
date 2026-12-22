@@ -1,9 +1,10 @@
 <script setup lang="ts">
 /**
  * FIN-27 Pencatatan Pengeluaran.
- * Bendahara mencatat pembayaran pengadaan yang sudah disahkan GM PMO: rekening sumber (penerima block grant),
- * tanggal bayar, dan nomor bukti. Nominal sama dengan harga final. Saat dicatat, komitmen DRAUK menjadi realisasi
- * dan jurnal diposting. Pembayaran bisa dibatalkan dengan alasan. Server tetap memeriksa izin dan aturannya.
+ * Bendahara mencatat pembayaran pengadaan yang sudah disahkan GM PMO: pajak (PPN dan PPh), rekening sumber
+ * (penerima block grant), tanggal bayar, dan nomor bukti. Pajak ditentukan Bendahara di sini, bukan oleh Purchasing
+ * (21 Des 2026). Saat dicatat, komitmen DRAUK menjadi realisasi dan jurnal diposting. Pembayaran bisa dibatalkan
+ * dengan alasan. Server tetap memeriksa izin dan menghitung ulang pajaknya.
  */
 import { useRoute } from 'vue-router';
 import { useSorot } from '../../composables/useSorot';
@@ -13,7 +14,7 @@ import { formatRupiah, formatDateTime, formatDate } from '../../utils/format';
 import Drawer from 'primevue/drawer';
 import AlertBanner from '../../components/AlertBanner.vue';
 import StateBanner from '../../components/StateBanner.vue';
-import type { TaxInfo } from './pajak';
+import { PPH_OPTIONS, PRICE_BASIS_OPTIONS, SPEND_OPTIONS, previewTax, spreadExtra, type TaxInfo } from './pajak';
 
 interface Row {
   id: string;
@@ -46,9 +47,14 @@ interface Payment {
   status: string;
   amount: number;
   today: string;
-  lines: { accountCode: string; description: string; amount: number }[];
+  lines: { lineId: string; accountCode: string; description: string; amount: number }[];
   // FIN-49
   tax: TaxInfo;
+  /** Harga final sebelum pajak, per item untuk pratinjau beban per pos. */
+  price: number;
+  items: { lineId: string; base: number }[];
+  /** Isian awal form pajak: tersimpan, tebakan dari item dan vendor, atau tanpa pajak (fixed cost). */
+  taxForm: { spendType: string | null; priceBasis: string; pphType: string; pphRate: number; pphBorne: boolean; source: 'saved' | 'guess' | 'none'; guessFrom: string | null };
   pphLine: { accountCode: string; amount: number } | null;
   accounts: BankOption[];
   vendor: { id: string; code: string; name: string; bankName?: string | null; bankAccountNo?: string | null; bankAccountHolder?: string | null } | null;
@@ -156,8 +162,56 @@ const form = ref({ bankAccountId: '', paidAt: '', paymentRef: '', note: '' });
 const noteMode = ref<'' | 'return' | 'void'>('');
 const noteText = ref('');
 
+// Pajak pengadaan, ditentukan Bendahara sebelum mencatat pembayaran.
+const tax = ref({ spendType: '' as string, priceBasis: 'NON_PKP', pphType: 'NONE', pphRate: 0, pphBorne: false });
+function pickSpend(v: string) {
+  tax.value.spendType = v;
+  const pph = SPEND_OPTIONS.find((o) => o.value === v)?.pphType;
+  if (pph) {
+    tax.value.pphType = pph;
+    tax.value.pphRate = PPH_OPTIONS.find((o) => o.value === pph)?.rate ?? 0;
+  }
+}
+function onPphType() {
+  tax.value.pphRate = PPH_OPTIONS.find((o) => o.value === tax.value.pphType)?.rate ?? 0;
+  if (tax.value.pphType === 'NONE') tax.value.pphBorne = false;
+}
+const editingTax = computed(() => Boolean(pay.value?.actions.canRecord));
+const preview = computed(() =>
+  previewTax(pay.value?.price ?? 0, tax.value.priceBasis, tax.value.pphType, tax.value.pphType === 'NONE' ? 0 : Number(tax.value.pphRate) || 0, tax.value.pphBorne)
+);
+/** Tambahan beban di atas harga final (PPN di atas harga, PPh ditanggung PMO). Dibebankan ke pos DRAUK saat dicatat. */
+const extraBeban = computed(() => Math.round((preview.value.beban - preview.value.price) * 100) / 100);
+/** Nominal ke vendor: pratinjau selama Bendahara mengisi pajak, nilai tersimpan setelah dibayar. */
+const netAmount = computed(() => (editingTax.value ? preview.value.net : pay.value?.amount ?? 0));
+const pphLabelOf = (v: string) => (PPH_OPTIONS.find((o) => o.value === v)?.label ?? '').replace(/ \(.*\)$/, '');
+/** Baris jurnal per pos DRAUK, dengan tambahan beban pajak dibagi sebanding harga item seperti di server. */
+const linesView = computed(() => {
+  const p = pay.value;
+  if (!p) return [];
+  if (!editingTax.value) return p.lines;
+  const shares = spreadExtra(p.items.map((i) => i.base), extraBeban.value);
+  const per = new Map<string, number>();
+  p.items.forEach((i, k) => per.set(i.lineId, Math.round(((per.get(i.lineId) ?? 0) + i.base + shares[k]) * 100) / 100));
+  return p.lines.map((l) => ({ ...l, amount: per.get(l.lineId) ?? l.amount }));
+});
+const pphLineView = computed(() => {
+  const p = pay.value;
+  if (!p) return null;
+  if (!editingTax.value) return p.pphLine ? { ...p.pphLine, label: p.tax.pphLabel ?? '', rate: p.tax.pphRate, dpp: p.tax.dpp } : null;
+  const code = PPH_OPTIONS.find((o) => o.value === tax.value.pphType)?.accountCode;
+  return code && preview.value.pph > 0
+    ? { accountCode: code, amount: preview.value.pph, label: pphLabelOf(tax.value.pphType), rate: Number(tax.value.pphRate) || 0, dpp: preview.value.dpp }
+    : null;
+});
+
 const formChecks = computed(() => {
   const list: string[] = [];
+  if (editingTax.value && tax.value.pphType !== 'NONE') {
+    const r = Number(tax.value.pphRate);
+    if (!(r > 0)) list.push('Isi tarif PPh lebih dari 0%.');
+    else if (!/^\d{1,2}(\.\d{1,2})?$/.test(String(r))) list.push('Tarif PPh berupa persen di bawah 100, maksimal 2 angka di belakang koma.');
+  }
   if (!form.value.bankAccountId) list.push('Pilih rekening sumber pembayaran.');
   if (!form.value.paidAt) list.push('Isi tanggal bayar.');
   else if (pay.value && form.value.paidAt > pay.value.today) list.push('Tanggal bayar tidak boleh setelah hari ini.');
@@ -181,6 +235,8 @@ async function openDetail(id: string) {
       paymentRef: '',
       note: '',
     };
+    const t = pay.value?.taxForm;
+    if (t) tax.value = { spendType: t.spendType ?? '', priceBasis: t.priceBasis, pphType: t.pphType, pphRate: t.pphRate, pphBorne: t.pphBorne };
     detailOpen.value = true;
   } catch (err) {
     errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal membuka pengeluaran.';
@@ -196,8 +252,15 @@ async function record() {
       bankAccountId: form.value.bankAccountId,
       paidAt: form.value.paidAt,
       paymentRef: form.value.paymentRef.trim(),
-      amount: String(pay.value.amount),
+      amount: String(Math.round(netAmount.value * 100) / 100),
       ...(form.value.note.trim() ? { note: form.value.note.trim() } : {}),
+      tax: {
+        spendType: tax.value.spendType || null,
+        priceBasis: tax.value.priceBasis,
+        pphType: tax.value.pphType,
+        pphRate: tax.value.pphType === 'NONE' ? '0' : String(Math.round((Number(tax.value.pphRate) || 0) * 100) / 100),
+        pphBorne: tax.value.pphType !== 'NONE' && tax.value.pphBorne,
+      },
     });
     notice.value = `Pembayaran ${pay.value.docNumber} dicatat. Sisa anggaran unit sudah berkurang dan jurnal diposting.`;
     detailOpen.value = false;
@@ -259,7 +322,7 @@ onMounted(async () => {
       <div>
         <h1 class="page-title">Pembayaran</h1>
         <p class="page-subtitle">
-          Bendahara mencatat pembayaran pengadaan yang sudah disahkan GM PMO. Pembayaran mengurangi sisa anggaran unit dan langsung membuat jurnal.
+          Bendahara menentukan pajak dan mencatat pembayaran pengadaan yang sudah disahkan GM PMO. Pembayaran mengurangi sisa anggaran unit dan langsung membuat jurnal.
         </p>
       </div>
       <button type="button" class="ghost-btn" :disabled="loading" @click="load">
@@ -403,11 +466,17 @@ onMounted(async () => {
         <div class="drawer-kpi-grid">
           <div class="dropx-kpi-card mini kpi-grad-navy">
             <span class="kpi-label">Nominal Dibayar</span>
-            <div class="kpi-value">{{ formatRupiah(pay.amount) }}</div>
-            <span class="kpi-foot">
+            <div class="kpi-value">{{ formatRupiah(netAmount) }}</div>
+            <span v-if="editingTax" class="kpi-foot">
+              <template v-if="preview.pph > 0 && tax.pphBorne">Tagihan vendor penuh. {{ pphLabelOf(tax.pphType) }} {{ formatRupiah(preview.pph) }} ditanggung PMO</template>
+              <template v-else-if="preview.pph > 0">Tagihan {{ formatRupiah(preview.total) }} dikurangi {{ pphLabelOf(tax.pphType) }} {{ formatRupiah(preview.pph) }}</template>
+              <template v-else-if="preview.total !== preview.price">Harga final ditambah PPN {{ formatRupiah(preview.ppn) }}</template>
+              <template v-else>Sama dengan harga final yang disahkan GM</template>
+            </span>
+            <span v-else class="kpi-foot">
               <template v-if="pay.tax.pph > 0 && pay.tax.pphBorne">Tagihan vendor penuh. {{ pay.tax.pphLabel }} {{ formatRupiah(pay.tax.pph) }} ditanggung PMO</template>
               <template v-else-if="pay.tax.pph > 0">Tagihan {{ formatRupiah(pay.tax.total) }} dikurangi {{ pay.tax.pphLabel }} {{ formatRupiah(pay.tax.pph) }}</template>
-              <template v-else>Sama dengan harga final yang disahkan GM</template>
+              <template v-else>Sama dengan tagihan vendor</template>
             </span>
           </div>
           <div class="dropx-kpi-card mini kpi-grad-emerald">
@@ -443,15 +512,127 @@ onMounted(async () => {
               <dd>{{ pay.payment.bankAccount ? `${pay.payment.bankAccount.bankName} ${pay.payment.bankAccount.accountNumberMasked}` : '-' }}</dd>
             </div>
             <div><dt>Jurnal</dt><dd>{{ pay.payment.journal?.journalNumber ?? '-' }}</dd></div>
+            <div>
+              <dt>Pajak</dt>
+              <dd>
+                {{ pay.tax.basisLabel }} ·
+                {{ pay.tax.pph > 0 ? `${pay.tax.pphLabel} ${pay.tax.pphRate.toLocaleString('id-ID')}%${pay.tax.pphBorne ? ' ditanggung PMO' : ''}` : 'Tanpa PPh' }}
+              </dd>
+            </div>
+            <div><dt>Pajak ditentukan oleh</dt><dd>{{ pay.tax.checkedByName ?? '-' }}</dd></div>
             <div><dt>Dicatat pada</dt><dd>{{ pay.payment.recordedAt ? formatDateTime(pay.payment.recordedAt) : '-' }}</dd></div>
           </dl>
+        </div>
+
+        <!-- Pajak: ditentukan Bendahara, bukan Purchasing -->
+        <div v-if="editingTax" class="drawer-section">
+          <div class="section-header-custom">
+            <div class="section-title-wrap">
+              <span class="step-no">1</span>
+              <div>
+                <h3>Pajak</h3>
+                <p class="section-hint">
+                  Cocokkan dengan faktur dan dokumen pajak vendor. PPh dihitung dari DPP. Harga final dari Purchasing
+                  {{ formatRupiah(pay.price) }}.
+                </p>
+              </div>
+            </div>
+          </div>
+          <div class="tax-panel">
+            <div class="tax-panel-head">
+              <div class="tax-panel-sum">
+                <strong>
+                  {{ tax.priceBasis === 'NON_PKP' ? 'Tanpa PPN' : tax.priceBasis === 'EXCL_PPN' ? 'PPN 11% ditambah' : 'PPN 11% termasuk' }}
+                  <span class="tax-dot">·</span>
+                  <template v-if="tax.pphType !== 'NONE'">{{ pphLabelOf(tax.pphType) }} {{ (Number(tax.pphRate) || 0).toLocaleString('id-ID') }}%{{ tax.pphBorne ? ' ditanggung PMO' : ' dipotong' }}</template>
+                  <template v-else>Tanpa PPh</template>
+                </strong>
+                <span class="tax-panel-why">
+                  <template v-if="pay.taxForm.source === 'guess'">Saran sistem dari {{ pay.taxForm.guessFrom ?? 'item pengadaan' }} dan status PKP vendor. Ubah kalau tidak sesuai faktur.</template>
+                  <template v-else-if="pay.taxForm.source === 'saved'">Terisi dari pajak yang tersimpan sebelumnya.</template>
+                  <template v-else>Tanpa vendor, jadi awalnya tanpa pajak. Isi kalau tagihannya kena pajak.</template>
+                </span>
+              </div>
+            </div>
+            <div class="tax-opts">
+              <div class="tax-opt-row">
+                <span class="tax-opt-label">Jenis belanja</span>
+                <div class="seg" role="radiogroup" aria-label="Jenis belanja">
+                  <button
+                    v-for="o in SPEND_OPTIONS"
+                    :key="o.value"
+                    type="button"
+                    role="radio"
+                    class="seg-btn"
+                    :class="{ active: tax.spendType === o.value }"
+                    :aria-checked="tax.spendType === o.value"
+                    @click="pickSpend(o.value)"
+                  >
+                    {{ o.label }}
+                  </button>
+                </div>
+              </div>
+              <div class="tax-opt-row">
+                <span class="tax-opt-label">Harga vendor</span>
+                <div class="seg" role="radiogroup" aria-label="Dasar harga vendor">
+                  <button
+                    v-for="o in PRICE_BASIS_OPTIONS"
+                    :key="o.value"
+                    type="button"
+                    role="radio"
+                    class="seg-btn"
+                    :class="{ active: tax.priceBasis === o.value }"
+                    :aria-checked="tax.priceBasis === o.value"
+                    :title="o.hint"
+                    @click="tax.priceBasis = o.value"
+                  >
+                    {{ o.label }}
+                  </button>
+                </div>
+              </div>
+              <div class="tax-opt-row">
+                <label class="tax-opt-label" for="pct-pph">Jenis PPh</label>
+                <div class="tax-pph">
+                  <select id="pct-pph" v-model="tax.pphType" class="form-input" @change="onPphType">
+                    <option v-for="o in PPH_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                  </select>
+                  <template v-if="tax.pphType !== 'NONE'">
+                    <input id="pct-pph-rate" v-model.number="tax.pphRate" type="number" min="0.01" max="99.99" step="0.01" class="form-input tax-rate" aria-label="Tarif PPh (%)" />
+                    <span class="tax-pct">%</span>
+                  </template>
+                </div>
+              </div>
+              <div v-if="tax.pphType !== 'NONE'" class="tax-opt-row">
+                <span class="tax-opt-label">PPh</span>
+                <div class="seg" role="radiogroup" aria-label="Penanggung PPh">
+                  <button type="button" role="radio" class="seg-btn" :class="{ active: !tax.pphBorne }" :aria-checked="!tax.pphBorne" @click="tax.pphBorne = false">Dipotong dari pembayaran</button>
+                  <button type="button" role="radio" class="seg-btn" :class="{ active: tax.pphBorne }" :aria-checked="tax.pphBorne" @click="tax.pphBorne = true">Ditanggung PMO</button>
+                </div>
+              </div>
+            </div>
+            <p v-if="extraBeban > 0" class="tax-opt-note">
+              <i class="pi pi-info-circle" aria-hidden="true"></i>
+              Beban ke pagu jadi {{ formatRupiah(preview.beban) }}, lebih besar {{ formatRupiah(extraBeban) }} dari harga final karena
+              {{ tax.priceBasis === 'EXCL_PPN' && tax.pphBorne && preview.pph > 0 ? 'PPN ditambah di atas harga dan PPh ditanggung PMO' : tax.priceBasis === 'EXCL_PPN' ? 'PPN ditambah di atas harga' : 'PPh ditanggung PMO' }}.
+              Tambahannya dibebankan ke pos DRAUK saat pembayaran dicatat, jadi sisa dananya harus cukup.
+            </p>
+          </div>
+          <div class="tax-grid">
+            <div><span class="box-label">DPP</span><strong>{{ formatRupiah(preview.dpp) }}</strong></div>
+            <div><span class="box-label">PPN {{ tax.priceBasis === 'NON_PKP' ? '(tidak ada)' : '11%' }}</span><strong>{{ formatRupiah(preview.ppn) }}</strong></div>
+            <div><span class="box-label">{{ tax.pphType === 'NONE' ? 'PPh' : `${pphLabelOf(tax.pphType)} ${(Number(tax.pphRate) || 0).toLocaleString('id-ID')}%` }}</span><strong>{{ formatRupiah(preview.pph) }}</strong></div>
+            <div class="net">
+              <span class="box-label">Dibayar ke vendor</span><strong>{{ formatRupiah(preview.net) }}</strong>
+              <span v-if="extraBeban > 0" class="net-sub">Beban PMO {{ formatRupiah(preview.beban) }}</span>
+            </div>
+          </div>
         </div>
 
         <!-- Form pencatatan -->
         <div v-if="pay.actions.canRecord" class="drawer-section">
           <div class="section-header-custom">
             <div class="section-title-wrap">
-              <span class="step-no">1</span>
+              <span class="step-no">2</span>
               <div>
                 <h3>Catat Pembayaran</h3>
                 <p class="section-hint">Rekening sumber hanya rekening yang menerima dana block grant untuk DRAUK ini.</p>
@@ -477,7 +658,8 @@ onMounted(async () => {
             </div>
             <div class="field">
               <span class="form-label">Nominal</span>
-              <div class="locked-amount"><i class="pi pi-lock"></i> {{ formatRupiah(pay.amount) }}</div>
+              <div class="locked-amount"><i class="pi pi-lock"></i> {{ formatRupiah(netAmount) }}</div>
+              <span class="field-hint">Dari harga final dan pajak di atas</span>
             </div>
             <div class="field">
               <label class="form-label" for="pct-note">Catatan (opsional)</label>
@@ -491,10 +673,10 @@ onMounted(async () => {
         <div class="drawer-section">
           <div class="section-header-custom">
             <div class="section-title-wrap">
-              <span class="step-no">{{ pay.actions.canRecord ? 2 : 1 }}</span>
+              <span class="step-no">{{ pay.actions.canRecord ? 3 : 1 }}</span>
               <div>
                 <h3>Pos DRAUK yang Dibebani</h3>
-                <p class="section-hint">Jurnal mendebit akun beban tiap pos dan mengkredit akun rekening sumber.</p>
+                <p class="section-hint">Jurnal mendebit akun beban tiap pos, mengkredit rekening sumber, dan mencatat PPh yang dipotong sebagai utang pajak.</p>
               </div>
             </div>
           </div>
@@ -509,7 +691,7 @@ onMounted(async () => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="l in pay.lines" :key="l.accountCode + l.description">
+                <tr v-for="l in linesView" :key="l.accountCode + l.description">
                   <td class="doc-no">{{ l.accountCode }}</td>
                   <td>{{ l.description }}</td>
                   <td class="money-col">{{ formatRupiah(l.amount) }}</td>
@@ -519,13 +701,13 @@ onMounted(async () => {
                   <td class="doc-no">{{ (pay.payment?.bankAccount ?? selectedAccount)?.glAccountCode ?? '...' }}</td>
                   <td>Rekening sumber</td>
                   <td class="money-col">-</td>
-                  <td class="money-col">{{ formatRupiah(pay.amount) }}</td>
+                  <td class="money-col">{{ formatRupiah(netAmount) }}</td>
                 </tr>
-                <tr v-if="pay.pphLine">
-                  <td class="doc-no">{{ pay.pphLine.accountCode }}</td>
-                  <td>Utang {{ pay.tax.pphLabel }} ({{ pay.tax.pphRate.toLocaleString('id-ID') }}% dari DPP {{ formatRupiah(pay.tax.dpp) }})</td>
+                <tr v-if="pphLineView">
+                  <td class="doc-no">{{ pphLineView.accountCode }}</td>
+                  <td>Utang {{ pphLineView.label }} ({{ pphLineView.rate.toLocaleString('id-ID') }}% dari DPP {{ formatRupiah(pphLineView.dpp) }})</td>
                   <td class="money-col">-</td>
-                  <td class="money-col">{{ formatRupiah(pay.pphLine.amount) }}</td>
+                  <td class="money-col">{{ formatRupiah(pphLineView.amount) }}</td>
                 </tr>
               </tbody>
             </table>
@@ -826,6 +1008,33 @@ onMounted(async () => {
   .quote-head { display: none; }
   .compare-bar { grid-template-columns: 1fr; }
 }
+
+/* Pajak yang ditentukan Bendahara. Gaya sama dengan panel pajak lama di halaman Pengadaan. */
+.tax-panel { display: flex; flex-direction: column; border-radius: 14px; border: 1px solid #bbf7d0; background: #fff; overflow: hidden; }
+.tax-panel-head { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; background: linear-gradient(135deg, #f0fdf4 0%, #f7fefa 100%); border-bottom: 1px solid #dcfce7; }
+.tax-panel-sum { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.tax-panel-sum strong { font-size: 0.92rem; font-weight: 600; color: #064e3b; line-height: 1.4; }
+.tax-panel-why { font-size: 0.78rem; color: #4b6b5c; line-height: 1.5; }
+.tax-dot { margin: 0 4px; color: #6ee7b7; }
+.tax-opts { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; }
+.tax-opt-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tax-opt-label { width: 104px; flex: none; font-size: 0.78rem; font-weight: 600; color: #475569; }
+.tax-pph { display: flex; align-items: center; gap: 8px; flex: 1 1 280px; min-width: 0; }
+.tax-pph select { flex: 1 1 220px; }
+.tax-pph .tax-rate { width: 84px; flex: none; text-align: right; }
+.tax-pct { font-size: 0.82rem; color: #64748b; }
+.seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 10px; background: #e9eef5; }
+.seg-btn { height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: #475569; font-size: 0.8rem; font-weight: 500; cursor: pointer; transition: background 0.15s, color 0.15s, box-shadow 0.15s; }
+.seg-btn:hover:not(.active) { color: #0f172a; }
+.seg-btn.active { background: #fff; color: #034693; font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.12); }
+.tax-opt-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; padding: 10px 16px; border-top: 1px dashed #fde68a; background: #fffbeb; font-size: 0.78rem; color: #92400e; line-height: 1.5; }
+.tax-opt-note .pi { margin-top: 3px; font-size: 0.75rem; }
+.tax-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 12px 16px; border-radius: 14px; background: #f8fafc; border: 1px solid #e2e8f0; color: #334155; }
+.tax-grid > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tax-grid strong { font-size: 0.95rem; font-weight: 700; color: #0f172a; font-variant-numeric: tabular-nums; }
+.tax-grid .net strong { color: #034693; }
+.net-sub { font-size: 0.72rem; color: #64748b; }
+@media (max-width: 680px) { .tax-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* Khusus pencatatan pembayaran */
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }

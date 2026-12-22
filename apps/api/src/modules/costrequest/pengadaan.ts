@@ -8,7 +8,7 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { AppError, requireAuth, requirePermission, enforceSeparationOfDuties, isSelfApprovalAllowed } from '../../middleware/auth.js';
 import { CR_STATUS, ENTITY_TYPE, TRANSITIONS, type CrAction, canActAsStageRole, fundProblems, hasPermission, transitionCostRequest } from './flow.js';
 import { loadOrThrow, requireView, serialize } from './routes.js';
-import { PPH_TYPE_KEYS, PRICE_BASES, PRICE_BASIS_KEYS, SPEND_TYPE_KEYS, SPEND_TYPES, autoTax, basisOf, computeTax, defaultBasis, guessSpendType, serializeTax, spreadCents, type PriceBasis } from './pajak.js';
+import { serializeTax } from './pajak.js';
 
 /**
  * FIN-26 Pengadaan, di atas alur Pengajuan Cost (flow.ts):
@@ -17,6 +17,8 @@ import { PPH_TYPE_KEYS, PRICE_BASES, PRICE_BASIS_KEYS, SPEND_TYPE_KEYS, SPEND_TY
  *
  * - Purchasing mencatat penawaran minimal 3 vendor dari master vendor, memilih satu vendor, dan mengisi harga final
  *   tiap item. Total harga final harus sama dengan penawaran vendor terpilih dan tetap dalam dana unit.
+ * - Purchasing tidak mengisi pajak. PPN dan PPh ditentukan Bendahara saat mencatat pembayaran (pembayaran.ts),
+ *   keputusan Syah (PM) 21 Desember 2026. Pagu dibebani harga final Purchasing.
  * - Cost Control menerima atau mengembalikan ke Purchasing.
  * - Manager Keuangan lalu GM PMO menyetujui berurutan. Keduanya bisa mengembalikan ke Purchasing atau menolak.
  *   Saat GM mengesahkan, dana yang dipesan menjadi komitmen DRAUK.
@@ -64,27 +66,6 @@ const saveSchema = z
     items: z.array(z.object({ id: z.string().uuid(), unitPrice: moneyString }).strict()).min(1).max(100),
     // FIN-51: termin bayar vendor dalam hari. Kalau tidak dikirim, nilai sebelumnya dipakai.
     paymentTermDays: z.number().int('Termin bayar harus bilangan bulat.').min(0, 'Termin bayar tidak boleh negatif.').max(180, 'Termin bayar maksimal 180 hari.').optional(),
-    // Pajak otomatis dari jenis belanja dan status PKP vendor. Kalau tidak dikirim, isian sebelumnya dipakai lagi.
-    spendType: z.enum(SPEND_TYPE_KEYS, { errorMap: () => ({ message: 'Pilih jenis belanja.' }) }).nullable().optional(),
-    // Ubah pajak manual: hanya kalau hasil otomatis tidak sesuai dokumen vendor. Wajib alasan, dicatat di audit.
-    taxManual: z.boolean().optional(),
-    taxManualReason: z.string().trim().max(500).optional(),
-    // Dasar harga vendor dan siapa yang menanggung PPh. null = ikut default dari status PKP vendor.
-    priceBasis: z.enum(PRICE_BASIS_KEYS, { errorMap: () => ({ message: 'Pilih dasar harga vendor.' }) }).nullable().optional(),
-    pphBorne: z.boolean().optional(),
-    // FIN-49: isian pajak, hanya dipakai saat taxManual = true.
-    tax: z
-      .object({
-        ppnIncluded: z.boolean(),
-        pphType: z.enum(PPH_TYPE_KEYS, { errorMap: () => ({ message: 'Pilih jenis PPh, atau Tanpa PPh.' }) }),
-        pphRate: z
-          .string()
-          .trim()
-          .regex(/^\d{1,2}(\.\d{1,2})?$/, 'Tarif PPh berupa persen, maksimal 2 angka di belakang koma.'),
-      })
-      .strict()
-      .refine((t) => t.pphType === 'NONE' || Number(t.pphRate) > 0, { message: 'Isi tarif PPh lebih dari 0%.', path: ['pphRate'] })
-      .optional(),
   })
   .strict();
 
@@ -113,14 +94,12 @@ export function procurementProblems(cr: CrProcurement): string[] {
     if (q.vendor.status !== 'ACTIVE') problems.push(`Vendor ${q.vendor.name} tidak aktif lagi. Ganti dengan vendor aktif.`);
   }
   const selected = quotes.find((q) => q.vendorId === cr.selectedVendorId);
-  if (cr.pphType === null && cr.selectedVendorId) problems.push(cr.taxManual ? 'Isi pajak manual: PPN dan jenis PPh.' : 'Pajak belum terhitung. Simpan ulang data pengadaan.');
-  if (cr.taxManual && (cr.taxManualReason?.trim().length ?? 0) < 10) problems.push('Pajak diubah manual. Tulis alasannya, minimal 10 karakter.');
   if (!cr.selectedVendorId || !selected) {
     problems.push('Pilih vendor dari daftar penawaran.');
     return problems;
   }
   if (selected.vendor.hasConflictOfInterest) problems.push(`Vendor ${selected.vendor.name} tercatat punya konflik kepentingan, tidak bisa dipilih.`);
-  // Dibandingkan dengan penawaran: harga vendor, bukan beban PMO yang sudah termasuk pajak tambahan.
+  // Dibandingkan dengan penawaran: harga vendor. Data lama bisa berisi beban yang sudah termasuk pajak tambahan.
   const finalTotal = cr.items.reduce((s, i) => s + toCents(i.priceAmount ?? i.totalAmount), 0n);
   const quoteTotal = toCents(selected.totalAmount);
   // Harga final boleh sama atau lebih rendah dari penawaran (hasil negosiasi). Lebih tinggi tidak boleh.
@@ -279,83 +258,30 @@ pengadaanRouter.put('/:id/pengadaan', requirePermission('procurement:create'), a
       });
       const totalCents = finalItems.reduce((s, i) => s + toCents(i.totalAmount), 0n);
 
-
-      // Pajak: default dihitung otomatis dari jenis belanja dan status PKP vendor terpilih.
-      // Purchasing boleh mengubah manual, tapi wajib menulis alasan dan Manager Keuangan melihat tandanya.
-      const vendor = body.selectedVendorId
-        ? await tx.vendor.findUnique({ where: { id: body.selectedVendorId }, select: { isPkp: true, category: true } })
-        : null;
-      // Jenis belanja yang tidak dipilih Purchasing ditebak sistem, jadi pajak selalu langsung terhitung.
-      const spendType =
-        (body.spendType !== undefined ? body.spendType : cr.spendType) ??
-        guessSpendType([
-          ...cr.items.map((i) => ({ from: 'item', text: i.name })),
-          { from: 'vendor', text: vendor?.category },
-        ]).type;
-      const taxManual = body.taxManual ?? cr.taxManual;
-      const taxManualReason = taxManual ? (body.taxManualReason ?? cr.taxManualReason ?? '').trim() || null : null;
-      // Dasar harga: pilihan Purchasing, atau default dari status PKP vendor terpilih.
-      // Kalau mode manual mengirim ppnIncluded tanpa dasar harga (klien lama), dipetakan ke INCL_PPN atau NON_PKP.
-      const pickedBasis = body.priceBasis !== undefined ? body.priceBasis : cr.priceBasis ? basisOf(cr) : null;
-      const priceBasis: PriceBasis =
-        pickedBasis ?? (taxManual && body.tax ? (body.tax.ppnIncluded ? 'INCL_PPN' : 'NON_PKP') : defaultBasis(vendor ? vendor.isPkp : null));
-      const pphBorne = body.pphBorne ?? cr.pphBorne;
-      let pphType: string | null;
-      let pphRate: string;
-      if (taxManual) {
-        pphType = body.tax ? body.tax.pphType : cr.pphType;
-        pphRate = body.tax ? (body.tax.pphType === 'NONE' ? '0' : body.tax.pphRate) : cr.pphRate.toString();
-      } else {
-        const auto = autoTax(spendType, vendor ? vendor.isPkp : null);
-        pphType = auto?.pphType ?? null;
-        pphRate = auto?.pphRate ?? '0';
-      }
-      const ppnIncluded = priceBasis === 'INCL_PPN';
-      const tax = computeTax({ priceCents: totalCents, basis: priceBasis, pphType, pphRate, pphBorne });
-
-      // Beban PMO di atas harga (PPN di atas harga, PPh yang ditanggung) ikut membebani pos DRAUK, sebanding harga tiap item.
-      const shares = spreadCents(finalItems.map((i) => toCents(i.totalAmount)), tax.bebanCents - totalCents);
-      const chargedItems = finalItems.map((i, k) => ({ ...i, priceAmount: i.totalAmount, totalAmount: fromCents(toCents(i.totalAmount) + shares[k]) }));
-
+      // Pajak tidak dihitung di sini. Bendahara menentukannya saat membayar, jadi pagu dibebani harga final.
       const problems = await fundProblems(tx, {
         id: cr.id,
         budgetId: cr.budgetId,
-        items: chargedItems.map((i) => ({ budgetLineId: i.budgetLineId, totalAmount: new Prisma.Decimal(i.totalAmount) })),
+        items: finalItems.map((i) => ({ budgetLineId: i.budgetLineId, totalAmount: new Prisma.Decimal(i.totalAmount) })),
         shifts: await tx.costRequestShift.findMany({ where: { costRequestId: cr.id } }),
       });
       if (problems.length) {
-        throw new AppError(
-          409,
-          'COST_REQUEST_EXCEEDS_FUNDS',
-          `Harga final${tax.bebanCents > totalCents ? ' beserta pajak yang ditanggung PMO' : ''} melebihi dana. ${problems.join(' ')} Kalau kebutuhannya memang harus berubah, kembalikan ke pengaju.`
-        );
+        throw new AppError(409, 'COST_REQUEST_EXCEEDS_FUNDS', `Harga final melebihi dana. ${problems.join(' ')} Kalau kebutuhannya memang harus berubah, kembalikan ke pengaju.`);
       }
 
       const guarded = await tx.costRequest.updateMany({
         where: { id, status: CR_STATUS.DISETUJUI_UNIT },
         data: {
-          spendType,
-          taxManual,
-          taxManualReason,
-          ppnIncluded,
-          priceBasis,
-          pphBorne,
-          pphType,
-          pphRate,
           paymentTermDays: body.paymentTermDays ?? cr.paymentTermDays,
-          ppnAmount: fromCents(tax.ppnCents),
-          pphAmount: fromCents(tax.pphCents),
-          taxCheckedByName: null,
-          taxCheckedAt: null,
           priceAmount: fromCents(totalCents),
-          totalAmount: fromCents(tax.bebanCents),
+          totalAmount: fromCents(totalCents),
           selectedVendorId: body.selectedVendorId,
           selectionReason: body.selectionReason || null,
         },
       });
       if (guarded.count !== 1) throw new AppError(409, 'INVALID_STATE', 'Pengajuan ini tidak sedang di tahap Purchasing. Muat ulang halaman.');
-      for (const i of chargedItems) {
-        await tx.costRequestItem.update({ where: { id: i.id }, data: { unitPrice: i.unitPrice, priceAmount: i.priceAmount, totalAmount: i.totalAmount } });
+      for (const i of finalItems) {
+        await tx.costRequestItem.update({ where: { id: i.id }, data: { unitPrice: i.unitPrice, priceAmount: i.totalAmount, totalAmount: i.totalAmount } });
       }
       await tx.costRequestQuotation.deleteMany({ where: { costRequestId: id } });
       if (body.quotations.length) {
@@ -377,7 +303,7 @@ pengadaanRouter.put('/:id/pengadaan', requirePermission('procurement:create'), a
         req.requestId,
         cr,
         'COST_REQUEST_PROCUREMENT_SAVED',
-        `Menyimpan data pengadaan ${cr.docNumber}: ${body.quotations.length} penawaran vendor, harga final ${rp(totalCents)}${taxManual ? `, pajak diubah manual (${taxManualReason ?? 'tanpa alasan'})` : spendType ? `, pajak otomatis ${SPEND_TYPES[spendType as keyof typeof SPEND_TYPES].label}` : ''}, ${PRICE_BASES[priceBasis].label.toLowerCase()}${pphBorne ? ', PPh ditanggung PMO' : ''}`,
+        `Menyimpan data pengadaan ${cr.docNumber}: ${body.quotations.length} penawaran vendor, harga final ${rp(totalCents)}`,
         {
           totalAmount: fromCents(toCents(cr.totalAmount)),
           selectedVendorId: cr.selectedVendorId,
@@ -385,7 +311,6 @@ pengadaanRouter.put('/:id/pengadaan', requirePermission('procurement:create'), a
         },
         {
           totalAmount: fromCents(totalCents),
-          tax: { spendType, manual: taxManual, manualReason: taxManualReason, priceBasis, pphBorne, pphType, pphRate, ppn: fromCents(tax.ppnCents), pph: fromCents(tax.pphCents), beban: fromCents(tax.bebanCents) },
           selectedVendorId: body.selectedVendorId,
           quotations: body.quotations.map((q) => ({ vendorId: q.vendorId, totalAmount: fromCents(toCents(q.totalAmount)) })),
         }

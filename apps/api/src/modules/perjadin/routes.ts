@@ -509,9 +509,15 @@ perjadinRouter.get('/options', requireView, async (req, res, next) => {
         include: { fiscalPeriod: { select: { code: true } }, lines: { orderBy: { description: 'asc' } } },
         orderBy: { fiscalPeriod: { code: 'desc' } },
       });
-      drauks = await Promise.all(
+      // DRAUK yang terhapus di sela pembacaan dilewati, bukan membuat halaman gagal dimuat.
+      const fundsOf = (id: string) => unitFunds(prisma, id).catch((err: { code?: string }) => {
+        if (err?.code === 'P2025') return null;
+        throw err;
+      });
+      drauks = (await Promise.all(
         docs.map(async (d) => {
-          const funds = await unitFunds(prisma, d.id);
+          const funds = await fundsOf(d.id);
+          if (!funds) return null;
           const lf = await lineFunds(prisma, d.lines.map((l) => l.id));
           return {
             budgetId: d.id,
@@ -524,7 +530,7 @@ perjadinRouter.get('/options', requireView, async (req, res, next) => {
             }),
           };
         })
-      );
+      )).filter((d) => d !== null);
     }
 
     const tahun = await tahunTarif(prisma, new Date());

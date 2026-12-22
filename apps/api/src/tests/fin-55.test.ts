@@ -138,5 +138,16 @@ describe('FIN-55 antrean tugas dan pembatasan unit', () => {
     expect(r.body.data.scoped).toBe(true);
     expect(r.body.data.blockGrant).toBeNull();
     expect(r.body.data.drauk.units.every((u: { businessUnit: { id?: string; code: string } }) => u.businessUnit)).toBe(true);
+    // Pengajuan dihitung menurut tahun DRAUK yang dibebani: enam pengajuan unit A ada di DRAUK FY-2026.
+    const total = (r.body.data.pengajuan as { count: number }[]).reduce((s, g) => s + g.count, 0);
+    expect(total).toBeGreaterThanOrEqual(6);
+    expect(r.body.data.years).toContain(2026);
+  });
+
+  it('6. tanpa tahun, ringkasan membuka tahun yang punya data dan memberi daftar tahun', async () => {
+    const r = await request(app).get('/api/v1/pengeluaran/ringkasan').set({ Authorization: `Bearer ${token}` });
+    expect(r.status).toBe(200);
+    expect(r.body.data.years).toContain(r.body.data.year);
+    expect(r.body.data.years).toContain(2026);
   });
 });

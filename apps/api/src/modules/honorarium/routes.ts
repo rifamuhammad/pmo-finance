@@ -48,10 +48,11 @@ const ENTITY_TYPE = 'Honorarium';
 const TARGET_URL = '/pengeluaran/honorarium';
 const JOURNAL_SOURCE = 'HONORARIUM_PAYMENT';
 /**
- * Unit pengaju kalau yang membuat tidak terikat unit (misalnya Super Admin): Keuangan Sekretariat Umum.
+ * Unit pemilik honorarium: Keuangan Sekretariat Umum (KSU). Honor seluruh pegawai PMO dianggarkan di DRAUK KSU.
  * BU-PUSAT kode lamanya di database lama, dianggap sama seperti di modul anggaran (drauk.ts).
  */
-const DEFAULT_UNIT_CODES = ['KSU', 'BU-PUSAT'];
+const DEFAULT_UNIT_CODE = 'KSU';
+const DEFAULT_UNIT_CODES = [DEFAULT_UNIT_CODE, 'BU-PUSAT'];
 export const HONOR_GROUPS = ['GM_MANAGER', 'KARYAWAN', 'PEGAWAI_UT'] as const;
 const GROUP_LABEL: Record<string, string> = { GM_MANAGER: 'General Manager dan Manager', KARYAWAN: 'Karyawan PMO', PEGAWAI_UT: 'Pegawai UT di PMO' };
 
@@ -371,9 +372,17 @@ const NOT_SALARY = /NARASUMBER|PENULISAN|PENELAAHAN|FASILITATOR|PELATIHAN|MODUL|
 const isPosGaji = (description: string) => /HONOR|GAJI|UPAH|BPJS/i.test(description) && !NOT_SALARY.test(description);
 const isPosBpjs = (description: string) => /BPJS/i.test(description);
 
-/** Pos DRAUK yang bisa dipilih: pos gaji bulanan (honorarium dan BPJS) di DRAUK aktif tahun itu, urut per unit. */
+/**
+ * DRAUK yang menanggung honorarium. Honor dan BPJS seluruh pegawai PMO (semua unit) dianggarkan di DRAUK KSU,
+ * jadi pos yang ditawarkan dan dibebani hanya pos di DRAUK KSU tahun itu.
+ */
+async function ksuDraukForYear(db: Db, year: number) {
+  return (await draukForYear(db, year)).filter((d) => DEFAULT_UNIT_CODES.includes(d.businessUnit.code));
+}
+
+/** Pos DRAUK yang bisa dipilih: pos gaji bulanan (honorarium dan BPJS) di DRAUK KSU aktif tahun itu. */
 async function posOptions(db: Db, year: number) {
-  const drauks = await draukForYear(db, year);
+  const drauks = await ksuDraukForYear(db, year);
   if (drauks.length === 0) return [];
   const unitCode = (budgetId: string) => drauks.find((d) => d.id === budgetId)?.businessUnit.code ?? '';
   const lines = (
@@ -452,11 +461,14 @@ async function assignPos(db: Db, year: number, lines: HonorLineCalc[], pembebana
   const map = new Map(pembebanan.map((p) => [comboKey(p.unitId, p.kelompok), p]));
   const ids = [...new Set(pembebanan.flatMap((p) => [p.honorLineId, p.bpjsLineId ?? null]).filter((x): x is string => Boolean(x)))];
   const valid = await db.budgetLine.findMany({
-    where: { id: { in: ids }, budget: { isDrauk: true, status: { in: DRAUK_ACTIVE_STATUSES }, fiscalPeriod: { code: `FY-${year}` } } },
+    where: {
+      id: { in: ids },
+      budget: { isDrauk: true, status: { in: DRAUK_ACTIVE_STATUSES }, fiscalPeriod: { code: `FY-${year}` }, businessUnit: { code: { in: DEFAULT_UNIT_CODES } } },
+    },
     select: { id: true, description: true },
   });
   const desc = new Map(valid.map((v) => [v.id, v.description]));
-  for (const id of ids) if (!desc.has(id)) errors.push('Ada pos yang dipilih bukan pos DRAUK aktif tahun pengajuan.');
+  for (const id of ids) if (!desc.has(id)) errors.push(`Ada pos yang dipilih bukan pos DRAUK ${DEFAULT_UNIT_CODE} aktif tahun pengajuan. Honorarium dibebankan ke DRAUK ${DEFAULT_UNIT_CODE}.`);
   for (const p of pembebanan) {
     const honor = desc.get(p.honorLineId);
     if (honor !== undefined && (!isPosGaji(honor) || isPosBpjs(honor))) errors.push(`${honor} bukan pos honorarium pegawai.`);
@@ -928,18 +940,19 @@ honorariumRouter.get('/opsi', requireView, async (req, res, next) => {
   }
 });
 
-/** Unit default (KSU, atau BU-PUSAT di database lama). */
+/** Unit KSU (atau BU-PUSAT di database lama). */
 async function defaultUnit(db: Db) {
   const units = await db.businessUnit.findMany({ where: { code: { in: DEFAULT_UNIT_CODES } }, select: { id: true, code: true } });
   return DEFAULT_UNIT_CODES.map((c) => units.find((u) => u.code === c)).find((u) => u !== undefined) ?? null;
 }
 
-/** Unit pengaju dan DRAUK-nya (dasar rekening sumber pembayaran). */
+/** Unit pengaju dan DRAUK-nya (dasar rekening sumber pembayaran). Honorarium selalu milik KSU, siapa pun yang mengajukan. */
 async function pengajuOf(db: Db, user: User, year: number) {
-  const unit = user.businessUnitId
-    ? await db.businessUnit.findUnique({ where: { id: user.businessUnitId }, select: { id: true, code: true } })
-    : await defaultUnit(db);
+  const unit = await defaultUnit(db);
   if (!unit) throw new AppError(400, 'UNIT_NOT_FOUND', 'Unit pengaju tidak ditemukan.');
+  if (isUnitScoped(user) && user.businessUnitId !== unit.id) {
+    throw new AppError(403, 'FORBIDDEN_UNIT', `Honorarium diajukan oleh staf ${DEFAULT_UNIT_CODE}, karena honor seluruh pegawai PMO dianggarkan di DRAUK ${DEFAULT_UNIT_CODE}.`);
+  }
   const budget = (await draukForYear(db, year)).find((d) => d.businessUnitId === unit.id);
   if (!budget) throw new AppError(409, 'DRAUK_NOT_FOUND', `DRAUK ${unit.code} tahun ${year} belum disetujui, jadi honorarium belum bisa diajukan.`);
   return { unitId: unit.id, budgetId: budget.id };

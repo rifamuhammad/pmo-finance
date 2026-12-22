@@ -6,6 +6,7 @@ import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { hashPassword } from '../shared/security.js';
 import { releasedCentsForBudget } from '../modules/budget/blockGrantAllocation.js';
+import { yearFromFileName } from '../modules/budget/drauk.js';
 
 /**
  * FIN-24 Alokasi Budget Unit mengikuti DRAUK.
@@ -195,6 +196,22 @@ describe('FIN-24 Alokasi Budget Unit sesuai DRAUK', () => {
     expect(u0.lineCount).toBe(2);
     expect(u1.pagu).toBe(400000);
     expect(u1.zeroPaguLines).toBe(1);
+    // Rincian pos ikut dikirim supaya bisa dicek sebelum disimpan.
+    expect(u0.lines).toHaveLength(2);
+    expect(u0.lines[0]).toEqual(expect.objectContaining({ rowNumber: expect.any(Number), description: expect.any(String), accountCode: expect.any(String), pagu: expect.any(Number) }));
+    expect(res.body.data.fileYear).toBeNull();
+  });
+
+  it('2b. Tahun di nama file dibaca untuk mengingatkan kalau beda dengan tahun yang dipilih', async () => {
+    const res = await request(app)
+      .post('/api/v1/budgets/drauk/preview')
+      .set(as('bendahara'))
+      .send({ fileBase64: fileOk, fiscalYear, fileName: 'Data RKATU PMO Tahun 2027 - data tes.xlsx' });
+    expect(res.status).toBe(200);
+    expect(res.body.data.fileYear).toBe(2027);
+    expect(yearFromFileName('Data RKATU Unit Tahun 2026 11122026.xlsx')).toBe(2026);
+    expect(yearFromFileName('DRAUK 2026 dan 2027.xlsx')).toBeNull();
+    expect(yearFromFileName('drauk-tes.xlsx')).toBeNull();
   });
 
   it('3. Unit yang tidak dikenal ditolak di pratinjau', async () => {

@@ -20,7 +20,8 @@ interface SidebarSubItem {
   label: string;
   to: string;
   icon?: string;
-  permission?: string;
+  /** Satu izin, atau daftar izin yang cukup salah satunya. */
+  permission?: string | string[];
 }
 
 interface SidebarItem {
@@ -28,7 +29,7 @@ interface SidebarItem {
   label: string;
   to?: string;
   icon: string;
-  permission?: string;
+  permission?: string | string[];
   badge?: number;
   children?: SidebarSubItem[];
 }
@@ -73,6 +74,8 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/penerimaan/laporan')) return 'rev-laporan';
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
   if (p.startsWith('/pengeluaran/master')) return 'out-master';
+  // Master Unit Bisnis dan Rekening Bank dipakai bersama, grupnya ikut workspace yang sedang dibuka.
+  if (p.startsWith('/master/')) return auth.activeWorkspace === 'PENGELUARAN' ? 'out-master' : 'rev-master';
   if (p.startsWith('/pengeluaran/pengaturan')) return 'out-pengaturan';
   if (p.startsWith('/budgets')) return 'budgets';
   if (/^\/pengeluaran\/(pengajuan|pengadaan|pencatatan|buku-pajak)/.test(p)) return 'out-belanja';
@@ -371,8 +374,24 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 permission: 'revenue:view',
               },
               {
-                id: 'master-bank',
+                // FIN-38: satu master unit untuk Pendapatan dan Pengeluaran. Dikelola Super Admin.
+                id: 'master-unit-bisnis',
+                label: 'Unit Bisnis',
+                to: '/master/unit-bisnis',
+                icon: 'building',
+                permission: 'admin:view',
+              },
+              {
+                // FIN-39: satu master rekening untuk Pendapatan dan Pengeluaran. Dikelola Super Admin.
+                id: 'master-rekening-bank',
                 label: 'Rekening Bank',
+                to: '/master/rekening-bank',
+                icon: 'card',
+                permission: ['admin:view', 'revenue:view'],
+              },
+              {
+                id: 'master-bank',
+                label: 'Rekening Setor Pajak',
                 to: '/penerimaan/master/bank',
                 icon: 'card',
                 permission: 'revenue:view',
@@ -404,20 +423,6 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             label: 'Manajemen Akses',
             to: '/admin',
             icon: 'shield',
-            permission: 'admin:view',
-          },
-          {
-            id: 'master-unit-bisnis',
-            label: 'Unit Bisnis',
-            to: '/master/unit-bisnis',
-            icon: 'database',
-            permission: 'admin:view',
-          },
-          {
-            id: 'master-rekening-bank',
-            label: 'Rekening Bank',
-            to: '/master/rekening-bank',
-            icon: 'card',
             permission: 'admin:view',
           },
         ],
@@ -514,10 +519,10 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           label: 'Master Pengeluaran',
           icon: 'database',
           children: [
-            { id: 'out-master-unit', label: 'Unit Bisnis', to: '/pengeluaran/master/unit', icon: 'building', permission: 'allocation:view' },
+            { id: 'out-master-unit', label: 'Unit Bisnis', to: '/master/unit-bisnis', icon: 'building', permission: ['admin:view', 'allocation:view'] },
             { id: 'out-master-vendor', label: 'Vendor', to: '/pengeluaran/master/vendor', icon: 'tag', permission: 'procurement:view' },
             { id: 'out-master-coa', label: 'Akun Beban', to: '/pengeluaran/master/coa', icon: 'list', permission: 'accounting:view' },
-            { id: 'out-master-bank', label: 'Rekening Bank', to: '/pengeluaran/master/bank', icon: 'card', permission: 'reconciliation:view' },
+            { id: 'out-master-bank', label: 'Rekening Bank', to: '/master/rekening-bank', icon: 'card', permission: ['admin:view', 'reconciliation:view'] },
             ...(['costrequest:view', 'procurement:view', 'procurement:approve', 'accounting:view', 'expense:view'].some((p) => auth.hasPermission(p))
               ? [
                   { id: 'out-master-karyawan', label: 'Karyawan', to: '/pengeluaran/master/karyawan', icon: 'users' },
@@ -572,17 +577,22 @@ const sidebarSections = computed<SidebarSection[]>(() => {
   return filterSectionsByPermission(outSections);
 });
 
+function allowed(p?: string | string[]): boolean {
+  if (!p) return true;
+  return Array.isArray(p) ? p.some((x) => auth.hasPermission(x)) : auth.hasPermission(p);
+}
+
 function filterSectionsByPermission(sections: SidebarSection[]): SidebarSection[] {
   return sections
     .map((sec) => {
       const visibleItems = sec.items
         .map((item) => {
           if (item.children) {
-            const visibleChildren = item.children.filter((c) => !c.permission || auth.hasPermission(c.permission));
+            const visibleChildren = item.children.filter((c) => allowed(c.permission));
             if (visibleChildren.length === 0) return null;
             return { ...item, children: visibleChildren };
           }
-          if (item.permission && !auth.hasPermission(item.permission)) return null;
+          if (!allowed(item.permission)) return null;
           return item;
         })
         .filter(Boolean) as SidebarItem[];

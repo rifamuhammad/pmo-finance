@@ -222,8 +222,11 @@ export const router = createRouter({
         // Pengaturan Pengeluaran (angka acuan per bagian). Hanya Manager Keuangan yang mengubah, dicek di API.
         { path: 'pengeluaran/pengaturan', redirect: '/pengeluaran/pengaturan/honorarium' },
         { path: 'pengeluaran/pengaturan/:section(honorarium|perjadin)', name: 'pengeluaran-pengaturan', component: PengaturanPage, meta: { title: 'Pengaturan', permission: 'procurement:approve' } },
+        // Unit Bisnis dan Rekening Bank pindah ke master bersama (FIN-38, FIN-39), supaya tidak dobel.
+        { path: 'pengeluaran/master/unit', redirect: '/master/unit-bisnis' },
+        { path: 'pengeluaran/master/bank', redirect: '/master/rekening-bank' },
         {
-          // Izin dicek per bagian di dalam halaman (unit, vendor, akun beban, rekening bank).
+          // Izin dicek per bagian di dalam halaman (vendor, akun beban).
           path: 'pengeluaran/master/:section?',
           name: 'pengeluaran-master',
           component: PengeluaranMasterView,
@@ -288,14 +291,16 @@ export const router = createRouter({
           path: 'master/unit-bisnis',
           name: 'master-unit-bisnis',
           component: MasterUnitBisnisView,
-          meta: { title: 'Unit Bisnis', permission: 'admin:view' },
+          // Satu master untuk semua workspace. Pemegang allocation:view melihat daftar unit aktif saja.
+          meta: { title: 'Unit Bisnis', permission: ['admin:view', 'allocation:view'] },
         },
         {
           // FIN-39 Master Rekening Bank (bersama Pendapatan dan Pengeluaran)
           path: 'master/rekening-bank',
           name: 'master-rekening-bank',
           component: MasterRekeningBankView,
-          meta: { title: 'Rekening Bank', permission: 'admin:view' },
+          // Satu master untuk semua workspace. Selain pengelola master hanya melihat rekening aktif.
+          meta: { title: 'Rekening Bank', permission: ['admin:view', 'reconciliation:view', 'revenue:view'] },
         },
         {
           path: 'admin',
@@ -333,8 +338,9 @@ router.beforeEach(async (to) => {
     return { path: '/revenue', query: { tab: 'buku_harian' } };
   }
 
-  const requiredPerm = to.meta.permission as string | undefined;
-  if (requiredPerm && !auth.hasPermission(requiredPerm)) {
+  const requiredPerm = to.meta.permission as string | string[] | undefined;
+  const permOk = !requiredPerm || (Array.isArray(requiredPerm) ? requiredPerm.some((p) => auth.hasPermission(p)) : auth.hasPermission(requiredPerm));
+  if (!permOk) {
     auth.triggerAccessDenied(String(to.meta.title || 'Modul'));
     return { path: '/' };
   }
