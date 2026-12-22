@@ -6,8 +6,8 @@
  *  - Vendor: dipilih Purchasing saat pengadaan (FIN-26).
  *  - Akun Beban: dipakai Bendahara saat mencatat pengeluaran (FIN-28).
  *  - Rekening Bank: rekening pengeluaran penerima block grant (FIN-22).
- * Tahap ini hanya menampilkan data dari endpoint yang sudah ada. Tiap bagian dijaga izinnya sendiri,
- * dan server tetap memeriksa izin yang sama.
+ * Purchasing bisa menambah dan mengubah vendor. Akuntansi dan Manager Keuangan bisa menambah akun.
+ * Tiap bagian dijaga izinnya sendiri, dan server tetap memeriksa izin yang sama.
  */
 import { ref, computed, watch } from 'vue';
 import { useRoute } from 'vue-router';
@@ -170,8 +170,24 @@ const vendorError = ref('');
 const vendorNotice = ref('');
 const vendorBusy = ref(false);
 
+const vendorCreating = ref(false);
+const EMPTY_VENDOR = { status: 'ACTIVE', isPkp: true, hasConflictOfInterest: false, conflictNote: '' };
+
+function openVendorCreate() {
+  vendorError.value = '';
+  vendorCreating.value = true;
+  vendorEditing.value = { code: 'baru' };
+  vendorForm.value = Object.fromEntries(VENDOR_FIELDS.map((k) => [k, (EMPTY_VENDOR as Record<string, unknown>)[k] ?? ''])) as VendorForm;
+}
+
+function closeVendor() {
+  vendorEditing.value = null;
+  vendorCreating.value = false;
+}
+
 function openVendorEdit(v: any) {
   vendorError.value = '';
+  vendorCreating.value = false;
   vendorEditing.value = v;
   vendorForm.value = Object.fromEntries(VENDOR_FIELDS.map((k) => [k, v[k] ?? (k === 'hasConflictOfInterest' ? false : k === 'isPkp' ? true : '')])) as VendorForm;
 }
@@ -180,6 +196,26 @@ async function saveVendor() {
   const v = vendorEditing.value;
   if (!v) return;
   vendorError.value = '';
+  if (vendorCreating.value) {
+    const body: Record<string, unknown> = {};
+    for (const k of VENDOR_FIELDS) {
+      const val = vendorForm.value[k];
+      body[k] = typeof val === 'string' ? val.trim() : val;
+    }
+    if (!body.hasConflictOfInterest || body.conflictNote === '') delete body.conflictNote;
+    vendorBusy.value = true;
+    try {
+      const res = await api.post<{ code: string; name: string }>('/procurement/vendors', body);
+      vendorNotice.value = `Vendor ${res.data.name} (${res.data.code}) sudah ditambahkan.`;
+      closeVendor();
+      await load();
+    } catch (err) {
+      vendorError.value = err instanceof ApiClientError ? err.message : 'Gagal menambah vendor.';
+    } finally {
+      vendorBusy.value = false;
+    }
+    return;
+  }
   // Kirim hanya field yang berubah.
   const changes: Record<string, unknown> = {};
   for (const k of VENDOR_FIELDS) {
@@ -189,19 +225,64 @@ async function saveVendor() {
     if (val !== (v[k] ?? (k === 'conflictNote' ? null : k === 'isPkp' ? true : ''))) changes[k] = val;
   }
   if (Object.keys(changes).length === 0) {
-    vendorEditing.value = null;
+    closeVendor();
     return;
   }
   vendorBusy.value = true;
   try {
     await api.patch(`/procurement/vendors/${v.id}`, changes);
     vendorNotice.value = `Data vendor ${v.name} sudah diubah.`;
-    vendorEditing.value = null;
+    closeVendor();
     await load();
   } catch (err) {
     vendorError.value = err instanceof ApiClientError ? err.message : 'Gagal mengubah vendor.';
   } finally {
     vendorBusy.value = false;
+  }
+}
+
+// ---------------- Tambah akun COA (Akuntansi, Manager Keuangan) ----------------
+const canAddCoa = computed(() => auth.hasPermission('accounting:manage'));
+const coaOpen = ref(false);
+const coaBusy = ref(false);
+const coaError = ref('');
+const coaForm = ref({ code: '', name: '', type: 'EXPENSE', normalBalance: 'DEBIT', parentCode: '' });
+// Saldo normal mengikuti jenis akun: Aset dan Beban di Debit, sisanya di Kredit. Tetap bisa diganti.
+const NORMAL_OF: Record<string, string> = { ASSET: 'DEBIT', EXPENSE: 'DEBIT', LIABILITY: 'CREDIT', EQUITY: 'CREDIT', REVENUE: 'CREDIT' };
+watch(() => coaForm.value.type, (t) => (coaForm.value.normalBalance = NORMAL_OF[t] ?? 'DEBIT'));
+const parentOptions = computed(() => accounts.value.filter((a) => a.type === coaForm.value.type));
+
+function openCoaCreate() {
+  coaError.value = '';
+  coaForm.value = { code: '', name: '', type: coaScope.value === 'ALL' ? 'ASSET' : 'EXPENSE', normalBalance: 'DEBIT', parentCode: '' };
+  coaForm.value.normalBalance = NORMAL_OF[coaForm.value.type];
+  coaOpen.value = true;
+}
+
+async function saveCoa() {
+  coaError.value = '';
+  const f = coaForm.value;
+  const code = f.code.replace(/\s/g, '');
+  if (!/^\d{4,20}$/.test(code)) {
+    coaError.value = 'Kode akun berupa angka 4 sampai 20 digit, contoh 520201010100.';
+    return;
+  }
+  coaBusy.value = true;
+  try {
+    const res = await api.post<{ code: string; name: string }>('/accounting/coa', {
+      code,
+      name: f.name.trim(),
+      type: f.type,
+      normalBalance: f.normalBalance,
+      parentCode: f.parentCode || null,
+    });
+    vendorNotice.value = `Akun ${res.data.code} ${res.data.name} sudah ditambahkan.`;
+    coaOpen.value = false;
+    await load();
+  } catch (err) {
+    coaError.value = err instanceof ApiClientError ? err.message : 'Gagal menambah akun.';
+  } finally {
+    coaBusy.value = false;
   }
 }
 
@@ -220,9 +301,13 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
         <h1 class="page-title">{{ meta.title }}</h1>
         <p class="page-subtitle">{{ meta.description }}</p>
       </div>
-      <button v-if="allowed" type="button" class="pill-btn-soft" :disabled="loading" @click="load">
-        {{ loading ? 'Memuat...' : 'Muat Ulang' }}
-      </button>
+      <div class="top-actions">
+        <button v-if="allowed" type="button" class="pill-btn-soft" :disabled="loading" @click="load">
+          {{ loading ? 'Memuat...' : 'Muat Ulang' }}
+        </button>
+        <button v-if="allowed && section === 'vendor' && canEditVendor" type="button" class="pill-btn-navy" @click="openVendorCreate">Tambah Vendor</button>
+        <button v-if="allowed && section === 'coa' && canAddCoa" type="button" class="pill-btn-navy" @click="openCoaCreate">Tambah Akun</button>
+      </div>
     </div>
 
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
@@ -394,7 +479,12 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
       </div>
     </section>
 
-    <ModalDialog :open="Boolean(vendorEditing)" :title="vendorEditing ? `Ubah Vendor ${vendorEditing.code}` : ''" maxWidth="760px" @close="vendorEditing = null">
+    <ModalDialog
+      :open="Boolean(vendorEditing)"
+      :title="vendorCreating ? 'Tambah Vendor' : vendorEditing ? `Ubah Vendor ${vendorEditing.code}` : ''"
+      maxWidth="760px"
+      @close="closeVendor"
+    >
       <form class="vendor-form" @submit.prevent="saveVendor">
         <AlertBanner v-if="vendorError" variant="danger" title="Belum bisa disimpan" :message="vendorError" @dismiss="vendorError = ''" />
         <div class="form-grid">
@@ -422,8 +512,42 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
           </label>
         </div>
         <div class="form-actions">
-          <button type="button" class="pill-btn-soft" :disabled="vendorBusy" @click="vendorEditing = null">Batal</button>
+          <button type="button" class="pill-btn-soft" :disabled="vendorBusy" @click="closeVendor">Batal</button>
           <button type="submit" class="pill-btn-navy" :disabled="vendorBusy">{{ vendorBusy ? 'Menyimpan...' : 'Simpan' }}</button>
+        </div>
+      </form>
+    </ModalDialog>
+
+    <ModalDialog :open="coaOpen" title="Tambah Akun" maxWidth="640px" @close="coaOpen = false">
+      <form class="vendor-form" @submit.prevent="saveCoa">
+        <AlertBanner v-if="coaError" variant="danger" title="Belum bisa disimpan" :message="coaError" @dismiss="coaError = ''" />
+        <div class="form-grid">
+          <label class="field">Kode akun<input v-model="coaForm.code" class="form-input" inputmode="numeric" maxlength="24" placeholder="520201010100" required /></label>
+          <label class="field">
+            Jenis
+            <select v-model="coaForm.type" class="form-input">
+              <option v-for="(label, code) in COA_TYPE" :key="code" :value="code">{{ label }}</option>
+            </select>
+          </label>
+          <label class="field span-2">Nama akun<input v-model="coaForm.name" class="form-input" maxlength="200" placeholder="Beban Jasa Profesi" required /></label>
+          <label class="field">
+            Saldo normal
+            <select v-model="coaForm.normalBalance" class="form-input">
+              <option value="DEBIT">Debit</option>
+              <option value="CREDIT">Kredit</option>
+            </select>
+          </label>
+          <label class="field">
+            Akun induk (opsional)
+            <select v-model="coaForm.parentCode" class="form-input">
+              <option value="">Tanpa akun induk</option>
+              <option v-for="a in parentOptions" :key="a.id" :value="a.code">{{ a.code }} {{ a.name }}</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="pill-btn-soft" :disabled="coaBusy" @click="coaOpen = false">Batal</button>
+          <button type="submit" class="pill-btn-navy" :disabled="coaBusy">{{ coaBusy ? 'Menyimpan...' : 'Simpan' }}</button>
         </div>
       </form>
     </ModalDialog>
@@ -442,6 +566,7 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
   padding-bottom: 28px;
 }
 .top-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.top-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .page-title { margin: 0; font-size: 20px; font-weight: 600; color: #111827; }
 .page-subtitle { margin: 4px 0 0; font-size: 13.5px; color: #6b7280; }
 .card {

@@ -38,28 +38,43 @@ accountingRouter.get('/coa', requirePermission('accounting:view'), async (req, r
   }
 });
 
-const createCoaSchema = z.object({
-  code: z.string().min(3),
-  name: z.string().min(3),
-  type: z.enum(['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE']),
-  normalBalance: z.enum(['DEBIT', 'CREDIT']),
-  parentCode: z.string().optional(),
-  isControlAccount: z.boolean().default(false),
-});
+// Tambah akun dari Master Pengeluaran > Akun Beban. Kode berupa angka seperti di RKATU, contoh 520201010100.
+const createCoaSchema = z
+  .object({
+    code: z.string().trim().regex(/^\d{4,20}$/, 'Kode akun berupa angka 4 sampai 20 digit, contoh 520201010100.'),
+    name: z.string().trim().min(3, 'Nama akun minimal 3 karakter.').max(200),
+    type: z.enum(['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE']),
+    normalBalance: z.enum(['DEBIT', 'CREDIT']),
+    parentCode: z.string().trim().max(20).nullish(),
+    isControlAccount: z.boolean().default(false),
+  })
+  .strict();
 
 accountingRouter.post('/coa', requirePermission('accounting:manage'), async (req, res, next) => {
   try {
     const parsed = createCoaSchema.parse(req.body);
-    const created = await prisma.chartOfAccount.create({
-      data: {
-        code: parsed.code.trim(),
-        name: parsed.name.trim(),
-        type: parsed.type,
-        normalBalance: parsed.normalBalance,
-        parentCode: parsed.parentCode?.trim() ?? null,
-        isControlAccount: parsed.isControlAccount,
-      },
-    });
+    const dup = await prisma.chartOfAccount.findUnique({ where: { code: parsed.code } });
+    if (dup) throw new AppError(409, 'DUPLICATE_COA', `Kode akun ${parsed.code} sudah dipakai akun ${dup.name}.`);
+    const parentCode = parsed.parentCode || null;
+    if (parentCode && !(await prisma.chartOfAccount.findUnique({ where: { code: parentCode } }))) {
+      throw new AppError(400, 'PARENT_COA_NOT_FOUND', `Akun induk ${parentCode} tidak ditemukan.`);
+    }
+    const created = await prisma.chartOfAccount
+      .create({
+        data: {
+          code: parsed.code,
+          name: parsed.name,
+          type: parsed.type,
+          normalBalance: parsed.normalBalance,
+          parentCode,
+          isControlAccount: parsed.isControlAccount,
+        },
+      })
+      .catch((e) => {
+        // Dua orang menambah kode yang sama di waktu bersamaan.
+        if (e?.code === 'P2002') throw new AppError(409, 'DUPLICATE_COA', `Kode akun ${parsed.code} sudah dipakai.`);
+        throw e;
+      });
 
     await recordAuditLog({
       actorId: req.user!.userId,
