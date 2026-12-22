@@ -155,8 +155,18 @@ const STATUS_GROUPS: { key: string; label: string; statuses: string[] }[] = [
 antreanRouter.get('/ringkasan', async (req, res, next) => {
   try {
     const user = req.user!;
-    const year = Number(req.query.year) || new Date().getFullYear();
     const scoped = isUnitScoped(user);
+    // Tahun yang punya data: DRAUK atau block grant. Tanpa ?year, buka tahun berjalan kalau ada datanya,
+    // kalau tidak ada buka tahun terbaru yang punya data (misalnya DRAUK tahun depan sudah diimpor).
+    const [draukYears, grantYears] = await Promise.all([
+      prisma.fiscalPeriod.findMany({ where: { code: { startsWith: 'FY-' }, budgets: { some: { isDrauk: true, ...(scoped ? { businessUnitId: user.businessUnitId! } : {}) } } }, select: { code: true } }),
+      scoped ? Promise.resolve([]) : prisma.blockGrant.findMany({ distinct: ['fiscalYear'], select: { fiscalYear: true } }),
+    ]);
+    const thisYear = new Date().getFullYear();
+    const dataYears = [...new Set([...draukYears.map((p) => Number(p.code.slice(3))), ...grantYears.map((g) => g.fiscalYear)])].filter(Number.isInteger);
+    const asked = Number(req.query.year);
+    const year = Number.isInteger(asked) && asked > 0 ? asked : dataYears.includes(thisYear) || dataYears.length === 0 ? thisYear : Math.max(...dataYears);
+    const years = [...new Set([...dataYears, thisYear - 1, thisYear, thisYear + 1, year])].sort((a, b) => b - a);
     const canBudget = hasPermission(user, 'budget:view') || hasPermission(user, 'allocation:view');
     const canGrant = hasPermission(user, 'blockgrant:view');
 
@@ -166,7 +176,8 @@ antreanRouter.get('/ringkasan', async (req, res, next) => {
       hasPermission(user, 'costrequest:view') || hasPermission(user, 'procurement:view')
         ? prisma.costRequest.groupBy({
             by: ['status'],
-            where: { ...(scoped ? { businessUnitId: user.businessUnitId! } : {}), createdAt: { gte: new Date(`${year}-01-01T00:00:00+07:00`), lt: new Date(`${year + 1}-01-01T00:00:00+07:00`) } },
+            // Pengajuan dihitung menurut tahun DRAUK yang dibebani, bukan tanggal dibuat.
+            where: { ...(scoped ? { businessUnitId: user.businessUnitId! } : {}), budget: { fiscalPeriod: { code: `FY-${year}` } } },
             _count: { _all: true },
             _sum: { totalAmount: true },
           })
@@ -191,7 +202,7 @@ antreanRouter.get('/ringkasan', async (req, res, next) => {
 
     res.json({
       success: true,
-      data: { year, scoped, blockGrant, drauk, pengajuan, tasks: tasks.slice(0, 8), taskCount: tasks.length },
+      data: { year, years, scoped, blockGrant, drauk, pengajuan, tasks: tasks.slice(0, 8), taskCount: tasks.length },
       meta: { requestId: req.requestId },
     });
   } catch (err) {

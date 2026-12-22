@@ -28,6 +28,8 @@ interface UnitRow {
 }
 interface Data {
   year: number;
+  /** Tahun yang bisa dipilih: tahun yang punya DRAUK atau block grant, ditambah tahun di sekitar tahun berjalan. */
+  years: number[];
   scoped: boolean;
   blockGrant: { approved: number; inProcess: number; count: number } | null;
   drauk: { units: UnitRow[]; totals: { pagu: number; received: number; receivedUnchecked: number; reserved: number; committed: number; actual: number; availableFunds: number; actualPct: number } } | null;
@@ -38,8 +40,10 @@ interface Data {
 
 const auth = useAuthStore();
 const router = useRouter();
-const year = ref(new Date().getFullYear());
-const years = [year.value + 1, year.value, year.value - 1];
+const thisYear = new Date().getFullYear();
+// Null sampai server memilih tahun yang punya data.
+const year = ref<number | null>(null);
+const years = computed(() => data.value?.years ?? [thisYear + 1, thisYear, thisYear - 1]);
 const data = ref<Data | null>(null);
 const loading = ref(true);
 const errorMsg = ref('');
@@ -53,8 +57,12 @@ async function load() {
   loading.value = true;
   errorMsg.value = '';
   try {
-    const res = await api.get<Data>(`/pengeluaran/ringkasan?year=${year.value}`);
+    const res = await api.get<Data>(`/pengeluaran/ringkasan${year.value ? `?year=${year.value}` : ''}`);
     data.value = res.data ?? null;
+    if (res.data && year.value !== res.data.year) {
+      skipWatch = true;
+      year.value = res.data.year;
+    }
     auth.pengeluaranTaskCount = res.data?.taskCount ?? 0;
   } catch (err) {
     errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal memuat ringkasan.';
@@ -63,7 +71,14 @@ async function load() {
   }
 }
 
-watch(year, load);
+let skipWatch = false;
+watch(year, () => {
+  if (skipWatch) {
+    skipWatch = false;
+    return;
+  }
+  load();
+});
 onMounted(load);
 </script>
 
