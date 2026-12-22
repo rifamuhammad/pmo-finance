@@ -354,9 +354,17 @@ async function calculate(db: Db, year: number, month: number, rows: AbsenRow[], 
 type Pembebanan = z.infer<typeof pembebananItem>;
 const comboKey = (unitId: string | null, kelompok: string) => `${unitId ?? '-'}|${kelompok}`;
 
-/** Pos DRAUK yang bisa dipilih: pos honorarium, gaji, atau BPJS di DRAUK aktif tahun itu. */
+/**
+ * DRAUK yang menanggung honorarium. Honor dan BPJS seluruh pegawai PMO (semua unit) dianggarkan di DRAUK KSU,
+ * jadi pos yang ditawarkan dan dibebani hanya pos di DRAUK KSU tahun itu.
+ */
+async function ksuDraukForYear(db: Db, year: number) {
+  return (await draukForYear(db, year)).filter((d) => d.businessUnit.code === DEFAULT_UNIT_CODE);
+}
+
+/** Pos DRAUK yang bisa dipilih: pos honorarium, gaji, atau BPJS di DRAUK KSU aktif tahun itu. */
 async function posOptions(db: Db, year: number) {
-  const drauks = await draukForYear(db, year);
+  const drauks = await ksuDraukForYear(db, year);
   if (drauks.length === 0) return [];
   const lines = await db.budgetLine.findMany({
     where: {
@@ -432,11 +440,14 @@ async function assignPos(db: Db, year: number, lines: HonorLineCalc[], pembebana
   const map = new Map(pembebanan.map((p) => [comboKey(p.unitId, p.kelompok), p]));
   const ids = [...new Set(pembebanan.flatMap((p) => [p.honorLineId, p.bpjsLineId ?? null]).filter((x): x is string => Boolean(x)))];
   const valid = await db.budgetLine.findMany({
-    where: { id: { in: ids }, budget: { isDrauk: true, status: { in: DRAUK_ACTIVE_STATUSES }, fiscalPeriod: { code: `FY-${year}` } } },
+    where: {
+      id: { in: ids },
+      budget: { isDrauk: true, status: { in: DRAUK_ACTIVE_STATUSES }, fiscalPeriod: { code: `FY-${year}` }, businessUnit: { code: DEFAULT_UNIT_CODE } },
+    },
     select: { id: true },
   });
   const validIds = new Set(valid.map((v) => v.id));
-  for (const id of ids) if (!validIds.has(id)) errors.push('Ada pos yang dipilih bukan pos DRAUK aktif tahun pengajuan.');
+  for (const id of ids) if (!validIds.has(id)) errors.push(`Ada pos yang dipilih bukan pos DRAUK ${DEFAULT_UNIT_CODE} aktif tahun pengajuan. Honorarium dibebankan ke DRAUK ${DEFAULT_UNIT_CODE}.`);
   const out: (HonorLineCalc & { honorLineId: string; bpjsLineId: string | null })[] = [];
   for (const c of combos(lines)) {
     const p = map.get(c.key);
@@ -880,12 +891,13 @@ honorariumRouter.get('/opsi', requireView, async (req, res, next) => {
   }
 });
 
-/** Unit pengaju dan DRAUK-nya (dasar rekening sumber pembayaran). */
+/** Unit pengaju dan DRAUK-nya (dasar rekening sumber pembayaran). Honorarium selalu milik KSU, siapa pun yang mengajukan. */
 async function pengajuOf(db: Db, user: User, year: number) {
-  const unit = user.businessUnitId
-    ? await db.businessUnit.findUnique({ where: { id: user.businessUnitId }, select: { id: true, code: true } })
-    : await db.businessUnit.findUnique({ where: { code: DEFAULT_UNIT_CODE }, select: { id: true, code: true } });
+  const unit = await db.businessUnit.findUnique({ where: { code: DEFAULT_UNIT_CODE }, select: { id: true, code: true } });
   if (!unit) throw new AppError(400, 'UNIT_NOT_FOUND', 'Unit pengaju tidak ditemukan.');
+  if (isUnitScoped(user) && user.businessUnitId !== unit.id) {
+    throw new AppError(403, 'FORBIDDEN_UNIT', `Honorarium diajukan oleh staf ${DEFAULT_UNIT_CODE}, karena honor seluruh pegawai PMO dianggarkan di DRAUK ${DEFAULT_UNIT_CODE}.`);
+  }
   const budget = (await draukForYear(db, year)).find((d) => d.businessUnitId === unit.id);
   if (!budget) throw new AppError(409, 'DRAUK_NOT_FOUND', `DRAUK ${unit.code} tahun ${year} belum disetujui, jadi honorarium belum bisa diajukan.`);
   return { unitId: unit.id, budgetId: budget.id };
