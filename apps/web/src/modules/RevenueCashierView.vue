@@ -58,7 +58,7 @@ const stageFilter = ref('');
 const bhDocFilter = ref<'all' | 'KU' | 'TT' | 'DIRECT'>('all');
 // WAIT_INVOICE (Staf Unit melengkapi invoice) dan WAIT_TREASURER memisahkan antrean menurut siapa yang harus bertindak.
 const bhApprovalFilter = ref<
-  '' | 'DRAFT' | 'PENDING_APPROVAL' | 'UNIT_VERIFIED' | 'WAIT_INVOICE' | 'WAIT_CUSTOMER' | 'WAIT_TREASURER' | 'APPROVED' | 'REJECTED' | 'VOID'
+  '' | 'DRAFT' | 'RETURNED' | 'PENDING_APPROVAL' | 'UNIT_VERIFIED' | 'WAIT_INVOICE' | 'WAIT_CUSTOMER' | 'WAIT_TREASURER' | 'APPROVED' | 'REJECTED' | 'VOID'
 >('');
 const bhReconFilter = ref<'' | 'RECONCILED' | 'UNRECONCILED'>('');
 const bhProofFilter = ref<'' | 'HAS_PROOF' | 'NO_PROOF'>('');
@@ -137,7 +137,7 @@ function applyRouteQueryFilters() {
     kwPage.value = 1;
   } else if (qTab === 'buku_harian' || qTab === 'buku-harian') {
     activeTab.value = 'buku_harian';
-    bhApprovalFilter.value = ['DRAFT', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'WAIT_INVOICE', 'WAIT_CUSTOMER', 'WAIT_TREASURER', 'APPROVED', 'REJECTED', 'VOID'].includes(qStatus) ? (qStatus as any) : '';
+    bhApprovalFilter.value = ['DRAFT', 'RETURNED', 'PENDING_APPROVAL', 'UNIT_VERIFIED', 'WAIT_INVOICE', 'WAIT_CUSTOMER', 'WAIT_TREASURER', 'APPROVED', 'REJECTED', 'VOID'].includes(qStatus) ? (qStatus as any) : '';
     bhPage.value = 1;
   }
 }
@@ -1553,7 +1553,9 @@ const cashInCounts = computed(() => {
   const waitTreasurer = cashInRows.value.filter((e: any) => isWaitingTreasurer(e)).length;
   const rejected = cashInRows.value.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === 'REJECTED').length;
   const approved = cashInRows.value.filter((e: any) => e.status === 'CONFIRMED' && e.approvalStatus === 'APPROVED').length;
-  return { all, kwitansi, tandaTerima, langsung, pendingApproval, waitInvoice, waitCustomer, waitTreasurer, rejected, approved };
+  const draft = cashInRows.value.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === 'DRAFT').length;
+  const returned = cashInRows.value.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === 'DRAFT' && Boolean(e.raw?.rejectionReason)).length;
+  return { all, kwitansi, tandaTerima, langsung, pendingApproval, waitInvoice, waitCustomer, waitTreasurer, rejected, approved, draft, returned };
 });
 
 const invPendingApprovalCount = computed(
@@ -1563,7 +1565,7 @@ const invRejectedCount = computed(
   () => customerInvoices.value.filter((inv) => inv.status !== 'VOID' && inv.approvalStatus === 'REJECTED').length
 );
 const invOpenCount = computed(
-  () => customerInvoices.value.filter((inv) => ['ISSUED', 'PARTIALLY_PAID'].includes(inv.status)).length
+  () => customerInvoices.value.filter((inv) => ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE', 'SENT'].includes(inv.status)).length
 );
 const invPaidCount = computed(
   () => customerInvoices.value.filter((inv) => inv.status === 'PAID').length
@@ -1618,6 +1620,9 @@ const visibleBukuHarian = computed(() => {
 
   if (bhApprovalFilter.value === 'VOID') {
     list = list.filter((e: any) => e.status === 'VOID');
+  } else if (bhApprovalFilter.value === 'RETURNED') {
+    // Draft yang dikembalikan Bendahara (ada alasan pengembalian).
+    list = list.filter((e: any) => e.status !== 'VOID' && e.approvalStatus === 'DRAFT' && Boolean(e.raw?.rejectionReason));
   } else if (bhApprovalFilter.value === 'WAIT_INVOICE') {
     list = list.filter(isWaitingInvoice);
   } else if (bhApprovalFilter.value === 'WAIT_CUSTOMER') {
@@ -1693,7 +1698,7 @@ const filteredInvoices = computed(() => {
   const list = customerInvoices.value.filter((inv) => {
     if (invoiceStatusFilter.value === 'PENDING_APPROVAL' && (inv.status === 'VOID' || inv.approvalStatus !== 'PENDING_APPROVAL')) return false;
     if (invoiceStatusFilter.value === 'REJECTED' && (inv.status === 'VOID' || inv.approvalStatus !== 'REJECTED')) return false;
-    if (invoiceStatusFilter.value === 'OPEN' && !['ISSUED', 'PARTIALLY_PAID'].includes(inv.status)) return false;
+    if (invoiceStatusFilter.value === 'OPEN' && !['ISSUED', 'PARTIALLY_PAID', 'OVERDUE', 'SENT'].includes(inv.status)) return false;
     if (invoiceStatusFilter.value === 'ISSUED' && inv.status !== 'ISSUED') return false;
     if (invoiceStatusFilter.value === 'PARTIALLY_PAID' && inv.status !== 'PARTIALLY_PAID') return false;
     if (invoiceStatusFilter.value === 'PAID' && inv.status !== 'PAID') return false;
@@ -3330,9 +3335,37 @@ function formatInvoiceStatusLabel(status?: string): string {
   return status || '-';
 }
 
-onMounted(() => {
+// FIN-73: dibuka dari Ringkasan Pencatatan Staf Unit. Tujuan dikirim lewat history state (bukan query URL),
+// tabel tetap menampilkan semua baris dan catatan itu langsung dibuka.
+type OpenTarget = { kind: 'BH' | 'INVOICE' | 'KWITANSI'; id: string; month?: string; action?: string };
+function takeOpenTarget(): OpenTarget | null {
+  const t = window.history.state?.openTarget;
+  if (!t || typeof t.id !== 'string' || !['BH', 'INVOICE', 'KWITANSI'].includes(t.kind)) return null;
+  const { openTarget: _omit, ...rest } = window.history.state;
+  window.history.replaceState(rest, '');
+  return t as OpenTarget;
+}
+function openFromTarget(t: OpenTarget) {
+  if (t.kind === 'INVOICE') {
+    const inv = customerInvoices.value.find((i) => i.id === t.id);
+    if (!inv) return;
+    if (t.action === 'INVOICE_REJECTED' && inv.approvalStatus === 'REJECTED') openResubmitModal('INVOICE', inv);
+    else openReviewModal('INVOICE', inv);
+    return;
+  }
+  const raw = (bukuHarianData.value?.rows || []).find((r: any) => r.id === t.id);
+  if (!raw) return;
+  if (t.kind === 'KWITANSI') return openReviewModal('PAYMENT', raw);
+  if (t.action === 'WAIT_INVOICE' && needsInvoice(raw)) return openLengkapiInvoice(raw);
+  openDailyRevenueModal(raw.id);
+}
+
+onMounted(async () => {
   applyRouteQueryFilters();
-  loadAll();
+  const target = takeOpenTarget();
+  if (target?.month && /^\d{4}-\d{2}$/.test(target.month)) selectedMonth.value = target.month;
+  await loadAll();
+  if (target) openFromTarget(target);
 });
 const submitCreateInvoiceOnce = once(submitCreateInvoice);
 const submitDirectReceiptOnce = once(submitDirectReceipt);
@@ -3641,6 +3674,24 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             @click="bhDocFilter = 'all'; bhApprovalFilter = bhApprovalFilter === 'APPROVED' ? '' : 'APPROVED'"
           >
             <span class="dx-dot dot-emerald"></span> Disetujui <span class="dx-count">{{ cashInCounts.approved }}</span>
+          </button>
+          <button
+            v-if="cashInCounts.draft > 0 || bhApprovalFilter === 'DRAFT'"
+            type="button"
+            class="dx-filter-tab"
+            :class="{ active: bhApprovalFilter === 'DRAFT' }"
+            @click="bhDocFilter = 'all'; bhApprovalFilter = bhApprovalFilter === 'DRAFT' ? '' : 'DRAFT'"
+          >
+            <span class="dx-dot"></span> Draft <span class="dx-count">{{ cashInCounts.draft }}</span>
+          </button>
+          <button
+            v-if="cashInCounts.returned > 0 || bhApprovalFilter === 'RETURNED'"
+            type="button"
+            class="dx-filter-tab"
+            :class="{ active: bhApprovalFilter === 'RETURNED' }"
+            @click="bhDocFilter = 'all'; bhApprovalFilter = bhApprovalFilter === 'RETURNED' ? '' : 'RETURNED'"
+          >
+            <span class="dx-dot dot-red"></span> Dikembalikan Bendahara <span class="dx-count">{{ cashInCounts.returned }}</span>
           </button>
           <button
             v-if="cashInCounts.waitInvoice > 0 || bhApprovalFilter === 'WAIT_INVOICE'"

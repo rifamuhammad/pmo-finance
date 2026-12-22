@@ -168,9 +168,14 @@ const sidebarSections = computed<SidebarSection[]>(() => {
       },
     ]);
   }
-  // Staf Unit hanya menginput pendapatan: tanpa dashboard, menu Buku Harian, Invoice, Kwitansi, dan Master Pelanggan.
+  // Staf Unit: Ringkasan Pencatatan (FIN-73), menu Buku Harian, Invoice, Kwitansi, dan Master Pelanggan.
   if (effectiveWorkspace.value === 'PENERIMAAN' && auth.user?.roleCode === 'STAFF_UNIT') {
     return filterSectionsByPermission([
+      {
+        id: 'dashboard-sec',
+        title: 'DASHBOARD',
+        items: [{ id: 'dashboard', label: 'Ringkasan Pencatatan', to: '/dashboard', icon: 'dashboard' }],
+      },
       {
         id: 'operasional',
         title: 'TRANSAKSI',

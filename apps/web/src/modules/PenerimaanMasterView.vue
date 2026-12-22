@@ -637,6 +637,14 @@ onMounted(async () => {
   const editId = typeof route.query.edit === 'string' ? route.query.edit : '';
   const target = editId ? customers.value.find((c) => c.id === editId) : null;
   if (activeSection.value === 'pelanggan' && target && canManageCustomer.value) openEditCustomer(target);
+  // FIN-73: dari Ringkasan Pencatatan Staf Unit, id pelanggan lewat history state (bukan query URL).
+  const stateId = typeof window.history.state?.openCustomer === 'string' ? window.history.state.openCustomer : '';
+  if (stateId) {
+    const { openCustomer: _omit, ...rest } = window.history.state;
+    window.history.replaceState(rest, '');
+    const fromState = customers.value.find((c) => c.id === stateId);
+    if (activeSection.value === 'pelanggan' && fromState && canManageCustomer.value) openEditCustomer(fromState);
+  }
 });
 </script>
 

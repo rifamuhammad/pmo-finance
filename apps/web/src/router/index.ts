@@ -333,11 +333,6 @@ router.beforeEach(async (to) => {
     }
   }
 
-  // Staf Unit tidak punya dashboard Pendapatan: langsung ke input Buku Harian.
-  if (to.path === '/dashboard' && auth.user.roleCode === 'STAFF_UNIT' && auth.activeWorkspace !== 'PENGELUARAN') {
-    return { path: '/revenue', query: { tab: 'buku_harian' } };
-  }
-
   const requiredPerm = to.meta.permission as string | string[] | undefined;
   const permOk = !requiredPerm || (Array.isArray(requiredPerm) ? requiredPerm.some((p) => auth.hasPermission(p)) : auth.hasPermission(requiredPerm));
   if (!permOk) {
