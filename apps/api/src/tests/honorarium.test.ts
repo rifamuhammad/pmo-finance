@@ -323,6 +323,10 @@ describe('Honorarium', () => {
     expect(list.body.data.some((h: { id: string }) => h.id === hId)).toBe(false);
     expect((await request(app).post(url(`/${hId}/verifikasi`)).set(as('fm')).send({ keputusan: 'SETUJUI' })).status).toBe(409);
     expect((await request(app).post(url(`/${hId}/ajukan`)).set(as('staffLain')).send({})).status).toBe(403);
+    // Honor seluruh pegawai PMO dianggarkan di DRAUK KSU, jadi staf unit lain tidak bisa mengajukan honorarium.
+    const lain = await request(app).post(url()).set(as('staffLain')).send({ periodYear: fiscalYear, periodMonth: 12, files: [await normalFile()], pembebanan: pembebanan() });
+    expect(lain.status).toBe(403);
+    expect(lain.body.error.code).toBe('FORBIDDEN_UNIT');
   });
 
   it('Manager Keuangan mengembalikan untuk revisi, HRD menghitung ulang dan mengajukan lagi', async () => {
