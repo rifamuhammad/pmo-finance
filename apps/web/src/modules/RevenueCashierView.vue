@@ -3335,9 +3335,37 @@ function formatInvoiceStatusLabel(status?: string): string {
   return status || '-';
 }
 
-onMounted(() => {
+// FIN-73: dibuka dari Ringkasan Pencatatan Staf Unit. Tujuan dikirim lewat history state (bukan query URL),
+// tabel tetap menampilkan semua baris dan catatan itu langsung dibuka.
+type OpenTarget = { kind: 'BH' | 'INVOICE' | 'KWITANSI'; id: string; month?: string; action?: string };
+function takeOpenTarget(): OpenTarget | null {
+  const t = window.history.state?.openTarget;
+  if (!t || typeof t.id !== 'string' || !['BH', 'INVOICE', 'KWITANSI'].includes(t.kind)) return null;
+  const { openTarget: _omit, ...rest } = window.history.state;
+  window.history.replaceState(rest, '');
+  return t as OpenTarget;
+}
+function openFromTarget(t: OpenTarget) {
+  if (t.kind === 'INVOICE') {
+    const inv = customerInvoices.value.find((i) => i.id === t.id);
+    if (!inv) return;
+    if (t.action === 'INVOICE_REJECTED' && inv.approvalStatus === 'REJECTED') openResubmitModal('INVOICE', inv);
+    else openReviewModal('INVOICE', inv);
+    return;
+  }
+  const raw = (bukuHarianData.value?.rows || []).find((r: any) => r.id === t.id);
+  if (!raw) return;
+  if (t.kind === 'KWITANSI') return openReviewModal('PAYMENT', raw);
+  if (t.action === 'WAIT_INVOICE' && needsInvoice(raw)) return openLengkapiInvoice(raw);
+  openDailyRevenueModal(raw.id);
+}
+
+onMounted(async () => {
   applyRouteQueryFilters();
-  loadAll();
+  const target = takeOpenTarget();
+  if (target?.month && /^\d{4}-\d{2}$/.test(target.month)) selectedMonth.value = target.month;
+  await loadAll();
+  if (target) openFromTarget(target);
 });
 const submitCreateInvoiceOnce = once(submitCreateInvoice);
 const submitDirectReceiptOnce = once(submitDirectReceipt);

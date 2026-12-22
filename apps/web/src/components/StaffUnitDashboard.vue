@@ -41,7 +41,7 @@ const errorMsg = ref('');
 const activeCat = ref<'ALL' | Category>('ALL');
 const actionOnly = ref(false);
 const page = ref(1);
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 5;
 
 const MONTHS_ID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 function fmtDate(iso: string): string {
@@ -64,10 +64,10 @@ const monthLabel = computed(() => {
 
 /** Kartu ringkasan bulan ini: satu kartu per status, jumlah dan nominal. */
 const SUMMARY_LOOK: Record<string, { icon: string; cls: string; hint: string }> = {
-  DRAFT: { icon: 'list', cls: 'k-slate', hint: 'Belum dikirim' },
-  WAIT_INVOICE: { icon: 'file', cls: 'k-amber', hint: 'Perlu dilengkapi Staf Unit' },
-  WAIT_TREASURER: { icon: 'clock', cls: 'k-sky', hint: 'Sedang diperiksa Bendahara' },
-  APPROVED: { icon: 'check', cls: 'k-green', hint: 'Sudah Final' },
+  DRAFT: { icon: 'list', cls: 'grad-navy', hint: 'Belum dikirim' },
+  WAIT_INVOICE: { icon: 'file', cls: 'grad-amber', hint: 'Perlu dilengkapi' },
+  WAIT_TREASURER: { icon: 'clock', cls: 'grad-sky', hint: 'Diperiksa Bendahara' },
+  APPROVED: { icon: 'check', cls: 'grad-green', hint: 'Sudah Final' },
 };
 
 const CATS: Array<{ key: 'ALL' | Category; label: string; icon: string }> = [
@@ -88,14 +88,33 @@ const filtered = computed(() =>
   (data.value?.rows ?? []).filter((r) => (activeCat.value === 'ALL' || r.category === activeCat.value) && (!actionOnly.value || r.tone !== 'info'))
 );
 const pageCount = computed(() => Math.max(1, Math.ceil(filtered.value.length / PAGE_SIZE)));
+/** Nomor halaman; 0 = celah (…) kalau halaman banyak. */
+const pageList = computed<number[]>(() => {
+  const total = pageCount.value;
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const cur = page.value;
+  const set = [...new Set([1, total, cur - 1, cur, cur + 1].filter((n) => n >= 1 && n <= total))].sort((a, b) => a - b);
+  const out: number[] = [];
+  set.forEach((n, i) => {
+    if (i && n - set[i - 1] > 1) out.push(0);
+    out.push(n);
+  });
+  return out;
+});
 const pageRows = computed(() => filtered.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE));
 watch([activeCat, actionOnly], () => (page.value = 1));
 
-/** Buka menu terkait tanpa filter atau id di URL: daftar di menu tetap lengkap. */
+/**
+ * Klik baris: buka menu tujuan lalu langsung buka catatannya (seperti alert finalisasi ke Rekonsiliasi).
+ * Tujuan dikirim lewat history state, bukan query URL, jadi daftar di menu tetap lengkap.
+ */
 function openRow(r: Row) {
-  if (r.type === 'CUSTOMER_INCOMPLETE') return router.push('/penerimaan/master/pelanggan');
-  if (r.category === 'INVOICE') return router.push({ path: '/revenue', query: { tab: 'invoices' } });
-  return router.push({ path: '/revenue', query: { tab: 'buku_harian' } });
+  if (r.type === 'CUSTOMER_INCOMPLETE') return router.push({ path: '/penerimaan/master/pelanggan', state: { openCustomer: r.id } });
+  if (r.category === 'INVOICE') return router.push({ path: '/revenue', query: { tab: 'invoices' }, state: { openTarget: { kind: 'INVOICE', id: r.id, action: r.type } } });
+  return router.push({ path: '/revenue', query: { tab: 'buku_harian' }, state: { openTarget: { kind: 'BH', id: r.id, month: r.date.slice(0, 7), action: r.type } } });
+}
+function openKwitansi(k: StaffDashboard['recentKwitansi'][number]) {
+  router.push({ path: '/revenue', query: { tab: 'kwitansi' }, state: { openTarget: { kind: 'KWITANSI', id: k.paymentId, month: k.paymentDate.slice(0, 7) } } });
 }
 const MENU_OF: Record<string, string> = { BUKU_HARIAN: 'Buku Harian', INVOICE: 'Invoice', REKON: 'Buku Harian' };
 const menuLabel = (r: Row) => (r.type === 'CUSTOMER_INCOMPLETE' ? 'Pelanggan' : MENU_OF[r.category]);
@@ -116,26 +135,22 @@ onMounted(load);
 
 <template>
   <div class="sd">
-    <!-- Kepala halaman -->
-    <section class="sd-hero">
-      <div class="sd-hero-text">
-        <span class="sd-crumb">Penerimaan · {{ data?.unit?.name || 'Unit' }}</span>
-        <h1>Ringkasan Pencatatan</h1>
+    <!-- Kepala halaman, sama dengan dashboard Penerimaan lain -->
+    <section class="sd-head">
+      <div class="sd-title">
+        <span class="sd-crumb">Penerimaan · Dashboard</span>
+        <h1>Ringkasan Pencatatan{{ data?.unit ? ` · ${data.unit.name}` : '' }}</h1>
         <p v-if="data">
           {{ fmtDate(data.today) }} ·
           <template v-if="data.counts.action > 0">
-            <strong>{{ data.counts.action }}</strong> hal perlu Anda tindak lanjuti<template v-if="data.counts.urgent">, {{ data.counts.urgent }} mendesak</template>
+            {{ data.counts.action }} hal perlu Anda tindak lanjuti<template v-if="data.counts.urgent">, {{ data.counts.urgent }} mendesak</template>
           </template>
           <template v-else>Semua pencatatan beres</template>
         </p>
       </div>
-      <div class="sd-hero-actions">
-        <button type="button" class="sd-btn ghost" :disabled="loading" @click="load">
-          <DxIcon name="trend" :size="15" /> Muat ulang
-        </button>
-        <button type="button" class="sd-btn primary" @click="router.push({ path: '/revenue', query: { tab: 'buku_harian' } })">
-          <DxIcon name="list" :size="15" /> Buka Buku Harian
-        </button>
+      <div class="sd-filters">
+        <button type="button" class="sd-btn ghost" :disabled="loading" @click="load">Muat ulang</button>
+        <button type="button" class="sd-btn primary" @click="router.push({ path: '/revenue', query: { tab: 'buku_harian' } })">Buka Buku Harian</button>
       </div>
     </section>
 
@@ -147,15 +162,12 @@ onMounted(load);
     <template v-if="data">
       <!-- Ringkasan bulan ini -->
       <section class="sd-kpis" :aria-label="`Ringkasan ${monthLabel}`">
-        <article v-for="s in data.summary.items" :key="s.key" class="sd-kpi" :class="SUMMARY_LOOK[s.key]?.cls">
-          <div class="sd-kpi-top">
-            <span class="sd-kpi-lbl">{{ s.label }}</span>
-            <span class="sd-kpi-ico"><DxIcon :name="SUMMARY_LOOK[s.key]?.icon || 'dots'" :size="17" /></span>
-          </div>
-          <strong class="sd-kpi-val">{{ s.count }} <small>catatan</small></strong>
-          <span class="sd-kpi-amt">{{ shortRupiah(s.amount) }}</span>
-          <span class="sd-kpi-hint">{{ SUMMARY_LOOK[s.key]?.hint }}</span>
-        </article>
+        <div v-for="s in data.summary.items" :key="s.key" class="kpi" :class="SUMMARY_LOOK[s.key]?.cls">
+          <span class="k-ico"><DxIcon :name="SUMMARY_LOOK[s.key]?.icon || 'dots'" /></span>
+          <span class="k-lbl">{{ s.label }} · {{ monthLabel }}</span>
+          <strong>{{ shortRupiah(s.amount) }}</strong>
+          <span class="k-sub">{{ s.count }} catatan · {{ SUMMARY_LOOK[s.key]?.hint }}</span>
+        </div>
       </section>
       <p class="sd-kpi-foot">
         {{ monthLabel }}: {{ data.summary.totalCount }} catatan, total {{ formatRupiah(data.summary.totalAmount) }}<template v-if="data.summary.adhocCount">
@@ -168,7 +180,7 @@ onMounted(load);
           <div class="sd-panel-head">
             <div>
               <h2>Daftar Tindakan</h2>
-              <span class="sd-muted">Paling mendesak di atas. Klik Buka untuk ke menunya.</span>
+              <span class="sd-muted">Paling mendesak di atas. Klik baris untuk membukanya.</span>
             </div>
             <label class="sd-switch">
               <input v-model="actionOnly" type="checkbox" />
@@ -199,41 +211,51 @@ onMounted(load);
             <strong>Tidak ada yang perlu ditindaklanjuti</strong>
             <span>Pencatatan di kelompok ini sudah beres.</span>
           </div>
-          <div v-else class="sd-table-wrap">
+          <div v-else>
             <table class="sd-table">
+              <colgroup>
+                <col style="width: 21%" />
+                <col style="width: 19%" />
+                <col style="width: 21%" />
+                <col />
+              </colgroup>
               <thead>
                 <tr>
                   <th>Status</th>
                   <th>Dokumen</th>
                   <th>Pembayar / Pelanggan</th>
                   <th>Keterangan</th>
-                  <th class="num">Aksi</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="r in pageRows" :key="r.key">
+                <tr
+                  v-for="r in pageRows"
+                  :key="r.key"
+                  class="sd-row"
+                  tabindex="0"
+                  :title="`Buka di menu ${menuLabel(r)}`"
+                  @click="openRow(r)"
+                  @keydown.enter.prevent="openRow(r)"
+                >
                   <td><span class="sd-pill" :class="`tone-${r.tone}`"><i></i>{{ r.label }}</span></td>
-                  <td class="nowrap">
+                  <td class="doc">
                     <span class="mono">{{ r.docNumber }}</span>
                     <small>{{ fmtDate(r.date) }}</small>
                   </td>
                   <td class="party" :title="r.party">{{ r.party }}</td>
                   <td class="note" :title="r.note">{{ r.note }}</td>
-                  <td class="num">
-                    <button type="button" class="sd-open" :title="`Buka menu ${menuLabel(r)}`" @click="openRow(r)">
-                      {{ menuLabel(r) }} <DxIcon name="chevron" :size="14" class="sd-chev" />
-                    </button>
-                  </td>
                 </tr>
               </tbody>
             </table>
           </div>
           <div v-if="pageCount > 1" class="sd-pager">
             <span class="sd-muted">{{ (page - 1) * PAGE_SIZE + 1 }}–{{ Math.min(page * PAGE_SIZE, filtered.length) }} dari {{ filtered.length }}</span>
-            <div>
-              <button type="button" class="sd-btn ghost sm" :disabled="page <= 1" @click="page--">Sebelumnya</button>
-              <button type="button" class="sd-btn ghost sm" :disabled="page >= pageCount" @click="page++">Berikutnya</button>
-            </div>
+            <nav class="sd-pages" aria-label="Halaman tabel">
+              <template v-for="(n, i) in pageList" :key="i">
+                <span v-if="n === 0" class="sd-page-gap">…</span>
+                <button v-else type="button" class="sd-page" :class="{ on: n === page }" :aria-current="n === page ? 'page' : undefined" @click="page = n">{{ n }}</button>
+              </template>
+            </nav>
           </div>
         </section>
 
@@ -251,7 +273,7 @@ onMounted(load);
             <span>Belum ada kwitansi terbit.</span>
           </div>
           <ul v-else class="sd-kw">
-            <li v-for="k in data.recentKwitansi" :key="k.paymentId">
+            <li v-for="k in data.recentKwitansi" :key="k.paymentId" class="sd-kw-row" tabindex="0" title="Buka kwitansi" @click="openKwitansi(k)" @keydown.enter.prevent="openKwitansi(k)">
               <span class="sd-kw-ico"><DxIcon name="file" :size="16" /></span>
               <span class="sd-kw-text">
                 <strong class="mono">{{ k.kwitansiNumber }}</strong>
@@ -269,60 +291,52 @@ onMounted(load);
 <style scoped>
 .sd { display: flex; flex-direction: column; gap: 18px; padding-bottom: 32px; color: #111827; }
 
-/* Kepala */
-.sd-hero {
-  position: relative; overflow: hidden; display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
-  padding: 22px 24px; border-radius: 16px; color: #fff;
-  background: linear-gradient(135deg, #0b2144 0%, #034693 60%, #1d6fd1 100%);
-  box-shadow: 0 10px 24px -12px rgba(3, 70, 147, 0.55);
-}
-.sd-hero::after {
-  content: ''; position: absolute; width: 220px; height: 220px; right: -60px; top: -90px; border-radius: 999px;
-  background: rgba(255, 255, 255, 0.09); pointer-events: none;
-}
-.sd-hero-text { position: relative; z-index: 1; }
-.sd-crumb { font-size: 12px; opacity: 0.8; }
-.sd-hero h1 { margin: 4px 0 4px; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
-.sd-hero p { margin: 0; font-size: 13.5px; opacity: 0.92; }
-.sd-hero-actions { position: relative; z-index: 1; display: flex; gap: 8px; }
+/* Kepala (sama dengan PenerimaanDashboard) */
+.sd-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px; }
+.sd-title { display: flex; flex-direction: column; gap: 4px; }
+.sd-crumb { font-size: 12.5px; color: #6b7280; }
+.sd-title h1 { margin: 0; font-size: 26px; font-weight: 700; color: #0b2144; letter-spacing: -0.02em; }
+.sd-title p { margin: 0; font-size: 13px; color: #6b7280; }
+.sd-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .sd-btn {
-  display: inline-flex; align-items: center; gap: 6px; border-radius: 10px; padding: 8px 14px; font-size: 13px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 6px; height: 40px; border-radius: 8px; padding: 0 14px; font-size: 13px; font-weight: 600;
   cursor: pointer; border: 1px solid transparent; transition: background 0.15s, border-color 0.15s;
 }
-.sd-btn.primary { background: #fff; color: #034693; }
-.sd-btn.primary:hover { background: #eef4ff; }
-.sd-hero .sd-btn.ghost { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.28); color: #fff; }
-.sd-hero .sd-btn.ghost:hover { background: rgba(255, 255, 255, 0.2); }
+.sd-btn.primary { background: #034693; color: #fff; }
+.sd-btn.primary:hover { background: #02356f; }
 .sd-btn.ghost { background: #fff; border-color: #e5e7eb; color: #374151; }
 .sd-btn.ghost:hover:not(:disabled) { border-color: #c7d2fe; color: #034693; }
-.sd-btn.sm { padding: 5px 10px; font-size: 12px; }
 .sd-btn:disabled { opacity: 0.55; cursor: default; }
 .sd-error { padding: 12px 14px; border-radius: 10px; background: #fef2f2; color: #b91c1c; font-size: 13px; }
-.sd-skeleton { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-.sd-skel-card { height: 118px; border-radius: 14px; background: linear-gradient(90deg, #f3f4f6, #e5e7eb, #f3f4f6); background-size: 200% 100%; animation: sd-shimmer 1.2s infinite; }
+.sd-skeleton { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.sd-skel-card { height: 118px; border-radius: 12px; background: linear-gradient(90deg, #f3f4f6, #e5e7eb, #f3f4f6); background-size: 200% 100%; animation: sd-shimmer 1.2s infinite; }
 @keyframes sd-shimmer { to { background-position: -200% 0; } }
 
-/* Ringkasan */
-.sd-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
-.sd-kpi {
-  position: relative; display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; border-radius: 14px;
-  background: #fff; border: 1px solid #e5e7eb; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); overflow: hidden;
+/* Kartu (sama dengan kartu KPI PenerimaanDashboard) */
+.sd-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; }
+.kpi {
+  position: relative; overflow: hidden; border-radius: 12px; padding: 18px 20px; color: #fff;
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; box-shadow: 0 4px 14px -4px rgba(17, 24, 39, 0.16);
 }
-.sd-kpi::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--k-accent); }
-.sd-kpi-top { display: flex; justify-content: space-between; align-items: center; }
-.sd-kpi-lbl { font-size: 12.5px; font-weight: 600; color: #4b5563; }
-.sd-kpi-ico { width: 32px; height: 32px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; background: var(--k-soft); color: var(--k-accent); }
-.sd-kpi-val { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.sd-kpi-val small { font-size: 12px; font-weight: 500; color: #6b7280; letter-spacing: 0; }
-.sd-kpi-amt { font-size: 14px; font-weight: 600; color: var(--k-accent); font-variant-numeric: tabular-nums; }
-.sd-kpi-hint { font-size: 11.5px; color: #9ca3af; }
-.k-slate { --k-accent: #475569; --k-soft: #f1f5f9; }
-.k-amber { --k-accent: #d97706; --k-soft: #fffbeb; }
-.k-sky { --k-accent: #0284c7; --k-soft: #f0f9ff; }
-.k-green { --k-accent: #059669; --k-soft: #ecfdf5; }
-.sd-kpi-foot { margin: -6px 2px 0; font-size: 12px; color: #6b7280; }
+.kpi::before {
+  content: ''; position: absolute; width: 124px; height: 124px; right: -28px; top: -28px; border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.12); pointer-events: none;
+}
+.kpi > * { position: relative; z-index: 1; }
+.k-ico {
+  position: absolute !important; top: 16px; right: 16px; width: 38px; height: 38px; border-radius: 8px;
+  background: rgba(255, 255, 255, 0.18); display: inline-flex; align-items: center; justify-content: center;
+}
+.k-lbl { font-size: 12.5px; opacity: 0.92; padding-right: 46px; }
+.kpi strong { font-size: 24px; letter-spacing: -0.02em; }
+.k-sub { font-size: 12px; opacity: 0.9; }
+.grad-navy { background: linear-gradient(135deg, #0b2144 0%, #034693 100%); }
+.grad-amber { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
+.grad-sky { background: linear-gradient(135deg, #38bdf8 0%, #0284c7 100%); }
+.grad-green { background: linear-gradient(135deg, #34d399 0%, #059669 100%); }
+.sd-kpi-foot { margin: -8px 2px 0; font-size: 12px; color: #6b7280; }
 
-/* Panel */
+
 .sd-main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
 .sd-panel { background: #fff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 18px 20px; min-width: 0; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
 .sd-panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
@@ -351,31 +365,33 @@ onMounted(load);
 .sd-tab-count { min-width: 20px; padding: 0 6px; border-radius: 999px; background: #e5e7eb; color: #374151; font-size: 11px; font-weight: 600; text-align: center; line-height: 18px; }
 .sd-tab.active .sd-tab-count { background: #034693; color: #fff; }
 
-/* Tabel */
-.sd-table-wrap { overflow-x: auto; }
-.sd-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.sd-table th { text-align: left; padding: 9px 10px; font-size: 11.5px; font-weight: 600; color: #6b7280; text-transform: uppercase; letter-spacing: 0.03em; border-bottom: 1px solid #e5e7eb; background: #fafafa; }
-.sd-table td { padding: 11px 10px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
-.sd-table tbody tr:hover { background: #f8fafc; }
+/* Tabel: lebar tetap, teks panjang dipotong, tanpa scroll horizontal */
+.sd-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.sd-table th { text-align: left; padding: 9px 10px; font-size: 11.5px; font-weight: 600; color: #6b7280; text-transform: uppercase; letter-spacing: 0.03em; border-bottom: 1px solid #e5e7eb; background: #fafafa; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-table td { padding: 11px 10px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-row { cursor: pointer; transition: background 0.12s; }
+.sd-row:hover, .sd-row:focus-visible { background: #f5f8ff; outline: none; }
+.sd-row:hover .party, .sd-row:focus-visible .party { color: #034693; }
 .sd-table .num { text-align: right; }
-.sd-table .nowrap { white-space: nowrap; }
-.sd-table td.nowrap small { display: block; font-size: 11.5px; color: #9ca3af; margin-top: 1px; }
-.sd-table .party { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.sd-table .note { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #4b5563; }
+.sd-table td.doc .mono { display: block; overflow: hidden; text-overflow: ellipsis; }
+.sd-table td.doc small { display: block; font-size: 11.5px; color: #9ca3af; margin-top: 1px; }
+.sd-table .party { font-weight: 500; }
+.sd-table .note { color: #4b5563; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
-.sd-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
-.sd-pill i { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
+.sd-pill { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sd-pill i { flex: none; width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
 .sd-pill.tone-bad { background: #fef2f2; color: #dc2626; }
 .sd-pill.tone-warn { background: #fffbeb; color: #b45309; }
 .sd-pill.tone-info { background: #eff6ff; color: #034693; }
-.sd-open {
-  display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; border-radius: 8px; border: 1px solid #e5e7eb; background: #fff;
-  font-size: 12px; font-weight: 600; color: #034693; cursor: pointer; white-space: nowrap;
+.sd-pager { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-top: 12px; flex-wrap: wrap; }
+.sd-pages { display: flex; gap: 2px; align-items: center; }
+.sd-page {
+  min-width: 24px; height: 26px; padding: 0 4px; border: none; border-radius: 6px; background: none;
+  font-size: 13px; color: #6b7280; cursor: pointer; font-variant-numeric: tabular-nums;
 }
-.sd-open:hover { border-color: #034693; background: #eef4ff; }
-.sd-chev { transform: rotate(-90deg); }
-.sd-pager { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-top: 12px; }
-.sd-pager > div { display: flex; gap: 6px; }
+.sd-page:hover:not(.on) { color: #111827; }
+.sd-page.on { color: #034693; font-weight: 700; background: #eef4ff; }
+.sd-page-gap { padding: 0 4px; color: #9ca3af; }
 
 .sd-empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 28px 10px; text-align: center; font-size: 12.5px; color: #6b7280; }
 .sd-empty strong { font-size: 13.5px; color: #111827; }
@@ -386,6 +402,8 @@ onMounted(load);
 .sd-kw { list-style: none; margin: 0; padding: 0; }
 .sd-kw li { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
 .sd-kw li + li { border-top: 1px solid #f1f5f9; }
+.sd-kw-row { cursor: pointer; border-radius: 8px; margin: 0 -8px; padding-left: 8px !important; padding-right: 8px !important; }
+.sd-kw-row:hover, .sd-kw-row:focus-visible { background: #f5f8ff; outline: none; }
 .sd-kw-ico { width: 32px; height: 32px; border-radius: 9px; flex: none; display: inline-flex; align-items: center; justify-content: center; background: #ecfdf5; color: #059669; }
 .sd-kw-text { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.35; }
 .sd-kw-text strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -395,8 +413,10 @@ onMounted(load);
 @media (max-width: 1100px) {
   .sd-main { grid-template-columns: 1fr; }
 }
+@media (max-width: 760px) {
+  .sd-table col:nth-child(4), .sd-table th:nth-child(4), .sd-table td:nth-child(4) { display: none; }
+}
 @media (max-width: 680px) {
   .sd-skeleton { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sd-hero { padding: 18px; }
 }
 </style>
