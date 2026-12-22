@@ -1,14 +1,16 @@
 <script setup lang="ts">
 /**
- * Honorarium bulanan karyawan PMO.
- * HRD mengunggah tarikan mesin absen, sistem menghitung potongan, PPh 21, dan BPJS, lalu pengajuan lewat
- * Manager Keuangan, GM PMO, pengesahan, Bendahara (bayar dan rekonsiliasi), approval rekonsiliasi, dan Pajak.
- * Semua aturan dan izin dicek lagi di server.
+ * Honorarium bulanan karyawan PMO (alur rapat 22 Des 2026).
+ * HRD menyiapkan rekap absen dan bukti izin/sakit tanpa melihat nominal gaji, Bendahara memilih pos dan mengusulkan
+ * gaji, Manager Keuangan memverifikasi dan mengesahkan, GM PMO memberi ACC atau meminta koreksi ke Bendahara,
+ * Bendahara membayar, lalu Pajak mencatat bukti PPh 21. Semua aturan dan izin dicek lagi di server.
  */
 import { ref, computed, onMounted } from 'vue';
 import { useSorot } from '../../composables/useSorot';
-import { api, ApiClientError } from '../../services/api';
+import { api, ApiClientError, fetchApiBlob } from '../../services/api';
+import { useAuthStore } from '../../stores/auth';
 import { formatRupiah, formatDateTime, formatDate } from '../../utils/format';
+import { unitName } from '../../utils/unitName';
 import Drawer from 'primevue/drawer';
 import ModalDialog from '../../components/ModalDialog.vue';
 import AlertBanner from '../../components/AlertBanner.vue';
@@ -17,7 +19,8 @@ import StateBanner from '../../components/StateBanner.vue';
 interface Totals { totalGaji: number; totalPotongan: number; totalBruto: number; totalPph21: number; totalBpjsKaryawan: number; totalBpjsPmo: number; totalBersih: number }
 /** BPJS Kesehatan (Kes) dan Ketenagakerjaan (TK) dipisah, bagian karyawan dan bagian PMO. */
 interface BpjsSplit { totalBpjsKesKaryawan: number; totalBpjsTkKaryawan: number; totalBpjsKesPmo: number; totalBpjsTkPmo: number }
-interface Row extends Totals {
+/** Nominal hanya dikirim server untuk bagian keuangan dan pemeriksa. HRD dan staf unit tidak menerimanya. */
+interface Row extends Partial<Totals> {
   id: string;
   docNumber: string;
   periodYear: number;
@@ -29,7 +32,7 @@ interface Row extends Totals {
   paidAt: string | null;
   jumlahKaryawan: number;
 }
-interface Line {
+interface AbsenLine {
   id?: string;
   employeeId: string;
   nama: string;
@@ -37,8 +40,7 @@ interface Line {
   jabatan: string;
   noKontrak: string | null;
   kelompok: string;
-  aturan: 'NORMAL' | 'PRORATA';
-  gaji: number;
+  aturan: string;
   hariAktif: number;
   hariKerja: number;
   hadir: number;
@@ -49,6 +51,10 @@ interface Line {
   scanTidakLengkap: number;
   telatMenit: number;
   potonganHari: number;
+  catatan: string | null;
+}
+interface Line extends AbsenLine {
+  gaji: number;
   potongan: number;
   bruto: number;
   pph21: number;
@@ -60,89 +66,96 @@ interface Line {
   bpjsKesPmo: number;
   bpjsTkPmo: number;
   bersih: number;
-  catatan: string | null;
 }
 interface Pos { id: string; unitCode: string; description: string; subActivity: string | null; accountCode: string; isBpjs: boolean; pagu: number; tersedia: number }
-interface Combo { key: string; unitId: string | null; unitLabel: string; kelompok: string; kelompokLabel: string; jumlahOrang: number; bruto: number; bpjsPmo: number; saran: { honorLineId: string | null; bpjsLineId: string | null } }
-interface Pembebanan { unitId: string | null; kelompok: string; honorLineId: string; bpjsLineId?: string | null }
+interface Combo {
+  key: string;
+  unitId: string | null;
+  unitLabel: string;
+  kelompok: string;
+  kelompokLabel: string;
+  jumlahOrang: number;
+  bruto: number;
+  bpjsPmo: number;
+  saran: { honorLineId: string | null; bpjsLineId: string | null };
+  pilihan: { honorLineId: string; bpjsLineId: string | null } | null;
+}
 interface Preview {
   periodLabel: string;
-  parameter: { minHadir: number; pembagiHari: number; pajakPersen: string };
+  parameter: { minHadir: number; pembagiHari: number };
   files: { fileName: string; rowCount: number }[];
-  lines: Line[];
-  totals: Totals & BpjsSplit;
+  lines: AbsenLine[];
   errors: string[];
   unmatched: { nama: string; saranEmployeeId: string | null }[];
   employeeOptions: { id: string; fullName: string; unitLabel: string; jabatan: string; tanpaAbsen: boolean }[];
   warnings: string[];
-  combos: Combo[];
-  pos: Pos[];
 }
+interface Bukti { id: string; employeeId: string; nama: string | null; jenis: 'IZIN' | 'SAKIT'; fileName: string; mimeType: string; sizeBytes: number; uploadedByName: string; createdAt: string }
 interface BankOption { id: string; code: string; bankName: string; accountNumberMasked: string; accountHolder: string; glAccountCode: string }
-interface Detail extends Row, BpjsSplit {
+type Actions = Record<'canEdit' | 'canDelete' | 'canAjukan' | 'canBukti' | 'canUsulan' | 'canVerifikasi' | 'canSahkan' | 'canBayar' | 'canPajak', boolean>;
+interface Detail extends Row, Partial<BpjsSplit> {
+  lihatNominal: boolean;
+  createdById: string;
   businessUnitId: string;
-  pembebanan: Pembebanan[];
-  parameter: Record<string, string | number>;
   submittedAt: string | null;
   revisiNote: string | null;
   revisiByName: string | null;
+  usulanByName: string | null;
   mkApprovedByName: string | null;
   gmApprovedByName: string | null;
   pengesahanNo: string | null;
-  pengesahanByName: string | null;
-  paymentRef: string | null;
+  paymentRef?: string | null;
   paidByName: string | null;
-  rekonTanggal: string | null;
-  rekonRef: string | null;
-  rekonByName: string | null;
-  rekonApprovedByName: string | null;
-  pajakTanggalSetor: string | null;
-  pajakNtpn: string | null;
-  pajakBuktiPotong: string | null;
+  pajakTanggalSetor?: string | null;
+  pajakNtpn?: string | null;
+  pajakBuktiPotong?: string | null;
   pajakByName: string | null;
+  /** Untuk HRD baris hanya berisi rekap absen (AbsenLine). */
   lines: (Line & { id: string })[];
   absenFiles: { id: string; fileName: string; rowCount: number; uploadedByName: string; uploadedAt: string }[];
+  bukti: Bukti[];
   logs: { id: string; aksi: string; label: string; actorName: string; actorRole: string; catatan: string | null; detail: Record<string, unknown> | null; createdAt: string }[];
   posBeban: { lineId: string; description: string; accountCode: string; unitCode: string; amount: number; tersedia: number }[];
   jurnal: { accountCode: string; description: string; debit: number; credit: number }[];
   problems: string[];
   accounts: BankOption[];
+  usulan: { pos: Pos[]; kurang: string[]; combos: Combo[] } | null;
   today: string;
   payment: { journal: { journalNumber: string; status: string } | null; bank: { bankName: string; accountNumberMasked: string } | null } | null;
-  actions: Record<'canEdit' | 'canDelete' | 'canAjukan' | 'canVerifikasi' | 'canSahkan' | 'canPengesahan' | 'canBayar' | 'canRekonsiliasi' | 'canPutuskanRekon' | 'canPajak', boolean>;
+  actions: Actions;
 }
 
 const STAGES = [
-  { status: 'DRAFT', label: 'HRD', actor: 'Ajukan' },
-  { status: 'DIAJUKAN', label: 'Manager Keuangan', actor: 'Verifikasi' },
-  { status: 'MENUNGGU_GM', label: 'GM PMO', actor: 'Sahkan' },
-  { status: 'MENUNGGU_PENGESAHAN', label: 'Manager Keuangan', actor: 'Pengesahan' },
+  { status: 'DRAFT', label: 'HRD', actor: 'Rekap absen' },
+  { status: 'MENUNGGU_USULAN', label: 'Bendahara', actor: 'Usulkan gaji' },
+  { status: 'DIAJUKAN', label: 'Manager Keuangan', actor: 'Verifikasi & sahkan' },
+  { status: 'MENUNGGU_GM', label: 'GM PMO', actor: 'ACC' },
   { status: 'MENUNGGU_PEMBAYARAN', label: 'Bendahara', actor: 'Bayar' },
-  { status: 'MENUNGGU_REKONSILIASI', label: 'Bendahara', actor: 'Rekonsiliasi' },
-  { status: 'MENUNGGU_APPROVAL_REKON', label: 'Manager Keuangan', actor: 'Setujui rekon' },
   { status: 'MENUNGGU_PAJAK', label: 'Pajak', actor: 'Bukti PPh 21' },
   { status: 'SELESAI', label: 'Selesai', actor: '' },
 ];
 const STATUS_LABEL: Record<string, string> = {
-  DRAFT: 'Draf',
-  DIREVISI: 'Perlu revisi',
+  DRAFT: 'Draf rekap absen',
+  DIREVISI: 'Dikembalikan ke HRD',
+  MENUNGGU_USULAN: 'Menunggu usulan Bendahara',
+  PERLU_KOREKSI: 'Perlu koreksi Bendahara',
   DIAJUKAN: 'Verifikasi Manager Keuangan',
-  MENUNGGU_GM: 'Menunggu GM PMO',
-  MENUNGGU_PENGESAHAN: 'Menunggu pengesahan',
+  MENUNGGU_GM: 'Menunggu ACC GM PMO',
   MENUNGGU_PEMBAYARAN: 'Menunggu pembayaran',
-  MENUNGGU_REKONSILIASI: 'Menunggu rekonsiliasi',
-  MENUNGGU_APPROVAL_REKON: 'Approval rekonsiliasi',
   MENUNGGU_PAJAK: 'Menunggu bukti PPh 21',
   SELESAI: 'Selesai',
 };
-const statusTone = (s: string) => (s === 'SELESAI' ? 'tone-ok' : s === 'DIREVISI' ? 'tone-bad' : s === 'DRAFT' ? 'tone-neutral' : 'tone-warn');
-const stageIndex = (s: string) => (s === 'DIREVISI' ? 0 : Math.max(STAGES.findIndex((x) => x.status === s), 0));
+const DIKEMBALIKAN = ['DIREVISI', 'PERLU_KOREKSI'];
+const statusTone = (s: string) => (s === 'SELESAI' ? 'tone-ok' : DIKEMBALIKAN.includes(s) ? 'tone-bad' : s === 'DRAFT' ? 'tone-neutral' : 'tone-warn');
+const stageIndex = (s: string) => (s === 'DIREVISI' ? 0 : s === 'PERLU_KOREKSI' ? 1 : Math.max(STAGES.findIndex((x) => x.status === s), 0));
 const KELOMPOK: Record<string, string> = { GM_MANAGER: 'GM dan Manager', KARYAWAN: 'Karyawan PMO', PEGAWAI_UT: 'Pegawai UT' };
 /** Angka tanpa "Rp", untuk keterangan kecil di bawah nominal supaya kolom tidak melebar. */
 const angka = (v: number | string) => new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(Number(v) || 0);
+const rupiah = (v: number | undefined) => formatRupiah(v ?? 0);
 /** Ketidakhadiran yang ada isinya saja, misalnya "izin 1, telat 30 menit". */
-function absenRingkas(l: Line) {
+function absenRingkas(l: AbsenLine) {
   const parts = ([['izin', l.izin], ['sakit', l.sakit], ['alpa', l.alpa], ['cuti', l.cuti]] as const).filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`);
+  if (l.scanTidakLengkap) parts.push(`scan tidak lengkap ${l.scanTidakLengkap}`);
   if (l.telatMenit) parts.push(`telat ${l.telatMenit} menit`);
   return parts.join(', ');
 }
@@ -152,13 +165,15 @@ const FILTERS = [
   { key: 'selesai', label: 'Selesai', test: (r: Row) => r.status === 'SELESAI' },
   { key: 'all', label: 'Semua', test: () => true },
 ];
-const errMsg = (err: unknown, fallback: string) => (err instanceof ApiClientError ? err.message : fallback);
+const errMsg = (err: unknown, fallback: string) => (err instanceof ApiClientError || err instanceof Error ? err.message : fallback);
+const auth = useAuthStore();
 
 const loading = ref(true);
 const errorMsg = ref('');
 const notice = ref('');
 const rows = ref<Row[]>([]);
 const canCreate = ref(false);
+const lihatNominal = ref(false);
 const statusFilter = ref('proses');
 const search = ref('');
 
@@ -169,14 +184,16 @@ const filtered = computed(() => {
 });
 const countFor = (k: string) => rows.value.filter(FILTERS.find((f) => f.key === k)!.test).length;
 const kpi = computed(() => {
-  const year = new Date().getFullYear();
-  const paid = rows.value.filter((r) => r.paidAt && r.paidAt.startsWith(String(year)));
+  const year = String(new Date().getFullYear());
+  const paid = rows.value.filter((r) => r.paidAt && r.paidAt.startsWith(year));
   const proses = rows.value.filter((r) => r.status !== 'SELESAI');
+  const sum = (list: Row[], k: keyof Totals) => list.reduce((s, r) => s + (r[k] ?? 0), 0);
   return {
     terakhir: rows.value[0] ?? null,
-    proses: { count: proses.length, amount: proses.reduce((s, r) => s + r.totalBersih, 0) },
-    dibayar: { count: paid.length, amount: paid.reduce((s, r) => s + r.totalBersih, 0) },
-    pajak: rows.value.filter((r) => r.status === 'MENUNGGU_PAJAK').reduce((s, r) => s + r.totalPph21, 0),
+    proses: { count: proses.length, amount: sum(proses, 'totalBersih') },
+    dibayar: { count: paid.length, amount: sum(paid, 'totalBersih') },
+    pajak: sum(rows.value.filter((r) => r.status === 'MENUNGGU_PAJAK'), 'totalPph21'),
+    dikembalikan: rows.value.filter((r) => r.status === 'DIREVISI').length,
   };
 });
 
@@ -187,6 +204,7 @@ async function load() {
     const res = await api.get<Row[]>('/honorarium');
     rows.value = res.data ?? [];
     canCreate.value = Boolean(res.meta?.canCreate);
+    lihatNominal.value = Boolean(res.meta?.lihatNominal);
   } catch (err) {
     errorMsg.value = errMsg(err, 'Gagal memuat daftar honorarium.');
   } finally {
@@ -211,8 +229,16 @@ function readFiles(list: FileList | null): Promise<UploadFile[]> {
     )
   );
 }
+function readDataUrl(f: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error(`${f.name} tidak bisa dibaca.`));
+    reader.readAsDataURL(f);
+  });
+}
 
-// ---------------- Buat pengajuan ----------------
+// ---------------- Buat rekap absen (HRD) ----------------
 const createOpen = ref(false);
 const createBusy = ref(false);
 const createError = ref('');
@@ -220,7 +246,6 @@ const now = new Date();
 const createForm = ref({ periodYear: now.getFullYear(), periodMonth: now.getMonth() + 1 });
 const uploads = ref<UploadFile[]>([]);
 const preview = ref<Preview | null>(null);
-const picks = ref<Record<string, { honorLineId: string; bpjsLineId: string }>>({});
 const years = computed(() => Array.from({ length: 4 }, (_, i) => now.getFullYear() - 1 + i));
 
 function openCreate() {
@@ -228,7 +253,6 @@ function openCreate() {
   resetErrs();
   uploads.value = [];
   preview.value = null;
-  picks.value = {};
   createOpen.value = true;
 }
 async function onPickFiles(e: Event, target: 'create' | 'edit') {
@@ -250,50 +274,22 @@ async function runPreview() {
   try {
     const res = await api.post<Preview>('/honorarium/pratinjau', { ...createForm.value, files: uploads.value.map(({ fileName, contentBase64 }) => ({ fileName, contentBase64 })) });
     preview.value = res.data;
-    picks.value = Object.fromEntries(res.data.combos.map((c) => [c.key, { honorLineId: c.saran.honorLineId ?? '', bpjsLineId: c.saran.bpjsLineId ?? '' }]));
   } catch (err) {
-    createError.value = errMsg(err, 'Gagal menghitung honorarium.');
+    createError.value = errMsg(err, 'Gagal membaca file absen.');
   } finally {
     createBusy.value = false;
   }
 }
-const honorPos = computed(() => preview.value?.pos.filter((p) => !p.isBpjs) ?? []);
-const bpjsPos = computed(() => preview.value?.pos.filter((p) => p.isBpjs) ?? []);
-const posLabel = (p: Pos) => `${p.unitCode} · ${p.description} · sisa ${formatRupiah(p.tersedia)}`;
-/** Kebutuhan per pos dari semua kombinasi, supaya pos yang dipakai bersama ikut dijumlah. */
-const needPerPos = computed(() => {
-  const m = new Map<string, number>();
-  for (const c of preview.value?.combos ?? []) {
-    const p = picks.value[c.key];
-    if (p?.honorLineId) m.set(p.honorLineId, (m.get(p.honorLineId) ?? 0) + c.bruto);
-    if (p?.bpjsLineId && c.bpjsPmo > 0) m.set(p.bpjsLineId, (m.get(p.bpjsLineId) ?? 0) + c.bpjsPmo);
-  }
-  return m;
-});
-function sisaKurang(lineId: string | undefined, amount: number) {
-  if (!lineId || !amount) return false;
-  const p = preview.value?.pos.find((x) => x.id === lineId);
-  return Boolean(p && (needPerPos.value.get(lineId) ?? 0) > p.tersedia);
-}
 const otherErrors = computed(() => (preview.value?.errors ?? []).filter((e) => !e.includes('belum cocok dengan Master Karyawan')));
 const createChecks = computed(() => {
+  if (!preview.value) return ['Unggah file absen lalu klik Baca Absen.'];
   const list: string[] = [];
-  if (!preview.value) return ['Unggah file absen lalu klik Hitung.'];
   if (preview.value.unmatched.length) list.push('Cocokkan nama di absen dengan Master Karyawan dulu.');
-  if (otherErrors.value.length) list.push('Perbaiki masalah di file absen atau Master Karyawan dulu.');
-  for (const [id, need] of needPerPos.value) {
-    const p = preview.value.pos.find((x) => x.id === id);
-    if (p && need > p.tersedia) list.push(`Sisa pos ${p.description} tidak cukup. Pilih pos lain.`);
-  }
-  for (const c of preview.value.combos) {
-    const p = picks.value[c.key];
-    if (!p?.honorLineId) list.push(`Pilih pos honorarium untuk ${c.unitLabel}, ${c.kelompokLabel}.`);
-    if (c.bpjsPmo > 0 && !p?.bpjsLineId) list.push(`Pilih pos BPJS untuk ${c.unitLabel}, ${c.kelompokLabel}.`);
-  }
+  if (otherErrors.value.length) list.push('Perbaiki masalah di file absen dulu.');
   return list;
 });
 function closeCreate() {
-  // Escape menutup popup cocokkan nama dulu, popup pengajuan tetap terbuka.
+  // Escape menutup popup cocokkan nama dulu, popup rekap tetap terbuka.
   if (matchOpen.value) return;
   createOpen.value = false;
 }
@@ -338,17 +334,14 @@ async function saveDraft() {
     return;
   }
   if (createChecks.value.length) {
-    const el = document.querySelector<HTMLElement>('.hnr-create .is-invalid, .hnr-create .note-box.bad');
-    el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    if (el?.matches('select, input')) el.focus();
+    document.querySelector<HTMLElement>('.hnr-create .note-box.bad')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     return;
   }
   createBusy.value = true;
   createError.value = '';
   try {
-    const pembebanan = preview.value.combos.map((c) => ({ unitId: c.unitId, kelompok: c.kelompok, honorLineId: picks.value[c.key].honorLineId, bpjsLineId: picks.value[c.key].bpjsLineId || null }));
-    const res = await api.post<Detail>('/honorarium', { ...createForm.value, files: uploads.value.map(({ fileName, contentBase64 }) => ({ fileName, contentBase64 })), pembebanan });
-    notice.value = `Draf ${res.data.docNumber} tersimpan. Periksa lalu ajukan ke Manager Keuangan.`;
+    const res = await api.post<Detail>('/honorarium', { ...createForm.value, files: uploads.value.map(({ fileName, contentBase64 }) => ({ fileName, contentBase64 })) });
+    notice.value = `Draf ${res.data.docNumber} tersimpan. Unggah bukti izin atau sakit kalau ada, lalu kirim ke Bendahara.`;
     createOpen.value = false;
     await load();
     openDetail(res.data.id);
@@ -367,10 +360,13 @@ const busy = ref(false);
 const note = ref('');
 const pphEdits = ref<Record<string, number>>({});
 const editUploads = ref<UploadFile[]>([]);
+const picks = ref<Record<string, { honorLineId: string; bpjsLineId: string }>>({});
 const payForm = ref({ bankAccountId: '', paidAt: '', paymentRef: '' });
-const rekonForm = ref({ tanggal: '', referensi: '', nominal: 0 });
 const pajakForm = ref({ tanggalSetor: '', ntpn: '', nomorBuktiPotong: '' });
 const pengesahanNo = ref('');
+const buktiForm = ref<{ employeeId: string; jenis: 'IZIN' | 'SAKIT' }>({ employeeId: '', jenis: 'IZIN' });
+const buktiFile = ref<File | null>(null);
+const buktiInputKey = ref(0);
 const absenView = ref<{ fileName: string; rows: Record<string, string | number>[] } | null>(null);
 const absenFilter = ref('');
 
@@ -379,6 +375,7 @@ async function openDetail(id: string) {
   detailError.value = '';
   try {
     const res = await api.get<Detail>(`/honorarium/${id}`);
+    buktiForm.value = { employeeId: '', jenis: 'IZIN' };
     setDetail(res.data);
     detailOpen.value = true;
   } catch (err) {
@@ -391,81 +388,60 @@ function setDetail(d: Detail) {
   editUploads.value = [];
   absenView.value = null;
   pphEdits.value = Object.fromEntries(d.lines.map((l) => [l.id, l.pph21]));
+  // Pos: pilihan yang sudah tersimpan, kalau belum ada pakai saran sistem.
+  picks.value = Object.fromEntries(
+    (d.usulan?.combos ?? []).map((c) => {
+      const p = c.pilihan;
+      return [c.key, { honorLineId: p ? p.honorLineId : c.saran.honorLineId ?? '', bpjsLineId: p ? p.bpjsLineId ?? '' : c.bpjsPmo > 0 ? c.saran.bpjsLineId ?? '' : '' }];
+    })
+  );
   payForm.value = { bankAccountId: d.accounts.length === 1 ? d.accounts[0].id : '', paidAt: d.today, paymentRef: '' };
-  rekonForm.value = { tanggal: d.today, referensi: '', nominal: d.totalBersih };
   pajakForm.value = { tanggalSetor: d.today, ntpn: '', nomorBuktiPotong: '' };
-  resetErrs();
   pengesahanNo.value = '';
+  // Karyawan dan jenis bukti dibiarkan supaya bisa mengunggah beberapa file berturut-turut. File dikosongkan.
+  if (!d.lines.some((l) => l.employeeId === buktiForm.value.employeeId)) buktiForm.value.employeeId = '';
+  buktiFile.value = null;
+  buktiInputKey.value++;
+  resetErrs();
 }
-async function act(path: string, body: object, done: string) {
+async function send(method: 'post' | 'put', path: string, body: object, done: string, fallback = 'Gagal menyimpan.') {
   if (!detail.value) return;
   busy.value = true;
   detailError.value = '';
   try {
-    const res = await api.post<Detail>(`/honorarium/${detail.value.id}/${path}`, body);
+    const res = await api[method]<Detail>(`/honorarium/${detail.value.id}${path}`, body);
     setDetail(res.data);
     notice.value = done;
     await load();
   } catch (err) {
-    detailError.value = errMsg(err, 'Gagal menyimpan.');
+    detailError.value = errMsg(err, fallback);
   } finally {
     busy.value = false;
   }
 }
+const act = (path: string, body: object, done: string) => send('post', `/${path}`, body, done);
 const withNote = () => (note.value.trim() ? { catatan: note.value.trim() } : {});
 const doc = () => detail.value?.docNumber ?? '';
 
+/** Mengembalikan wajib dengan alasan: pesan muncul di bawah kotak catatan dan kotaknya difokuskan. */
+function cekCatatan() {
+  triedForms.value = new Set(triedForms.value).add('catatan');
+  if (note.value.trim().length >= 5) return true;
+  document.getElementById('hnr-note')?.focus();
+  return false;
+}
+const noteErr = computed(() => (triedForms.value.has('catatan') && note.value.trim().length < 5 ? 'Tulis alasannya, minimal 5 karakter.' : ''));
+
+// HRD
 function ajukan() {
-  act('ajukan', {}, `${doc()} diajukan ke Manager Keuangan.`);
+  act('ajukan', {}, `Rekap absen ${doc()} dikirim ke Bendahara.`);
 }
-function verifikasi(keputusan: 'REVISI' | 'SETUJUI') {
-  const d = detail.value!;
-  const pph21 = keputusan === 'SETUJUI' ? d.lines.filter((l) => pphEdits.value[l.id] !== l.pph21).map((l) => ({ lineId: l.id, pph21: String(pphEdits.value[l.id] ?? 0) })) : undefined;
-  act('verifikasi', { keputusan, ...withNote(), ...(pph21?.length ? { pph21 } : {}) }, keputusan === 'REVISI' ? `${doc()} dikembalikan ke HRD untuk revisi.` : `${doc()} disetujui. Dana dipesan, menunggu GM PMO.`);
-}
-function sahkan() {
-  act('sahkan', { keputusan: 'SAHKAN', ...withNote() }, `${doc()} disahkan. Dana jadi komitmen.`);
-}
-function pengesahan() {
-  act('pengesahan', { ...(pengesahanNo.value.trim() ? { nomor: pengesahanNo.value.trim() } : {}), ...withNote() }, `Pengesahan ${doc()} diterbitkan ke Bendahara.`);
-}
-function bayar() {
-  if (!tryForm('bayar', payErrors.value, [['payBank', 'hnr-bank'], ['payTgl', 'hnr-paid'], ['payRef', 'hnr-ref']])) return;
-  const d = detail.value!;
-  act('bayar', { ...payForm.value, paymentRef: payForm.value.paymentRef.trim(), amount: d.totalBersih.toFixed(2), ...withNote() }, `Pembayaran ${doc()} dicatat. Realisasi DRAUK bertambah dan jurnal diposting.`);
-}
-function rekonsiliasi() {
-  if (!tryForm('rekon', rekonErrors.value, [['rkTgl', 'hnr-rk-tgl'], ['rkRef', 'hnr-rk-ref'], ['rkNom', 'hnr-rk-nom']])) return;
-  act('rekonsiliasi', { tanggal: rekonForm.value.tanggal, referensi: rekonForm.value.referensi.trim(), nominal: Number(rekonForm.value.nominal).toFixed(2), ...withNote() }, `Rekonsiliasi ${doc()} dikirim ke Manager Keuangan.`);
-}
-function putuskanRekon() {
-  act('rekonsiliasi/putuskan', { keputusan: 'SETUJUI', ...withNote() }, `Rekonsiliasi ${doc()} disetujui. Menunggu bukti PPh 21 dari Pajak.`);
-}
-function pajak() {
-  if (!tryForm('pajak', pajakErrors.value, [['pjTgl', 'hnr-pj-tgl'], ['pjNtpn', 'hnr-pj-ntpn'], ['pjBp', 'hnr-pj-bp']])) return;
-  act('pajak', { ...pajakForm.value, ntpn: pajakForm.value.ntpn.trim(), nomorBuktiPotong: pajakForm.value.nomorBuktiPotong.trim(), ...withNote() }, `${doc()} selesai. Bukti PPh 21 tercatat.`);
-}
-async function hitungUlang() {
-  const d = detail.value!;
-  busy.value = true;
-  detailError.value = '';
-  try {
-    const res = await api.put<Detail>(`/honorarium/${d.id}`, {
-      pembebanan: d.pembebanan,
-      ...(editUploads.value.length ? { files: editUploads.value.map(({ fileName, contentBase64 }) => ({ fileName, contentBase64 })) } : {}),
-    });
-    setDetail(res.data);
-    notice.value = `${d.docNumber} dihitung ulang dengan data Master Karyawan dan aturan hitung terbaru.`;
-    await load();
-  } catch (err) {
-    detailError.value = errMsg(err, 'Gagal menghitung ulang.');
-  } finally {
-    busy.value = false;
-  }
+function hitungUlang() {
+  send('put', '', editUploads.value.length ? { files: editUploads.value.map(({ fileName, contentBase64 }) => ({ fileName, contentBase64 })) } : {}, `Rekap ${doc()} dihitung ulang dengan data Master Karyawan terbaru.`, 'Gagal menghitung ulang.');
 }
 async function hapus() {
   const d = detail.value!;
-  if (!window.confirm(`Hapus draf ${d.docNumber}?`)) return;
+  if (!window.confirm(`Hapus draf ${d.docNumber}? Bukti izin dan sakit ikut terhapus.`)) return;
   busy.value = true;
   try {
     await api.delete(`/honorarium/${d.id}`);
@@ -477,6 +453,175 @@ async function hapus() {
   } finally {
     busy.value = false;
   }
+}
+
+// Bukti izin dan sakit
+const BUKTI_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+/** 3,5 MB: file dikirim sebagai base64 (sekitar 4/3 kali lebih besar) dan batas kiriman server 5 MB. */
+const BUKTI_MAX_BYTES = 3.5 * 1024 * 1024;
+const jenisLabel = (j: string) => (j === 'SAKIT' ? 'sakit' : 'izin');
+const ukuran = (b: number) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
+/** Karyawan yang izin atau sakit di rekap tapi belum punya bukti untuk jenis itu. */
+const buktiKurang = computed(() => {
+  const d = detail.value;
+  if (!d) return [];
+  const ada = (id: string, jenis: string) => d.bukti.some((b) => b.employeeId === id && b.jenis === jenis);
+  return d.lines.flatMap((l) => [
+    ...(l.izin > 0 && !ada(l.employeeId, 'IZIN') ? [`${l.nama}: izin ${l.izin} hari`] : []),
+    ...(l.sakit > 0 && !ada(l.employeeId, 'SAKIT') ? [`${l.nama}: sakit ${l.sakit} hari`] : []),
+  ]);
+});
+/** Karyawan di pilihan bukti: yang izin atau sakit lebih dulu. */
+const buktiOptions = computed(() => [...(detail.value?.lines ?? [])].sort((a, b) => Number(b.izin + b.sakit > 0) - Number(a.izin + a.sakit > 0) || a.nama.localeCompare(b.nama)));
+const bisaBukaBukti = computed(() => Boolean(detail.value && (detail.value.lihatNominal || detail.value.createdById === auth.user?.id)));
+const buktiErrors = computed<Errs>(() => {
+  const e: Errs = {};
+  if (!buktiForm.value.employeeId) e.bkEmp = 'Pilih karyawan.';
+  const f = buktiFile.value;
+  if (!f) e.bkFile = 'Pilih file bukti.';
+  else if (!BUKTI_TYPES.includes(f.type)) e.bkFile = 'Gunakan file JPG, PNG, WebP, atau PDF.';
+  else if (f.size > BUKTI_MAX_BYTES) e.bkFile = 'Ukuran file maksimal 3,5 MB.';
+  return e;
+});
+const buktiErr = (k: string) => errShown('bukti', buktiErrors.value, k);
+function onPickBukti(e: Event) {
+  buktiFile.value = (e.target as HTMLInputElement).files?.[0] ?? null;
+  touchKey('bkFile');
+}
+async function unggahBukti() {
+  if (!tryForm('bukti', buktiErrors.value, [['bkEmp', 'hnr-bk-emp'], ['bkFile', 'hnr-bk-file']])) return;
+  const d = detail.value!;
+  const f = buktiFile.value!;
+  const nama = d.lines.find((l) => l.employeeId === buktiForm.value.employeeId)?.nama ?? '';
+  busy.value = true;
+  detailError.value = '';
+  try {
+    const dataUrl = await readDataUrl(f);
+    const res = await api.post<Detail>(`/honorarium/${d.id}/bukti`, { ...buktiForm.value, fileName: f.name, dataUrl });
+    setDetail(res.data);
+    notice.value = `Bukti ${jenisLabel(buktiForm.value.jenis)} ${nama} tersimpan.`;
+  } catch (err) {
+    detailError.value = errMsg(err, 'Gagal mengunggah bukti.');
+  } finally {
+    busy.value = false;
+  }
+}
+async function lihatBukti(b: Bukti) {
+  detailError.value = '';
+  try {
+    const { blob } = await fetchApiBlob(`/honorarium/${detail.value!.id}/bukti/${b.id}`);
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (err) {
+    detailError.value = errMsg(err, 'Gagal membuka bukti.');
+  }
+}
+async function hapusBukti(b: Bukti) {
+  const d = detail.value!;
+  if (!window.confirm(`Hapus bukti ${jenisLabel(b.jenis)} ${b.nama ?? ''} (${b.fileName})?`)) return;
+  busy.value = true;
+  detailError.value = '';
+  try {
+    const res = await api.delete<Detail>(`/honorarium/${d.id}/bukti/${b.id}`);
+    setDetail(res.data);
+    notice.value = `Bukti ${b.fileName} dihapus.`;
+  } catch (err) {
+    detailError.value = errMsg(err, 'Gagal menghapus bukti.');
+  } finally {
+    busy.value = false;
+  }
+}
+
+// Bendahara: pos dan usulan
+const honorPos = computed(() => detail.value?.usulan?.pos.filter((p) => !p.isBpjs) ?? []);
+const bpjsPos = computed(() => detail.value?.usulan?.pos.filter((p) => p.isBpjs) ?? []);
+const posLabel = (p: Pos) => `${unitName(p.unitCode)} · ${p.description} · sisa ${formatRupiah(p.tersedia)}`;
+/** Kebutuhan per pos dari semua kombinasi, supaya pos yang dipakai bersama ikut dijumlah. */
+const needPerPos = computed(() => {
+  const m = new Map<string, number>();
+  for (const c of detail.value?.usulan?.combos ?? []) {
+    const p = picks.value[c.key];
+    if (p?.honorLineId) m.set(p.honorLineId, (m.get(p.honorLineId) ?? 0) + c.bruto);
+    if (p?.bpjsLineId && c.bpjsPmo > 0) m.set(p.bpjsLineId, (m.get(p.bpjsLineId) ?? 0) + c.bpjsPmo);
+  }
+  return m;
+});
+function sisaKurang(lineId: string | undefined, amount: number) {
+  if (!lineId || !amount) return false;
+  const p = detail.value?.usulan?.pos.find((x) => x.id === lineId);
+  return Boolean(p && (needPerPos.value.get(lineId) ?? 0) > p.tersedia);
+}
+const posErrors = computed<Errs>(() => {
+  const e: Errs = {};
+  for (const c of detail.value?.usulan?.combos ?? []) {
+    const p = picks.value[c.key];
+    if (!p?.honorLineId) e[`honor-${c.key}`] = 'Pilih pos honorarium.';
+    else if (sisaKurang(p.honorLineId, c.bruto)) e[`honor-${c.key}`] = 'Sisa pos tidak cukup. Pilih pos lain.';
+    if (c.bpjsPmo > 0 && !p?.bpjsLineId) e[`bpjs-${c.key}`] = 'Pilih pos BPJS.';
+    else if (c.bpjsPmo > 0 && sisaKurang(p?.bpjsLineId, c.bpjsPmo)) e[`bpjs-${c.key}`] = 'Sisa pos tidak cukup. Pilih pos lain.';
+  }
+  return e;
+});
+/** Sisa pos yang kurang langsung tampil. Pos yang belum dipilih tampil sesudah Usulkan diklik. */
+const posErr = (k: string) => {
+  const m = posErrors.value[k] ?? '';
+  return m && (triedForms.value.has('usulkan') || m.startsWith('Sisa')) ? m : '';
+};
+const pembebananDipilih = () =>
+  (detail.value?.usulan?.combos ?? [])
+    .filter((c) => picks.value[c.key]?.honorLineId)
+    .map((c) => ({ unitId: c.unitId, kelompok: c.kelompok, honorLineId: picks.value[c.key].honorLineId, bpjsLineId: picks.value[c.key].bpjsLineId || null }));
+function simpanUsulan() {
+  send('put', '/usulan', { pembebanan: pembebananDipilih() }, `Pos ${doc()} disimpan dan gaji dihitung ulang dengan Master Karyawan terbaru.`);
+}
+function usulkan() {
+  const order = (detail.value?.usulan?.combos ?? []).flatMap((c): [string, string][] => [[`honor-${c.key}`, `hp-${c.key}`], [`bpjs-${c.key}`, `bp-${c.key}`]]);
+  if (!tryForm('usulkan', posErrors.value, order)) return;
+  act('usulkan', { pembebanan: pembebananDipilih(), ...withNote() }, `Usulan gaji ${doc()} dikirim ke Manager Keuangan.`);
+}
+function kembalikanKeHrd() {
+  if (!cekCatatan()) return;
+  act('kembalikan', { catatan: note.value.trim() }, `${doc()} dikembalikan ke HRD.`);
+}
+
+// Manager Keuangan, GM PMO, Bendahara bayar, Pajak
+const pngErr = computed(() => {
+  const v = pengesahanNo.value.trim();
+  return triedForms.value.has('sahkan') && v && v.length < 3 ? 'Nomor pengesahan minimal 3 karakter.' : '';
+});
+function verifikasi(keputusan: 'REVISI' | 'SETUJUI') {
+  const d = detail.value!;
+  if (keputusan === 'REVISI') {
+    if (!cekCatatan()) return;
+    act('verifikasi', { keputusan, ...withNote() }, `${doc()} dikembalikan ke Bendahara untuk dikoreksi.`);
+    return;
+  }
+  triedForms.value = new Set(triedForms.value).add('sahkan');
+  const nomor = pengesahanNo.value.trim();
+  if (nomor && nomor.length < 3) {
+    document.getElementById('hnr-png')?.focus();
+    return;
+  }
+  const pph21 = d.lines.filter((l) => pphEdits.value[l.id] !== l.pph21).map((l) => ({ lineId: l.id, pph21: String(pphEdits.value[l.id] ?? 0) }));
+  act('verifikasi', { keputusan, ...withNote(), ...(nomor ? { nomor } : {}), ...(pph21.length ? { pph21 } : {}) }, `${doc()} disahkan. Dana dipesan, menunggu ACC GM PMO.`);
+}
+function sahkan(keputusan: 'SAHKAN' | 'KOREKSI') {
+  if (keputusan === 'KOREKSI') {
+    if (!cekCatatan()) return;
+    act('sahkan', { keputusan, ...withNote() }, `${doc()} dikembalikan ke Bendahara untuk dikoreksi. Pesanan dana dilepas.`);
+    return;
+  }
+  act('sahkan', { keputusan, ...withNote() }, `${doc()} di-ACC. Dana jadi komitmen, Bendahara bisa membayar.`);
+}
+function bayar() {
+  if (!tryForm('bayar', payErrors.value, [['payBank', 'hnr-bank'], ['payTgl', 'hnr-paid'], ['payRef', 'hnr-ref']])) return;
+  const d = detail.value!;
+  act('bayar', { ...payForm.value, paymentRef: payForm.value.paymentRef.trim(), amount: (d.totalBersih ?? 0).toFixed(2), ...withNote() }, `Pembayaran ${doc()} dicatat. Realisasi DRAUK bertambah, jurnal diposting, dan tim Pajak diberi tahu.`);
+}
+function pajak() {
+  if (!tryForm('pajak', pajakErrors.value, [['pjTgl', 'hnr-pj-tgl'], ['pjNtpn', 'hnr-pj-ntpn'], ['pjBp', 'hnr-pj-bp']])) return;
+  act('pajak', { ...pajakForm.value, ntpn: pajakForm.value.ntpn.trim(), nomorBuktiPotong: pajakForm.value.nomorBuktiPotong.trim(), ...withNote() }, `${doc()} selesai. Bukti PPh 21 tercatat.`);
 }
 async function lihatAbsen(fileId: string) {
   const d = detail.value!;
@@ -494,7 +639,6 @@ const absenRows = computed(() => {
 });
 
 const pphTotalBaru = computed(() => (detail.value ? detail.value.lines.reduce((s, l) => s + Number(pphEdits.value[l.id] ?? l.pph21), 0) : 0));
-const noteNeeded = (min = 5) => note.value.trim().length >= min;
 // Pesan per isian: tampil di bawah isian sesudah isian ditinggalkan, atau sesudah tombolnya diklik.
 type Errs = Record<string, string>;
 const touchedKeys = ref(new Set<string>());
@@ -521,13 +665,6 @@ const payErrors = computed<Errs>(() => {
   if (payForm.value.paymentRef.trim().length < 3) e.payRef = 'Nomor bukti bayar minimal 3 karakter.';
   return e;
 });
-const rekonErrors = computed<Errs>(() => {
-  const e: Errs = {};
-  if (!rekonForm.value.tanggal) e.rkTgl = 'Tanggal rekening koran wajib diisi.';
-  if (rekonForm.value.referensi.trim().length < 3) e.rkRef = 'Referensi minimal 3 karakter.';
-  if (detail.value && Number(rekonForm.value.nominal) !== detail.value.totalBersih) e.rkNom = `Harus sama dengan pembayaran, ${formatRupiah(detail.value.totalBersih)}.`;
-  return e;
-});
 const pajakErrors = computed<Errs>(() => {
   const e: Errs = {};
   if (!pajakForm.value.tanggalSetor) e.pjTgl = 'Tanggal setor wajib diisi.';
@@ -536,17 +673,19 @@ const pajakErrors = computed<Errs>(() => {
   return e;
 });
 const payErr = (k: string) => errShown('bayar', payErrors.value, k);
-const rekonErr = (k: string) => errShown('rekon', rekonErrors.value, k);
 const pajakErr = (k: string) => errShown('pajak', pajakErrors.value, k);
-/** Pos yang belum dipilih di form pengajuan, tampil sesudah Simpan Draf diklik. */
-const posErr = (key: string, jenis: 'honor' | 'bpjs', bpjsPmo = 0) => {
-  if (!triedForms.value.has('create')) return '';
-  const p = picks.value[key];
-  if (jenis === 'honor') return p?.honorLineId ? '' : 'Pilih pos honorarium.';
-  return bpjsPmo > 0 && !p?.bpjsLineId ? 'Pilih pos BPJS.' : '';
-};
-const fileErr = computed(() => (triedForms.value.has('create') && !preview.value ? (uploads.value.length ? 'Klik Hitung dulu.' : 'Unggah file absen lalu klik Hitung.') : ''));
-const hasAction = computed(() => (detail.value ? Object.values(detail.value.actions).some(Boolean) : false));
+const fileErr = computed(() => (triedForms.value.has('create') && !preview.value ? (uploads.value.length ? 'Klik Baca Absen dulu.' : 'Unggah file absen lalu klik Baca Absen.') : ''));
+/** Kotak catatan di footer: untuk tahap Bendahara, Manager Keuangan, GM PMO, bayar, dan pajak. */
+const butuhCatatan = computed(() => {
+  const a = detail.value?.actions;
+  return Boolean(a && (a.canUsulan || a.canVerifikasi || a.canSahkan || a.canBayar || a.canPajak));
+});
+const catatanLabel = computed(() => {
+  const a = detail.value?.actions;
+  if (a?.canUsulan) return 'Catatan (wajib kalau mengembalikan ke HRD)';
+  if (a?.canVerifikasi || a?.canSahkan) return 'Catatan (wajib kalau mengembalikan ke Bendahara)';
+  return 'Catatan (opsional)';
+});
 
 const { sorotId, tandai, tampilkan } = useSorot();
 onMounted(async () => {
@@ -562,7 +701,7 @@ onMounted(async () => {
       <div>
         <h1 class="page-title">Honorarium</h1>
         <p class="page-subtitle">
-          Honorarium bulanan karyawan PMO. HRD mengunggah file absen, sistem menghitung potongan, PPh 21, dan BPJS, lalu diproses sampai dibayar Bendahara dan PPh 21 disetor.
+          Honorarium bulanan karyawan PMO. HRD menyiapkan rekap absen, Bendahara mengusulkan gaji, Manager Keuangan mengesahkan, GM PMO memberi ACC, lalu Bendahara membayar dan Pajak mencatat PPh 21.
         </p>
       </div>
       <div class="header-actions">
@@ -572,7 +711,7 @@ onMounted(async () => {
         </button>
         <button v-if="canCreate" type="button" class="primary-btn" @click="openCreate">
           <i class="pi pi-plus"></i>
-          Buat Pengajuan
+          Buat Rekap Absen
         </button>
       </div>
     </section>
@@ -580,13 +719,13 @@ onMounted(async () => {
     <AlertBanner v-if="notice" variant="success" title="Berhasil" :message="notice" @dismiss="notice = ''" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
 
-    <section class="kpi-metric-row" aria-label="Ringkasan honorarium">
+    <section v-if="lihatNominal" class="kpi-metric-row" aria-label="Ringkasan honorarium">
       <article class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
           <span class="kpi-label">Pengajuan Terakhir</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-calendar"></i></span>
         </div>
-        <div class="kpi-value">{{ kpi.terakhir ? formatRupiah(kpi.terakhir.totalBersih) : '-' }}</div>
+        <div class="kpi-value">{{ kpi.terakhir ? rupiah(kpi.terakhir.totalBersih) : '-' }}</div>
         <span class="kpi-foot">{{ kpi.terakhir ? `${kpi.terakhir.periodLabel}, ${kpi.terakhir.jumlahKaryawan} karyawan` : 'Belum ada pengajuan' }}</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-amber">
@@ -614,6 +753,40 @@ onMounted(async () => {
         <span class="kpi-foot">Menunggu bukti dari tim Pajak</span>
       </article>
     </section>
+    <section v-else class="kpi-metric-row" aria-label="Ringkasan rekap absen">
+      <article class="dropx-kpi-card kpi-grad-navy">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Rekap Terakhir</span>
+          <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-calendar"></i></span>
+        </div>
+        <div class="kpi-value">{{ kpi.terakhir ? kpi.terakhir.periodLabel : '-' }}</div>
+        <span class="kpi-foot">{{ kpi.terakhir ? `${kpi.terakhir.jumlahKaryawan} karyawan · ${STATUS_LABEL[kpi.terakhir.status] ?? kpi.terakhir.status}` : 'Belum ada rekap' }}</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-amber">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Dalam Proses</span>
+          <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-clock"></i></span>
+        </div>
+        <div class="kpi-value">{{ kpi.proses.count }}</div>
+        <span class="kpi-foot">rekap belum selesai</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-ocean">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Perlu Diperbaiki</span>
+          <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-replay"></i></span>
+        </div>
+        <div class="kpi-value">{{ kpi.dikembalikan }}</div>
+        <span class="kpi-foot">dikembalikan Bendahara ke HRD</span>
+      </article>
+      <article class="dropx-kpi-card kpi-grad-emerald">
+        <div class="kpi-top-row">
+          <span class="kpi-label">Dibayar Tahun Ini</span>
+          <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-wallet"></i></span>
+        </div>
+        <div class="kpi-value">{{ kpi.dibayar.count }}</div>
+        <span class="kpi-foot">bulan sudah dibayar</span>
+      </article>
+    </section>
 
     <article class="poital-card">
       <div class="card-header-bar">
@@ -634,12 +807,12 @@ onMounted(async () => {
         </button>
       </div>
 
-      <StateBanner v-if="loading" state="loading" title="Memuat Honorarium" message="Mengambil daftar pengajuan honorarium..." />
+      <StateBanner v-if="loading" state="loading" title="Memuat Honorarium" message="Mengambil daftar honorarium..." />
       <StateBanner
         v-else-if="filtered.length === 0"
         state="empty"
         :title="rows.length === 0 ? 'Belum Ada Honorarium' : 'Tidak Ada yang Cocok'"
-        :message="rows.length === 0 ? 'HRD membuat pengajuan honorarium tiap bulan dari file absen.' : 'Coba pilih filter lain atau ubah kata kunci.'"
+        :message="rows.length === 0 ? 'HRD membuat rekap absen tiap bulan dari file mesin absen.' : 'Coba pilih filter lain atau ubah kata kunci.'"
       />
       <div v-else class="table-wrap">
         <table class="clean-products-table">
@@ -648,10 +821,12 @@ onMounted(async () => {
               <th>Nomor</th>
               <th>Periode</th>
               <th>Karyawan</th>
-              <th class="col-price">Bruto</th>
-              <th class="col-price">PPh 21</th>
-              <th class="col-price">BPJS</th>
-              <th class="col-price">Dibayar (bersih)</th>
+              <template v-if="lihatNominal">
+                <th class="col-price">Bruto</th>
+                <th class="col-price">PPh 21</th>
+                <th class="col-price">BPJS</th>
+                <th class="col-price">Dibayar (bersih)</th>
+              </template>
               <th>Status</th>
             </tr>
           </thead>
@@ -663,10 +838,12 @@ onMounted(async () => {
                 <div class="cell-sub">{{ r.createdByName }} · {{ formatDateTime(r.createdAt) }}</div>
               </td>
               <td>{{ r.jumlahKaryawan }} orang</td>
-              <td class="col-price">{{ formatRupiah(r.totalBruto) }}</td>
-              <td class="col-price">{{ formatRupiah(r.totalPph21) }}</td>
-              <td class="col-price">{{ formatRupiah(r.totalBpjsKaryawan + r.totalBpjsPmo) }}</td>
-              <td class="col-price"><strong>{{ formatRupiah(r.totalBersih) }}</strong></td>
+              <template v-if="lihatNominal">
+                <td class="col-price">{{ rupiah(r.totalBruto) }}</td>
+                <td class="col-price">{{ rupiah(r.totalPph21) }}</td>
+                <td class="col-price">{{ rupiah((r.totalBpjsKaryawan ?? 0) + (r.totalBpjsPmo ?? 0)) }}</td>
+                <td class="col-price"><strong>{{ rupiah(r.totalBersih) }}</strong></td>
+              </template>
               <td><span class="tag" :class="statusTone(r.status)">{{ STATUS_LABEL[r.status] ?? r.status }}</span></td>
             </tr>
           </tbody>
@@ -674,8 +851,8 @@ onMounted(async () => {
       </div>
     </article>
 
-    <!-- Buat pengajuan (popup) -->
-    <ModalDialog :open="createOpen" title="Pengajuan Honorarium Baru" maxWidth="1120px" @close="closeCreate">
+    <!-- Buat rekap absen (popup HRD) -->
+    <ModalDialog :open="createOpen" title="Rekap Absen Baru" maxWidth="980px" @close="closeCreate">
       <div class="hnr-modal hnr-create">
         <div class="drawer-section">
           <div class="section-header-custom">
@@ -710,7 +887,7 @@ onMounted(async () => {
             <span v-if="uploads.length" class="field-hint">{{ uploads.map((u) => u.fileName).join(', ') }}</span>
             <span class="spacer"></span>
             <button type="button" class="btn-drawer-action btn-drawer-primary" :disabled="createBusy || !uploads.length" @click="runPreview">
-              <i class="pi pi-calculator"></i> {{ createBusy ? 'Menghitung...' : 'Hitung' }}
+              <i class="pi pi-table"></i> {{ createBusy ? 'Membaca...' : 'Baca Absen' }}
             </button>
           </div>
         </div>
@@ -721,7 +898,7 @@ onMounted(async () => {
             <button type="button" class="btn-drawer-action btn-drawer-primary" @click="openMatch"><i class="pi pi-link"></i> Cocokkan Nama</button>
           </div>
           <div v-if="otherErrors.length" class="note-box bad">
-            <strong>Masalah di file absen atau Master Karyawan:</strong>
+            <strong>Masalah di file absen:</strong>
             <ul><li v-for="e in otherErrors" :key="e">{{ e }}</li></ul>
           </div>
           <div v-if="preview.warnings.length" class="note-box info">
@@ -729,29 +906,21 @@ onMounted(async () => {
             <ul><li v-for="w in preview.warnings" :key="w">{{ w }}</li></ul>
           </div>
 
-          <div class="drawer-kpi-grid four">
-            <div class="dropx-kpi-card mini kpi-grad-navy"><span class="kpi-label">Bruto</span><div class="kpi-value">{{ formatRupiah(preview.totals.totalBruto) }}</div><span class="kpi-foot">Potongan absen {{ formatRupiah(preview.totals.totalPotongan) }}</span></div>
-            <div class="dropx-kpi-card mini kpi-grad-amber"><span class="kpi-label">PPh 21</span><div class="kpi-value">{{ formatRupiah(preview.totals.totalPph21) }}</div><span class="kpi-foot">Dihitung ulang Manager Keuangan</span></div>
-            <div class="dropx-kpi-card mini kpi-grad-ocean"><span class="kpi-label">BPJS dipotong gaji</span><div class="kpi-value">{{ formatRupiah(preview.totals.totalBpjsKaryawan) }}</div><span class="kpi-foot">Kes {{ formatRupiah(preview.totals.totalBpjsKesKaryawan) }}, TK {{ formatRupiah(preview.totals.totalBpjsTkKaryawan) }}. PMO {{ formatRupiah(preview.totals.totalBpjsPmo) }}</span></div>
-            <div class="dropx-kpi-card mini kpi-grad-emerald"><span class="kpi-label">Dibayar (bersih)</span><div class="kpi-value">{{ formatRupiah(preview.totals.totalBersih) }}</div><span class="kpi-foot">{{ preview.lines.length }} karyawan</span></div>
-          </div>
-
           <div class="drawer-section">
             <div class="section-header-custom">
               <div class="section-title-wrap">
                 <span class="step-no">2</span>
                 <div>
-                  <h3>Hasil Hitung</h3>
-                  <p class="section-hint">Minimal hadir {{ preview.parameter.minHadir }} hari, sebulan dihitung {{ preview.parameter.pembagiHari }} hari. PPh 21 {{ Number(preview.parameter.pajakPersen) }}% dari bruto. BPJS TK = JHT dan JP.</p>
+                  <h3>Rekap Absen</h3>
+                  <p class="section-hint">Minimal hadir {{ preview.parameter.minHadir }} hari, kurang dari itu dipotong per hari. Bukti izin dan sakit diunggah setelah draf tersimpan.</p>
                 </div>
               </div>
+              <span class="count-badge ok">{{ preview.lines.length }} karyawan</span>
             </div>
             <div class="table-wrap">
               <table class="drawer-table rincian-table">
                 <thead>
-                  <tr>
-                    <th>Karyawan</th><th>Hadir</th><th class="money-col">Gaji</th><th class="money-col">Bruto</th><th class="money-col">PPh 21</th><th class="money-col">BPJS</th><th class="money-col col-bersih">Bersih</th>
-                  </tr>
+                  <tr><th>Karyawan</th><th>Hadir</th><th>Tidak hadir</th><th>Dipotong</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="l in preview.lines" :key="l.employeeId">
@@ -761,57 +930,12 @@ onMounted(async () => {
                       <div class="cell-sub">{{ KELOMPOK[l.kelompok] ?? l.kelompok }} · <span :class="{ 'text-warn': !l.noKontrak }">{{ l.noKontrak || 'kontrak belum ada' }}</span></div>
                       <div v-if="l.catatan" class="cell-sub text-blue">{{ l.catatan }}</div>
                     </td>
-                    <td class="col-hadir">
-                      {{ l.hadir }}/{{ l.hariKerja }} hari
-                      <div v-if="absenRingkas(l)" class="cell-sub">{{ absenRingkas(l) }}</div>
-                    </td>
-                    <td class="money-col">{{ formatRupiah(l.gaji) }}</td>
-                    <td class="money-col">{{ formatRupiah(l.bruto) }}<div v-if="Number(l.potongan)" class="cell-sub text-warn">potong {{ angka(l.potongan) }}<template v-if="l.potonganHari"> ({{ l.potonganHari }} hari)</template></div></td>
-                    <td class="money-col">{{ formatRupiah(l.pph21) }}</td>
-                    <td class="money-col">{{ formatRupiah(l.bpjsKaryawan) }}<div class="cell-sub">Kes {{ angka(l.bpjsKesKaryawan) }} · TK {{ angka(l.bpjsTkKaryawan) }}</div><div v-if="Number(l.bpjsPmo)" class="cell-sub">PMO {{ angka(l.bpjsPmo) }}</div></td>
-                    <td class="money-col strong col-bersih">{{ formatRupiah(l.bersih) }}</td>
+                    <td class="col-hadir">{{ l.hadir }}/{{ l.hariKerja }} hari</td>
+                    <td>{{ absenRingkas(l) || '-' }}</td>
+                    <td :class="{ 'text-warn': l.potonganHari }">{{ l.potonganHari ? `${l.potonganHari} hari` : '-' }}</td>
                   </tr>
                 </tbody>
               </table>
-            </div>
-          </div>
-
-          <div class="drawer-section">
-            <div class="section-header-custom">
-              <div class="section-title-wrap">
-                <span class="step-no">3</span>
-                <div>
-                  <h3>Pos DRAUK yang Dibebani</h3>
-                  <p class="section-hint">COA honorarium (gaji dan pajak) terpisah dari COA BPJS. Pos honorarium dibebani bruto, pos BPJS dibebani iuran bagian PMO.</p>
-                </div>
-              </div>
-            </div>
-            <StateBanner v-if="!preview.pos.length" state="empty" title="Belum Ada Pos" :message="`Belum ada DRAUK ${createForm.periodYear} yang disetujui dengan pos honorarium atau BPJS.`" />
-            <div v-for="c in preview.combos" v-else :key="c.key" class="combo-card">
-              <div class="combo-head">
-                <strong>{{ c.unitLabel }} · {{ c.kelompokLabel }}</strong>
-                <span class="cell-sub">{{ c.jumlahOrang }} orang · bruto {{ formatRupiah(c.bruto) }} · BPJS PMO {{ formatRupiah(c.bpjsPmo) }}</span>
-              </div>
-              <div class="form-grid">
-                <div class="field">
-                  <label class="form-label" :for="`hp-${c.key}`">Pos honorarium</label>
-                  <select :id="`hp-${c.key}`" v-model="picks[c.key].honorLineId" class="form-input" :class="{ 'is-invalid': posErr(c.key, 'honor') || sisaKurang(picks[c.key].honorLineId, c.bruto) }">
-                    <option value="">Pilih pos</option>
-                    <option v-for="p in honorPos" :key="p.id" :value="p.id">{{ posLabel(p) }}</option>
-                  </select>
-                  <small v-if="posErr(c.key, 'honor')" class="field-error">{{ posErr(c.key, 'honor') }}</small>
-                  <small v-else-if="sisaKurang(picks[c.key].honorLineId, c.bruto)" class="field-error">Sisa pos tidak cukup. Pilih pos lain.</small>
-                </div>
-                <div class="field">
-                  <label class="form-label" :for="`bp-${c.key}`">Pos BPJS</label>
-                  <select :id="`bp-${c.key}`" v-model="picks[c.key].bpjsLineId" class="form-input" :class="{ 'is-invalid': posErr(c.key, 'bpjs', c.bpjsPmo) || sisaKurang(picks[c.key].bpjsLineId, c.bpjsPmo) }" :disabled="c.bpjsPmo === 0">
-                    <option value="">{{ c.bpjsPmo === 0 ? 'Tidak ada BPJS' : 'Pilih pos' }}</option>
-                    <option v-for="p in bpjsPos" :key="p.id" :value="p.id">{{ posLabel(p) }}</option>
-                  </select>
-                  <small v-if="posErr(c.key, 'bpjs', c.bpjsPmo)" class="field-error">{{ posErr(c.key, 'bpjs', c.bpjsPmo) }}</small>
-                  <small v-else-if="sisaKurang(picks[c.key].bpjsLineId, c.bpjsPmo)" class="field-error">Sisa pos tidak cukup. Pilih pos lain.</small>
-                </div>
-              </div>
             </div>
           </div>
         </template>
@@ -829,7 +953,7 @@ onMounted(async () => {
       </div>
     </ModalDialog>
 
-    <!-- Cocokkan nama absen (popup di atas popup pengajuan) -->
+    <!-- Cocokkan nama absen (popup di atas popup rekap) -->
     <ModalDialog :open="matchOpen" title="Cocokkan Nama di Absen" maxWidth="680px" @close="matchOpen = false">
       <div v-if="preview" class="hnr-modal">
         <p class="hint-text">
@@ -854,7 +978,7 @@ onMounted(async () => {
           <span class="spacer"></span>
           <button type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="matchBusy" @click="matchOpen = false">Batal</button>
           <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="matchBusy || !matchCount" @click="saveMatch">
-            <i class="pi pi-check"></i> Simpan {{ matchCount }} Pasangan dan Hitung Ulang
+            <i class="pi pi-check"></i> Simpan {{ matchCount }} Pasangan dan Baca Ulang
           </button>
         </div>
       </div>
@@ -873,8 +997,9 @@ onMounted(async () => {
         <div class="drawer-hero-card">
           <h2 class="drawer-title">Honorarium {{ detail.periodLabel }}</h2>
           <div class="drawer-meta-list">
-            <span class="meta-item"><i class="pi pi-user"></i> Dibuat oleh: <strong>{{ detail.createdByName }}</strong></span>
+            <span class="meta-item"><i class="pi pi-user"></i> Rekap absen: <strong>{{ detail.createdByName }}</strong></span>
             <span class="meta-item"><i class="pi pi-users"></i> <strong>{{ detail.lines.length }}</strong> karyawan</span>
+            <span v-if="detail.usulanByName" class="meta-item"><i class="pi pi-send"></i> Diusulkan: <strong>{{ detail.usulanByName }}</strong></span>
             <span v-if="detail.pengesahanNo" class="meta-item"><i class="pi pi-verified"></i> Pengesahan: <strong>{{ detail.pengesahanNo }}</strong></span>
           </div>
         </div>
@@ -889,32 +1014,33 @@ onMounted(async () => {
           </ol>
         </div>
 
-        <div class="drawer-kpi-grid four">
-          <div class="dropx-kpi-card mini kpi-grad-navy"><span class="kpi-label">Bruto</span><div class="kpi-value">{{ formatRupiah(detail.totalBruto) }}</div><span class="kpi-foot">Potongan absen {{ formatRupiah(detail.totalPotongan) }}</span></div>
-          <div class="dropx-kpi-card mini kpi-grad-amber"><span class="kpi-label">PPh 21</span><div class="kpi-value">{{ formatRupiah(detail.totalPph21) }}</div><span class="kpi-foot">{{ detail.pajakNtpn ? `Disetor, NTPN ${detail.pajakNtpn}` : 'Belum disetor' }}</span></div>
-          <div class="dropx-kpi-card mini kpi-grad-ocean"><span class="kpi-label">BPJS</span><div class="kpi-value">{{ formatRupiah(detail.totalBpjsKaryawan + detail.totalBpjsPmo) }}</div><span class="kpi-foot">Kes {{ formatRupiah(detail.totalBpjsKesKaryawan + detail.totalBpjsKesPmo) }}, TK {{ formatRupiah(detail.totalBpjsTkKaryawan + detail.totalBpjsTkPmo) }}</span></div>
-          <div class="dropx-kpi-card mini kpi-grad-emerald"><span class="kpi-label">Dibayar (bersih)</span><div class="kpi-value">{{ formatRupiah(detail.totalBersih) }}</div><span class="kpi-foot">{{ detail.paidAt ? `Dibayar ${formatDate(detail.paidAt)}` : 'Belum dibayar' }}</span></div>
+        <div v-if="detail.lihatNominal" class="drawer-kpi-grid four">
+          <div class="dropx-kpi-card mini kpi-grad-navy"><span class="kpi-label">Bruto</span><div class="kpi-value">{{ rupiah(detail.totalBruto) }}</div><span class="kpi-foot">Potongan absen {{ rupiah(detail.totalPotongan) }}</span></div>
+          <div class="dropx-kpi-card mini kpi-grad-amber"><span class="kpi-label">PPh 21</span><div class="kpi-value">{{ rupiah(detail.totalPph21) }}</div><span class="kpi-foot">{{ detail.pajakNtpn ? `Disetor, NTPN ${detail.pajakNtpn}` : 'Belum disetor' }}</span></div>
+          <div class="dropx-kpi-card mini kpi-grad-ocean"><span class="kpi-label">BPJS</span><div class="kpi-value">{{ rupiah((detail.totalBpjsKaryawan ?? 0) + (detail.totalBpjsPmo ?? 0)) }}</div><span class="kpi-foot">Kes {{ rupiah((detail.totalBpjsKesKaryawan ?? 0) + (detail.totalBpjsKesPmo ?? 0)) }}, TK {{ rupiah((detail.totalBpjsTkKaryawan ?? 0) + (detail.totalBpjsTkPmo ?? 0)) }}</span></div>
+          <div class="dropx-kpi-card mini kpi-grad-emerald"><span class="kpi-label">Dibayar (bersih)</span><div class="kpi-value">{{ rupiah(detail.totalBersih) }}</div><span class="kpi-foot">{{ detail.paidAt ? `Dibayar ${formatDate(detail.paidAt)}` : 'Belum dibayar' }}</span></div>
         </div>
 
-        <p v-if="detail.status === 'DIREVISI' && detail.revisiNote" class="note-box bad"><strong>Catatan revisi dari {{ detail.revisiByName }}:</strong> {{ detail.revisiNote }}</p>
+        <p v-if="DIKEMBALIKAN.includes(detail.status) && detail.revisiNote" class="note-box bad"><strong>Dikembalikan {{ detail.revisiByName }}:</strong> {{ detail.revisiNote }}</p>
         <div v-if="detail.problems.length" class="note-box bad">
           <strong>Perlu dibereskan:</strong>
           <ul><li v-for="p in detail.problems" :key="p">{{ p }}</li></ul>
         </div>
 
-        <!-- Rincian per karyawan -->
+        <!-- Rincian per karyawan: nominal untuk bagian keuangan, rekap absen saja untuk HRD -->
         <div class="drawer-section">
           <div class="section-header-custom">
             <div class="section-title-wrap">
               <i class="pi pi-users text-primary"></i>
               <div>
-                <h3>Rincian per Karyawan</h3>
-                <p v-if="detail.actions.canVerifikasi" class="section-hint">PPh 21 bisa disesuaikan per penerima sebelum disetujui. Total PPh 21 baru {{ formatRupiah(pphTotalBaru) }}.</p>
+                <h3>{{ detail.lihatNominal ? 'Rincian per Karyawan' : 'Rekap Absen' }}</h3>
+                <p v-if="detail.actions.canVerifikasi" class="section-hint">PPh 21 bisa disesuaikan per penerima sebelum disahkan. Total PPh 21 baru {{ formatRupiah(pphTotalBaru) }}.</p>
+                <p v-else-if="!detail.lihatNominal" class="section-hint">Nominal gaji diurus Bendahara dan Manager Keuangan.</p>
               </div>
             </div>
           </div>
           <div class="table-wrap">
-            <table class="drawer-table rincian-table">
+            <table v-if="detail.lihatNominal" class="drawer-table rincian-table">
               <thead>
                 <tr><th>Karyawan</th><th>Hadir</th><th class="money-col">Gaji</th><th class="money-col">Bruto</th><th class="money-col">PPh 21</th><th class="money-col">BPJS</th><th class="money-col col-bersih">Bersih</th></tr>
               </thead>
@@ -941,6 +1067,81 @@ onMounted(async () => {
                 </tr>
               </tbody>
             </table>
+            <table v-else class="drawer-table rincian-table">
+              <thead>
+                <tr><th>Karyawan</th><th>Hadir</th><th>Tidak hadir</th><th>Dipotong</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="l in detail.lines" :key="l.id">
+                  <td class="col-nama">
+                    <div class="cell-main">{{ l.nama }}</div>
+                    <div class="cell-sub">{{ l.jabatan }} · {{ l.unitLabel }}</div>
+                    <div class="cell-sub">{{ KELOMPOK[l.kelompok] ?? l.kelompok }} · <span :class="{ 'text-warn': !l.noKontrak }">{{ l.noKontrak || 'kontrak belum ada' }}</span></div>
+                    <div v-if="l.catatan" class="cell-sub text-blue">{{ l.catatan }}</div>
+                  </td>
+                  <td class="col-hadir">{{ l.hadir }}/{{ l.hariKerja }} hari</td>
+                  <td>{{ absenRingkas(l) || '-' }}</td>
+                  <td :class="{ 'text-warn': l.potonganHari }">{{ l.potonganHari ? `${l.potonganHari} hari` : '-' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Bukti izin dan sakit -->
+        <div class="drawer-section">
+          <div class="section-header-custom">
+            <div class="section-title-wrap">
+              <i class="pi pi-paperclip text-primary"></i>
+              <div>
+                <h3>Bukti Izin dan Sakit ({{ detail.bukti.length }})</h3>
+                <p class="section-hint">Surat izin atau surat sakit disimpan untuk audit. JPG, PNG, WebP, atau PDF, maksimal 3,5 MB.</p>
+              </div>
+            </div>
+          </div>
+          <div v-if="buktiKurang.length" class="note-box info">
+            <strong>Belum ada bukti:</strong>
+            <ul><li v-for="k in buktiKurang" :key="k">{{ k }}</li></ul>
+          </div>
+          <ul v-if="detail.bukti.length" class="file-list">
+            <li v-for="b in detail.bukti" :key="b.id">
+              <div class="bukti-info">
+                <strong>{{ b.nama ?? 'Karyawan tidak ada di rekap' }}</strong>
+                <span class="tag small" :class="b.jenis === 'SAKIT' ? 'tone-bad' : 'tone-info'">{{ b.jenis === 'SAKIT' ? 'Sakit' : 'Izin' }}</span>
+                <div class="cell-sub">{{ b.fileName }} · {{ ukuran(b.sizeBytes) }} · {{ b.uploadedByName }} · {{ formatDateTime(b.createdAt) }}</div>
+              </div>
+              <span class="file-actions">
+                <button v-if="bisaBukaBukti" type="button" class="ghost-btn small" @click="lihatBukti(b)"><i class="pi pi-eye"></i> Lihat</button>
+                <button v-if="detail.actions.canBukti" type="button" class="ghost-btn small danger" :disabled="busy" @click="hapusBukti(b)"><i class="pi pi-trash"></i> Hapus</button>
+              </span>
+            </li>
+          </ul>
+          <p v-else-if="!detail.actions.canBukti" class="hint-text">Belum ada bukti yang diunggah.</p>
+          <div v-if="detail.actions.canBukti" class="bukti-form">
+            <div class="field">
+              <label class="form-label" for="hnr-bk-emp">Karyawan</label>
+              <select id="hnr-bk-emp" v-model="buktiForm.employeeId" class="form-input" :class="{ 'is-invalid': buktiErr('bkEmp') }" @blur="touchKey('bkEmp')">
+                <option value="">Pilih karyawan</option>
+                <option v-for="l in buktiOptions" :key="l.employeeId" :value="l.employeeId">{{ l.nama }}{{ absenRingkas(l) ? ` (${absenRingkas(l)})` : '' }}</option>
+              </select>
+              <small v-if="buktiErr('bkEmp')" class="field-error">{{ buktiErr('bkEmp') }}</small>
+            </div>
+            <div class="field">
+              <span class="form-label">Jenis</span>
+              <div class="seg" role="radiogroup" aria-label="Jenis bukti">
+                <label :class="{ on: buktiForm.jenis === 'IZIN' }"><input v-model="buktiForm.jenis" type="radio" value="IZIN" /> Izin</label>
+                <label :class="{ on: buktiForm.jenis === 'SAKIT' }"><input v-model="buktiForm.jenis" type="radio" value="SAKIT" /> Sakit</label>
+              </div>
+            </div>
+            <div class="field">
+              <label class="form-label" for="hnr-bk-file">File bukti</label>
+              <input id="hnr-bk-file" :key="buktiInputKey" type="file" class="form-input" :class="{ 'is-invalid': buktiErr('bkFile') }" accept=".jpg,.jpeg,.png,.webp,.pdf" @change="onPickBukti" />
+              <small v-if="buktiErr('bkFile')" class="field-error">{{ buktiErr('bkFile') }}</small>
+            </div>
+            <div class="field">
+              <span class="form-label" aria-hidden="true">&nbsp;</span>
+              <button type="button" class="btn-drawer-action btn-drawer-primary" :disabled="busy" @click="unggahBukti"><i class="pi pi-upload"></i> Unggah</button>
+            </div>
           </div>
         </div>
 
@@ -982,10 +1183,52 @@ onMounted(async () => {
               </table>
             </div>
           </div>
+          <div v-if="detail.actions.canEdit" class="field">
+            <label class="form-label" for="hnr-ganti">Ganti file absen (opsional), lalu klik Hitung Ulang</label>
+            <input id="hnr-ganti" type="file" class="form-input" accept=".xlsx" multiple @change="onPickFiles($event, 'edit')" />
+          </div>
+        </div>
+
+        <!-- Bendahara: pilih pos lalu usulkan -->
+        <div v-if="detail.actions.canUsulan && detail.usulan" class="drawer-section">
+          <div class="section-header-custom">
+            <div class="section-title-wrap">
+              <span class="step-no">!</span>
+              <div>
+                <h3>Usulan Gaji: Pos DRAUK yang Dibebani</h3>
+                <p class="section-hint">Pos honorarium dibebani bruto, pos BPJS dibebani iuran bagian PMO. Simpan Pos menghitung ulang gaji dengan Master Karyawan terbaru.</p>
+              </div>
+            </div>
+          </div>
+          <StateBanner v-if="!detail.usulan.pos.length" state="empty" title="Belum Ada Pos" :message="`Belum ada DRAUK ${detail.periodYear} yang disetujui dengan pos honorarium atau BPJS.`" />
+          <div v-for="c in detail.usulan.combos" v-else :key="c.key" class="combo-card">
+            <div class="combo-head">
+              <strong>{{ c.unitLabel }} · {{ c.kelompokLabel }}</strong>
+              <span class="cell-sub">{{ c.jumlahOrang }} orang · bruto {{ formatRupiah(c.bruto) }} · BPJS PMO {{ formatRupiah(c.bpjsPmo) }}</span>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="form-label" :for="`hp-${c.key}`">Pos honorarium</label>
+                <select :id="`hp-${c.key}`" v-model="picks[c.key].honorLineId" class="form-input" :class="{ 'is-invalid': posErr(`honor-${c.key}`) }">
+                  <option value="">Pilih pos</option>
+                  <option v-for="p in honorPos" :key="p.id" :value="p.id">{{ posLabel(p) }}</option>
+                </select>
+                <small v-if="posErr(`honor-${c.key}`)" class="field-error">{{ posErr(`honor-${c.key}`) }}</small>
+              </div>
+              <div class="field">
+                <label class="form-label" :for="`bp-${c.key}`">Pos BPJS</label>
+                <select :id="`bp-${c.key}`" v-model="picks[c.key].bpjsLineId" class="form-input" :class="{ 'is-invalid': posErr(`bpjs-${c.key}`) }" :disabled="c.bpjsPmo === 0">
+                  <option value="">{{ c.bpjsPmo === 0 ? 'Tidak ada BPJS' : 'Pilih pos' }}</option>
+                  <option v-for="p in bpjsPos" :key="p.id" :value="p.id">{{ posLabel(p) }}</option>
+                </select>
+                <small v-if="posErr(`bpjs-${c.key}`)" class="field-error">{{ posErr(`bpjs-${c.key}`) }}</small>
+              </div>
+            </div>
+          </div>
         </div>
 
         <!-- Pos dan jurnal -->
-        <div class="drawer-section">
+        <div v-if="detail.lihatNominal" class="drawer-section">
           <div class="section-header-custom">
             <div class="section-title-wrap">
               <i class="pi pi-database text-primary"></i>
@@ -995,7 +1238,8 @@ onMounted(async () => {
               </div>
             </div>
           </div>
-          <div class="table-wrap">
+          <p v-if="!detail.posBeban.length" class="hint-text">Pos dipilih Bendahara saat menyusun usulan.</p>
+          <div v-else class="table-wrap">
             <table class="drawer-table">
               <thead><tr><th>Unit</th><th>Pos DRAUK</th><th class="money-col">Dibebankan</th><th class="money-col">Sisa pos</th></tr></thead>
               <tbody>
@@ -1008,7 +1252,7 @@ onMounted(async () => {
               </tbody>
             </table>
           </div>
-          <div class="table-wrap">
+          <div v-if="detail.posBeban.length" class="table-wrap">
             <table class="drawer-table">
               <thead><tr><th>Akun</th><th>Keterangan</th><th class="money-col">Debit</th><th class="money-col">Kredit</th></tr></thead>
               <tbody>
@@ -1021,29 +1265,22 @@ onMounted(async () => {
               </tbody>
             </table>
           </div>
-          <dl v-if="detail.payment || detail.rekonRef || detail.pajakNtpn" class="info-grid">
+          <dl v-if="detail.payment || detail.pajakNtpn" class="info-grid">
             <div v-if="detail.payment?.bank"><dt>Rekening sumber</dt><dd>{{ detail.payment.bank.bankName }} {{ detail.payment.bank.accountNumberMasked }}</dd></div>
             <div v-if="detail.paymentRef"><dt>Bukti bayar</dt><dd>{{ detail.paymentRef }} ({{ detail.paidByName }})</dd></div>
             <div v-if="detail.payment?.journal"><dt>Jurnal</dt><dd>{{ detail.payment.journal.journalNumber }}</dd></div>
-            <div v-if="detail.rekonRef"><dt>Rekening koran</dt><dd>{{ detail.rekonRef }}, {{ formatDate(detail.rekonTanggal) }}</dd></div>
-            <div v-if="detail.rekonApprovedByName"><dt>Rekonsiliasi disetujui</dt><dd>{{ detail.rekonApprovedByName }}</dd></div>
             <div v-if="detail.pajakNtpn"><dt>Setor PPh 21</dt><dd>NTPN {{ detail.pajakNtpn }}, {{ formatDate(detail.pajakTanggalSetor) }}</dd></div>
             <div v-if="detail.pajakBuktiPotong"><dt>Bukti potong</dt><dd>{{ detail.pajakBuktiPotong }}</dd></div>
           </dl>
         </div>
 
         <!-- Form tahap -->
-        <div v-if="detail.actions.canEdit" class="drawer-section">
-          <div class="section-header-custom">
-            <div class="section-title-wrap"><span class="step-no">!</span><div><h3>Ubah Draf</h3><p class="section-hint">Ganti file absen kalau perlu, lalu hitung ulang. Data karyawan dan aturan hitung terbaru ikut dipakai.</p></div></div>
-          </div>
-          <input type="file" class="form-input" accept=".xlsx" multiple aria-label="Ganti file absen" @change="onPickFiles($event, 'edit')" />
-        </div>
-        <div v-if="detail.actions.canPengesahan" class="drawer-section">
+        <div v-if="detail.actions.canVerifikasi" class="drawer-section">
           <div class="form-grid">
             <div class="field span-2">
               <label class="form-label" for="hnr-png">Nomor pengesahan (kosongkan untuk nomor otomatis)</label>
-              <input id="hnr-png" v-model="pengesahanNo" class="form-input" maxlength="60" :placeholder="`PNG-${detail.docNumber}`" />
+              <input id="hnr-png" v-model="pengesahanNo" class="form-input" :class="{ 'is-invalid': pngErr }" maxlength="60" :placeholder="`PNG-${detail.docNumber}`" />
+              <small v-if="pngErr" class="field-error">{{ pngErr }}</small>
             </div>
           </div>
         </div>
@@ -1062,22 +1299,12 @@ onMounted(async () => {
             </div>
             <div class="field"><label class="form-label" for="hnr-paid">Tanggal bayar</label><input id="hnr-paid" :class="{ 'is-invalid': payErr('payTgl') }" @blur="touchKey('payTgl')" v-model="payForm.paidAt" type="date" class="form-input" :max="detail.today" /><small v-if="payErr('payTgl')" class="field-error">{{ payErr('payTgl') }}</small></div>
             <div class="field"><label class="form-label" for="hnr-ref">Nomor bukti bayar</label><input id="hnr-ref" :class="{ 'is-invalid': payErr('payRef') }" @blur="touchKey('payRef')" v-model="payForm.paymentRef" class="form-input" maxlength="60" /><small v-if="payErr('payRef')" class="field-error">{{ payErr('payRef') }}</small></div>
-            <div class="field"><span class="form-label">Nominal</span><div class="locked-amount"><i class="pi pi-lock"></i> {{ formatRupiah(detail.totalBersih) }}</div></div>
-          </div>
-        </div>
-        <div v-if="detail.actions.canRekonsiliasi" class="drawer-section">
-          <div class="section-header-custom">
-            <div class="section-title-wrap"><span class="step-no">!</span><div><h3>Rekonsiliasi Rekening</h3><p class="section-hint">Cocokkan dengan rekening koran. Nominal harus sama dengan pembayaran.</p></div></div>
-          </div>
-          <div class="form-grid">
-            <div class="field"><label class="form-label" for="hnr-rk-tgl">Tanggal di rekening koran</label><input id="hnr-rk-tgl" :class="{ 'is-invalid': rekonErr('rkTgl') }" @blur="touchKey('rkTgl')" v-model="rekonForm.tanggal" type="date" class="form-input" :max="detail.today" /><small v-if="rekonErr('rkTgl')" class="field-error">{{ rekonErr('rkTgl') }}</small></div>
-            <div class="field"><label class="form-label" for="hnr-rk-ref">Referensi</label><input id="hnr-rk-ref" :class="{ 'is-invalid': rekonErr('rkRef') }" @blur="touchKey('rkRef')" v-model="rekonForm.referensi" class="form-input" maxlength="60" /><small v-if="rekonErr('rkRef')" class="field-error">{{ rekonErr('rkRef') }}</small></div>
-            <div class="field"><label class="form-label" for="hnr-rk-nom">Nominal di rekening koran</label><input id="hnr-rk-nom" :class="{ 'is-invalid': rekonErr('rkNom') }" @blur="touchKey('rkNom')" v-model.number="rekonForm.nominal" type="number" min="0" class="form-input" /><small v-if="rekonErr('rkNom')" class="field-error">{{ rekonErr('rkNom') }}</small></div>
+            <div class="field"><span class="form-label">Nominal</span><div class="locked-amount"><i class="pi pi-lock"></i> {{ rupiah(detail.totalBersih) }}</div></div>
           </div>
         </div>
         <div v-if="detail.actions.canPajak" class="drawer-section">
           <div class="section-header-custom">
-            <div class="section-title-wrap"><span class="step-no">!</span><div><h3>Bukti PPh 21</h3><p class="section-hint">Setor PPh 21 {{ formatRupiah(detail.totalPph21) }}. Unggah file bukti menyusul fitur lampiran (FIN-41).</p></div></div>
+            <div class="section-title-wrap"><span class="step-no">!</span><div><h3>Bukti PPh 21</h3><p class="section-hint">Setor PPh 21 {{ rupiah(detail.totalPph21) }}. Unggah file bukti setor menyusul.</p></div></div>
           </div>
           <div class="form-grid">
             <div class="field"><label class="form-label" for="hnr-pj-tgl">Tanggal setor</label><input id="hnr-pj-tgl" :class="{ 'is-invalid': pajakErr('pjTgl') }" @blur="touchKey('pjTgl')" v-model="pajakForm.tanggalSetor" type="date" class="form-input" :max="detail.today" /><small v-if="pajakErr('pjTgl')" class="field-error">{{ pajakErr('pjTgl') }}</small></div>
@@ -1106,41 +1333,37 @@ onMounted(async () => {
       <template v-if="detail" #footer>
         <div class="drawer-foot">
           <AlertBanner v-if="detailError" variant="danger" title="Gagal" :message="detailError" @dismiss="detailError = ''" />
-          <div v-if="hasAction && !detail.actions.canEdit && !detail.actions.canAjukan" class="field">
-            <label class="form-label" for="hnr-note">{{ detail.actions.canVerifikasi ? 'Catatan (wajib kalau mengembalikan)' : 'Catatan (opsional)' }}</label>
-            <textarea id="hnr-note" v-model="note" class="form-input pg-notes" rows="2" maxlength="1000" />
+          <div v-if="butuhCatatan" class="field">
+            <label class="form-label" for="hnr-note">{{ catatanLabel }}</label>
+            <textarea id="hnr-note" v-model="note" class="form-input pg-notes" :class="{ 'is-invalid': noteErr }" rows="2" maxlength="1000" />
+            <small v-if="noteErr" class="field-error">{{ noteErr }}</small>
           </div>
           <div class="drawer-actions-bar">
             <template v-if="detail.actions.canEdit || detail.actions.canAjukan">
               <button v-if="detail.actions.canDelete" type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="hapus"><i class="pi pi-trash"></i> Hapus Draf</button>
               <span class="spacer"></span>
               <button v-if="detail.actions.canEdit" type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="busy" @click="hitungUlang"><i class="pi pi-refresh"></i> Hitung Ulang</button>
-              <button v-if="detail.actions.canAjukan" type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy || detail.problems.length > 0" :title="detail.problems.length ? 'Pos atau pagu belum sesuai. Pilih pos lain atau perbaiki dulu.' : undefined" @click="ajukan"><i class="pi pi-send"></i> Ajukan</button>
+              <button v-if="detail.actions.canAjukan" type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="ajukan"><i class="pi pi-send"></i> Kirim ke Bendahara</button>
+            </template>
+            <template v-else-if="detail.actions.canUsulan">
+              <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="kembalikanKeHrd"><i class="pi pi-replay"></i> Kembalikan ke HRD</button>
+              <span class="spacer"></span>
+              <button type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="busy" @click="simpanUsulan"><i class="pi pi-save"></i> Simpan Pos</button>
+              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="usulkan"><i class="pi pi-send"></i> Usulkan ke Manager Keuangan</button>
             </template>
             <template v-else-if="detail.actions.canVerifikasi">
-              <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy || !noteNeeded()" @click="verifikasi('REVISI')"><i class="pi pi-replay"></i> Kembalikan untuk Revisi</button>
+              <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="verifikasi('REVISI')"><i class="pi pi-replay"></i> Kembalikan ke Bendahara</button>
               <span class="spacer"></span>
-              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy || detail.problems.length > 0" @click="verifikasi('SETUJUI')"><i class="pi pi-check"></i> Setujui</button>
+              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy || detail.problems.length > 0" @click="verifikasi('SETUJUI')"><i class="pi pi-verified"></i> Verifikasi dan Sahkan</button>
             </template>
             <template v-else-if="detail.actions.canSahkan">
+              <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="sahkan('KOREKSI')"><i class="pi pi-replay"></i> Minta Koreksi</button>
               <span class="spacer"></span>
-              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy || detail.problems.length > 0" @click="sahkan"><i class="pi pi-verified"></i> Sahkan</button>
-            </template>
-            <template v-else-if="detail.actions.canPengesahan">
-              <span class="spacer"></span>
-              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="pengesahan"><i class="pi pi-send"></i> Terbitkan Pengesahan ke Bendahara</button>
+              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy || detail.problems.length > 0" @click="sahkan('SAHKAN')"><i class="pi pi-check"></i> ACC</button>
             </template>
             <template v-else-if="detail.actions.canBayar">
               <span class="spacer"></span>
               <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy || detail.problems.length > 0" @click="bayar"><i class="pi pi-check"></i> Catat Pembayaran</button>
-            </template>
-            <template v-else-if="detail.actions.canRekonsiliasi">
-              <span class="spacer"></span>
-              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="rekonsiliasi"><i class="pi pi-check"></i> Kirim Rekonsiliasi</button>
-            </template>
-            <template v-else-if="detail.actions.canPutuskanRekon">
-              <span class="spacer"></span>
-              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="putuskanRekon"><i class="pi pi-check"></i> Setujui Rekonsiliasi</button>
             </template>
             <template v-else-if="detail.actions.canPajak">
               <span class="spacer"></span>
@@ -1434,6 +1657,22 @@ onMounted(async () => {
 .match-arrow { color: #94a3b8; }
 @media (max-width: 720px) {
   .drawer-kpi-grid.four { grid-template-columns: 1fr 1fr; }
+}
+/* Bukti izin dan sakit */
+.bukti-info { min-width: 0; }
+.bukti-info .cell-sub { overflow-wrap: anywhere; }
+.file-actions { display: inline-flex; gap: 6px; flex-shrink: 0; }
+.ghost-btn.danger { color: #e11d48; border-color: #fecdd3; }
+.ghost-btn.danger:hover:not(:disabled) { background: #fff1f2; }
+.ghost-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.bukti-form { display: grid; grid-template-columns: minmax(0, 1.5fr) auto minmax(0, 1.3fr) auto; gap: 12px; align-items: start; padding: 12px 14px; border: 1px dashed #cbd5e1; border-radius: 12px; background: #f8fafc; }
+.seg { display: inline-flex; align-items: center; gap: 2px; height: 36px; padding: 3px; border-radius: 10px; background: #f1f5f9; border: 1px solid #e2e8f0; }
+.seg label { position: relative; display: inline-flex; align-items: center; height: 28px; padding: 0 14px; border-radius: 8px; font-size: 0.8rem; font-weight: 600; color: #475569; cursor: pointer; }
+.seg label.on { background: #fff; color: #0f172a; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12); }
+.seg label:focus-within { box-shadow: 0 0 0 2px rgba(3, 70, 147, 0.35); }
+.seg input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+@media (max-width: 720px) {
+  .bukti-form { grid-template-columns: 1fr; }
 }
 </style>
 

@@ -455,10 +455,8 @@ export function hitungHonorarium(input: { year: number; month: number; employees
     if (rekap.hariPertama && rekap.hariPertama !== e.joinDate) {
       warnings.push(`${e.fullName}: absen menandai hari pertama masuk ${rekap.hariPertama}, sedangkan tanggal masuk di Master ${e.joinDate}.`);
     }
-    if (!(toCents(e.gaji) > 0n)) errors.push(`Gaji ${e.fullName} di Master Karyawan masih kosong.`);
-    const line = hitungBaris(e, rekap, param, year, month);
-    if (toCents(line.bersih) < 0n) errors.push(`Gaji bersih ${e.fullName} minus. Periksa gaji dan absennya.`);
-    lines.push(line);
+    // Gaji kosong atau bersih minus tidak menghentikan HRD: dicek saat Bendahara mengusulkan (gajiProblems di routes.ts).
+    lines.push(hitungBaris(e, rekap, param, year, month));
   }
   if (rows.length && !lines.length && !errors.length) errors.push('Tidak ada karyawan aktif yang cocok dengan file absen.');
   // Saran pasangan hanya kalau yakin: semua kata di nama absen ada di nama Master (singkatan satu huruf boleh,

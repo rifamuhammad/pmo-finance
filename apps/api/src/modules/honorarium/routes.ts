@@ -7,6 +7,7 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification } from '../../shared/notifications.js';
 import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import { isUnitScoped } from '../../shared/guards.js';
+import { saveAttachment, removeAttachments, deleteStoredFiles, readAttachmentFile, attachmentHeaders } from '../../shared/file-upload.js';
 import { AppError, requireAuth, requirePermission, enforceUnitScope, enforceSeparationOfDuties, isSelfApprovalAllowed } from '../../middleware/auth.js';
 import { draukForYear, DRAUK_ACTIVE_STATUSES } from '../budget/drauk.js';
 import { UNIT_STATUS } from '../budget/blockGrantAllocation.js';
@@ -25,20 +26,22 @@ import {
 } from './hitung.js';
 
 /**
- * Honorarium bulanan karyawan PMO (disepakati Syah, 17 Des 2026). Satu pengajuan per bulan untuk semua unit,
- * dibebankan ke pos honorarium dan pos BPJS DRAUK.
+ * Honorarium bulanan karyawan PMO. Satu pengajuan per bulan untuk semua unit, dibebankan ke pos honorarium dan
+ * pos BPJS DRAUK KSU. Alur hasil rapat 22 Des 2026:
  *
- *   HRD ─► Sistem ─► Manager Keuangan ─► GM PMO ─► Manager Keuangan ─► Bendahara ─► Bendahara ─► Manager Keuangan ─► Pajak
- *   ajukan  cek pos  verifikasi, PPh 21  sahkan    pengesahan         catat bayar   rekonsiliasi  setujui rekon      bukti PPh 21
- *          dan pagu  (revisi/setujui)
+ *   HRD ─► Bendahara ─► Manager Keuangan ─► GM PMO ─► Bendahara ─► Pajak
+ *   rekap   usulkan gaji  verifikasi dan     ACC atau   catat bayar  bukti PPh 21
+ *   absen   (pilih pos)   sahkan, PPh 21     koreksi
  *
- * Dana: disetujui Manager Keuangan = dipesan, disahkan GM = komitmen, dicatat Bendahara = realisasi plus jurnal.
- * Tidak ada tolak. Satu-satunya jalan balik: Manager Keuangan mengembalikan ke HRD untuk revisi. GM PMO hanya
- * mengesahkan dan Manager Keuangan hanya menyetujui rekonsiliasi, sesuai drawio (keputusan user 22 Des 2026).
+ * HRD menyiapkan rekap absen dan bukti izin/sakit, tanpa melihat nominal gaji. Bendahara memilih pos, sistem cek
+ * pagu, lalu Bendahara mengusulkan. Manager Keuangan dan GM yang meminta koreksi mengembalikan ke Bendahara.
+ * Bendahara mengembalikan ke HRD kalau absennya yang perlu diperbaiki. Tidak ada tolak, dan tidak ada
+ * rekonsiliasi terpisah setelah bayar.
+ * Dana: disahkan Manager Keuangan = dipesan, ACC GM = komitmen, dicatat Bendahara = realisasi plus jurnal.
  *
- * Izin sementara sampai FIN-37 menambah izin honorarium: HRD memakai izin pengajuan cost, Manager Keuangan dan GM
- * memakai procurement:approve dengan role masing-masing, Bendahara procurement:finalize, Pajak accounting:manage.
- * Bukti setor dan bukti potong berupa file menyusul komponen upload FIN-41. Sekarang dicatat nomornya.
+ * Izin sementara sampai FIN-37 menambah izin honorarium: HRD memakai izin pengajuan cost, Bendahara
+ * procurement:finalize, Manager Keuangan dan GM procurement:approve dengan role masing-masing, Pajak
+ * accounting:manage. Bukti izin/sakit disimpan lewat komponen file FIN-41. Bukti setor PPh 21 masih dicatat nomornya.
  */
 export const honorariumRouter = Router();
 honorariumRouter.use(requireAuth);
@@ -58,17 +61,23 @@ const GROUP_LABEL: Record<string, string> = { GM_MANAGER: 'General Manager dan M
 
 export const H = {
   DRAFT: 'DRAFT',
-  DIAJUKAN: 'DIAJUKAN',
+  /** Dikembalikan Bendahara ke HRD: absen atau bukti perlu diperbaiki. */
   DIREVISI: 'DIREVISI',
+  /** Rekap absen sudah dikirim HRD, Bendahara menyusun usulan gaji. */
+  MENUNGGU_USULAN: 'MENUNGGU_USULAN',
+  /** Dikembalikan Manager Keuangan atau GM PMO ke Bendahara. */
+  PERLU_KOREKSI: 'PERLU_KOREKSI',
+  /** Diusulkan Bendahara, menunggu verifikasi dan pengesahan Manager Keuangan. */
+  DIAJUKAN: 'DIAJUKAN',
   MENUNGGU_GM: 'MENUNGGU_GM',
-  MENUNGGU_PENGESAHAN: 'MENUNGGU_PENGESAHAN',
   MENUNGGU_PEMBAYARAN: 'MENUNGGU_PEMBAYARAN',
-  MENUNGGU_REKONSILIASI: 'MENUNGGU_REKONSILIASI',
-  MENUNGGU_APPROVAL_REKON: 'MENUNGGU_APPROVAL_REKON',
   MENUNGGU_PAJAK: 'MENUNGGU_PAJAK',
   SELESAI: 'SELESAI',
 } as const;
+/** Tahap HRD: rekap absen dan bukti izin/sakit. */
 const EDITABLE: string[] = [H.DRAFT, H.DIREVISI];
+/** Tahap Bendahara menyusun usulan: baru dari HRD, atau dikembalikan untuk koreksi. */
+const USULAN: string[] = [H.MENUNGGU_USULAN, H.PERLU_KOREKSI];
 
 const VIEW_PERMISSIONS = ['costrequest:view', 'procurement:view', 'procurement:approve', 'procurement:finalize', 'accounting:view', 'accounting:manage', 'expense:view'];
 const ROLE = {
@@ -83,6 +92,13 @@ const rp = (c: bigint) => `Rp ${Number(fromCents(c)).toLocaleString('id-ID')}`;
 const num = (v: Prisma.Decimal | null | undefined) => (v === null || v === undefined ? 0 : Number(v));
 const has = (u: User, p: string) => Boolean(u.permissions?.includes('*') || u.permissions?.includes(p));
 const isRole = (u: User, roles: string[]) => u.roleCode === 'SUPER_ADMIN' || roles.includes(u.roleCode);
+/**
+ * Nominal gaji (gaji, potongan, PPh 21, BPJS, bersih, pos dan pagu) hanya untuk bagian keuangan dan pemeriksa:
+ * Bendahara, Manager Keuangan, GM PMO, Pajak, Akuntansi, dan Auditor. HRD serta staf dan manager unit hanya melihat
+ * rekap absen (rapat 22 Des 2026: akses nominal gaji dibatasi).
+ */
+const NOMINAL_PERMISSIONS = ['procurement:approve', 'procurement:finalize', 'accounting:view', 'accounting:manage'];
+const lihatNominal = (u: User) => NOMINAL_PERMISSIONS.some((p) => has(u, p));
 const ymd = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : null);
 const todayJakarta = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
 const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
@@ -134,18 +150,34 @@ const pembebananItem = z
     bpjsLineId: z.string().uuid().nullable().optional(),
   })
   .strict();
+const pembebananList = z.array(pembebananItem).max(100);
 const pratinjauSchema = z.object({ ...period, files }).strict();
-const createSchema = z.object({ ...period, files, pembebanan: z.array(pembebananItem).max(100) }).strict();
-const updateSchema = z.object({ files: files.optional(), pembebanan: z.array(pembebananItem).max(100) }).strict();
+// HRD hanya mengirim absen. Pos dipilih Bendahara saat menyusun usulan.
+const createSchema = z.object({ ...period, files }).strict();
+const updateSchema = z.object({ files: files.optional() }).strict();
+const usulanSchema = z.object({ pembebanan: pembebananList }).strict();
+const usulkanSchema = z.object({ pembebanan: pembebananList, catatan: note }).strict();
+const alasan = z.string().trim().min(5, 'Tulis alasan minimal 5 karakter.').max(1000);
+const kembalikanSchema = z.object({ catatan: alasan }).strict();
 const verifikasiSchema = z
   .object({
     keputusan: z.enum(['REVISI', 'SETUJUI']),
     catatan: note,
+    nomor: z.string().trim().min(3, 'Nomor pengesahan minimal 3 karakter.').max(60).optional(),
     pph21: z.array(z.object({ lineId: z.string().uuid(), pph21: moneyStr }).strict()).max(1000).optional(),
   })
   .strict();
-const sahkanSchema = z.object({ keputusan: z.enum(['SAHKAN']), catatan: note }).strict();
-const pengesahanSchema = z.object({ nomor: z.string().trim().min(3).max(60).optional(), catatan: note }).strict();
+const sahkanSchema = z.object({ keputusan: z.enum(['SAHKAN', 'KOREKSI']), catatan: note }).strict();
+const buktiSchema = z
+  .object({
+    employeeId: z.string().uuid('Pilih karyawan.'),
+    jenis: z.enum(['IZIN', 'SAKIT']),
+    fileName: z.string().trim().max(200).optional(),
+    // Data URL base64, sekitar 4/3 ukuran file. 3,5 MB supaya kiriman tetap di bawah batas body JSON 5 MB.
+    dataUrl: z.string().min(1, 'Pilih file bukti.').max(4_900_000, 'File bukti maksimal 3,5 MB.'),
+  })
+  .strict();
+const buktiParam = z.object({ id: z.string().uuid('ID tidak valid.'), buktiId: z.string().uuid('ID bukti tidak valid.') }).strict();
 const bayarSchema = z
   .object({
     bankAccountId: z.string().uuid('Rekening sumber tidak valid.'),
@@ -155,15 +187,6 @@ const bayarSchema = z
     catatan: note,
   })
   .strict();
-const rekonSchema = z
-  .object({
-    tanggal: dateOnly,
-    referensi: z.string().trim().min(3, 'Referensi rekening koran minimal 3 karakter.').max(60),
-    nominal: moneyStr,
-    catatan: note,
-  })
-  .strict();
-const putuskanRekonSchema = z.object({ keputusan: z.enum(['SETUJUI']), catatan: note }).strict();
 const pajakSchema = z
   .object({
     tanggalSetor: dateOnly,
@@ -441,8 +464,12 @@ function suggest(options: PosOption[], unitId: string | null, kelompok: string, 
   return { honorLineId: best(false), bpjsLineId: best(true) };
 }
 
+/** Baris yang dibebankan ke pos: baris hasil hitung maupun baris yang sudah tersimpan. */
+type PosLine = { businessUnitId: string | null; unitLabel: string; kelompok: string; bruto: Prisma.Decimal | string; bpjsPmo: Prisma.Decimal | string };
+type LinePos = { honorLineId: string | null; bpjsLineId: string | null };
+
 /** Kombinasi unit dan kelompok yang perlu dipilihkan posnya, dengan nominal yang dibebankan. */
-function combos(lines: HonorLineCalc[]) {
+function combos(lines: PosLine[]) {
   const map = new Map<string, { key: string; unitId: string | null; unitLabel: string; kelompok: string; kelompokLabel: string; jumlahOrang: number; bruto: bigint; bpjsPmo: bigint }>();
   for (const l of lines) {
     const key = comboKey(l.businessUnitId, l.kelompok);
@@ -455,51 +482,77 @@ function combos(lines: HonorLineCalc[]) {
   return [...map.values()];
 }
 
-/** Pasangkan tiap baris ke pos. Pos harus ada di DRAUK aktif tahun pengajuan. */
-async function assignPos(db: Db, year: number, lines: HonorLineCalc[], pembebanan: Pembebanan[]) {
+/**
+ * Periksa pos pilihan Bendahara: harus pos gaji di DRAUK KSU aktif tahun pengajuan, honor ke pos honor dan iuran ke
+ * pos BPJS. Mengembalikan galat dan pilihan yang lolos (pos honor salah membuang pilihan itu, pos BPJS salah dikosongkan).
+ */
+async function cekPos(db: Db, year: number, pembebanan: Pembebanan[]) {
   const errors: string[] = [];
-  const map = new Map(pembebanan.map((p) => [comboKey(p.unitId, p.kelompok), p]));
   const ids = [...new Set(pembebanan.flatMap((p) => [p.honorLineId, p.bpjsLineId ?? null]).filter((x): x is string => Boolean(x)))];
-  const valid = await db.budgetLine.findMany({
-    where: {
-      id: { in: ids },
-      budget: { isDrauk: true, status: { in: DRAUK_ACTIVE_STATUSES }, fiscalPeriod: { code: `FY-${year}` }, businessUnit: { code: { in: DEFAULT_UNIT_CODES } } },
-    },
-    select: { id: true, description: true },
-  });
-  const desc = new Map(valid.map((v) => [v.id, v.description]));
-  for (const id of ids) if (!desc.has(id)) errors.push(`Ada pos yang dipilih bukan pos DRAUK ${DEFAULT_UNIT_CODE} aktif tahun pengajuan. Honorarium dibebankan ke DRAUK ${DEFAULT_UNIT_CODE}.`);
+  const found = ids.length
+    ? await db.budgetLine.findMany({
+        where: {
+          id: { in: ids },
+          budget: { isDrauk: true, status: { in: DRAUK_ACTIVE_STATUSES }, fiscalPeriod: { code: `FY-${year}` }, businessUnit: { code: { in: DEFAULT_UNIT_CODES } } },
+        },
+        select: { id: true, description: true },
+      })
+    : [];
+  const desc = new Map(found.map((v) => [v.id, v.description]));
+  if (ids.some((id) => !desc.has(id))) errors.push(`Ada pos yang dipilih bukan pos DRAUK ${DEFAULT_UNIT_CODE} aktif tahun pengajuan. Honorarium dibebankan ke DRAUK ${DEFAULT_UNIT_CODE}.`);
+  const valid: Pembebanan[] = [];
   for (const p of pembebanan) {
     const honor = desc.get(p.honorLineId);
-    if (honor !== undefined && (!isPosGaji(honor) || isPosBpjs(honor))) errors.push(`${honor} bukan pos honorarium pegawai.`);
+    const honorOk = honor !== undefined && isPosGaji(honor) && !isPosBpjs(honor);
+    if (honor !== undefined && !honorOk) errors.push(`${honor} bukan pos honorarium pegawai.`);
     const bpjs = p.bpjsLineId ? desc.get(p.bpjsLineId) : undefined;
-    if (bpjs !== undefined && (!isPosGaji(bpjs) || !isPosBpjs(bpjs))) errors.push(`${bpjs} bukan pos iuran BPJS.`);
+    const bpjsOk = bpjs !== undefined && isPosGaji(bpjs) && isPosBpjs(bpjs);
+    if (bpjs !== undefined && !bpjsOk) errors.push(`${bpjs} bukan pos iuran BPJS.`);
+    if (honorOk) valid.push({ ...p, bpjsLineId: bpjsOk ? p.bpjsLineId : null });
   }
-  const out: (HonorLineCalc & { honorLineId: string; bpjsLineId: string | null })[] = [];
-  for (const c of combos(lines)) {
-    const p = map.get(c.key);
-    if (!p) {
-      errors.push(`Pilih pos honorarium untuk ${c.unitLabel}, ${c.kelompokLabel}.`);
-      continue;
-    }
-    if (c.bpjsPmo > 0n && !p.bpjsLineId) errors.push(`Pilih pos BPJS untuk ${c.unitLabel}, ${c.kelompokLabel}.`);
-  }
-  for (const l of lines) {
-    const p = map.get(comboKey(l.businessUnitId, l.kelompok));
-    if (p) out.push({ ...l, honorLineId: p.honorLineId, bpjsLineId: p.bpjsLineId ?? null });
-  }
-  return { lines: out, errors: [...new Set(errors)] };
+  return { errors: [...new Set(errors)], valid };
 }
+
+/** Pos per kombinasi unit dan kelompok, dan kombinasi yang posnya belum dipilih. */
+function posPerKombinasi(lines: PosLine[], pembebanan: Pembebanan[]) {
+  const pick = new Map(pembebanan.map((p) => [comboKey(p.unitId, p.kelompok), p]));
+  const kurang: string[] = [];
+  for (const c of combos(lines)) {
+    const p = pick.get(c.key);
+    if (!p) kurang.push(`Pilih pos honorarium untuk ${c.unitLabel}, ${c.kelompokLabel}.`);
+    else if (c.bpjsPmo > 0n && !p.bpjsLineId) kurang.push(`Pilih pos BPJS untuk ${c.unitLabel}, ${c.kelompokLabel}.`);
+  }
+  return { pick, kurang };
+}
+
+/** Pos yang sudah terpasang di baris tersimpan, per kombinasi unit dan kelompok. */
+function pembebananOf(lines: (Pick<PosLine, 'businessUnitId' | 'kelompok'> & LinePos)[]): Pembebanan[] {
+  const map = new Map<string, Pembebanan>();
+  for (const l of lines) {
+    const key = comboKey(l.businessUnitId, l.kelompok);
+    if (l.honorLineId && !map.has(key)) map.set(key, { unitId: l.businessUnitId, kelompok: l.kelompok as Pembebanan['kelompok'], honorLineId: l.honorLineId, bpjsLineId: l.bpjsLineId });
+  }
+  return [...map.values()];
+}
+
+/** Pilihan pos yang tersimpan di pengajuan. Data lama atau rusak dianggap belum memilih. */
+function storedPembebanan(v: Prisma.JsonValue): Pembebanan[] {
+  const parsed = pembebananList.safeParse(v);
+  return parsed.success ? parsed.data : [];
+}
+
+const joinErrors = (errors: string[]) => errors.slice(0, 5).join(' ') + (errors.length > 5 ? ` Dan ${errors.length - 5} masalah lain.` : '');
 
 // -------------------------------------------------------------
 // Dana
 // -------------------------------------------------------------
-type FundLine = { honorLineId: string; bpjsLineId: string | null; bruto: Prisma.Decimal | string; bpjsPmo: Prisma.Decimal | string };
+type FundLine = LinePos & { bruto: Prisma.Decimal | string; bpjsPmo: Prisma.Decimal | string };
+/** Kebutuhan dana per pos. Baris yang belum punya pos (masih di HRD atau belum dipilih Bendahara) tidak dihitung. */
 function needPerLine(lines: FundLine[]) {
   const per = new Map<string, bigint>();
   const add = (id: string, c: bigint) => c > 0n && per.set(id, (per.get(id) ?? 0n) + c);
   for (const l of lines) {
-    add(l.honorLineId, toCents(l.bruto));
+    if (l.honorLineId) add(l.honorLineId, toCents(l.bruto));
     if (l.bpjsLineId) add(l.bpjsLineId, toCents(l.bpjsPmo));
   }
   return per;
@@ -582,27 +635,32 @@ async function load(db: Db, id: string, user: User) {
   return h;
 }
 
-/** Penyetuju terakhir rekonsiliasi dicek dari audit log, supaya pencatat rekonsiliasi tidak menyetujui sendiri. */
-async function lastActorId(db: Db, id: string, action: string) {
-  const log = await db.auditLog.findFirst({ where: { entityType: ENTITY_TYPE, entityId: id, action }, orderBy: { createdAt: 'desc' }, select: { actorId: true } });
-  return log?.actorId ?? null;
+/** Kunci baris pengajuan lalu muat ulang, supaya isi yang diperiksa sama dengan yang disimpan. */
+async function lockAndLoad(tx: Prisma.TransactionClient, id: string, user: User, statuses: string[]) {
+  await tx.$queryRaw`SELECT id FROM "Honorarium" WHERE id = ${id} FOR UPDATE`;
+  const h = await load(tx, id, user);
+  expectStatus(h, statuses);
+  return h;
 }
 
-function actionsOf(h: { status: string; createdById: string }, user: User, rekonActorId: string | null) {
-  const allowSelf = isSelfApprovalAllowed();
+/**
+ * Tombol yang boleh muncul untuk user ini. HRD tetap tercatat sebagai pembuat, jadi Bendahara boleh mengusulkan
+ * sekaligus membayar (sesuai rapat), sementara pembuat tidak bisa memproses pengajuannya sendiri.
+ */
+function actionsOf(h: { status: string; createdById: string }, user: User) {
   const isCreator = h.createdById === user.userId;
-  const notCreator = !isCreator || allowSelf;
-  const fm = has(user, 'procurement:approve') && isRole(user, ROLE.FM) && notCreator;
+  const notCreator = !isCreator || isSelfApprovalAllowed();
+  const hrd = EDITABLE.includes(h.status) && isCreator;
+  const bendahara = has(user, 'procurement:finalize') && notCreator;
   return {
-    canEdit: EDITABLE.includes(h.status) && isCreator && has(user, 'costrequest:create'),
+    canEdit: hrd && has(user, 'costrequest:create'),
     canDelete: h.status === H.DRAFT && isCreator && has(user, 'costrequest:create'),
-    canAjukan: EDITABLE.includes(h.status) && isCreator && has(user, 'costrequest:submit'),
-    canVerifikasi: h.status === H.DIAJUKAN && fm,
+    canAjukan: hrd && has(user, 'costrequest:submit'),
+    canBukti: hrd && has(user, 'costrequest:create'),
+    canUsulan: USULAN.includes(h.status) && bendahara,
+    canVerifikasi: h.status === H.DIAJUKAN && has(user, 'procurement:approve') && isRole(user, ROLE.FM) && notCreator,
     canSahkan: h.status === H.MENUNGGU_GM && has(user, 'procurement:approve') && isRole(user, ROLE.GM) && notCreator,
-    canPengesahan: h.status === H.MENUNGGU_PENGESAHAN && fm,
-    canBayar: h.status === H.MENUNGGU_PEMBAYARAN && has(user, 'procurement:finalize') && notCreator,
-    canRekonsiliasi: h.status === H.MENUNGGU_REKONSILIASI && has(user, 'procurement:finalize') && notCreator,
-    canPutuskanRekon: h.status === H.MENUNGGU_APPROVAL_REKON && fm && (rekonActorId !== user.userId || allowSelf),
+    canBayar: h.status === H.MENUNGGU_PEMBAYARAN && bendahara,
     canPajak: h.status === H.MENUNGGU_PAJAK && has(user, 'accounting:manage') && isRole(user, ROLE.PAJAK) && notCreator,
   };
 }
@@ -632,16 +690,85 @@ function serializeLine(l: HFull['lines'][number]) {
   return { ...l, ...moneyOfLine(l) };
 }
 
-function serializeHeader(h: Omit<HFull, 'lines' | 'absenFiles' | 'logs'>) {
+type HHead = Omit<HFull, 'lines' | 'absenFiles' | 'logs'>;
+function serializeHeader(h: HHead) {
   const money = ['totalGaji', 'totalPotongan', 'totalBruto', 'totalPph21', 'totalBpjsKaryawan', 'totalBpjsPmo', 'totalBersih'] as const;
   return {
     ...h,
     ...Object.fromEntries(money.map((k) => [k, num(h[k])])),
     periodLabel: periodLabel(h.periodYear, h.periodMonth),
     paidAt: ymd(h.paidAt),
-    rekonTanggal: ymd(h.rekonTanggal),
     pajakTanggalSetor: ymd(h.pajakTanggalSetor),
   };
+}
+
+/**
+ * Kepala pengajuan untuk yang tidak boleh melihat nominal (HRD, staf dan manager unit): hanya identitas, status,
+ * dan siapa yang memproses. Catatan pengembalian hanya ditampilkan kalau ditujukan ke HRD.
+ */
+function headerTanpaNominal(h: HHead) {
+  return {
+    id: h.id,
+    docNumber: h.docNumber,
+    periodYear: h.periodYear,
+    periodMonth: h.periodMonth,
+    periodLabel: periodLabel(h.periodYear, h.periodMonth),
+    businessUnitId: h.businessUnitId,
+    status: h.status,
+    createdById: h.createdById,
+    createdByName: h.createdByName,
+    submittedAt: h.submittedAt,
+    revisiNote: h.status === H.DIREVISI ? h.revisiNote : null,
+    revisiByName: h.status === H.DIREVISI ? h.revisiByName : null,
+    usulanByName: h.usulanByName,
+    usulanAt: h.usulanAt,
+    mkApprovedByName: h.mkApprovedByName,
+    mkApprovedAt: h.mkApprovedAt,
+    pengesahanNo: h.pengesahanNo,
+    gmApprovedByName: h.gmApprovedByName,
+    gmApprovedAt: h.gmApprovedAt,
+    paidAt: ymd(h.paidAt),
+    paidByName: h.paidByName,
+    pajakByName: h.pajakByName,
+    pajakAt: h.pajakAt,
+    createdAt: h.createdAt,
+    updatedAt: h.updatedAt,
+  };
+}
+
+/** Baris rekap absen tanpa nominal, dari hasil pratinjau maupun baris tersimpan. */
+type AbsenLine = Omit<HonorLineCalc, 'aturan' | 'businessUnitId' | 'gaji' | 'potongan' | 'bruto' | 'pph21' | 'bpjsKaryawan' | 'bpjsPmo' | 'bpjsKesKaryawan' | 'bpjsKesPmo' | 'bersih'> & { id?: string; aturan: string };
+function absenOf(l: AbsenLine) {
+  return {
+    id: l.id,
+    employeeId: l.employeeId,
+    nama: l.nama,
+    unitLabel: l.unitLabel,
+    jabatan: l.jabatan,
+    noKontrak: l.noKontrak,
+    kelompok: l.kelompok,
+    aturan: l.aturan,
+    hariAktif: l.hariAktif,
+    hariKerja: l.hariKerja,
+    hadir: l.hadir,
+    izin: l.izin,
+    sakit: l.sakit,
+    cuti: l.cuti,
+    alpa: l.alpa,
+    scanTidakLengkap: l.scanTidakLengkap,
+    telatMenit: l.telatMenit,
+    potonganHari: l.potonganHari,
+    catatan: l.catatan,
+  };
+}
+
+/** Riwayat untuk HRD: catatan antar bagian keuangan bisa memuat nominal, jadi hanya catatan tahap HRD yang tampil. */
+const AKSI_HRD = ['DIBUAT', 'DIUBAH', 'DIKIRIM', 'DIKEMBALIKAN_KE_HRD', 'BUKTI_DIUNGGAH', 'BUKTI_DIHAPUS'];
+function logsTanpaNominal(logs: HFull['logs']) {
+  return logs.map(({ detail, catatan, ...l }) => {
+    const peringatan = detail && typeof detail === 'object' && !Array.isArray(detail) ? (detail as Record<string, unknown>).peringatan : undefined;
+    return { ...l, catatan: AKSI_HRD.includes(l.aksi) ? catatan : null, detail: Array.isArray(peringatan) ? { peringatan } : null };
+  });
 }
 
 /** Rekening yang boleh dipakai: rekening aktif yang menerima block grant untuk DRAUK unit pengaju. */
@@ -681,9 +808,9 @@ async function missingAccounts(db: Db, codes: string[]) {
   return unique.filter((c) => !found.some((f) => f.code === c));
 }
 
-async function audit(db: Db, user: User, requestId: string | undefined, h: { id: string; docNumber: string }, action: string, summary: string, afterData?: unknown) {
+async function audit(db: Db, user: User, requestId: string | undefined, h: { id: string; docNumber: string }, action: string, summary: string, afterData?: unknown, beforeData?: unknown) {
   await recordAuditLog(
-    { actorId: user.userId, actorName: user.fullName, actorRole: user.roleCode, action, module: MODULE, entityType: ENTITY_TYPE, entityId: h.id, entityCode: h.docNumber, summary, afterData, requestId },
+    { actorId: user.userId, actorName: user.fullName, actorRole: user.roleCode, action, module: MODULE, entityType: ENTITY_TYPE, entityId: h.id, entityCode: h.docNumber, summary, beforeData, afterData, requestId },
     db as any
   );
 }
@@ -741,7 +868,10 @@ honorariumRouter.get('/karyawan', requireView, async (req, res, next) => {
           })
         ).map(({ employee, ...u }) => ({ ...u, employeeId: employee?.id ?? null, employeeName: employee?.fullName ?? null }))
       : [];
-    res.json({ success: true, data: { rows: rows.map(serializeEmployee), canManage, units, akun }, meta: { requestId: req.requestId } });
+    // HRD dan staf unit melihat data kepegawaian saja: gaji, NIK, NPWP, dan rekening disembunyikan.
+    const lihatGaji = lihatNominal(user);
+    const list = rows.map(serializeEmployee).map((e) => (lihatGaji ? e : { ...e, baseSalary: null, gaji: null, nik: null, npwp: null, bankName: null, bankAccountNo: null }));
+    res.json({ success: true, data: { rows: list, canManage, units, akun, lihatGaji }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
@@ -919,19 +1049,21 @@ honorariumRouter.get('/', requireView, async (req, res, next) => {
       orderBy: [{ periodYear: 'desc' }, { periodMonth: 'desc' }],
       include: { _count: { select: { lines: true } } },
     });
+    const nominal = lihatNominal(user);
     res.json({
       success: true,
-      data: rows.map(({ _count, ...h }) => ({ ...serializeHeader(h), jumlahKaryawan: _count.lines })),
-      meta: { requestId: req.requestId, canCreate: has(user, 'costrequest:create') && user.roleCode !== 'AUDITOR' },
+      data: rows.map(({ _count, ...h }) => ({ ...(nominal ? serializeHeader(h) : headerTanpaNominal(h)), jumlahKaryawan: _count.lines })),
+      meta: { requestId: req.requestId, canCreate: has(user, 'costrequest:create') && user.roleCode !== 'AUDITOR', lihatNominal: nominal },
     });
   } catch (err) {
     next(err);
   }
 });
 
-/** Pilihan pos DRAUK tahun itu dan parameter yang berlaku. */
+/** Pilihan pos DRAUK tahun itu dan parameter yang berlaku. Pagu dan sisa dana hanya untuk bagian keuangan. */
 honorariumRouter.get('/opsi', requireView, async (req, res, next) => {
   try {
+    if (!lihatNominal(req.user!)) throw new AppError(403, 'FORBIDDEN', 'Pos dan pagu honorarium hanya untuk bagian keuangan.');
     const { tahun } = z.object({ tahun: z.coerce.number().int().min(2000).max(2100) }).strict().parse(req.query);
     const [pos, setting] = await Promise.all([posOptions(prisma, tahun), getSetting(prisma)]);
     res.json({ success: true, data: { pos, parameter: snapshotOf(setting), kelompok: HONOR_GROUPS.map((k) => ({ value: k, label: GROUP_LABEL[k] })) }, meta: { requestId: req.requestId } });
@@ -958,44 +1090,29 @@ async function pengajuOf(db: Db, user: User, year: number) {
   return { unitId: unit.id, budgetId: budget.id };
 }
 
-async function preview(db: Db, year: number, month: number, rows: AbsenRow[], fileErrors: string[]) {
-  const setting = await getSetting(db);
-  const param = snapshotOf(setting);
-  const employees = await employeesForPeriod(db, year, month);
-  const calc = hitungHonorarium({ year, month, employees, rows, param });
-  const pos = await posOptions(db, year);
-  const pusat = await defaultUnit(db);
-  const list = combos(calc.lines).map((c) => ({
-    ...c,
-    bruto: Number(fromCents(c.bruto)),
-    bpjsPmo: Number(fromCents(c.bpjsPmo)),
-    saran: suggest(pos, c.unitId, c.kelompok, pusat?.id ?? null),
-  }));
-  return { param, calc: { ...calc, errors: [...fileErrors, ...calc.errors] }, combos: list, pos, employees };
-}
-
 honorariumRouter.post('/pratinjau', requirePermission('costrequest:create'), async (req, res, next) => {
   try {
     const body = pratinjauSchema.parse(req.body);
     const { parsed, errors } = await readFiles(body.files, body.periodYear, body.periodMonth);
     const rows = parsed.flatMap((p) => p.rows);
-    const p = await preview(prisma, body.periodYear, body.periodMonth, rows, errors);
+    const param = snapshotOf(await getSetting(prisma));
+    const employees = await employeesForPeriod(prisma, body.periodYear, body.periodMonth);
+    const calc = hitungHonorarium({ year: body.periodYear, month: body.periodMonth, employees, rows, param });
     const existing = await prisma.honorarium.findUnique({ where: { periodYear_periodMonth: { periodYear: body.periodYear, periodMonth: body.periodMonth } }, select: { docNumber: true } });
     res.json({
       success: true,
       data: {
         periodLabel: periodLabel(body.periodYear, body.periodMonth),
-        parameter: p.param,
+        // Aturan absen saja. Persen pajak dan BPJS dipakai Bendahara saat mengusulkan.
+        parameter: { minHadir: param.minHadir, pembagiHari: param.pembagiHari },
         files: parsed.map((f) => ({ fileName: f.fileName, rowCount: f.rows.length })),
-        lines: p.calc.lines.map((l) => ({ ...l, ...moneyOfLine(l) })),
-        totals: { ...Object.fromEntries(Object.entries(totals(p.calc.lines)).map(([k, v]) => [k, Number(v)])), ...bpjsTotals(p.calc.lines.map(moneyOfLine)) },
+        // Rekap absen tanpa nominal: HRD tidak melihat gaji (rapat 22 Des 2026).
+        lines: calc.lines.map(absenOf),
         // Nama di absen yang belum cocok: HRD memasangkannya ke karyawan lewat popup, lalu dihitung ulang.
-        unmatched: p.calc.unmatched,
-        employeeOptions: p.employees.map((e) => ({ id: e.id, fullName: e.fullName, unitLabel: e.unitLabel, jabatan: e.jabatan, tanpaAbsen: p.calc.unusedEmployeeIds.includes(e.id) })),
-        errors: [...p.calc.errors, ...(existing ? [`Honorarium ${periodLabel(body.periodYear, body.periodMonth)} sudah ada (${existing.docNumber}).`] : [])],
-        warnings: p.calc.warnings,
-        combos: p.combos,
-        pos: p.pos,
+        unmatched: calc.unmatched,
+        employeeOptions: employees.map((e) => ({ id: e.id, fullName: e.fullName, unitLabel: e.unitLabel, jabatan: e.jabatan, tanpaAbsen: calc.unusedEmployeeIds.includes(e.id) })),
+        errors: [...errors, ...calc.errors, ...(existing ? [`Honorarium ${periodLabel(body.periodYear, body.periodMonth)} sudah ada (${existing.docNumber}).`] : [])],
+        warnings: calc.warnings,
       },
       meta: { requestId: req.requestId },
     });
@@ -1004,18 +1121,27 @@ honorariumRouter.post('/pratinjau', requirePermission('costrequest:create'), asy
   }
 });
 
-/** Hitung, pasangkan pos, lalu tulis baris. Gagal kalau masih ada masalah di absen atau pos. */
-async function build(db: Db, year: number, month: number, rows: AbsenRow[], fileErrors: string[], pembebanan: Pembebanan[]) {
+/**
+ * Hitung absen dengan Master dan parameter terbaru, lalu pasangkan pos pilihan Bendahara ke tiap baris. Absen yang
+ * bermasalah selalu menghentikan proses. laporPosSalah: pos yang tidak valid jadi galat (Bendahara menyimpan
+ * pilihannya). Kalau false, pos itu dilepas tanpa galat (HRD menghitung ulang setelah dikembalikan Bendahara).
+ */
+async function build(db: Db, year: number, month: number, rows: AbsenRow[], fileErrors: string[], pilihan: Pembebanan[], laporPosSalah: boolean) {
   const param = snapshotOf(await getSetting(db));
   const calc = await calculate(db, year, month, rows, param);
-  const assigned = await assignPos(db, year, calc.lines, pembebanan);
-  const errors = [...fileErrors, ...calc.errors, ...assigned.errors];
-  if (errors.length) throw new AppError(400, 'HONORARIUM_INVALID', errors.slice(0, 5).join(' ') + (errors.length > 5 ? ` Dan ${errors.length - 5} masalah lain.` : ''));
-  if (!assigned.lines.length) throw new AppError(400, 'HONORARIUM_EMPTY', 'Tidak ada karyawan yang dihitung.');
-  return { param, lines: assigned.lines, warnings: calc.warnings };
+  const pos = await cekPos(db, year, pilihan);
+  const errors = [...fileErrors, ...calc.errors, ...(laporPosSalah ? pos.errors : [])];
+  if (errors.length) throw new AppError(400, 'HONORARIUM_INVALID', joinErrors(errors));
+  if (!calc.lines.length) throw new AppError(400, 'HONORARIUM_EMPTY', 'Tidak ada karyawan yang dihitung.');
+  const { pick } = posPerKombinasi(calc.lines, pos.valid);
+  const lines = calc.lines.map((l) => {
+    const p = pick.get(comboKey(l.businessUnitId, l.kelompok));
+    return { ...l, honorLineId: p?.honorLineId ?? null, bpjsLineId: p?.bpjsLineId ?? null };
+  });
+  return { param, lines, warnings: calc.warnings, pembebanan: pembebananOf(lines) };
 }
 
-const lineData = (l: HonorLineCalc & { honorLineId: string; bpjsLineId: string | null }) => ({
+const lineData = (l: HonorLineCalc & LinePos) => ({
   employeeId: l.employeeId,
   nama: l.nama,
   businessUnitId: l.businessUnitId,
@@ -1048,6 +1174,10 @@ const lineData = (l: HonorLineCalc & { honorLineId: string; bpjsLineId: string |
   catatan: l.catatan,
 });
 
+const absenRowsOf = async (db: Db, honorariumId: string) =>
+  (await db.honorariumAbsenFile.findMany({ where: { honorariumId }, select: { rows: true } })).flatMap((f) => f.rows as unknown as AbsenRow[]);
+
+/** HRD membuat rekap absen bulan itu. Pos belum dipilih: itu tugas Bendahara saat mengusulkan. */
 honorariumRouter.post('/', requirePermission('costrequest:create'), async (req, res, next) => {
   try {
     const user = req.user!;
@@ -1057,7 +1187,7 @@ honorariumRouter.post('/', requirePermission('costrequest:create'), async (req, 
       const pengaju = await pengajuOf(tx, user, body.periodYear);
       const existing = await tx.honorarium.findUnique({ where: { periodYear_periodMonth: { periodYear: body.periodYear, periodMonth: body.periodMonth } }, select: { docNumber: true } });
       if (existing) throw new AppError(409, 'HONORARIUM_EXISTS', `Honorarium ${periodLabel(body.periodYear, body.periodMonth)} sudah ada (${existing.docNumber}).`);
-      const built = await build(tx, body.periodYear, body.periodMonth, parsed.flatMap((p) => p.rows), errors, body.pembebanan);
+      const built = await build(tx, body.periodYear, body.periodMonth, parsed.flatMap((p) => p.rows), errors, [], false);
       const docNumber = `HNR-${body.periodYear}-${String(body.periodMonth).padStart(2, '0')}`;
       const h = await tx.honorarium.create({
         data: {
@@ -1067,16 +1197,16 @@ honorariumRouter.post('/', requirePermission('costrequest:create'), async (req, 
           businessUnitId: pengaju.unitId,
           budgetId: pengaju.budgetId,
           parameter: built.param as unknown as Prisma.InputJsonValue,
-          pembebanan: body.pembebanan as unknown as Prisma.InputJsonValue,
+          pembebanan: [] as unknown as Prisma.InputJsonValue,
           ...totals(built.lines),
           createdById: user.userId,
           createdByName: user.fullName,
           lines: { create: built.lines.map(lineData) },
           absenFiles: { create: parsed.map((f) => ({ fileName: f.fileName, rowCount: f.rows.length, rows: f.rows as unknown as Prisma.InputJsonValue, uploadedByName: user.fullName })) },
-          logs: { create: { aksi: 'DIBUAT', label: 'Membuat draf', actorName: user.fullName, actorRole: user.roleCode, detail: built.warnings.length ? { peringatan: built.warnings } : undefined } },
+          logs: { create: { aksi: 'DIBUAT', label: 'Menyiapkan rekap absen', actorName: user.fullName, actorRole: user.roleCode, detail: built.warnings.length ? { peringatan: built.warnings } : undefined } },
         },
       });
-      await audit(tx, user, req.requestId, h, 'HONORARIUM_CREATED', `Draf honorarium ${periodLabel(body.periodYear, body.periodMonth)} dibuat, ${built.lines.length} karyawan`, { totalBersih: h.totalBersih.toFixed(2) });
+      await audit(tx, user, req.requestId, h, 'HONORARIUM_CREATED', `Rekap absen honorarium ${periodLabel(body.periodYear, body.periodMonth)} dibuat, ${built.lines.length} karyawan`, { jumlahKaryawan: built.lines.length });
       return h.id;
     });
     res.status(201).json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
@@ -1086,26 +1216,27 @@ honorariumRouter.post('/', requirePermission('costrequest:create'), async (req, 
   }
 });
 
-/** Ubah draf atau revisi: ganti file absen (opsional) dan pos, lalu hitung ulang dengan Master dan parameter terbaru. */
+/**
+ * HRD mengubah rekap: ganti file absen (opsional) lalu hitung ulang dengan Master terbaru. Pos yang pernah dipilih
+ * Bendahara dipertahankan supaya tidak perlu dipilih ulang setelah absen diperbaiki.
+ */
 honorariumRouter.put('/:id', requirePermission('costrequest:create'), async (req, res, next) => {
   try {
     const user = req.user!;
     const { id } = idParam.parse(req.params);
     const body = updateSchema.parse(req.body);
     const h0 = await load(prisma, id, user);
-    if (h0.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat pengajuan yang bisa mengubahnya.');
+    if (h0.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat rekap yang bisa mengubahnya.');
     expectStatus(h0, EDITABLE);
     const fresh = body.files ? await readFiles(body.files, h0.periodYear, h0.periodMonth) : null;
     await prisma.$transaction(async (tx) => {
-      const rows = fresh
-        ? fresh.parsed.flatMap((p) => p.rows)
-        : (await tx.honorariumAbsenFile.findMany({ where: { honorariumId: id }, select: { rows: true } })).flatMap((f) => f.rows as unknown as AbsenRow[]);
-      const built = await build(tx, h0.periodYear, h0.periodMonth, rows, fresh?.errors ?? [], body.pembebanan);
-      const res = await tx.honorarium.updateMany({
-        where: { id, status: { in: EDITABLE } },
-        data: { parameter: built.param as unknown as Prisma.InputJsonValue, pembebanan: body.pembebanan as unknown as Prisma.InputJsonValue, ...totals(built.lines) },
+      const h = await lockAndLoad(tx, id, user, EDITABLE);
+      const rows = fresh ? fresh.parsed.flatMap((p) => p.rows) : await absenRowsOf(tx, id);
+      const built = await build(tx, h.periodYear, h.periodMonth, rows, fresh?.errors ?? [], storedPembebanan(h.pembebanan), false);
+      await tx.honorarium.update({
+        where: { id },
+        data: { parameter: built.param as unknown as Prisma.InputJsonValue, pembebanan: built.pembebanan as unknown as Prisma.InputJsonValue, ...totals(built.lines) },
       });
-      if (res.count !== 1) throw new AppError(409, 'INVALID_STATE', 'Pengajuan ini sudah tidak bisa diubah. Muat ulang halaman.');
       await tx.honorariumLine.deleteMany({ where: { honorariumId: id } });
       await tx.honorariumLine.createMany({ data: built.lines.map((l) => ({ ...lineData(l), honorariumId: id })) });
       if (fresh) {
@@ -1115,9 +1246,9 @@ honorariumRouter.put('/:id', requirePermission('costrequest:create'), async (req
         });
       }
       await tx.honorariumLog.create({
-        data: { honorariumId: id, aksi: 'DIUBAH', label: fresh ? 'Mengganti file absen dan menghitung ulang' : 'Menghitung ulang', actorName: user.fullName, actorRole: user.roleCode, detail: built.warnings.length ? { peringatan: built.warnings } : undefined },
+        data: { honorariumId: id, aksi: 'DIUBAH', label: fresh ? 'Mengganti file absen dan menghitung ulang' : 'Menghitung ulang rekap absen', actorName: user.fullName, actorRole: user.roleCode, detail: built.warnings.length ? { peringatan: built.warnings } : undefined },
       });
-      await audit(tx, user, req.requestId, h0, 'HONORARIUM_UPDATED', `Honorarium ${h0.docNumber} dihitung ulang, ${built.lines.length} karyawan`);
+      await audit(tx, user, req.requestId, h, 'HONORARIUM_UPDATED', `Rekap absen ${h.docNumber} dihitung ulang, ${built.lines.length} karyawan`);
     });
     res.json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
   } catch (err) {
@@ -1130,31 +1261,231 @@ honorariumRouter.delete('/:id', requirePermission('costrequest:create'), async (
     const user = req.user!;
     const { id } = idParam.parse(req.params);
     const h = await load(prisma, id, user);
-    if (h.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat pengajuan yang bisa menghapusnya.');
-    await prisma.$transaction(async (tx) => {
+    if (h.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat rekap yang bisa menghapusnya.');
+    const files = await prisma.$transaction(async (tx) => {
       const res = await tx.honorarium.deleteMany({ where: { id, status: H.DRAFT } });
       if (res.count !== 1) throw new AppError(409, 'INVALID_STATE', 'Hanya draf yang bisa dihapus.');
-      await audit(tx, user, req.requestId, h, 'HONORARIUM_DELETED', `Draf honorarium ${h.docNumber} dihapus`);
+      // Bukti izin/sakit ikut dihapus. Filenya dihapus setelah transaksi berhasil.
+      const bukti = await tx.fileAttachment.findMany({ where: buktiWhere(id), select: { id: true, storageKey: true } });
+      if (bukti.length) await tx.fileAttachment.deleteMany({ where: { id: { in: bukti.map((b) => b.id) } } });
+      await audit(tx, user, req.requestId, h, 'HONORARIUM_DELETED', `Draf honorarium ${h.docNumber} dihapus`, bukti.length ? { buktiDihapus: bukti.length } : undefined);
+      return bukti.map((b) => b.storageKey);
     });
+    deleteStoredFiles(BUKTI_BUCKET, files);
     res.json({ success: true, data: { id }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
 });
 
+// -------------------------------------------------------------
+// Bukti izin dan sakit (disimpan untuk audit, rapat 22 Des 2026)
+// -------------------------------------------------------------
+const BUKTI_BUCKET = 'attachments' as const;
+const BUKTI_DOC = { IZIN: 'BUKTI_IZIN', SAKIT: 'BUKTI_SAKIT' } as const;
+const BUKTI_MAX_PER_KARYAWAN = 10;
+/** Bukti disimpan per karyawan, bukan per baris, karena baris dibuat ulang setiap rekap dihitung ulang. */
+const buktiEntity = (honorariumId: string, employeeId: string) => `${honorariumId}:${employeeId}`;
+const buktiWhere = (honorariumId: string) => ({ module: MODULE, entityId: { startsWith: `${honorariumId}:` } });
+const jenisOf = (documentType: string) => (documentType === BUKTI_DOC.SAKIT ? 'SAKIT' : 'IZIN');
+
+async function buktiOf(db: Db, honorariumId: string, lines: { employeeId: string; nama: string }[]) {
+  const rows = await db.fileAttachment.findMany({ where: buktiWhere(honorariumId), orderBy: { createdAt: 'asc' } });
+  return rows.map((r) => {
+    const employeeId = r.entityId.slice(honorariumId.length + 1);
+    return {
+      id: r.id,
+      employeeId,
+      // Kosong kalau karyawan itu sudah tidak ada di rekap setelah file absen diganti.
+      nama: lines.find((l) => l.employeeId === employeeId)?.nama ?? null,
+      jenis: jenisOf(r.documentType),
+      fileName: r.displayName,
+      mimeType: r.mimeType,
+      sizeBytes: r.sizeBytes,
+      uploadedByName: r.uploadedByName,
+      createdAt: r.createdAt,
+    };
+  });
+}
+
+/** Bukti izin atau sakit hanya bisa ditambah dan dihapus HRD pembuat rekap, selama rekap belum dikirim. */
+function expectBuktiOwner(h: { createdById: string; status: string }, user: User) {
+  if (h.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya HRD pembuat rekap yang bisa mengubah bukti.');
+  expectStatus(h, EDITABLE);
+}
+
+/** Kunci status rekap di dalam transaksi bukti: kalau rekap sudah dikirim, bukti tidak berubah. */
+async function guardEditable(tx: Prisma.TransactionClient, id: string) {
+  const ok = await tx.honorarium.updateMany({ where: { id, status: { in: EDITABLE } }, data: { updatedAt: new Date() } });
+  if (ok.count !== 1) throw new AppError(409, 'INVALID_STATE', 'Rekap absen ini sudah dikirim ke Bendahara. Muat ulang halaman.');
+}
+
+honorariumRouter.post('/:id/bukti', requirePermission('costrequest:create'), async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const { id } = idParam.parse(req.params);
+    const body = buktiSchema.parse(req.body);
+    const h = await load(prisma, id, user);
+    expectBuktiOwner(h, user);
+    const line = h.lines.find((l) => l.employeeId === body.employeeId);
+    if (!line) throw new AppError(400, 'EMPLOYEE_NOT_IN_HONORARIUM', 'Karyawan ini tidak ada di rekap absen.');
+    const sudah = await prisma.fileAttachment.count({ where: { module: MODULE, entityId: buktiEntity(id, body.employeeId) } });
+    if (sudah >= BUKTI_MAX_PER_KARYAWAN) throw new AppError(400, 'BUKTI_TOO_MANY', `Bukti untuk ${line.nama} sudah ${BUKTI_MAX_PER_KARYAWAN} file. Hapus yang tidak perlu dulu.`);
+    const jenis = body.jenis === 'SAKIT' ? 'sakit' : 'izin';
+    const saved = await saveAttachment({
+      bucket: BUKTI_BUCKET,
+      module: MODULE,
+      entityId: buktiEntity(id, body.employeeId),
+      documentType: BUKTI_DOC[body.jenis],
+      dataUrl: body.dataUrl,
+      fileName: body.fileName,
+      fallbackName: `bukti-${jenis}-${line.nama}`,
+      storagePrefix: 'hnr-bukti',
+      uploadedById: user.userId,
+      uploadedByName: user.fullName,
+    });
+    try {
+      await prisma.$transaction(async (tx) => {
+        await guardEditable(tx, id);
+        await tx.honorariumLog.create({
+          data: { honorariumId: id, aksi: 'BUKTI_DIUNGGAH', label: `Mengunggah bukti ${jenis} ${line.nama}`, actorName: user.fullName, actorRole: user.roleCode, detail: { fileName: saved.displayName } },
+        });
+        await audit(tx, user, req.requestId, h, 'HONORARIUM_BUKTI_UPLOADED', `Bukti ${jenis} ${line.nama} diunggah ke ${h.docNumber}`, {
+          attachmentId: saved.id,
+          employeeId: body.employeeId,
+          jenis: body.jenis,
+          fileName: saved.displayName,
+          mimeType: saved.mimeType,
+          sizeBytes: saved.sizeBytes,
+        });
+      });
+    } catch (err) {
+      // Pencatatan gagal (misalnya rekap baru saja dikirim): file dan catatannya tidak boleh tertinggal.
+      await removeAttachments(BUKTI_BUCKET, { id: saved.id });
+      throw err;
+    }
+    res.status(201).json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Membuka bukti: HRD pembuat rekap dan bagian keuangan atau pemeriksa. Surat sakit data pribadi, jadi tidak untuk semua staf. */
+honorariumRouter.get('/:id/bukti/:buktiId', requireView, async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const { id, buktiId } = buktiParam.parse(req.params);
+    const h = await load(prisma, id, user);
+    if (h.createdById !== user.userId && !lihatNominal(user)) throw new AppError(403, 'FORBIDDEN', 'Bukti izin dan sakit hanya bisa dibuka HRD dan bagian keuangan.');
+    const att = await prisma.fileAttachment.findFirst({ where: { id: buktiId, ...buktiWhere(id) } });
+    if (!att) throw new AppError(404, 'BUKTI_NOT_FOUND', 'Bukti tidak ditemukan.');
+    const buffer = readAttachmentFile(BUKTI_BUCKET, att.storageKey);
+    res.set(attachmentHeaders({ ...att, sizeBytes: buffer.length }));
+    res.send(buffer);
+  } catch (err) {
+    next(err);
+  }
+});
+
+honorariumRouter.delete('/:id/bukti/:buktiId', requirePermission('costrequest:create'), async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const { id, buktiId } = buktiParam.parse(req.params);
+    const h = await load(prisma, id, user);
+    expectBuktiOwner(h, user);
+    const att = await prisma.fileAttachment.findFirst({ where: { id: buktiId, ...buktiWhere(id) } });
+    if (!att) throw new AppError(404, 'BUKTI_NOT_FOUND', 'Bukti tidak ditemukan.');
+    const employeeId = att.entityId.slice(id.length + 1);
+    const nama = h.lines.find((l) => l.employeeId === employeeId)?.nama ?? 'karyawan';
+    const jenis = jenisOf(att.documentType) === 'SAKIT' ? 'sakit' : 'izin';
+    await prisma.$transaction(async (tx) => {
+      await guardEditable(tx, id);
+      const del = await tx.fileAttachment.deleteMany({ where: { id: att.id } });
+      if (del.count !== 1) throw new AppError(404, 'BUKTI_NOT_FOUND', 'Bukti sudah dihapus. Muat ulang halaman.');
+      await tx.honorariumLog.create({
+        data: { honorariumId: id, aksi: 'BUKTI_DIHAPUS', label: `Menghapus bukti ${jenis} ${nama}`, actorName: user.fullName, actorRole: user.roleCode, detail: { fileName: att.displayName } },
+      });
+      await audit(tx, user, req.requestId, h, 'HONORARIUM_BUKTI_DELETED', `Bukti ${jenis} ${nama} dihapus dari ${h.docNumber}`, undefined, {
+        attachmentId: att.id,
+        employeeId,
+        jenis: jenisOf(att.documentType),
+        fileName: att.displayName,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+      });
+    });
+    deleteStoredFiles(BUKTI_BUCKET, [att.storageKey]);
+    res.json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -------------------------------------------------------------
+// Detail
+// -------------------------------------------------------------
+/** Gaji yang belum bisa diusulkan: gaji di Master kosong atau bersih minus. */
+function gajiProblems(lines: { nama: string; gaji: Prisma.Decimal | string; bersih: Prisma.Decimal | string }[]) {
+  const out: string[] = [];
+  for (const l of lines) {
+    if (!(toCents(l.gaji) > 0n)) out.push(`Gaji ${l.nama} di Master Karyawan masih kosong. Minta Manager Keuangan melengkapinya, lalu hitung ulang.`);
+    else if (toCents(l.bersih) < 0n) out.push(`Gaji bersih ${l.nama} minus. Periksa gaji dan absennya.`);
+  }
+  return out;
+}
+
+/** Bahan Bendahara menyusun usulan: pilihan pos, saran, dan pos yang sudah terpasang per kombinasi unit dan kelompok. */
+async function usulanOf(db: Db, h: HFull) {
+  const [pos, pusat] = await Promise.all([posOptions(db, h.periodYear), defaultUnit(db)]);
+  const { pick, kurang } = posPerKombinasi(h.lines, pembebananOf(h.lines));
+  return {
+    pos,
+    kurang,
+    combos: combos(h.lines).map((c) => {
+      const p = pick.get(c.key);
+      return {
+        ...c,
+        bruto: Number(fromCents(c.bruto)),
+        bpjsPmo: Number(fromCents(c.bpjsPmo)),
+        saran: suggest(pos, c.unitId, c.kelompok, pusat?.id ?? null),
+        pilihan: p ? { honorLineId: p.honorLineId, bpjsLineId: p.bpjsLineId ?? null } : null,
+      };
+    }),
+  };
+}
+
 async function detail(db: Db, id: string, user: User) {
   const h = await load(db, id, user);
-  const rekonActorId = h.status === H.MENUNGGU_APPROVAL_REKON ? await lastActorId(db, id, 'HONORARIUM_REKONSILIASI') : null;
-  const actions = actionsOf(h, user, rekonActorId);
-  const per = needPerLine(h.lines);
+  const actions = actionsOf(h, user);
+  const { lines, absenFiles, logs, ...head } = h;
+  const bukti = await buktiOf(db, id, lines);
+  if (!lihatNominal(user)) {
+    // HRD, staf dan manager unit: rekap absen dan bukti saja, tanpa nominal, pos, dan jurnal.
+    return {
+      ...headerTanpaNominal(head),
+      lihatNominal: false,
+      lines: lines.map(absenOf),
+      absenFiles,
+      bukti,
+      logs: logsTanpaNominal(logs),
+      posBeban: [],
+      jurnal: [],
+      problems: [],
+      accounts: [],
+      usulan: null,
+      today: todayJakarta(),
+      payment: null,
+      actions,
+    };
+  }
+  const per = needPerLine(lines);
   const pos = await db.budgetLine.findMany({
-    where: { id: { in: [...new Set(h.lines.flatMap((l) => [l.honorLineId, l.bpjsLineId].filter((x): x is string => Boolean(x))))] } },
+    where: { id: { in: [...new Set(lines.flatMap((l) => [l.honorLineId, l.bpjsLineId].filter((x): x is string => Boolean(x))))] } },
     select: { id: true, description: true, accountCode: true, budget: { select: { businessUnit: { select: { code: true } } } } },
   });
   const funds = await lineFunds(db, [...per.keys()], id);
-  const fundStatus = [H.DRAFT, H.DIREVISI, H.DIAJUKAN, H.MENUNGGU_GM].includes(h.status as any);
-  const problems = fundStatus ? await fundProblems(db, id, h.lines) : [];
-  const { lines, absenFiles, logs, ...head } = h;
+  const fundStatus = [...USULAN, H.DIAJUKAN, H.MENUNGGU_GM].includes(h.status);
+  const problems = [...(USULAN.includes(h.status) ? gajiProblems(lines) : []), ...(fundStatus ? await fundProblems(db, id, lines) : [])];
   const accounts = actions.canBayar ? await eligibleAccounts(db, h.budgetId) : [];
   const jurnal = await journalLines(db, h, null);
   const payProblems: string[] = [];
@@ -1170,18 +1501,21 @@ async function detail(db: Db, id: string, user: User) {
   return {
     ...serializeHeader(head),
     ...bpjsTotals(lines.map(moneyOfLine)),
+    lihatNominal: true,
     lines: lines.map(serializeLine),
     absenFiles,
+    bukti,
     logs,
-    // Ringkasan beban per pos. Pilihan pos mentah tetap di field pembebanan untuk dikirim ulang saat revisi.
+    // Ringkasan beban per pos. Pilihan pos mentah tetap di field pembebanan.
     posBeban: [...per.entries()].map(([lineId, cents]) => {
       const p = pos.find((x) => x.id === lineId);
       const f = funds.get(lineId);
       return { lineId, description: p?.description ?? '-', accountCode: p?.accountCode ?? '', unitCode: p?.budget.businessUnit.code ?? '', amount: Number(fromCents(cents)), tersedia: f ? Number(fromCents(f.available)) : 0 };
     }),
     jurnal: jurnal.map((j) => ({ ...j, debit: Number(j.debit), credit: Number(j.credit) })),
-    problems: [...problems, ...payProblems],
+    problems: [...new Set([...problems, ...payProblems])],
     accounts,
+    usulan: actions.canUsulan ? await usulanOf(db, h) : null,
     today: todayJakarta(),
     payment: journal || bank ? { journal, bank } : null,
     actions,
@@ -1213,26 +1547,23 @@ honorariumRouter.get('/:id/absen/:fileId', requireView, async (req, res, next) =
 // -------------------------------------------------------------
 // Alur
 // -------------------------------------------------------------
+/** HRD mengirim rekap absen ke Bendahara. Nominal dan pagu dicek saat Bendahara mengusulkan. */
 honorariumRouter.post('/:id/ajukan', requirePermission('costrequest:submit'), async (req, res, next) => {
   try {
     const user = req.user!;
     const { id } = idParam.parse(req.params);
     z.object({}).strict().parse(req.body ?? {});
     const h = await load(prisma, id, user);
-    if (h.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat pengajuan yang bisa mengajukannya.');
+    if (h.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat rekap yang bisa mengirimnya.');
     expectStatus(h, EDITABLE);
     await prisma.$transaction(async (tx) => {
-      // Cek sistem: pos dan sisa pagu. Kalau tidak sesuai, HRD memperbaiki atau memilih pos lain dulu (flowchart).
-      await lockBudgets(tx, h.lines);
-      const problems = await fundProblems(tx, id, h.lines);
-      if (problems.length) throw new AppError(409, 'HONORARIUM_EXCEEDS_FUNDS', `Belum bisa diajukan. ${problems.join(' ')} Pilih pos lain atau perbaiki pengajuannya.`);
       await move(tx, h, user, req.requestId, {
         from: EDITABLE,
-        to: H.DIAJUKAN,
+        to: H.MENUNGGU_USULAN,
         data: { submittedAt: new Date(), revisiNote: null, revisiByName: null },
-        aksi: 'DIAJUKAN',
-        label: h.status === H.DIREVISI ? 'Mengajukan ulang setelah revisi' : 'Mengajukan',
-        notify: [{ roleCode: 'FINANCE_MANAGER', title: 'Honorarium perlu diverifikasi', message: `${h.docNumber} ${periodLabel(h.periodYear, h.periodMonth)}, ${h.lines.length} karyawan, bersih ${rp(toCents(h.totalBersih))}.`, category: 'APPROVAL_REQUIRED' }],
+        aksi: 'DIKIRIM',
+        label: h.status === H.DIREVISI ? 'Mengirim ulang rekap absen setelah diperbaiki' : 'Mengirim rekap absen ke Bendahara',
+        notify: [{ roleCode: 'BENDAHARA', title: 'Rekap absen honorarium siap diusulkan', message: `${h.docNumber} ${periodLabel(h.periodYear, h.periodMonth)}, ${h.lines.length} karyawan.`, category: 'APPROVAL_REQUIRED' }],
       });
     });
     res.json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
@@ -1241,7 +1572,133 @@ honorariumRouter.post('/:id/ajukan', requirePermission('costrequest:submit'), as
   }
 });
 
-/** Manager Keuangan: verifikasi dan hitung PPh 21. Revisi kembali ke HRD, setujui memesan dana. */
+/**
+ * Bendahara menyimpan pilihan pos dan menghitung ulang gaji dari absen HRD dengan Master dan parameter terbaru.
+ * Pos boleh belum lengkap. Pilihan PPh 21 Manager Keuangan sebelumnya ikut terhitung ulang.
+ */
+honorariumRouter.put('/:id/usulan', requirePermission('procurement:finalize'), async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const { id } = idParam.parse(req.params);
+    const body = usulanSchema.parse(req.body);
+    const h0 = await load(prisma, id, user);
+    enforceSeparationOfDuties(h0.createdById, user.userId);
+    expectStatus(h0, USULAN);
+    await prisma.$transaction(async (tx) => {
+      const h = await lockAndLoad(tx, id, user, USULAN);
+      const built = await build(tx, h.periodYear, h.periodMonth, await absenRowsOf(tx, id), [], body.pembebanan, true);
+      const t = totals(built.lines);
+      await tx.honorarium.update({
+        where: { id },
+        data: { parameter: built.param as unknown as Prisma.InputJsonValue, pembebanan: built.pembebanan as unknown as Prisma.InputJsonValue, ...t },
+      });
+      await tx.honorariumLine.deleteMany({ where: { honorariumId: id } });
+      await tx.honorariumLine.createMany({ data: built.lines.map((l) => ({ ...lineData(l), honorariumId: id })) });
+      await tx.honorariumLog.create({
+        data: { honorariumId: id, aksi: 'USULAN_DISIMPAN', label: 'Menyimpan pos dan menghitung ulang gaji', actorName: user.fullName, actorRole: user.roleCode, detail: built.warnings.length ? { peringatan: built.warnings } : undefined },
+      });
+      await audit(tx, user, req.requestId, h, 'HONORARIUM_USULAN_SAVED', `Usulan honorarium ${h.docNumber} disimpan, ${built.lines.length} karyawan`, { pembebanan: built.pembebanan, totalBersih: t.totalBersih });
+    });
+    res.json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Bendahara mengembalikan rekap absen ke HRD, misalnya absen keliru atau bukti izin/sakit belum ada. */
+honorariumRouter.post('/:id/kembalikan', requirePermission('procurement:finalize'), async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const { id } = idParam.parse(req.params);
+    const body = kembalikanSchema.parse(req.body);
+    const h = await load(prisma, id, user);
+    enforceSeparationOfDuties(h.createdById, user.userId);
+    expectStatus(h, USULAN);
+    await prisma.$transaction(async (tx) => {
+      await move(tx, h, user, req.requestId, {
+        from: USULAN,
+        to: H.DIREVISI,
+        data: { revisiNote: body.catatan, revisiByName: user.fullName },
+        aksi: 'DIKEMBALIKAN_KE_HRD',
+        label: 'Mengembalikan rekap absen ke HRD',
+        catatan: body.catatan,
+        notify: [{ userId: h.createdById, title: 'Rekap absen honorarium perlu diperbaiki', message: `${h.docNumber}: ${body.catatan}`, category: 'REVISION_REQUIRED' }],
+      });
+    });
+    res.json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Bendahara mengusulkan gaji ke Manager Keuangan. Semua kombinasi unit dan kelompok wajib punya pos, gaji lengkap,
+ * dan sistem mengecek sisa pagu pos serta dana block grant. Nominal tidak dihitung ulang di sini: yang diusulkan
+ * sama dengan yang dilihat Bendahara.
+ */
+honorariumRouter.post('/:id/usulkan', requirePermission('procurement:finalize'), async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const { id } = idParam.parse(req.params);
+    const body = usulkanSchema.parse(req.body);
+    const h0 = await load(prisma, id, user);
+    enforceSeparationOfDuties(h0.createdById, user.userId);
+    expectStatus(h0, USULAN);
+    await prisma.$transaction(async (tx) => {
+      const h = await lockAndLoad(tx, id, user, USULAN);
+      const pos = await cekPos(tx, h.periodYear, body.pembebanan);
+      const { pick, kurang } = posPerKombinasi(h.lines, pos.valid);
+      const errors = [...gajiProblems(h.lines), ...pos.errors, ...kurang];
+      if (errors.length) throw new AppError(400, 'HONORARIUM_INVALID', `Belum bisa diusulkan. ${joinErrors(errors)}`);
+      for (const c of combos(h.lines)) {
+        const p = pick.get(c.key)!;
+        await tx.honorariumLine.updateMany({ where: { honorariumId: id, businessUnitId: c.unitId, kelompok: c.kelompok }, data: { honorLineId: p.honorLineId, bpjsLineId: p.bpjsLineId ?? null } });
+      }
+      const lines = await tx.honorariumLine.findMany({ where: { honorariumId: id } });
+      await lockBudgets(tx, lines);
+      const problems = await fundProblems(tx, id, lines);
+      if (problems.length) throw new AppError(409, 'HONORARIUM_EXCEEDS_FUNDS', `Belum bisa diusulkan. ${problems.join(' ')} Pilih pos lain atau ajukan revisi pagu.`);
+      await move(tx, h, user, req.requestId, {
+        from: USULAN,
+        to: H.DIAJUKAN,
+        data: {
+          pembebanan: pembebananOf(lines) as unknown as Prisma.InputJsonValue,
+          usulanByName: user.fullName,
+          usulanAt: new Date(),
+          revisiNote: null,
+          revisiByName: null,
+          // Usulan baru: pengesahan dan ACC sebelum koreksi tidak berlaku lagi (tetap tercatat di riwayat).
+          mkApprovedByName: null,
+          mkApprovedAt: null,
+          pengesahanNo: null,
+          pengesahanByName: null,
+          pengesahanAt: null,
+          gmApprovedByName: null,
+          gmApprovedAt: null,
+        },
+        aksi: 'DIUSULKAN',
+        label: h.status === H.PERLU_KOREKSI ? 'Mengusulkan ulang setelah koreksi' : 'Mengusulkan gaji',
+        catatan: body.catatan,
+        notify: [
+          {
+            roleCode: 'FINANCE_MANAGER',
+            title: 'Usulan gaji perlu diverifikasi',
+            message: `${h.docNumber} ${periodLabel(h.periodYear, h.periodMonth)}, ${h.lines.length} karyawan, bersih ${rp(toCents(h.totalBersih))}.`,
+            category: 'APPROVAL_REQUIRED',
+          },
+        ],
+      });
+    });
+    res.json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Manager Keuangan memverifikasi dan mengesahkan usulan dalam satu langkah, dan bisa menyesuaikan PPh 21.
+ * Minta koreksi kembali ke Bendahara. Sahkan memesan dana.
+ */
 honorariumRouter.post('/:id/verifikasi', requirePermission('procurement:approve'), async (req, res, next) => {
   try {
     const user = req.user!;
@@ -1251,19 +1708,19 @@ honorariumRouter.post('/:id/verifikasi', requirePermission('procurement:approve'
     const h = await load(prisma, id, user);
     enforceSeparationOfDuties(h.createdById, user.userId);
     expectStatus(h, [H.DIAJUKAN]);
-    if (body.keputusan === 'REVISI' && (!body.catatan || body.catatan.length < 5)) throw new AppError(400, 'NOTE_REQUIRED', 'Tulis apa yang perlu diperbaiki, minimal 5 karakter.');
-    if (body.keputusan === 'REVISI' && body.pph21?.length) throw new AppError(400, 'PPH21_ON_REVISION', 'PPh 21 diubah saat menyetujui, bukan saat mengembalikan.');
+    if (body.keputusan === 'REVISI' && (!body.catatan || body.catatan.length < 5)) throw new AppError(400, 'NOTE_REQUIRED', 'Tulis apa yang perlu dikoreksi Bendahara, minimal 5 karakter.');
+    if (body.keputusan === 'REVISI' && body.pph21?.length) throw new AppError(400, 'PPH21_ON_REVISION', 'PPh 21 diubah saat mengesahkan, bukan saat mengembalikan.');
 
     await prisma.$transaction(async (tx) => {
       if (body.keputusan === 'REVISI') {
         await move(tx, h, user, req.requestId, {
           from: [H.DIAJUKAN],
-          to: H.DIREVISI,
+          to: H.PERLU_KOREKSI,
           data: { revisiNote: body.catatan, revisiByName: user.fullName },
-          aksi: 'REVISI',
-          label: 'Mengembalikan untuk revisi',
+          aksi: 'KOREKSI_MK',
+          label: 'Mengembalikan ke Bendahara untuk dikoreksi',
           catatan: body.catatan,
-          notify: [{ userId: h.createdById, title: 'Honorarium perlu direvisi', message: `${h.docNumber}: ${body.catatan}`, category: 'REVISION_REQUIRED' }],
+          notify: [{ roleCode: 'BENDAHARA', title: 'Usulan gaji perlu dikoreksi', message: `${h.docNumber}: ${body.catatan}`, category: 'REVISION_REQUIRED' }],
         });
         return;
       }
@@ -1282,17 +1739,19 @@ honorariumRouter.post('/:id/verifikasi', requirePermission('procurement:approve'
       }
       const lines = await tx.honorariumLine.findMany({ where: { honorariumId: id } });
       const problems = await fundProblems(tx, id, lines);
-      if (problems.length) throw new AppError(409, 'HONORARIUM_EXCEEDS_FUNDS', `Belum bisa disetujui. ${problems.join(' ')}`);
+      if (problems.length) throw new AppError(409, 'HONORARIUM_EXCEEDS_FUNDS', `Belum bisa disahkan. ${problems.join(' ')}`);
       const t = totals(lines.map((l) => ({ gaji: l.gaji.toFixed(2), potongan: l.potongan.toFixed(2), bruto: l.bruto.toFixed(2), pph21: l.pph21.toFixed(2), bpjsKaryawan: l.bpjsKaryawan.toFixed(2), bpjsPmo: l.bpjsPmo.toFixed(2), bersih: l.bersih.toFixed(2) })));
+      const nomor = body.nomor || `PNG-${h.docNumber}`;
+      const now = new Date();
       await move(tx, h, user, req.requestId, {
         from: [H.DIAJUKAN],
         to: H.MENUNGGU_GM,
-        data: { ...t, mkApprovedByName: user.fullName, mkApprovedAt: new Date() },
-        aksi: 'DISETUJUI_MK',
-        label: 'Memverifikasi dan menyetujui (dana dipesan)',
+        data: { ...t, mkApprovedByName: user.fullName, mkApprovedAt: now, pengesahanNo: nomor, pengesahanByName: user.fullName, pengesahanAt: now },
+        aksi: 'DISAHKAN_MK',
+        label: `Memverifikasi dan mengesahkan ${nomor} (dana dipesan)`,
         catatan: body.catatan,
         detail: changes.length ? { pph21Diubah: changes } : undefined,
-        notify: [{ roleCode: 'GM_PMO', title: 'Honorarium menunggu pengesahan', message: `${h.docNumber} ${periodLabel(h.periodYear, h.periodMonth)}, bersih ${rp(toCents(t.totalBersih))}.`, category: 'APPROVAL_REQUIRED' }],
+        notify: [{ roleCode: 'GM_PMO', title: 'Honorarium menunggu ACC GM PMO', message: `${h.docNumber} ${periodLabel(h.periodYear, h.periodMonth)}, bersih ${rp(toCents(t.totalBersih))}.`, category: 'APPROVAL_REQUIRED' }],
       });
     });
     res.json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
@@ -1301,7 +1760,7 @@ honorariumRouter.post('/:id/verifikasi', requirePermission('procurement:approve'
   }
 });
 
-/** GM PMO: sahkan (dana jadi komitmen). */
+/** GM PMO: ACC (dana jadi komitmen) atau minta koreksi ke Bendahara (pesanan dana dilepas). */
 honorariumRouter.post('/:id/sahkan', requirePermission('procurement:approve'), async (req, res, next) => {
   try {
     const user = req.user!;
@@ -1311,18 +1770,32 @@ honorariumRouter.post('/:id/sahkan', requirePermission('procurement:approve'), a
     const h = await load(prisma, id, user);
     enforceSeparationOfDuties(h.createdById, user.userId);
     expectStatus(h, [H.MENUNGGU_GM]);
+    if (body.keputusan === 'KOREKSI' && (!body.catatan || body.catatan.length < 5)) throw new AppError(400, 'NOTE_REQUIRED', 'Tulis apa yang perlu dikoreksi Bendahara, minimal 5 karakter.');
     await prisma.$transaction(async (tx) => {
+      if (body.keputusan === 'KOREKSI') {
+        await move(tx, h, user, req.requestId, {
+          from: [H.MENUNGGU_GM],
+          to: H.PERLU_KOREKSI,
+          // Pengesahan Manager Keuangan tidak berlaku lagi: usulan yang dikoreksi disahkan ulang.
+          data: { revisiNote: body.catatan, revisiByName: user.fullName, mkApprovedByName: null, mkApprovedAt: null, pengesahanNo: null, pengesahanByName: null, pengesahanAt: null },
+          aksi: 'KOREKSI_GM',
+          label: 'Meminta koreksi ke Bendahara (pesanan dana dilepas)',
+          catatan: body.catatan,
+          notify: [{ roleCode: 'BENDAHARA', title: 'GM PMO meminta koreksi honorarium', message: `${h.docNumber}: ${body.catatan}`, category: 'REVISION_REQUIRED' }],
+        });
+        return;
+      }
       await lockBudgets(tx, h.lines);
       const problems = await fundProblems(tx, id, h.lines);
-      if (problems.length) throw new AppError(409, 'HONORARIUM_EXCEEDS_FUNDS', `Belum bisa disahkan. ${problems.join(' ')}`);
+      if (problems.length) throw new AppError(409, 'HONORARIUM_EXCEEDS_FUNDS', `Belum bisa di-ACC. ${problems.join(' ')}`);
       await move(tx, h, user, req.requestId, {
         from: [H.MENUNGGU_GM],
-        to: H.MENUNGGU_PENGESAHAN,
+        to: H.MENUNGGU_PEMBAYARAN,
         data: { gmApprovedByName: user.fullName, gmApprovedAt: new Date() },
-        aksi: 'DISAHKAN_GM',
-        label: 'Mengesahkan (dana jadi komitmen)',
+        aksi: 'ACC_GM',
+        label: 'Memberi ACC (dana jadi komitmen)',
         catatan: body.catatan,
-        notify: [{ roleCode: 'FINANCE_MANAGER', title: 'Honorarium disahkan GM PMO', message: `${h.docNumber}: terbitkan pengesahan pengajuan pengeluaran ke Bendahara.`, category: 'APPROVAL_REQUIRED' }],
+        notify: [{ roleCode: 'BENDAHARA', title: 'Honorarium siap dibayar', message: `${h.docNumber}: transfer ${rp(toCents(h.totalBersih))} lalu catat pembayarannya.`, category: 'PROCUREMENT_READY' }],
       });
       await moveFunds(tx, h.lines, 'commit');
     });
@@ -1332,35 +1805,10 @@ honorariumRouter.post('/:id/sahkan', requirePermission('procurement:approve'), a
   }
 });
 
-/** Manager Keuangan menerbitkan pengesahan pengajuan pengeluaran ke Bendahara. */
-honorariumRouter.post('/:id/pengesahan', requirePermission('procurement:approve'), async (req, res, next) => {
-  try {
-    const user = req.user!;
-    needRole(user, ROLE.FM);
-    const { id } = idParam.parse(req.params);
-    const body = pengesahanSchema.parse(req.body);
-    const h = await load(prisma, id, user);
-    enforceSeparationOfDuties(h.createdById, user.userId);
-    expectStatus(h, [H.MENUNGGU_PENGESAHAN]);
-    const nomor = body.nomor || `PNG-${h.docNumber}`;
-    await prisma.$transaction(async (tx) => {
-      await move(tx, h, user, req.requestId, {
-        from: [H.MENUNGGU_PENGESAHAN],
-        to: H.MENUNGGU_PEMBAYARAN,
-        data: { pengesahanNo: nomor, pengesahanByName: user.fullName, pengesahanAt: new Date() },
-        aksi: 'PENGESAHAN',
-        label: `Menerbitkan pengesahan pengeluaran ${nomor}`,
-        catatan: body.catatan,
-        notify: [{ roleCode: 'BENDAHARA', title: 'Honorarium siap dibayar', message: `${h.docNumber}: transfer ${rp(toCents(h.totalBersih))} lalu catat pembayarannya.`, category: 'PROCUREMENT_READY' }],
-      });
-    });
-    res.json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
-  } catch (err) {
-    next(err);
-  }
-});
-
-/** Bendahara mencatat pembayaran (transfer dilakukan di luar aplikasi): realisasi DRAUK dan jurnal dalam satu transaksi. */
+/**
+ * Bendahara mencatat pembayaran (transfer dilakukan di luar aplikasi): realisasi DRAUK dan jurnal dalam satu
+ * transaksi, lalu lanjut ke Pajak. Tidak ada rekonsiliasi terpisah di honorarium (rapat 22 Des 2026).
+ */
 honorariumRouter.post('/:id/bayar', requirePermission('procurement:finalize'), async (req, res, next) => {
   try {
     const user = req.user!;
@@ -1408,76 +1856,18 @@ honorariumRouter.post('/:id/bayar', requirePermission('procurement:finalize'), a
       );
       await move(tx, h, user, req.requestId, {
         from: [H.MENUNGGU_PEMBAYARAN],
-        to: H.MENUNGGU_REKONSILIASI,
+        to: H.MENUNGGU_PAJAK,
         data: { paidAt, paidFromAccountId: account.id, paymentRef: body.paymentRef, paymentJournalId: journal.id, paidByName: user.fullName },
         aksi: 'DIBAYAR',
         label: `Mencatat pembayaran, jurnal ${journal.journalNumber}`,
         catatan: body.catatan,
         detail: { rekening: `${account.bankName} ${account.accountNumberMasked}`, bukti: body.paymentRef, nominal: fromCents(toCents(h.totalBersih)) },
-        notify: [{ userId: h.createdById, title: 'Honorarium sudah dibayar', message: `${h.docNumber} dibayar ${body.paidAt}.`, category: 'PAYMENT_DISBURSED' }],
+        notify: [
+          { roleCode: 'TAX_OFFICER', title: 'PPh 21 honorarium perlu disetor', message: `${h.docNumber}: setor PPh 21 ${rp(toCents(h.totalPph21))} lalu catat bukti setor dan bukti potong.`, category: 'TAX_VERIFICATION' },
+          { userId: h.createdById, title: 'Honorarium sudah dibayar', message: `${h.docNumber} dibayar ${body.paidAt}.`, category: 'PAYMENT_DISBURSED' },
+        ],
       });
       await moveFunds(tx, h.lines, 'realize');
-    });
-    res.json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
-  } catch (err) {
-    next(err);
-  }
-});
-
-/** Bendahara mencocokkan pembayaran dengan rekening koran. */
-honorariumRouter.post('/:id/rekonsiliasi', requirePermission('procurement:finalize'), async (req, res, next) => {
-  try {
-    const user = req.user!;
-    const { id } = idParam.parse(req.params);
-    const body = rekonSchema.parse(req.body);
-    const h = await load(prisma, id, user);
-    enforceSeparationOfDuties(h.createdById, user.userId);
-    expectStatus(h, [H.MENUNGGU_REKONSILIASI]);
-    if (body.tanggal > todayJakarta()) throw new AppError(400, 'DATE_IN_FUTURE', 'Tanggal rekening koran tidak boleh setelah hari ini.');
-    if (h.paidAt && body.tanggal < ymd(h.paidAt)!) throw new AppError(400, 'DATE_BEFORE_PAYMENT', 'Tanggal rekening koran tidak boleh sebelum tanggal bayar.');
-    if (toCents(body.nominal) !== toCents(h.totalBersih)) {
-      throw new AppError(409, 'REKON_MISMATCH', `Nominal di rekening koran ${rp(toCents(body.nominal))} tidak sama dengan pembayaran ${rp(toCents(h.totalBersih))}. Periksa lagi sebelum rekonsiliasi.`);
-    }
-    await prisma.$transaction(async (tx) => {
-      await move(tx, h, user, req.requestId, {
-        from: [H.MENUNGGU_REKONSILIASI],
-        to: H.MENUNGGU_APPROVAL_REKON,
-        data: { rekonTanggal: new Date(`${body.tanggal}T00:00:00.000Z`), rekonRef: body.referensi, rekonNote: body.catatan || null, rekonByName: user.fullName },
-        aksi: 'REKONSILIASI',
-        label: 'Rekonsiliasi rekening',
-        catatan: body.catatan,
-        detail: { referensi: body.referensi, tanggal: body.tanggal },
-        notify: [{ roleCode: 'FINANCE_MANAGER', title: 'Rekonsiliasi honorarium perlu disetujui', message: `${h.docNumber}: rekening koran ${body.referensi}.`, category: 'APPROVAL_REQUIRED' }],
-      });
-    });
-    res.json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
-  } catch (err) {
-    next(err);
-  }
-});
-
-/** Manager Keuangan menyetujui atau mengembalikan rekonsiliasi. */
-honorariumRouter.post('/:id/rekonsiliasi/putuskan', requirePermission('procurement:approve'), async (req, res, next) => {
-  try {
-    const user = req.user!;
-    needRole(user, ROLE.FM);
-    const { id } = idParam.parse(req.params);
-    const body = putuskanRekonSchema.parse(req.body);
-    const h = await load(prisma, id, user);
-    enforceSeparationOfDuties(h.createdById, user.userId);
-    expectStatus(h, [H.MENUNGGU_APPROVAL_REKON]);
-    const rekonActor = await lastActorId(prisma, id, 'HONORARIUM_REKONSILIASI');
-    if (rekonActor) enforceSeparationOfDuties(rekonActor, user.userId);
-    await prisma.$transaction(async (tx) => {
-      await move(tx, h, user, req.requestId, {
-        from: [H.MENUNGGU_APPROVAL_REKON],
-        to: H.MENUNGGU_PAJAK,
-        data: { rekonApprovedByName: user.fullName, rekonApprovedAt: new Date() },
-        aksi: 'REKON_DISETUJUI',
-        label: 'Menyetujui rekonsiliasi',
-        catatan: body.catatan,
-        notify: [{ roleCode: 'TAX_OFFICER', title: 'PPh 21 honorarium perlu disetor', message: `${h.docNumber}: setor PPh 21 ${rp(toCents(h.totalPph21))} lalu catat bukti setor dan bukti potong.`, category: 'TAX_VERIFICATION' }],
-      });
     });
     res.json({ success: true, data: await detail(prisma, id, user), meta: { requestId: req.requestId } });
   } catch (err) {

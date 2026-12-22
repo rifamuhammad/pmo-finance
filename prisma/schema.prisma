@@ -1787,9 +1787,9 @@ model TaxRemittance {
 }
 
 // ------------------------------------------------------------------------------------------------
-// Honorarium bulanan karyawan PMO. Alur: HRD ajukan (upload absen) -> Manager Keuangan verifikasi
-// -> GM PMO sahkan -> Manager Keuangan pengesahan -> Bendahara catat bayar dan rekonsiliasi
-// -> Manager Keuangan approval rekonsiliasi -> Pajak unggah bukti PPh 21. Lihat modules/honorarium.
+// Honorarium bulanan karyawan PMO (alur rapat 22 Des 2026): HRD siapkan rekap absen dan bukti izin/sakit
+// -> Bendahara usulkan gaji dan pilih pos -> Manager Keuangan verifikasi dan sahkan -> GM PMO ACC atau minta
+// koreksi ke Bendahara -> Bendahara catat bayar -> Pajak catat bukti PPh 21. Lihat modules/honorarium.
 // Pos DRAUK dan karyawan disimpan sebagai ID biasa (tanpa relasi) supaya model bersama tidak diubah.
 // ------------------------------------------------------------------------------------------------
 
@@ -1826,7 +1826,7 @@ model Honorarium {
   status              String    @default("DRAFT")
   /// Parameter yang dipakai saat dihitung, supaya perubahan Master tidak mengubah pengajuan lama.
   parameter           Json
-  /// Pembebanan per unit dan kelompok: [{ unitKey, group, honorLineId, bpjsLineId }].
+  /// Pos pilihan Bendahara per unit dan kelompok: [{ unitId, kelompok, honorLineId, bpjsLineId }]. Kosong selama di HRD.
   pembebanan          Json
   totalGaji           Decimal   @default(0) @db.Decimal(18, 2)
   totalPotongan       Decimal   @default(0) @db.Decimal(18, 2)
@@ -1838,8 +1838,11 @@ model Honorarium {
   createdById         String
   createdByName       String
   submittedAt         DateTime?
+  /// Catatan pengembalian terakhir: dari Bendahara ke HRD, atau dari Manager Keuangan/GM ke Bendahara.
   revisiNote          String?
   revisiByName        String?
+  usulanByName        String?
+  usulanAt            DateTime?
   mkApprovedByName    String?
   mkApprovedAt        DateTime?
   gmApprovedByName    String?
@@ -1852,12 +1855,6 @@ model Honorarium {
   paymentRef          String?
   paymentJournalId    String?
   paidByName          String?
-  rekonTanggal        DateTime?
-  rekonRef            String?
-  rekonNote           String?
-  rekonByName         String?
-  rekonApprovedByName String?
-  rekonApprovedAt     DateTime?
   pajakTanggalSetor   DateTime?
   pajakNtpn           String?
   pajakBuktiPotong    String?
@@ -1909,7 +1906,8 @@ model HonorariumLine {
   bpjsKesKaryawan  Decimal    @default(0) @db.Decimal(18, 2)
   bpjsKesPmo       Decimal    @default(0) @db.Decimal(18, 2)
   bersih           Decimal    @db.Decimal(18, 2)
-  honorLineId      String
+  /// Pos dipilih Bendahara saat menyusun usulan, jadi kosong selama pengajuan masih di HRD.
+  honorLineId      String?
   bpjsLineId       String?
   catatan          String?
 

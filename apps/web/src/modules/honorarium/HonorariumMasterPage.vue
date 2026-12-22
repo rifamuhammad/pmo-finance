@@ -12,10 +12,11 @@ import AlertBanner from '../../components/AlertBanner.vue';
 import StateBanner from '../../components/StateBanner.vue';
 import SearchSelect from '../../components/SearchSelect.vue';
 
+/** Gaji, NIK, NPWP, dan rekening kosong (null) untuk yang bukan bagian keuangan, misalnya HRD. */
 interface Employee {
   id: string;
   nip: string;
-  nik: string;
+  nik: string | null;
   fullName: string;
   absenName: string | null;
   businessUnitId: string | null;
@@ -25,11 +26,11 @@ interface Employee {
   employmentStatus: string;
   joinDate: string;
   exitDate: string | null;
-  gaji: number;
+  gaji: number | null;
   honorGroup: string;
   ikutBpjs: boolean;
   status: string;
-  bankName: string;
+  bankName: string | null;
   bankAccountNo: string | null;
   npwp: string | null;
   noKontrak: string | null;
@@ -61,6 +62,7 @@ const notice = ref('');
 // ---------------- Karyawan ----------------
 const rows = ref<Employee[]>([]);
 const canManage = ref(false);
+const lihatGaji = ref(false);
 const units = ref<Unit[]>([]);
 const akun = ref<Akun[]>([]);
 const search = ref('');
@@ -136,7 +138,7 @@ function openForm(e?: Employee) {
   form.value = e
     ? {
         nip: e.nip,
-        nik: e.nik,
+        nik: e.nik ?? '',
         fullName: e.fullName,
         businessUnitId: e.businessUnitId ?? '',
         department: e.department,
@@ -144,12 +146,12 @@ function openForm(e?: Employee) {
         employmentStatus: e.employmentStatus,
         joinDate: e.joinDate,
         exitDate: e.exitDate ?? '',
-        gaji: e.gaji,
+        gaji: e.gaji ?? 0,
         honorGroup: e.honorGroup,
         ikutBpjs: e.ikutBpjs,
         status: e.status,
         userId: e.userId ?? '',
-        bankName: e.bankName,
+        bankName: e.bankName ?? '',
         bankAccountNo: e.bankAccountNo ?? '',
         npwp: e.npwp ?? '',
         noKontrak: e.noKontrak ?? '',
@@ -204,9 +206,10 @@ async function saveEmployee() {
 }
 
 async function loadKaryawan() {
-  const res = await api.get<{ rows: Employee[]; canManage: boolean; units: Unit[]; akun: Akun[] }>('/honorarium/karyawan');
+  const res = await api.get<{ rows: Employee[]; canManage: boolean; lihatGaji: boolean; units: Unit[]; akun: Akun[] }>('/honorarium/karyawan');
   rows.value = res.data.rows;
   canManage.value = res.data.canManage;
+  lihatGaji.value = Boolean(res.data.lihatGaji);
   units.value = res.data.units;
   akun.value = res.data.akun;
 }
@@ -260,12 +263,12 @@ onMounted(load);
           <input v-model="search" type="search" class="search-input" maxlength="100" placeholder="Cari nama, NIP, jabatan, atau unit" aria-label="Cari karyawan" />
         </div>
       </div>
-      <p v-if="!canManage" class="hint-text"><i class="pi pi-lock"></i> Hanya Manager Keuangan yang bisa menambah atau mengubah data karyawan.</p>
+      <p v-if="!canManage" class="hint-text"><i class="pi pi-lock"></i> Hanya Manager Keuangan yang bisa menambah atau mengubah data karyawan.<template v-if="!lihatGaji"> Gaji hanya terlihat oleh bagian keuangan.</template></p>
       <StateBanner v-if="filtered.length === 0" state="empty" title="Belum Ada Karyawan" message="Tambahkan karyawan supaya file absen bisa dicocokkan." />
       <div v-else class="table-wrap">
         <table class="clean-products-table">
           <thead>
-            <tr><th>Nama</th><th>Unit</th><th>Kelompok</th><th>Kontrak</th><th>Masuk</th><th class="col-price">Gaji</th><th>BPJS</th><th>Status</th><th></th></tr>
+            <tr><th>Nama</th><th>Unit</th><th>Kelompok</th><th>Kontrak</th><th>Masuk</th><th v-if="lihatGaji" class="col-price">Gaji</th><th>BPJS</th><th>Status</th><th></th></tr>
           </thead>
           <tbody>
             <tr v-for="e in filtered" :key="e.id" class="unit-row">
@@ -279,7 +282,7 @@ onMounted(load);
               <td>{{ kelompokLabel(e.honorGroup) }}</td>
               <td>{{ e.noKontrak || '-' }}<div v-if="e.kontrakAkhir" class="cell-sub">s.d. {{ formatDate(e.kontrakAkhir) }}</div></td>
               <td>{{ formatDate(e.joinDate) }}<div v-if="e.exitDate" class="cell-sub">Keluar {{ formatDate(e.exitDate) }}</div></td>
-              <td class="col-price"><strong>{{ formatRupiah(e.gaji) }}</strong></td>
+              <td v-if="lihatGaji" class="col-price"><strong>{{ formatRupiah(e.gaji ?? 0) }}</strong></td>
               <td>{{ e.ikutBpjs ? 'Ikut' : 'Tidak' }}</td>
               <td><span class="tag" :class="e.status === 'RESIGNED' ? 'tone-neutral' : 'tone-ok'">{{ STATUS.find((s) => s.value === e.status)?.label ?? e.status }}</span></td>
               <td><button v-if="canManage" type="button" class="ghost-btn small" @click="openForm(e)"><i class="pi pi-pencil"></i> Ubah</button></td>
