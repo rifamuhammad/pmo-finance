@@ -76,7 +76,8 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/pengeluaran/master')) return 'out-master';
   // Master Unit Bisnis dan Rekening Bank dipakai bersama, grupnya ikut workspace yang sedang dibuka.
   if (p.startsWith('/master/')) return auth.activeWorkspace === 'PENGELUARAN' ? 'out-master' : 'rev-master';
-  if (p.startsWith('/pengeluaran/pengaturan')) return 'out-pengaturan';
+  // Aturan Hitung Honorarium ada di Master Pengeluaran.
+  if (p.startsWith('/pengeluaran/pengaturan')) return 'out-master';
   if (p.startsWith('/budgets')) return 'budgets';
   if (/^\/pengeluaran\/(pengajuan|pengadaan|pencatatan|buku-pajak)/.test(p)) return 'out-belanja';
   if (p.startsWith('/pengeluaran/block-grant')) return 'out-recon';
@@ -524,6 +525,10 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                   { id: 'out-master-karyawan', label: 'Karyawan', to: '/pengeluaran/master/karyawan', icon: 'users' },
                 ]
               : []),
+            // Aturan hitung honorarium hanya diubah Manager Keuangan (dan Super Admin).
+            ...(auth.hasPermission('procurement:approve') && auth.hasAnyRole('FINANCE_MANAGER', 'SUPER_ADMIN')
+              ? [{ id: 'out-master-honorarium', label: 'Aturan Hitung Honorarium', to: '/pengeluaran/pengaturan/honorarium', icon: 'users' }]
+              : []),
           ],
         },
       ],
@@ -532,19 +537,6 @@ const sidebarSections = computed<SidebarSection[]>(() => {
       id: 'sistem-out',
       title: 'SISTEM',
       items: [
-        // Pengaturan hanya untuk yang boleh mengubah: Manager Keuangan (dan Super Admin).
-        ...(auth.hasPermission('procurement:approve') && auth.hasAnyRole('FINANCE_MANAGER', 'SUPER_ADMIN')
-          ? [
-              {
-                id: 'out-pengaturan',
-                label: 'Pengaturan',
-                icon: 'settings',
-                children: [
-                  { id: 'out-pengaturan-honorarium', label: 'Aturan Hitung Honorarium', to: '/pengeluaran/pengaturan/honorarium', icon: 'users' },
-                ],
-              },
-            ]
-          : []),
         {
           id: 'admin',
           label: 'Manajemen Akses',
@@ -706,7 +698,7 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     return base;
   }
   if (route.path.startsWith('/pengeluaran/pengaturan')) {
-    base.push({ label: 'Pengaturan' });
+    base.push({ label: 'Master Pengeluaran' });
     base.push({ label: 'Aturan Hitung Honorarium' });
     return base;
   }
