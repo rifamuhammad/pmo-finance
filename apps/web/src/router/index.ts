@@ -26,6 +26,10 @@ import PenerimaanTargetView from '../modules/PenerimaanTargetView.vue';
 import ReconciliationView from '../modules/ReconciliationView.vue';
 import ReconciliationPenerimaanView from '../modules/ReconciliationPenerimaanView.vue';
 import BukuPajakPage from '../modules/laporan/BukuPajakPage.vue';
+import FinancialStatementsPage from '../modules/laporan/FinancialStatementsPage.vue';
+import BukuBesarPage from '../modules/laporan/BukuBesarPage.vue';
+import SiklusAkuntansiPage from '../modules/laporan/SiklusAkuntansiPage.vue';
+import DaftarJurnalPage from '../modules/laporan/DaftarJurnalPage.vue';
 import RingkasanPengeluaranPage from '../modules/costrequest/RingkasanPengeluaranPage.vue';
 import AntreanTugasPage from '../modules/costrequest/AntreanTugasPage.vue';
 import HonorariumPage from '../modules/honorarium/HonorariumPage.vue';
@@ -111,8 +115,13 @@ export const router = createRouter({
         { path: 'pengeluaran/honorarium', name: 'pengeluaran-honorarium', component: HonorariumPage, meta: { title: 'Honorarium' } },
         // Perjalanan dinas. Izin dicek di API (pengajuan cost atau procurement).
         { path: 'pengeluaran/perjadin', name: 'pengeluaran-perjadin', component: PerjadinPage, meta: { title: 'Perjalanan Dinas' } },
-        // FIN-58: modul Akuntansi ditunda (Coming Soon di halaman Pilih Modul). Halamannya tetap di repo.
-        { path: 'laporan/buku-pajak', redirect: '/pengeluaran/buku-pajak' },
+        // FIN-58: modul Akuntansi dibuka lagi. Jurnal otomatis, buku besar, tutup buku, dan laporan keuangan.
+        { path: 'laporan/keuangan', name: 'laporan-keuangan', component: FinancialStatementsPage, meta: { title: 'Laporan Keuangan', permission: 'report:view' } },
+        { path: 'laporan/buku-pajak', name: 'laporan-buku-pajak', component: BukuPajakPage, meta: { title: 'Buku Pajak' } },
+        { path: 'laporan/jurnal', name: 'laporan-jurnal', component: DaftarJurnalPage, meta: { title: 'Daftar Jurnal', permission: 'accounting:view' } },
+        { path: 'laporan/siklus-akuntansi', name: 'laporan-siklus-akuntansi', component: SiklusAkuntansiPage, meta: { title: 'Tutup Buku', permission: 'accounting:view' } },
+        { path: 'laporan/buku-besar', name: 'laporan-buku-besar', component: BukuBesarPage, meta: { title: 'Buku Besar', permission: 'accounting:view' } },
+        // Aset Tetap dan Penggajian masih Coming Soon.
         { path: 'laporan/:rest(.*)*', redirect: '/' },
         {
           // FIN-28: ringkasan DRAUK terhadap realisasi dan riwayat pengeluaran.
