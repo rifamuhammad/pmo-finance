@@ -243,6 +243,30 @@ const formChecks = computed(() => {
 
 const money = (n: number) => String(Math.round((Number(n) || 0) * 100) / 100);
 
+/**
+ * Harga final mengikuti penawaran vendor yang dipilih. Total penawaran dibagi ke item sesuai porsi
+ * estimasi pengajuan, dibulatkan ke bawah per sen supaya totalnya tidak melebihi penawaran.
+ * Purchasing tetap bisa menurunkan harga per item setelahnya (hasil negosiasi).
+ */
+function syncPricesToQuote(total?: number) {
+  const items = proc.value?.items ?? [];
+  const quoteCents = Math.round((total ?? selectedQuote.value?.totalAmount ?? 0) * 100);
+  if (!items.length || quoteCents <= 0) return;
+  const weights = items.map((i) => Math.max(0, Number(i.totalAmount) || 0));
+  const sum = weights.reduce((a, b) => a + b, 0);
+  let left = quoteCents;
+  const next: Record<string, number> = { ...prices.value };
+  items.forEach((i, idx) => {
+    const qty = Number(i.quantity) || 1;
+    const last = idx === items.length - 1;
+    const share = last ? left : Math.floor(sum > 0 ? (quoteCents * weights[idx]) / sum : quoteCents / items.length);
+    const unitCents = Math.floor(share / qty);
+    next[i.id] = unitCents / 100;
+    left -= Math.round(unitCents * qty);
+  });
+  prices.value = next;
+}
+
 async function openDetail(id: string) {
   tandai(id);
   detailError.value = '';
@@ -626,7 +650,7 @@ onMounted(async () => {
                   :aria-label="`Pilih vendor baris ${idx + 1}`"
                   :checked="Boolean(q.vendorId) && selectedVendorId === q.vendorId"
                   :disabled="!q.vendorId || isConflict(q.vendorId)"
-                  @change="selectedVendorId = q.vendorId"
+                  @change="selectedVendorId = q.vendorId; syncPricesToQuote(q.totalAmount)"
                 />
               </label>
               <div class="vendor-cell">
@@ -639,7 +663,12 @@ onMounted(async () => {
                 <span v-if="q.totalAmount > 0 && q.totalAmount === lowestQuote && filledQuotes > 1" class="tag tone-ok small">Termurah</span>
               </div>
               <div class="money-cell">
-                <CurrencyInput v-model="q.totalAmount" :min="0" :aria-label="`Total penawaran baris ${idx + 1}`" />
+                <CurrencyInput
+                  v-model="q.totalAmount"
+                  :min="0"
+                  :aria-label="`Total penawaran baris ${idx + 1}`"
+                  @update:model-value="(v: number) => q.vendorId && q.vendorId === selectedVendorId && syncPricesToQuote(v)"
+                />
               </div>
               <input v-model="q.quotationNumber" class="form-input" maxlength="60" placeholder="Opsional" :aria-label="`Nomor penawaran baris ${idx + 1}`" />
               <input v-model.number="q.deliveryDays" class="form-input" type="number" min="0" max="365" placeholder="-" :aria-label="`Lama kirim baris ${idx + 1}`" />
@@ -697,7 +726,7 @@ onMounted(async () => {
               <span class="step-no">2</span>
               <div>
                 <h3>Harga Final per Item ({{ proc.items.length }} item)</h3>
-                <p v-if="editing" class="section-hint">Totalnya harus sama dengan penawaran vendor yang dipilih.</p>
+                <p v-if="editing" class="section-hint">Terisi otomatis dari penawaran vendor yang dipilih. Boleh diturunkan, tidak boleh melebihi.</p>
               </div>
             </div>
           </div>
