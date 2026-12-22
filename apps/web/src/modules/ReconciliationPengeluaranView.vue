@@ -1452,7 +1452,7 @@ onMounted(async () => {
               <td>
                 <div class="row-main-text">
                   {{ cand.payerName }}
-                  <span class="unit-mini-tag">{{ cand.businessUnitCode.replace('BU-', '') }}</span>
+                  <span class="unit-mini-tag">{{ $unit(cand.businessUnitCode) }}</span>
                 </div>
                 <div class="cell-sub">{{ cand.activityTitle }}</div>
               </td>

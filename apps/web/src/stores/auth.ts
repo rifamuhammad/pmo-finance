@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { apiFetch } from '../services/api';
+import { unitName } from '../utils/unitName';
 
 export interface UserProfile {
   id: string;
@@ -29,15 +30,15 @@ const ROLE_DISPLAY_NAME: Record<string, string> = {
 };
 const UNIT_ROLE_CODES = ['UNIT_MANAGER', 'STAFF_UNIT'];
 
-/** "BU-TCI" menjadi "TCI". Kalau kode tidak ada, pakai nama unit. */
+/** "BU-TCI" menjadi "PMO TCI". Kalau kode tidak ada, pakai nama unit. */
 function shortUnitName(code?: string | null, name?: string | null): string {
-  if (code && code !== 'ALL') return code.replace(/^BU-/, '');
+  if (code && code !== 'ALL') return unitName({ code, name });
   return name || '';
 }
 
 /**
- * Nama peran untuk tampilan. Peran unit ditulis bersama unitnya, misalnya "Manajer Unit TCI" atau
- * "Staf Unit TCI", karena hak aksesnya terbatas ke unit itu.
+ * Nama peran untuk tampilan. Peran unit ditulis bersama unitnya, misalnya "Manajer Unit PMO TCI" atau
+ * "Staf Unit PMO TCI", karena hak aksesnya terbatas ke unit itu.
  */
 export function formatRoleLabel(params: {
   roleCode?: string | null;

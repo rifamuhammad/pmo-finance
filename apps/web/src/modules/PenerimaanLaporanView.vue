@@ -7,6 +7,7 @@ import StatusBadge from '../components/StatusBadge.vue';
 import StateBanner from '../components/StateBanner.vue';
 import AlertBanner from '../components/AlertBanner.vue';
 import { useAuthStore } from '../stores/auth';
+import { unitName } from '../utils/unitName';
 
 const route = useRoute();
 
@@ -71,7 +72,7 @@ async function remindInvoice(inv: any) {
       method: 'POST',
       body: JSON.stringify(note.trim() ? { note: note.trim() } : {}),
     });
-    feedbackMsg.value = `Pengingat ${inv.docNumber} dikirim ke ${res.data.recipients} pengguna unit ${String(inv.businessUnitCode || '').replace(/^BU-/, '')}.`;
+    feedbackMsg.value = `Pengingat ${inv.docNumber} dikirim ke ${res.data.recipients} pengguna ${unitName(String(inv.businessUnitCode || ''))}.`;
     await loadData();
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal mengirim pengingat.';
@@ -244,7 +245,7 @@ onMounted(() => {
           :class="{ active: selectedUnitId === u.id }"
           @click="selectedUnitId = u.id"
         >
-          {{ u.code.replace('BU-', '') }}
+          {{ $unit(u) }}
         </button>
       </div>
 
@@ -343,7 +344,7 @@ onMounted(() => {
               <tr v-for="u in recapData?.byUnit || []" :key="u.unitCode">
                 <td>
                   <strong>{{ u.unitName }}</strong>
-                  <span class="unit-mini-tag">{{ u.unitCode.replace('BU-', '') }}</span>
+                  <span class="unit-mini-tag">{{ $unit(u.unitCode) }}</span>
                   <div class="cell-sub" v-if="u.targetRabAnnual > 0">Target Tahunan: {{ formatRupiah(u.targetRabAnnual) }}</div>
                 </td>
                 <td class="col-num">{{ u.count }} <span class="cell-sub">({{ u.reconciledCount }} rekon)</span></td>
@@ -521,7 +522,7 @@ onMounted(() => {
                   <td colspan="7" class="empty-cell">Tidak ada piutang terbuka.</td>
                 </tr>
                 <tr v-for="u in agingData?.byUnit || []" :key="u.unitId">
-                  <td><strong>{{ u.unitCode.replace('BU-', '') }}</strong></td>
+                  <td><strong>{{ $unit(u.unitCode) }}</strong></td>
                   <td class="col-num">{{ u.count }}</td>
                   <td class="col-num money">{{ formatRupiah(u.current) }}</td>
                   <td class="col-num money">{{ formatRupiah(u.days31to60) }}</td>
@@ -614,7 +615,7 @@ onMounted(() => {
                     <span v-if="inv.kind === 'INTERNAL_UT'" class="kind-tag-int">Internal UT</span>
                   </div>
                 </td>
-                <td><span class="unit-mini-tag">{{ inv.businessUnitCode.replace('BU-', '') }}</span></td>
+                <td><span class="unit-mini-tag">{{ $unit(inv.businessUnitCode) }}</span></td>
                 <td>
                   <strong>{{ inv.customerName }}</strong>
                   <div class="cell-sub">{{ inv.activityTitle }}</div>

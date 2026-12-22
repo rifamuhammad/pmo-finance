@@ -13,6 +13,7 @@ import { formatRupiah } from '../utils/format';
 import TargetCoaTree, { type TreeUnit } from '../components/TargetCoaTree.vue';
 import DxIcon from '../components/DxIcon.vue';
 import { unitLook, shortRupiah, QUARTERS } from '../utils/revenueUnits';
+import { unitName } from '../utils/unitName';
 
 interface MonthTarget { month: number; total: number; locked: boolean }
 interface UnitTarget {
@@ -145,7 +146,7 @@ async function saveUpload() {
       body: JSON.stringify({ fileBase64: fileBase64.value, fileName: fileName.value, year: year.value }),
     });
     const savedYear = res.data.year;
-    okMsg.value = `Target ${savedYear} tersimpan dari ${fileName.value}: ${res.data.units.map((u) => `${u.code.replace(/^BU-/, 'PMO-')} ${u.itemCount} rincian`).join(', ')}.`;
+    okMsg.value = `Target ${savedYear} tersimpan dari ${fileName.value}: ${res.data.units.map((u) => `${unitName(u.code)} ${u.itemCount} rincian`).join(', ')}.`;
     cancelPreview();
     if (year.value !== savedYear) year.value = savedYear;
     else await load();
@@ -294,7 +295,7 @@ onMounted(load);
                   <div class="tg-unit">
                     <span class="tg-unit-ico" :style="{ background: unitLook(u.code).bg, color: unitLook(u.code).color }"><DxIcon :name="unitLook(u.code).icon" :size="17" /></span>
                     <div class="tg-unit-txt">
-                      <strong>{{ u.code.replace(/^BU-/, 'PMO-') }}</strong>
+                      <strong>{{ $unit(u) }}</strong>
                       <small>{{ u.name }}</small>
                     </div>
                   </div>

@@ -6,6 +6,7 @@ import 'primeicons/primeicons.css';
 import App from './App.vue';
 import { router } from './router';
 import './assets/main.css';
+import { unitName } from './utils/unitName';
 
 // Guard against commercial banner injection
 if (typeof document !== 'undefined' && !document.getElementById('p-license-host')) {
@@ -16,6 +17,8 @@ if (typeof document !== 'undefined' && !document.getElementById('p-license-host'
 }
 
 const app = createApp(App);
+// Nama unit di template: {{ $unit(u) }} menampilkan "PMO IT Solution", bukan kode BU-ITS.
+app.config.globalProperties.$unit = unitName;
 app.use(createPinia());
 app.use(router);
 app.use(PrimeVue, {

@@ -136,7 +136,6 @@ const statusTab = ref<StatusTab>('');
 const searchQuery = ref('');
 const unitFilter = ref('');
 const isUnitScopedUser = computed(() => ['STAFF_UNIT', 'UNIT_MANAGER'].includes(auth.user?.roleCode || ''));
-const unitShort = (code: string | null | undefined) => (code || '').replace(/^BU-/, '');
 const tabOf = (r: Row): StatusTab => (r.locked ? 'FINAL' : r.result);
 const unitOptions = computed(() => [...new Set(rows.value.map((r) => r.businessUnitCode).filter(Boolean) as string[])].sort());
 const scopedRows = computed(() => {
@@ -670,7 +669,7 @@ onMounted(async () => {
           </div>
           <select v-if="!isUnitScopedUser" v-model="unitFilter" class="pill-select compact" aria-label="Filter Unit Bisnis">
             <option value="">Semua Unit</option>
-            <option v-for="u in unitOptions" :key="u" :value="u">Unit {{ unitShort(u) }}</option>
+            <option v-for="u in unitOptions" :key="u" :value="u">{{ $unit(u) }}</option>
           </select>
           <input v-model="filters.from" type="date" class="pill-select" aria-label="Dari tanggal" required @change="load" />
           <span class="tw-range-sep">s.d.</span>
@@ -727,7 +726,7 @@ onMounted(async () => {
             <td>
               <div class="payer-line">
                 <strong class="payer-name-trim" :title="r.payerName || ''">{{ r.payerName || '-' }}</strong>
-                <span v-if="r.businessUnitCode" class="unit-mini-tag">{{ unitShort(r.businessUnitCode) }}</span>
+                <span v-if="r.businessUnitCode" class="unit-mini-tag">{{ $unit(r.businessUnitCode) }}</span>
                 <span v-if="r.isAdhoc" class="adhoc-mini-tag" title="Layanan di luar DRAUK/RAB: cek skema pajak sesuai COA">Adhoc</span>
               </div>
               <div class="cell-sub desc-single" :title="r.activityTitle || ''">{{ r.activityTitle || '-' }}<template v-if="r.rincianLabel"> · {{ r.rincianLabel }}</template></div>
@@ -792,7 +791,7 @@ onMounted(async () => {
           <div class="tw-picked tw-bh-grid">
             <div><span>No. Bukti</span><strong class="mono">{{ detail.receiptNumber }}</strong></div>
             <div><span>Tanggal</span><strong>{{ detail.paymentDate }}</strong></div>
-            <div><span>Unit</span><strong>{{ detail.businessUnitName || detail.businessUnitCode || '-' }}</strong></div>
+            <div><span>Unit</span><strong>{{ detail.businessUnitCode ? $unit({ code: detail.businessUnitCode, name: detail.businessUnitName }) : detail.businessUnitName || '-' }}</strong></div>
             <div><span>Pembayar</span><strong>{{ detail.payerName || '-' }}</strong></div>
             <div><span>Operator</span><strong>{{ detail.receivedByName || '-' }}</strong></div>
             <div><span>Nominal</span><strong>{{ idr(detail.grossAmount) }}</strong></div>

@@ -116,7 +116,7 @@ onMounted(async () => {
         </select>
         <select v-model="unitId" class="form-input" aria-label="Unit">
           <option value="">Semua unit</option>
-          <option v-for="u in units" :key="u.id" :value="u.id">{{ u.code }} · {{ u.name }}</option>
+          <option v-for="u in units" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
         </select>
         <select v-model="source" class="form-input" aria-label="Sumber">
           <option value="">Semua sumber</option>
@@ -152,7 +152,7 @@ onMounted(async () => {
                   <span class="sub">{{ j.sourceDocNumber || j.journalNumber }}</span>
                 </td>
                 <td class="desc">{{ j.description }}</td>
-                <td>{{ j.businessUnit?.code ?? '-' }}</td>
+                <td>{{ j.businessUnit ? $unit(j.businessUnit) : '-' }}</td>
                 <td class="num">{{ acc(j.totalDebit) }}</td>
                 <td><span class="chip" :class="STATUS[j.status]?.cls">{{ STATUS[j.status]?.label ?? j.status }}</span></td>
               </tr>

@@ -948,7 +948,7 @@ onMounted(loadAllData);
                     :key="unit.id"
                     :value="unit.id"
                   >
-                    {{ unit.code }} - {{ unit.name }}
+                    {{ $unit(unit) }}
                   </option>
                 </select>
               </div>
@@ -1062,7 +1062,7 @@ onMounted(loadAllData);
                     :key="v.id"
                     :value="v.id"
                   >
-                    {{ v.code }} - {{ v.name }} (NPWP: {{ v.taxId || 'Belum ada' }})
+                    {{ $unit(v) }} (NPWP: {{ v.taxId || 'Belum ada' }})
                   </option>
                 </select>
               </div>

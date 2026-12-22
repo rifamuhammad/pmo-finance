@@ -293,7 +293,7 @@ onMounted(load);
           <tbody>
             <tr v-for="r in rows" :key="r.id">
               <td>{{ formatDate(r.paidAt) }}</td>
-              <td><strong class="doc">{{ r.docNumber }}</strong><span class="sub">{{ r.unit.code }} · {{ r.title }}</span></td>
+              <td><strong class="doc">{{ r.docNumber }}</strong><span class="sub">{{ $unit(r.unit) }} · {{ r.title }}</span></td>
               <td>{{ r.vendor }}<span class="sub">NPWP {{ r.npwp ?? 'belum diisi' }}</span></td>
               <td>{{ r.pphLabel }}<span v-if="r.borne" class="sub borne">Ditanggung PMO</span></td>
               <td class="num">{{ formatRupiah(r.dpp) }}</td>

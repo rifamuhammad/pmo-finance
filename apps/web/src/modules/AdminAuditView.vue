@@ -764,7 +764,7 @@
           <div class="form-field">
             <label class="form-label" for="edit-usr-role">Peran (Role)</label>
             <select id="edit-usr-role" v-model="editUserForm.roleCode" class="select" required>
-              <option v-for="r in roles" :key="r.code" :value="r.code">{{ r.code }} - {{ r.name }}</option>
+              <option v-for="r in roles" :key="r.code" :value="r.code">{{ $unit(r) }}</option>
             </select>
           </div>
           <div class="form-field">
@@ -775,7 +775,7 @@
                 v-for="u in masterUnits.filter((x) => x.isActive !== false || x.id === editUserForm.businessUnitId)"
                 :key="u.id"
                 :value="u.id"
-              >{{ u.code }} - {{ u.name }}{{ u.isActive === false ? ' (nonaktif)' : '' }}</option>
+              >{{ $unit(u) }}{{ u.isActive === false ? ' (nonaktif)' : '' }}</option>
             </select>
           </div>
         </div>
@@ -880,14 +880,14 @@
           <div class="form-field">
             <label class="form-label" for="usr-role">Peran (Role)</label>
             <select id="usr-role" v-model="userForm.roleCode" class="select" required>
-              <option v-for="r in roles" :key="r.code" :value="r.code">{{ r.code }} - {{ r.name }}</option>
+              <option v-for="r in roles" :key="r.code" :value="r.code">{{ $unit(r) }}</option>
             </select>
           </div>
           <div class="form-field">
             <label class="form-label" for="usr-unit">Cakupan Unit Bisnis</label>
             <select id="usr-unit" v-model="userForm.businessUnitId" class="select">
               <option value="">Semua Unit (Pusat / Konsolidasi)</option>
-              <option v-for="u in activeMasterUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+              <option v-for="u in activeMasterUnits" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
             </select>
           </div>
         </div>

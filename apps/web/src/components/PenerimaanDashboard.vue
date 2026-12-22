@@ -539,7 +539,7 @@ const showActions = computed(
         >
           <option value="">Semua unit</option>
           <option v-for="u in unitOptions" :key="u.id" :value="u.id">
-            {{ u.code }}
+            {{ $unit(u) }}
           </option>
         </select>
       </div>
@@ -703,7 +703,7 @@ const showActions = computed(
               Tidak ada piutang terbuka.
             </div>
             <div v-for="u in recvPerUnit" :key="u.code" class="hbar">
-              <span class="hb-lbl">{{ u.code }}</span>
+              <span class="hb-lbl">{{ $unit(u.code) }}</span>
               <div class="bar-track">
                 <div
                   class="bar-fill navy"
@@ -787,7 +787,7 @@ const showActions = computed(
                   <tr v-for="r in collectList" :key="r.id">
                     <td>
                       <span class="doc">{{ r.docNumber }}</span
-                      ><span class="unit-tag">{{ r.unitCode }}</span
+                      ><span class="unit-tag">{{ $unit(r.unitCode) }}</span
                       ><span v-if="r.kind === 'INTERNAL_UT'" class="unit-tag kind-int">Internal UT</span>
                     </td>
                     <td>{{ r.customerName || "-" }}</td>
@@ -889,7 +889,7 @@ const showActions = computed(
             <div>
               <h2>
                 Realisasi{{ d.showTarget ? " vs Target" : "" }}
-                {{ unitScoped ? d.scope.unitCode : "" }} ·
+                {{ unitScoped ? $unit(d.scope.unitCode) : "" }} ·
                 {{ d.monthly.length ? anchorDate.slice(0, 4) : "" }}
               </h2>
               <span
@@ -1037,7 +1037,7 @@ const showActions = computed(
             </div>
             <div class="tgt-info">
               <div class="tgt-name">
-                <strong>{{ c.unitCode }}</strong
+                <strong>{{ $unit(c.unitCode) }}</strong
                 ><span
                   v-if="d.showTarget"
                   class="tgt-pct"
@@ -1172,7 +1172,7 @@ const showActions = computed(
             <div class="card-head pad">
               <div>
                 <h2>
-                  Rincian Pendapatan {{ d.scope.unitCode || "" }} ·
+                  Rincian Pendapatan {{ d.scope.unitCode ? $unit(d.scope.unitCode) : "" }} ·
                   {{ d.range.label }}
                 </h2>
                 <span>Per rincian layanan, hanya yang Final</span>
@@ -1305,7 +1305,7 @@ const showActions = computed(
               >
                 <span
                   >{{ c.name }}
-                  <small class="muted">{{ c.unitCode }}</small></span
+                  <small class="muted">{{ $unit(c.unitCode) }}</small></span
                 >
                 <strong>{{ short(c.amount) }}</strong>
               </div>

@@ -226,7 +226,7 @@ function printDocument() {
           <div>
             <div class="meta-row"><span>Tanggal Terbit</span><span>{{ formatDate(data.issueDate) }}</span></div>
             <div class="meta-row"><span>Jatuh Tempo</span><span>{{ formatDate(data.dueDate) }}</span></div>
-            <div class="meta-row"><span>Jenis / Unit</span><span>{{ currentScheduleItem ? currentScheduleItem.label : data.invoiceType || 'PELUNASAN' }} · {{ data.businessUnit?.code }}</span></div>
+            <div class="meta-row"><span>Jenis / Unit</span><span>{{ currentScheduleItem ? currentScheduleItem.label : data.invoiceType || 'PELUNASAN' }} · {{ $unit(data.businessUnit) }}</span></div>
           </div>
         </div>
 

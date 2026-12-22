@@ -139,7 +139,7 @@
               >
                 <option value="">Semua Unit Bisnis</option>
                 <option v-for="u in masterUnits" :key="u.id" :value="u.id">
-                  {{ u.code }} - {{ u.name }}
+                  {{ $unit(u) }}
                 </option>
               </select>
               <select v-model="selectedLedgerAccount" class="erp-select" style="max-width: 280px;" aria-label="Filter Akun Buku Besar">
@@ -222,7 +222,7 @@
                 <tr v-for="line in activeDrilldownAccount.entries" :key="line.id">
                   <td><code>{{ line.journalNumber }}</code></td>
                   <td>{{ formatDate(line.entryDate) }}</td>
-                  <td>{{ line.businessUnitCode }}</td>
+                  <td>{{ $unit(line.businessUnitCode) }}</td>
                   <td>
                     <div style="font-size: 0.78rem; font-weight: 600;">{{ line.sourceType }}</div>
                     <code v-if="line.sourceDocNumber" style="font-size: 0.75rem;">{{ line.sourceDocNumber }}</code>
@@ -281,7 +281,7 @@
                   <td><code>{{ jrn.journalNumber }}</code></td>
                   <td>{{ formatDate(jrn.entryDate) }}</td>
                   <td><code>{{ jrn.fiscalPeriod?.code }}</code></td>
-                  <td>{{ jrn.businessUnit?.code }}</td>
+                  <td>{{ $unit(jrn.businessUnit) }}</td>
                   <td>
                     <div style="font-weight: 600; font-size: 0.8rem;">{{ jrn.sourceType }}</div>
                     <code v-if="jrn.sourceDocNumber" style="font-size: 0.75rem;">{{ jrn.sourceDocNumber }}</code>
@@ -710,7 +710,7 @@
                   <td><code>{{ ast.assetCode }}</code></td>
                   <td style="font-weight: 600;">{{ ast.name }}</td>
                   <td>{{ ast.category }}</td>
-                  <td>{{ ast.businessUnit?.code }} - {{ ast.location }}</td>
+                  <td>{{ $unit(ast.businessUnit) }} - {{ ast.location }}</td>
                   <td>{{ formatDate(ast.acquisitionDate) }}</td>
                   <td class="num">{{ formatIdr(ast.acquisitionCost) }}</td>
                   <td class="num">{{ formatIdr(ast.accumulatedDepreciation) }}</td>
@@ -731,7 +731,7 @@
           <div class="erp-field">
             <label class="erp-label" for="jrn-unit">Unit Bisnis</label>
             <select id="jrn-unit" v-model="journalForm.businessUnitId" class="erp-select" required>
-              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
             </select>
           </div>
           <div class="erp-field">
@@ -823,7 +823,7 @@
           <div class="erp-field">
             <label class="erp-label" for="ast-unit">Unit Bisnis</label>
             <select id="ast-unit" v-model="assetForm.businessUnitId" class="erp-select" required>
-              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+              <option v-for="u in masterUnits" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
             </select>
           </div>
           <div class="erp-field">

@@ -227,7 +227,7 @@ onMounted(load);
               <span class="rb-mono">{{ a.glAccountCode }}</span>
               <div v-if="a.glAccountName" class="rb-muted">{{ a.glAccountName }}</div>
             </td>
-            <td>{{ a.businessUnitCode }}</td>
+            <td>{{ a.businessUnitCode ? $unit(a.businessUnitCode) : '-' }}</td>
             <td class="rb-num">{{ formatRupiah(a.currentBalance) }}</td>
             <td class="rb-num">
               {{ a.usage ? a.usage.transactions + a.usage.statementImports : '-' }}
@@ -282,13 +282,13 @@ onMounted(load);
             <span>Akun GL (Kas dan Bank)</span>
             <select v-model="form.glAccountCode" class="input" required>
               <option value="" disabled>Pilih akun</option>
-              <option v-for="g in glOptions" :key="g.code" :value="g.code">{{ g.code }} · {{ g.name }}</option>
+              <option v-for="g in glOptions" :key="g.code" :value="g.code">{{ $unit(g) }}</option>
             </select>
           </label>
           <label class="rb-field">
             <span>Unit pemilik</span>
             <select v-model="form.businessUnitId" class="input" required>
-              <option v-for="u in activeUnits" :key="u.id" :value="u.id">{{ u.code }} - {{ u.name }}</option>
+              <option v-for="u in activeUnits" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
             </select>
           </label>
         </div>

@@ -847,7 +847,7 @@ onMounted(() => {
                 <td>
                   <strong>{{ pr.title }}</strong>
                   <div class="text-muted" style="font-size: 0.8rem">
-                    Pos: {{ pr.budgetLine?.description }} ({{ pr.businessUnit?.code }})
+                    Pos: {{ pr.budgetLine?.description }} ({{ $unit(pr.businessUnit) }})
                   </div>
                 </td>
                 <td class="money-col">{{ formatRupiah(pr.estimatedTotal) }}</td>
@@ -1246,7 +1246,7 @@ onMounted(() => {
                     {{ selectedBudgetLine.accountCode }}
                   </span>
                   <span v-if="selectedBudgetLine.businessUnitCode" class="text-xs text-slate-600 font-bold bg-slate-100 px-1.5 py-0.5 rounded">
-                    {{ selectedBudgetLine.businessUnitCode }}
+                    {{ $unit(selectedBudgetLine.businessUnitCode) }}
                   </span>
                 </div>
                 <div class="font-bold text-slate-900 text-sm leading-snug">
@@ -1289,7 +1289,7 @@ onMounted(() => {
               <select v-model="prBlineUnitFilter" class="select text-xs" style="max-width: 170px;">
                 <option value="">Semua Unit Bisnis</option>
                 <option v-for="u in master.businessUnits" :key="u.id" :value="u.id">
-                  {{ u.code }} - {{ u.name }}
+                  {{ $unit(u) }}
                 </option>
               </select>
             </div>
@@ -1310,7 +1310,7 @@ onMounted(() => {
                     <span v-if="bl.accountCode" class="font-mono text-xs text-slate-600 bg-white px-1.5 py-0.5 rounded border border-slate-200">
                       {{ bl.accountCode }}
                     </span>
-                    <span class="text-xs text-slate-500 font-bold ml-1">{{ bl.businessUnitCode }}</span>
+                    <span class="text-xs text-slate-500 font-bold ml-1">{{ $unit(bl.businessUnitCode) }}</span>
                   </div>
                   <span class="text-xs font-semibold text-slate-800 line-clamp-1">{{ bl.description }}</span>
                 </div>
@@ -1509,7 +1509,7 @@ onMounted(() => {
           <label for="qt-vendor" class="form-label">Pilih Vendor Aktif</label>
           <select id="qt-vendor" v-model="quoteForm.vendorId" class="select" required>
             <option v-for="v in vendors.filter((x) => x.status === 'ACTIVE')" :key="v.id" :value="v.id">
-              {{ v.code }} - {{ v.name }}
+              {{ $unit(v) }}
             </option>
           </select>
         </div>
@@ -1679,7 +1679,7 @@ onMounted(() => {
                     {{ selectedExpenseBudgetLine.accountCode }}
                   </span>
                   <span v-if="selectedExpenseBudgetLine.businessUnitCode" class="text-xs text-slate-600 font-bold bg-slate-100 px-1.5 py-0.5 rounded">
-                    {{ selectedExpenseBudgetLine.businessUnitCode }}
+                    {{ $unit(selectedExpenseBudgetLine.businessUnitCode) }}
                   </span>
                 </div>
                 <div class="font-bold text-slate-900 text-sm leading-snug">
@@ -1722,7 +1722,7 @@ onMounted(() => {
               <select v-model="expBlineUnitFilter" class="select text-xs" style="max-width: 170px;">
                 <option value="">Semua Unit Bisnis</option>
                 <option v-for="u in master.businessUnits" :key="u.id" :value="u.id">
-                  {{ u.code }} - {{ u.name }}
+                  {{ $unit(u) }}
                 </option>
               </select>
             </div>
@@ -1743,7 +1743,7 @@ onMounted(() => {
                     <span v-if="bl.accountCode" class="font-mono text-xs text-slate-600 bg-white px-1.5 py-0.5 rounded border border-slate-200">
                       {{ bl.accountCode }}
                     </span>
-                    <span class="text-xs text-slate-500 font-bold ml-1">{{ bl.businessUnitCode }}</span>
+                    <span class="text-xs text-slate-500 font-bold ml-1">{{ $unit(bl.businessUnitCode) }}</span>
                   </div>
                   <span class="text-xs font-semibold text-slate-800 line-clamp-1">{{ bl.description }}</span>
                 </div>

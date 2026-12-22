@@ -715,7 +715,7 @@ onMounted(async () => {
           <select v-if="!isUnitScopedUser" v-model="selectedUnitId" class="pill-select" aria-label="Filter Unit Bisnis">
             <option value="">Semua Unit</option>
             <option v-for="u in operationalUnits" :key="u.id" :value="u.id">
-              Unit {{ u.code.replace('BU-', '') }}
+              {{ $unit(u) }}
             </option>
           </select>
         </div>
@@ -747,7 +747,7 @@ onMounted(async () => {
             <tr v-for="p in paginatedProducts" :key="p.id" :class="{ 'row-muted': p.isActive === false }">
               <td>
                 <div class="mono-code">{{ p.sku }}</div>
-                <span class="unit-mini-tag">{{ p.businessUnit?.code?.replace('BU-', '') }}</span>
+                <span class="unit-mini-tag">{{ $unit(p.businessUnit) }}</span>
               </td>
               <td>
                 <strong>{{ p.name }}</strong>
@@ -1093,7 +1093,7 @@ onMounted(async () => {
           <div class="field">
             <label for="pr-unit">Unit Bisnis *</label>
             <select id="pr-unit" v-model="productForm.businessUnitId" class="input" :disabled="Boolean(editingProductId)" required @change="onProductUnitChange">
-              <option v-for="u in operationalUnits" :key="u.id" :value="u.id">{{ u.code.replace('BU-', '') }} - {{ u.name }}</option>
+              <option v-for="u in operationalUnits" :key="u.id" :value="u.id">{{ $unit(u) }} - {{ u.name }}</option>
             </select>
           </div>
           <div class="field">
