@@ -16,10 +16,25 @@ export const attachmentsRouter = Router();
 const NOT_FOUND = () => new AppError(404, 'ATTACHMENT_NOT_FOUND', 'Lampiran atau dokumen tidak ditemukan.');
 
 /** Menjalankan requirePermission untuk permission yang baru diketahui dari target (aturan Auditor ikut berlaku). */
-function checkPermission(req: Request, permission: string): Promise<void> {
+function checkOne(req: Request, permission: string): Promise<void> {
   return new Promise((resolve, reject) => {
     requirePermission(permission)(req, {} as Response, (err?: unknown) => (err ? reject(err) : resolve()));
   });
+}
+
+/** Daftar permission: cukup salah satu. Kalau semuanya ditolak, pesan penolakan yang pertama dipakai. */
+async function checkPermission(req: Request, permission: string | readonly string[]): Promise<void> {
+  const list = typeof permission === 'string' ? [permission] : permission;
+  let first: unknown = null;
+  for (const p of list) {
+    try {
+      await checkOne(req, p);
+      return;
+    } catch (err) {
+      first ??= err;
+    }
+  }
+  throw first ?? new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin.');
 }
 
 function resolveTarget(module: string): AttachmentTarget {
@@ -30,7 +45,7 @@ function resolveTarget(module: string): AttachmentTarget {
 
 async function checkCanModify(req: Request, target: AttachmentTarget, documentType: string, entityId: string, action: 'upload' | 'delete') {
   if (!target.canModify) return;
-  const reason = await target.canModify({ roleCode: req.user!.roleCode, documentType, entityId, action });
+  const reason = await target.canModify({ roleCode: req.user!.roleCode, documentType, entityId, action, user: req.user! });
   if (reason) throw new AppError(403, 'ATTACHMENT_NOT_ALLOWED', reason);
 }
 

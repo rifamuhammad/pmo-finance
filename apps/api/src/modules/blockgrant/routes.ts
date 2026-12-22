@@ -152,7 +152,14 @@ blockGrantRouter.get('/options', requirePermission('blockgrant:view'), async (re
       select: { id: true, code: true, bankName: true, accountNumberMasked: true, accountHolder: true },
       orderBy: { code: 'asc' },
     });
-    res.json({ success: true, data: { bankAccounts }, meta: { requestId: req.requestId } });
+    // Tahun yang DRAUK-nya sudah diimpor. Block grant hanya bisa dibagi ke unit kalau DRAUK tahun anggarannya ada,
+    // jadi form memakai tahun DRAUK terbaru sebagai nilai awal dan memberi tahu kalau tahun yang dipilih belum punya DRAUK.
+    const drauks = await prisma.budget.findMany({
+      where: { isDrauk: true, status: { in: ['APPROVED', 'REVISED'] }, fiscalPeriod: { code: { startsWith: 'FY-' } } },
+      select: { fiscalPeriod: { select: { code: true } } },
+    });
+    const draukYears = [...new Set(drauks.map((d) => Number(d.fiscalPeriod.code.slice(3))).filter((y) => Number.isInteger(y)))].sort((a, b) => b - a);
+    res.json({ success: true, data: { bankAccounts, draukYears }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }

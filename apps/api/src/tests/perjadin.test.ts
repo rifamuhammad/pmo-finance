@@ -195,6 +195,7 @@ describe('Perjalanan dinas', () => {
     await prisma.notification.deleteMany({ where: { entityType: 'Perjadin', entityId: { in: ids } } });
     await prisma.auditLog.deleteMany({ where: { entityId: { in: ids } } });
     await prisma.auditLog.deleteMany({ where: { actorId: { in: Object.values(userId) }, entityType: 'SbmTarif' } });
+    await prisma.fileAttachment.deleteMany({ where: { module: 'PERJADIN', entityId: { in: ids } } });
     await prisma.perjadin.deleteMany({ where: { id: { in: ids } } });
     if (bgId) {
       await prisma.budgetAllocation.deleteMany({ where: { blockGrantId: bgId } });
@@ -454,6 +455,21 @@ describe('Perjalanan dinas', () => {
     const j = await prisma.journalEntry.findUniqueOrThrow({ where: { id: row.advanceJournalId! }, include: { lines: true } });
     expect(Number(j.lines.find((l) => l.accountCode === AKUN_UANG_MUKA)!.debit)).toBe(4373000);
     expect(Number(j.lines.find((l) => l.accountCode === bankCoa)!.credit)).toBe(4373000);
+  });
+
+  it('11b. Lampiran: Bendahara mengunggah bukti transfer, pengaju mengunggah dokumen SPJ, staf bisa melihat bukti', async () => {
+    const pdf = `data:application/pdf;base64,${Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF').toString('base64')}`;
+    const unggah = (k: string, documentType: string) =>
+      request(app).post('/api/v1/reports/attachments').set(as(k)).send({ module: 'PERJADIN', entityId: pj.main, documentType, fileName: `${documentType}.pdf`, dataUrl: pdf });
+    const staffBukti = await unggah('staff', 'BUKTI_TRANSFER');
+    expect([staffBukti.status, staffBukti.body.error?.code]).toEqual([403, 'ATTACHMENT_NOT_ALLOWED']);
+    expect((await unggah('bendahara', 'BUKTI_TRANSFER')).status).toBe(201);
+    const bendaharaSpj = await unggah('bendahara', 'SPJ_DOC');
+    expect([bendaharaSpj.status, bendaharaSpj.body.error?.code]).toEqual([403, 'ATTACHMENT_NOT_ALLOWED']);
+    expect((await unggah('staff', 'SPJ_DOC')).status).toBe(201);
+    const list = await request(app).get(`/api/v1/reports/attachments?module=PERJADIN&entityId=${pj.main}`).set(as('staff'));
+    expect(list.status).toBe(200);
+    expect((list.body.data as any[]).map((x) => x.documentType).sort()).toEqual(['BUKTI_TRANSFER', 'SPJ_DOC']);
   });
 
   it('12. SPJ: realisasi tidak boleh melebihi, at cost wajib bukti', async () => {

@@ -18,14 +18,21 @@ export interface AttachmentTarget {
   module: string;
   label: string;
   documentTypes: readonly string[];
-  uploadPermission: string;
-  viewPermission: string;
+  /** Satu permission, atau daftar yang cukup salah satunya. */
+  uploadPermission: string | readonly string[];
+  viewPermission: string | readonly string[];
   loadOwner: (entityId: string) => Promise<AttachmentOwner | null>;
   /**
    * Aturan tambahan saat mengunggah atau menghapus, misalnya jenis lampiran yang hanya boleh untuk role tertentu.
    * Mengembalikan pesan penolakan, atau null kalau boleh.
    */
-  canModify?: (ctx: { roleCode: string; documentType: string; entityId: string; action: 'upload' | 'delete' }) => Promise<string | null>;
+  canModify?: (ctx: {
+    roleCode: string;
+    documentType: string;
+    entityId: string;
+    action: 'upload' | 'delete';
+    user: NonNullable<Express.Request['user']>;
+  }) => Promise<string | null>;
 }
 
 const targets = new Map<string, AttachmentTarget>();

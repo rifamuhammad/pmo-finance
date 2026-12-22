@@ -33,6 +33,7 @@ import {
   validasiRincian,
 } from './tarif.js';
 import { perjadinPengaturanRouter } from './pengaturan.js';
+import { registerAttachmentTarget } from '../attachments/registry.js';
 import { PESERTA_MAX, bacaPesertaLuar, buildTemplatePesertaLuar } from './pesertaLuar.js';
 
 /**
@@ -95,6 +96,7 @@ const STAGES: { key: string; statuses: string[] }[] = [
 
 const ENTITY_TYPE = 'Perjadin';
 const MODULE = 'PERJADIN';
+
 const TARGET_URL = '/pengeluaran/perjadin';
 /** Uang Muka Kegiatan di bagan akun resmi PMO (Pertor 310). Tetap di kode, tidak diatur dari layar. */
 export const AKUN_UANG_MUKA = '110501010100';
@@ -102,6 +104,35 @@ const VIEW_PERMISSIONS = ['costrequest:view', 'procurement:view'];
 
 type Db = Prisma.TransactionClient | typeof prisma;
 type User = NonNullable<Express.Request['user']>;
+
+/**
+ * Lampiran perjalanan dinas (notulen 22 Des 2026):
+ * - BUKTI_TRANSFER: Bendahara mengunggah bukti transfer uang muka atau talangan ke rekening pelaksana, supaya staf bisa melihatnya.
+ * - SPJ_DOC: pengaju mengunggah dokumen SPJ (tiket, kuitansi hotel, laporan) selama SPJ masih bisa diisi.
+ * Semua yang boleh membuka perjalanan dinas boleh melihat lampirannya.
+ */
+const STATUS_BUKTI_TRANSFER: string[] = [PJ.MENUNGGU_PENCAIRAN, PJ.BERJALAN, PJ.SPJ_DIAJUKAN, PJ.SPJ_DIKEMBALIKAN];
+registerAttachmentTarget({
+  module: MODULE,
+  label: 'Perjalanan Dinas',
+  documentTypes: ['BUKTI_TRANSFER', 'SPJ_DOC'],
+  uploadPermission: VIEW_PERMISSIONS,
+  viewPermission: VIEW_PERMISSIONS,
+  loadOwner: async (id) =>
+    z.string().uuid().safeParse(id).success ? prisma.perjadin.findUnique({ where: { id }, select: { businessUnitId: true, docNumber: true } }) : null,
+  canModify: async ({ documentType, entityId, user }) => {
+    const pj = await prisma.perjadin.findUnique({ where: { id: entityId }, select: { status: true, createdById: true } });
+    if (!pj) return 'Perjalanan dinas tidak ditemukan.';
+    if (documentType === 'BUKTI_TRANSFER') {
+      if (!hasPermission(user, 'procurement:finalize')) return 'Bukti transfer diunggah Bendahara.';
+      if (!STATUS_BUKTI_TRANSFER.includes(pj.status)) return 'Bukti transfer hanya bisa diubah setelah disahkan GM PMO dan sebelum perjalanan selesai.';
+      return null;
+    }
+    if (pj.createdById !== user.userId || !hasPermission(user, 'costrequest:submit')) return 'Dokumen SPJ diunggah pengaju perjalanan dinas.';
+    if (!SPJ_OPEN.includes(pj.status)) return 'Dokumen SPJ hanya bisa diubah saat SPJ belum dikirim atau dikembalikan Bendahara.';
+    return null;
+  },
+});
 const money = (c: bigint) => Number(fromCents(c));
 const rp = (c: bigint) => `Rp ${money(c).toLocaleString('id-ID')}`;
 const isGm = (u: User) => u.roleCode === 'GM_PMO' || u.roleCode === 'SUPER_ADMIN';
