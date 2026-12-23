@@ -51,7 +51,9 @@ const UNIT_ALIASES: Record<string, string[]> = {
   'KEUANGAN DAN UMUM': ['KSU', 'BU-PUSAT'],
   'KEUANGAN & UMUM': ['KSU', 'BU-PUSAT'],
   'OPERASIONAL, MANAJEMEN, KEUANGAN & UMUM': ['KSU', 'BU-PUSAT'],
-  // Sub Kegiatan "PMO UTama Non Operational" di RKATU e-Budgeting dipegang Keuangan dan Umum PMO.
+  'SEKRETARIAT KEUANGAN UMUM': ['KSU', 'BU-PUSAT'],
+  'SEKRETARIAT KEUANGAN DAN UMUM': ['KSU', 'BU-PUSAT'],
+  // Nama lama di RKATU e-Budgeting untuk pos di luar unit bisnis. Sekarang ditulis "PMO UTama Sekretariat Keuangan Umum".
   'NON OPERATIONAL': ['KSU', 'BU-PUSAT'],
   'NON OPERASIONAL': ['KSU', 'BU-PUSAT'],
 };
@@ -374,7 +376,7 @@ export async function parseDraukXlsx(
         const subUnitLabelKak = fromSub ? subText.replace(PMO_SUB, '') : '';
         const unitKak = unitLabel ? unitByAlias(unitLabel) : fromSub ? unitByAlias(subUnitLabelKak) : null;
         if (unitLabel && !unitKak) err('Unit PMO', `Unit "${unitLabel}" tidak dikenal. Pakai salah satu: ${knownUnitLabels}.`);
-        if (fromSub && !unitKak) err('Sub Kegiatan Unit', `Sub Kegiatan "${subText.slice(0, 60)}" belum dikenali sebagai unit PMO. Contoh yang dikenal: PMO UTama IT Solution, PMO UTama Non Operational.`);
+        if (fromSub && !unitKak) err('Sub Kegiatan Unit', `Sub Kegiatan "${subText.slice(0, 60)}" belum dikenali sebagai unit PMO. Contoh yang dikenal: PMO UTama IT Solution, PMO UTama Sekretariat Keuangan Umum.`);
         const coaRawKak = text(get(col.coa));
         const coaDigitsKak = coaRawKak.replace(/\D/g, '');
         if (coaRawKak && coaDigitsKak.length < 6) err('COA', `COA "${coaRawKak.slice(0, 30)}" tidak valid. Isi kode akun angka, contoh 520901050100.`);
