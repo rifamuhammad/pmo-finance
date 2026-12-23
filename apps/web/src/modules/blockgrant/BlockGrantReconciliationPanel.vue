@@ -151,6 +151,8 @@ const formMode = ref<'create' | 'edit'>('create');
 const formError = ref('');
 const editingId = ref<string | null>(null);
 const form = ref({ fiscalYear: new Date().getFullYear(), stage: '', receivedDate: '', amount: 0, description: '' });
+// Tahap dibatasi triwulan supaya pembagian dana bisa membaca Prognosis TW di RKATU. Tambahan dibagi sesuai porsi pagu.
+const STAGE_OPTIONS = ['Triwulan 1', 'Triwulan 2', 'Triwulan 3', 'Triwulan 4', 'Tambahan'];
 /** Tahun yang DRAUK-nya sudah diimpor, terbaru dulu. Dana hanya bisa dibagi ke unit kalau DRAUK tahun itu ada. */
 const draukYears = ref<number[]>([]);
 async function loadDraukYears() {
@@ -195,7 +197,7 @@ function openEdit(row: QueueItem) {
 }
 
 function validateForm(): string {
-  if (!form.value.stage.trim()) return 'Tahap atau termin wajib diisi.';
+  if (!form.value.stage.trim()) return 'Pilih triwulan block grant.';
   if (!form.value.receivedDate) return 'Tanggal terima wajib diisi.';
   if (!form.value.amount || form.value.amount <= 0) return 'Nominal harus lebih dari 0.';
   return '';
@@ -663,8 +665,13 @@ defineExpose({ reload: loadQueue });
             <small v-if="tahunTanpaDrauk" class="field-warn">DRAUK {{ form.fiscalYear }} belum diimpor, jadi dana ini belum bisa dibagi ke unit. DRAUK yang ada: {{ draukYears.join(', ') }}.</small>
           </div>
           <div class="field">
-            <label class="form-label" for="bg-stage">Tahap atau Termin</label>
-            <input id="bg-stage" v-model="form.stage" class="form-input" type="text" maxlength="100" placeholder="Contoh: Triwulan 1" required />
+            <label class="form-label" for="bg-stage">Triwulan</label>
+            <!-- Triwulan menentukan Prognosis TW yang dipakai saat dana dibagi ke unit. -->
+            <select id="bg-stage" v-model="form.stage" class="form-input" required>
+              <option value="" disabled>Pilih triwulan</option>
+              <option v-for="t in STAGE_OPTIONS" :key="t" :value="t">{{ t }}</option>
+              <option v-if="form.stage && !STAGE_OPTIONS.includes(form.stage)" :value="form.stage">{{ form.stage }}</option>
+            </select>
           </div>
           <div class="field">
             <label class="form-label" for="bg-date">Tanggal Terima</label>
