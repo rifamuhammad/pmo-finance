@@ -24,6 +24,7 @@ import {
   totals,
   withPph21,
 } from './hitung.js';
+import { bacaImporKaryawan, buildTemplateKaryawan } from './imporKaryawan.js';
 
 /**
  * Honorarium bulanan karyawan PMO. Satu pengajuan per bulan untuk semua unit, dibebankan ke pos honorarium dan
@@ -974,6 +975,215 @@ honorariumRouter.put('/karyawan/:id', requirePermission('procurement:approve'), 
     res.json({ success: true, data: serializeEmployee(updated), meta: { requestId: req.requestId } });
   } catch (err) {
     next(akunBentrok(err));
+  }
+});
+
+// -------------------------------------------------------------
+// Impor Master Karyawan dari Excel (hanya Manager Keuangan)
+// -------------------------------------------------------------
+const imporSchema = z
+  .object({
+    fileName: z.string().trim().min(1).max(200),
+    // 1 MB dalam base64 sekitar 1,37 juta karakter.
+    contentBase64: z.string().min(1, 'File kosong.').max(1_400_000, 'Ukuran file lebih dari 1 MB.'),
+    /** false: pratinjau saja. true: simpan, ditolak kalau masih ada baris yang salah. */
+    simpan: z.boolean().optional(),
+  })
+  .strict();
+const FIELD_LABEL: Record<string, string> = {
+  nip: 'NIP', nik: 'NIK', fullName: 'Nama Lengkap', businessUnitId: 'Unit', department: 'Departemen', position: 'Jabatan',
+  employmentStatus: 'Status Kepegawaian', joinDate: 'Tanggal Masuk', exitDate: 'Tanggal Keluar', gaji: 'Gaji', honorGroup: 'Kelompok Pos',
+  ikutBpjs: 'Ikut BPJS', status: 'Status', bankName: 'Bank', bankAccountNo: 'Nomor Rekening', npwp: 'NPWP',
+  noKontrak: 'Nomor Kontrak', kontrakMulai: 'Mulai Kontrak', kontrakAkhir: 'Akhir Kontrak',
+};
+const unitKey = (s: string) => s.trim().toUpperCase().replace(/^(BU|PMO)-/, '');
+type Karyawan = z.infer<typeof karyawanSchema>;
+type Serialized = ReturnType<typeof serializeEmployee>;
+
+/** Kolom yang berubah dibanding data sekarang. Bank dan kontrak kosong di file berarti tidak diubah, sama seperti form. */
+function perubahanOf(e: Serialized, b: Karyawan): string[] {
+  const now: Record<string, unknown> = {
+    nip: e.nip, nik: e.nik ?? '', fullName: e.fullName, businessUnitId: e.businessUnitId ?? null, department: e.department ?? '', position: e.position,
+    employmentStatus: e.employmentStatus, joinDate: e.joinDate, exitDate: e.exitDate ?? null, gaji: e.gaji, honorGroup: e.honorGroup,
+    ikutBpjs: e.ikutBpjs, status: e.status, bankAccountNo: e.bankAccountNo ?? null, npwp: e.npwp ?? null,
+  };
+  const next: Record<string, unknown> = {
+    nip: b.nip, nik: b.nik ?? '', fullName: b.fullName, businessUnitId: b.businessUnitId, department: b.department ?? '', position: b.position,
+    employmentStatus: b.employmentStatus ?? 'CONTRACT', joinDate: b.joinDate, exitDate: b.exitDate ?? null, gaji: Number(b.gaji), honorGroup: b.honorGroup,
+    ikutBpjs: b.ikutBpjs, status: b.status ?? 'ACTIVE', bankAccountNo: b.bankAccountNo || null, npwp: b.npwp || null,
+  };
+  if (b.bankName) {
+    now.bankName = e.bankName;
+    next.bankName = b.bankName;
+  }
+  if (b.noKontrak) {
+    Object.assign(now, { noKontrak: e.noKontrak, kontrakMulai: e.kontrakMulai, kontrakAkhir: e.kontrakAkhir });
+    Object.assign(next, { noKontrak: b.noKontrak, kontrakMulai: b.kontrakMulai, kontrakAkhir: b.kontrakAkhir });
+  }
+  return Object.keys(next).filter((k) => now[k] !== next[k]).map((k) => FIELD_LABEL[k] ?? k);
+}
+
+interface HasilImpor {
+  baris: number;
+  nip: string;
+  fullName: string;
+  unit: string | null;
+  gaji: number | null;
+  aksi: 'BARU' | 'UBAH' | 'SAMA' | 'SALAH';
+  perubahan: string[];
+  errors: string[];
+  body?: Karyawan;
+  employeeId?: string;
+}
+
+/** Baca dan periksa file impor terhadap data sekarang. Tidak menyimpan apa pun. */
+async function periksaImpor(db: Db, buf: Buffer) {
+  const parsed = await bacaImporKaryawan(buf);
+  if (parsed.errors.length) return { rows: [] as HasilImpor[], errors: parsed.errors };
+  const units = await db.businessUnit.findMany({ where: { isActive: true }, select: { id: true, code: true, name: true } });
+  const nips = parsed.rows.map((r) => String(r.data.nip ?? '')).filter(Boolean);
+  const existing = new Map((await db.employee.findMany({ where: { nip: { in: nips } }, select: employeeSelect })).map((e) => [e.nip, serializeEmployee(e)]));
+  const seen = new Map<string, number>();
+  const rows: HasilImpor[] = parsed.rows.map(({ baris, data, errors }) => {
+    const errs = [...errors];
+    const s = (k: string) => (typeof data[k] === 'string' ? (data[k] as string) : '');
+    const nip = s('nip');
+    // Unit: kode (BU-ITS, ITS) atau nama unit.
+    let businessUnitId: string | null = null;
+    const unitText = s('unit');
+    if (unitText) {
+      const code = unitKey(unitText.split(' - ')[0]);
+      const u = units.find((x) => unitKey(x.code) === code) ?? units.find((x) => x.name.toUpperCase() === unitText.toUpperCase());
+      if (u) businessUnitId = u.id;
+      else errs.push(`Kode Unit "${unitText}" tidak dikenal, lihat sheet Referensi`);
+    }
+    if (nip) {
+      if (seen.has(nip)) errs.push(`NIP ${nip} sudah dipakai di baris ${seen.get(nip)}`);
+      else seen.set(nip, baris);
+    }
+    if (!data.joinDate && !errors.some((e) => e.startsWith('Tanggal Masuk'))) errs.push('Tanggal Masuk wajib diisi');
+    if (data.gaji === null && !errors.some((e) => e.startsWith('Gaji'))) errs.push('Gaji per Bulan wajib diisi');
+    else if (data.gaji !== null && !(Number(data.gaji) > 0)) errs.push('Gaji per Bulan harus lebih dari 0');
+    const input = {
+      nip,
+      ...(s('nik') ? { nik: s('nik') } : {}),
+      fullName: s('fullName'),
+      businessUnitId,
+      ...(s('department') ? { department: s('department') } : {}),
+      position: s('position'),
+      employmentStatus: s('employmentStatus') || 'CONTRACT',
+      joinDate: s('joinDate'),
+      exitDate: s('exitDate') || null,
+      gaji: s('gaji'),
+      honorGroup: s('honorGroup') || 'KARYAWAN',
+      ikutBpjs: data.ikutBpjs === true,
+      status: s('status') || 'ACTIVE',
+      ...(s('bankName') ? { bankName: s('bankName') } : {}),
+      bankAccountNo: s('bankAccountNo') || null,
+      npwp: s('npwp') || null,
+      noKontrak: s('noKontrak') || null,
+      kontrakMulai: s('kontrakMulai') || null,
+      kontrakAkhir: s('kontrakAkhir') || null,
+    };
+    let body: Karyawan | undefined;
+    if (!errs.length) {
+      const z1 = karyawanSchema.safeParse(input);
+      if (z1.success) body = z1.data;
+      else for (const i of z1.error.issues) errs.push(`${FIELD_LABEL[String(i.path[0])] ?? i.path[0] ?? 'Baris'}: ${i.message}`);
+    }
+    const lama = existing.get(nip);
+    const base = { baris, nip, fullName: s('fullName'), unit: units.find((u) => u.id === businessUnitId)?.code ?? null, gaji: data.gaji ? Number(data.gaji) : null };
+    if (errs.length || !body) return { ...base, aksi: 'SALAH' as const, perubahan: [], errors: [...new Set(errs)] };
+    if (!lama) return { ...base, aksi: 'BARU' as const, perubahan: [], errors: [], body };
+    const perubahan = perubahanOf(lama, body);
+    return { ...base, aksi: perubahan.length ? ('UBAH' as const) : ('SAMA' as const), perubahan, errors: [], body, employeeId: lama.id };
+  });
+  return { rows, errors: [] as string[] };
+}
+
+/** Template Excel berisi karyawan yang sudah terdaftar, lengkap dengan gaji. Hanya Manager Keuangan. */
+honorariumRouter.get('/karyawan/template', requirePermission('procurement:approve'), async (req, res, next) => {
+  try {
+    needRole(req.user!, ROLE.FM);
+    const [rows, units] = await Promise.all([
+      prisma.employee.findMany({ select: employeeSelect, orderBy: [{ status: 'asc' }, { fullName: 'asc' }] }),
+      prisma.businessUnit.findMany({ where: { isActive: true }, select: { code: true, name: true }, orderBy: { code: 'asc' } }),
+    ]);
+    const buf = await buildTemplateKaryawan(
+      rows.map(serializeEmployee).map((e) => ({ ...e, unit: e.businessUnit?.code ?? null, gaji: e.gaji ?? 0 })),
+      units
+    );
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="Template Karyawan.xlsx"');
+    res.send(buf);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Impor Master Karyawan. Tanpa simpan: pratinjau per baris (baru, diubah, sama, salah). Dengan simpan: semua baris
+ * baru dan berubah disimpan dalam satu transaksi, atau tidak sama sekali kalau masih ada baris yang salah.
+ */
+honorariumRouter.post('/karyawan/impor', requirePermission('procurement:approve'), async (req, res, next) => {
+  try {
+    const user = req.user!;
+    needRole(user, ROLE.FM);
+    const body = imporSchema.parse(req.body);
+    const buf = Buffer.from(body.contentBase64, 'base64');
+    const strip = (r: HasilImpor) => {
+      const { body: _b, employeeId: _e, ...rest } = r;
+      return rest;
+    };
+    const ringkas = (rows: HasilImpor[]) => ({
+      baru: rows.filter((r) => r.aksi === 'BARU').length,
+      ubah: rows.filter((r) => r.aksi === 'UBAH').length,
+      sama: rows.filter((r) => r.aksi === 'SAMA').length,
+      salah: rows.filter((r) => r.aksi === 'SALAH').length,
+    });
+    if (!body.simpan) {
+      const out = await periksaImpor(prisma, buf);
+      res.json({ success: true, data: { rows: out.rows.map(strip), errors: out.errors, ringkasan: ringkas(out.rows), disimpan: false }, meta: { requestId: req.requestId } });
+      return;
+    }
+    const rows = await prisma.$transaction(
+      async (tx) => {
+        // Diperiksa ulang di dalam transaksi: data bisa berubah sejak pratinjau.
+        const out = await periksaImpor(tx, buf);
+        if (out.errors.length) throw new AppError(400, 'IMPOR_INVALID', out.errors[0]);
+        const salah = out.rows.filter((r) => r.aksi === 'SALAH');
+        if (salah.length) throw new AppError(400, 'IMPOR_INVALID', `Masih ada ${salah.length} baris yang salah. Perbaiki di file lalu unggah ulang.`);
+        for (const r of out.rows) {
+          if (r.aksi === 'SAMA' || !r.body) continue;
+          const b = r.body;
+          if (r.aksi === 'BARU') {
+            const created = await tx.employee.create({ data: employeeData(b), select: { id: true } });
+            await saveContract(tx, created.id, b);
+            await recordAuditLog(
+              { actorId: user.userId, actorName: user.fullName, actorRole: user.roleCode, action: 'EMPLOYEE_CREATED', module: MODULE, entityType: 'Employee', entityId: created.id, entityCode: b.nip, summary: `Karyawan ${b.fullName} ditambahkan lewat impor Excel`, afterData: { ...b, sumber: body.fileName }, requestId: req.requestId },
+              tx as any
+            );
+          } else {
+            const before = await tx.employee.findUniqueOrThrow({ where: { id: r.employeeId! }, select: employeeSelect });
+            await tx.employee.update({ where: { id: r.employeeId! }, data: employeeData(b) });
+            await saveContract(tx, r.employeeId!, b);
+            await recordAuditLog(
+              { actorId: user.userId, actorName: user.fullName, actorRole: user.roleCode, action: 'EMPLOYEE_UPDATED', module: MODULE, entityType: 'Employee', entityId: r.employeeId!, entityCode: b.nip, summary: `Data karyawan ${b.fullName} diubah lewat impor Excel (${r.perubahan.join(', ')})`, beforeData: serializeEmployee(before), afterData: { ...b, sumber: body.fileName }, requestId: req.requestId },
+              tx as any
+            );
+          }
+        }
+        return out.rows;
+      },
+      { timeout: 120_000, maxWait: 10_000 }
+    );
+    res.json({ success: true, data: { rows: rows.map(strip), errors: [], ringkasan: ringkas(rows), disimpan: true }, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(
+      err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002'
+        ? new AppError(409, 'NIP_TAKEN', 'Ada NIP yang baru saja dipakai karyawan lain. Unggah ulang file untuk memeriksa lagi.')
+        : err
+    );
   }
 });
 
