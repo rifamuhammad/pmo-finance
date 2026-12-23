@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * FIN-55: Antrean Tugas modul Pengeluaran.
- * Berisi pekerjaan yang menunggu user ini di alur baru: pengajuan, pengadaan, pembayaran, block grant, dan alokasi.
+ * Berisi pekerjaan yang menunggu user ini di alur baru: pengajuan, pengadaan, pembayaran, block grant, alokasi,
+ * dan perjalanan dinas.
  * Menggantikan Inbox Approval lama (PR, SPJ, kasir) di sidebar Pengeluaran.
  */
 import { ref, computed, onMounted } from 'vue';
@@ -86,7 +87,7 @@ onMounted(load);
       <div v-if="loading" class="dx-skel-table" aria-busy="true"><div v-for="i in 4" :key="i" class="dx-skel-row"><span class="dx-skel"></span><span class="dx-skel"></span><span class="dx-skel"></span></div></div>
       <div v-else-if="!shown.length" class="at-empty">
         <strong>Tidak ada tugas yang menunggu Anda.</strong>
-        <span>Tugas baru muncul di sini saat ada pengajuan, pengadaan, pembayaran, block grant, atau alokasi yang perlu Anda tindak lanjuti.</span>
+        <span>Tugas baru muncul di sini saat ada pengajuan, pengadaan, pembayaran, block grant, alokasi, atau perjalanan dinas yang perlu Anda tindak lanjuti.</span>
       </div>
       <div v-else class="at-table-wrap">
         <table class="at-table">
@@ -119,7 +120,8 @@ onMounted(load);
                 </span>
               </td>
               <td>{{ t.unit ?? 'PMO' }}</td>
-              <td class="num">{{ formatRupiah(t.amount) }}</td>
+              <!-- Perjalanan dinas yang rinciannya belum disusun belum punya nilai. -->
+              <td class="num">{{ t.amount ? formatRupiah(t.amount) : '-' }}</td>
               <td class="num">{{ waited(t.since) }}</td>
               <td class="act"><span class="go">Buka</span></td>
             </tr>

@@ -1,6 +1,6 @@
 /** FIN-55: bentuk data antrean tugas Pengeluaran dari GET /pengeluaran/antrean. */
 export interface Task {
-  kind: 'PENGAJUAN' | 'BLOCK_GRANT' | 'ALOKASI';
+  kind: 'PENGAJUAN' | 'BLOCK_GRANT' | 'ALOKASI' | 'PERJADIN';
   id: string;
   docNumber: string;
   title: string;
@@ -33,10 +33,22 @@ const ALOKASI_STAGE: Record<string, string> = {
   MENUNGGU: 'Menunggu dicek unit',
   DIKEMBALIKAN: 'Dikembalikan unit',
 };
+/** Tugas perjalanan dinas dari modul perjadin (perjadin/antrean.ts di API). */
+const PERJADIN_STAGE: Record<string, string> = {
+  DITOLAK: 'Ditolak',
+  DIAJUKAN: 'Menunggu Manager Unit',
+  MENUNGGU_KEUANGAN: 'Menunggu Manager Keuangan',
+  MENUNGGU_GM: 'Menunggu GM PMO',
+  MENUNGGU_PENCAIRAN: 'Menunggu pencairan',
+  BERJALAN: 'Belum SPJ',
+  SPJ_DIKEMBALIKAN: 'SPJ dikembalikan',
+  SPJ_DIAJUKAN: 'SPJ menunggu dicek',
+};
 
 export function stageOf(t: Task): { label: string; step: number | null } {
   if (t.kind === 'PENGAJUAN') return CR_STAGE[t.status] ?? { label: t.status, step: null };
   if (t.kind === 'BLOCK_GRANT') return { label: BG_STAGE[t.status] ?? t.status, step: null };
+  if (t.kind === 'PERJADIN') return { label: PERJADIN_STAGE[t.status] ?? t.status, step: null };
   return { label: ALOKASI_STAGE[t.status] ?? t.status, step: null };
 }
 
@@ -54,6 +66,7 @@ export const KIND_LABEL: Record<Task['kind'], string> = {
   PENGAJUAN: 'Pengajuan Cost',
   BLOCK_GRANT: 'Dana Block Grant',
   ALOKASI: 'Alokasi Dana',
+  PERJADIN: 'Perjalanan Dinas',
 };
 
 /** Lama menunggu dalam kalimat pendek: "hari ini", "3 hari". */
