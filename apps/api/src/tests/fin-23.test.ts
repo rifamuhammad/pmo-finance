@@ -38,7 +38,12 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
   }
   const as = (k: string) => ({ Authorization: `Bearer ${k === 'outsider' ? outsiderToken : token[k]}` });
 
-  async function createBlockGrant(k: string, amount: string, stage: string, account = bankAccountId) {
+  /** Rekening koran tes dianggap diunggah dari baris block grant (BlockGrantStatement). */
+  async function link(blockGrantId: string, imports: string[]) {
+    await prisma.blockGrantStatement.createMany({ data: imports.map((importId) => ({ blockGrantId, importId, linkedById: 'test', linkedByName: 'Tes' })) });
+  }
+
+  async function createBlockGrant(k: string, amount: string, stage: string, account = bankAccountId, imports?: string[]) {
     const res = await request(app)
       .post('/api/v1/block-grants')
       .set(as(k))
@@ -46,6 +51,7 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     expect(res.status).toBe(201);
     const submit = await request(app).post(`/api/v1/block-grants/${res.body.data.id}/submit`).set(as(k));
     expect(submit.status).toBe(200);
+    await link(res.body.data.id, imports ?? (account === bankAccountId ? [importId, finalizedImportId] : []));
     return res.body.data.id as string;
   }
 
@@ -179,6 +185,9 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     const mismatch = await request(app).post(url).set(auth).send({ lineIds: [line.sebagian1] });
     expect(mismatch.status).toBe(400);
     expect(mismatch.body.error.code).toBe('AMOUNT_MISMATCH');
+    // Tidak cocok: tetap belum cocok, dengan saran mengubah dana atau menambah mutasi.
+    expect(mismatch.body.error.message).toContain('kurang Rp 700.000.000');
+    expect(mismatch.body.error.message).toContain('Ubah dana block grant atau tambah mutasi rekening untuk memenuhi transaksi ini.');
   });
 
   it('5. ajukan ke GM sebelum Sesuai ditolak, lalu cocokkan dengan nominal sama menjadi Sesuai', async () => {
@@ -313,6 +322,7 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
       .send({ fiscalYear, stage: 'Tahap SoD', receivedDate: '2091-02-10', amount: '1000000000.00', bankAccountId });
     const id = res.body.data.id;
     await request(app).post(`/api/v1/block-grants/${id}/submit`).set(as('rangkap'));
+    await link(id, [importId]);
     expect((await request(app).post(`/api/v1/block-grants/${id}/reconcile`).set(as('rangkap')).send({ lineIds: [line.jauh] })).status).toBe(200);
     expect((await request(app).post(`/api/v1/block-grants/${id}/request-approval`).set(as('rangkap'))).status).toBe(200);
 
@@ -344,7 +354,7 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     // Uang masuk lain (misalnya bunga) dengan nominal berbeda bukan dana block grant: tidak ditandai sebagai block grant,
     // tapi tetap harus dicatat (Catatan Khusus) sebelum bulan dikunci.
     await addLine('c-bunga', impC.id, accC.id, 'CREDIT', '1875000.00', '2091-03-07');
-    const id = await createBlockGrant('bendahara', '500000000.00', 'Triwulan tes C', accC.id);
+    const id = await createBlockGrant('bendahara', '500000000.00', 'Triwulan tes C', accC.id, [impC.id]);
     const code = (await prisma.blockGrant.findUniqueOrThrow({ where: { id }, select: { code: true } })).code;
 
     const linesOf = async () => {

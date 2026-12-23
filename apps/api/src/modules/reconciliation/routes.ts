@@ -2,12 +2,14 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import ExcelJS from 'exceljs';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, shortActorName, compactParts } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
 import { blockGrantsBlockingFinalize, blockGrantsForLine, findOpenBlockGrants } from '../blockgrant/monthlyGuard.js';
+import { blockGrantForUpload, linkStatements } from '../blockgrant/statements.js';
 import { threeWayRouter, autoMatchDailyRevenueLines } from './three-way.js';
 
 export const reconciliationRouter = Router();
@@ -203,7 +205,18 @@ const previewImportSchema = z.object({
   periodLabel: z.string().min(3),
   fileName: z.string().min(3),
   rows: z.array(statementRowSchema).min(1, 'File mutasi bank wajib memiliki minimal 1 baris transaksi.'),
+  /** Diunggah dari baris block grant: file dikaitkan ke block grant ini, dan hanya mutasinya yang jadi kandidat. */
+  blockGrantId: z.string().uuid('ID block grant tidak valid.').optional(),
 });
+
+/** Block grant tujuan upload. Pengunggah juga harus boleh mencocokkan block grant. */
+async function blockGrantTarget(req: Express.Request, blockGrantId: string, bankAccountId: string) {
+  const perms = req.user?.permissions ?? [];
+  if (!perms.includes('*') && !perms.includes('blockgrant:reconcile')) {
+    throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin mencocokkan block grant.');
+  }
+  return blockGrantForUpload(prisma, blockGrantId, bankAccountId);
+}
 
 async function analyzeStatementRows(bankAccountId: string, inputRows: Array<z.infer<typeof statementRowSchema>>) {
   // Rekening Penerimaan: hanya mutasi masuk yang disimpan, dan pencocokan ke Buku Harian
@@ -997,6 +1010,7 @@ reconciliationRouter.get('/summary/:bankAccountId', requirePermission('reconcili
 reconciliationRouter.post('/preview', requirePermission('bankstatement:import'), async (req, res, next) => {
   try {
     const parsed = previewImportSchema.parse(req.body);
+    const blockGrant = parsed.blockGrantId ? await blockGrantTarget(req, parsed.blockGrantId, parsed.bankAccountId) : null;
     const analyzed = await analyzeStatementRows(parsed.bankAccountId, parsed.rows);
 
     res.json({
@@ -1005,6 +1019,7 @@ reconciliationRouter.post('/preview', requirePermission('bankstatement:import'),
         bankAccountId: parsed.bankAccountId,
         periodLabel: parsed.periodLabel,
         fileName: parsed.fileName,
+        blockGrant: blockGrant ? { id: blockGrant.id, code: blockGrant.code, stage: blockGrant.stage } : null,
         summary: {
           totalRows: analyzed.length,
           duplicateCount: analyzed.filter((r) => r.isDuplicate).length,
@@ -1025,9 +1040,46 @@ reconciliationRouter.post('/preview', requirePermission('bankstatement:import'),
 reconciliationRouter.post('/import', requirePermission('bankstatement:import'), async (req, res, next) => {
   try {
     const parsed = previewImportSchema.parse(req.body);
+    const blockGrant = parsed.blockGrantId ? await blockGrantTarget(req, parsed.blockGrantId, parsed.bankAccountId) : null;
     const analyzed = await analyzeStatementRows(parsed.bankAccountId, parsed.rows);
     const validRows = analyzed.filter((r) => !r.isDuplicate);
     const duplicateCount = analyzed.filter((r) => r.isDuplicate).length;
+    // File yang sebagian atau seluruhnya sudah pernah diunggah: file lamanya ikut dikaitkan ke block grant tujuan.
+    const duplicateFingerprints = analyzed.filter((r) => r.isDuplicate).map((r) => r.fingerprint);
+    const existingImportIds = async (db: Prisma.TransactionClient) =>
+      duplicateFingerprints.length
+        ? (await db.bankStatementLine.findMany({ where: { bankAccountId: parsed.bankAccountId, fingerprint: { in: duplicateFingerprints } }, select: { importId: true }, distinct: ['importId'] })).map((l) => l.importId)
+        : [];
+
+    if (validRows.length === 0 && blockGrant) {
+      const linked = await prisma.$transaction(async (tx) => {
+        const numbers = await linkStatements(tx, blockGrant.id, await existingImportIds(tx), req.user!);
+        await recordAuditLog(
+          {
+            actorId: req.user!.userId,
+            actorName: req.user!.fullName,
+            actorRole: req.user!.roleCode,
+            action: 'BLOCK_GRANT_STATEMENT_LINKED',
+            module: 'BLOCK_GRANT',
+            entityType: 'BlockGrant',
+            entityId: blockGrant.id,
+            entityCode: blockGrant.code,
+            summary: numbers.length
+              ? `Mengaitkan mutasi ${numbers.join(', ')} (${parsed.fileName}) ke block grant ${blockGrant.code}`
+              : `File ${parsed.fileName} sudah terkait ke block grant ${blockGrant.code}`,
+            requestId: req.requestId,
+          },
+          tx as any
+        );
+        return numbers;
+      });
+      res.json({
+        success: true,
+        data: { importNumber: null, totalLines: 0, matchedCount: 0, duplicateCount, blockGrant: { id: blockGrant.id, code: blockGrant.code }, linkedImports: linked },
+        meta: { requestId: req.requestId },
+      });
+      return;
+    }
 
     if (validRows.length === 0) {
       throw new AppError(
@@ -1119,7 +1171,28 @@ reconciliationRouter.post('/import', requirePermission('bankstatement:import'), 
         tx as any
       );
 
-      return imp;
+      // Diunggah dari baris block grant: file baru dan file lama yang barisnya duplikat dikaitkan ke block grant itu.
+      let linkedImports: string[] = [];
+      if (blockGrant) {
+        linkedImports = await linkStatements(tx, blockGrant.id, [imp.id, ...(await existingImportIds(tx))], req.user!);
+        await recordAuditLog(
+          {
+            actorId: req.user!.userId,
+            actorName: req.user!.fullName,
+            actorRole: req.user!.roleCode,
+            action: 'BLOCK_GRANT_STATEMENT_LINKED',
+            module: 'BLOCK_GRANT',
+            entityType: 'BlockGrant',
+            entityId: blockGrant.id,
+            entityCode: blockGrant.code,
+            summary: `Mengaitkan mutasi ${linkedImports.join(', ')} (${parsed.fileName}) ke block grant ${blockGrant.code}`,
+            requestId: req.requestId,
+          },
+          tx as any
+        );
+      }
+
+      return { ...imp, blockGrant: blockGrant ? { id: blockGrant.id, code: blockGrant.code } : null, linkedImports };
     });
 
     res.status(201).json({ success: true, data: created, meta: { requestId: req.requestId } });

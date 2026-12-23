@@ -16,6 +16,7 @@ import {
   actor,
   type BlockGrantWithBank,
 } from './shared.js';
+import { SARAN_TIDAK_COCOK, selisihText, statementSummary } from './statements.js';
 
 /**
  * FIN-23 Rekonsiliasi Block Grant.
@@ -25,6 +26,9 @@ import {
  *  - Bendahara mengirim hasil Sesuai ke GM PMO untuk dikonfirmasi.
  *  - GM PMO mengonfirmasi atau mengembalikan dengan catatan.
  * Istilah di layar: Konfirmasi, bukan Setujui (FIN-46). Kode status dan permission tetap.
+ * Kandidat mutasi hanya dari rekening koran yang diunggah dari baris block grant itu (BlockGrantStatement), bukan semua upload.
+ * Kalau total mutasi tidak sama dengan nominal, block grant tetap belum cocok dan Bendahara diminta mengubah dana
+ * block grant atau menambah mutasi rekening (keputusan 23 Des 2026).
  * Mutasi yang dicocokkan ditandai MATCHED dengan matchedEntityType BlockGrant di tabel mutasi bank,
  * sehingga di daftar mutasi Rekonsiliasi Bank baris tersebut tampil sudah cocok.
  * Standar keamanan: docs/iterasi-1/security.md.
@@ -249,9 +253,10 @@ blockGrantReconciliationRouter.get('/reconciliation/queue', requirePermission('b
         : [];
     const rows = [...active, ...approved];
     const matched = await getMatchedLines(prisma, rows.map((r) => r.id));
+    const mutasi = await statementSummary(prisma, rows.map((r) => r.id));
     res.json({
       success: true,
-      data: rows.map((r) => ({ ...serialize(r), matchedLines: matched.get(r.id) ?? [] })),
+      data: rows.map((r) => ({ ...serialize(r), matchedLines: matched.get(r.id) ?? [], mutasi: mutasi.get(r.id) })),
       meta: { total: rows.length, requestId: req.requestId },
     });
   } catch (err) {
@@ -271,12 +276,14 @@ blockGrantReconciliationRouter.get('/:id/reconciliation/candidates', requirePerm
         bankAccountId: bg.bankAccountId,
         direction: 'CREDIT',
         matchStatus: 'UNMATCHED',
-        statementImport: { status: { not: 'FINALIZED' } },
+        // Hanya dari rekening koran yang diunggah untuk block grant ini.
+        statementImport: { status: { not: 'FINALIZED' }, blockGrants: { some: { blockGrantId: bg.id } } },
       },
       select: lineSelect,
       orderBy: { transactionDate: 'desc' },
       take: 300,
     });
+    const mutasi = (await statementSummary(prisma, [bg.id])).get(bg.id)!;
 
     const target = toCents(bg.amount);
     const received = bg.receivedDate.getTime();
@@ -290,7 +297,7 @@ blockGrantReconciliationRouter.get('/:id/reconciliation/candidates', requirePerm
 
     res.json({
       success: true,
-      data: { blockGrant: serialize(bg), candidates },
+      data: { blockGrant: serialize(bg), candidates, mutasi, saran: SARAN_TIDAK_COCOK },
       meta: { total: candidates.length, suggested: candidates.filter((c) => c.suggested).length, requestId: req.requestId },
     });
   } catch (err) {
@@ -330,14 +337,25 @@ blockGrantReconciliationRouter.post('/:id/reconcile', requirePermission('blockgr
           throw new AppError(409, 'RECONCILIATION_FINALIZED', `Mutasi ${l.referenceNo} sudah dikunci dan tidak bisa dipakai lagi.`);
         }
       }
+      const linked = new Set(
+        (await tx.blockGrantStatement.findMany({ where: { blockGrantId: bg.id, importId: { in: lines.map((l) => l.importId) } }, select: { importId: true } })).map((s) => s.importId)
+      );
+      const asing = lines.find((l) => !linked.has(l.importId));
+      if (asing) {
+        throw new AppError(
+          400,
+          'STATEMENT_NOT_LINKED',
+          `Mutasi ${asing.referenceNo} bukan dari rekening koran yang diunggah untuk block grant ${bg.code}. Unggah rekening korannya dari baris block grant ini.`
+        );
+      }
 
       const total = addMoney(...lines.map((l) => l.amount));
       if (toCents(total) !== toCents(bg.amount)) {
         throw new AppError(
           400,
           'AMOUNT_MISMATCH',
-          `Total mutasi yang dipilih Rp ${toNumber(total).toLocaleString('id-ID')}, sedangkan nominal block grant Rp ${toNumber(bg.amount).toLocaleString('id-ID')}. Pilih mutasi lain, atau tandai Belum Sesuai bila masih menunggu konfirmasi PUSLAKEU.`,
-          { totalLines: toNumber(total), blockGrantAmount: toNumber(bg.amount) }
+          `Total mutasi yang dipilih Rp ${toNumber(total).toLocaleString('id-ID')}, sedangkan dana block grant Rp ${toNumber(bg.amount).toLocaleString('id-ID')} (${selisihText(new Prisma.Decimal(total), bg.amount)}). ${SARAN_TIDAK_COCOK}`,
+          { totalLines: toNumber(total), blockGrantAmount: toNumber(bg.amount), selisih: toNumber(total) - toNumber(bg.amount) }
         );
       }
 
@@ -413,6 +431,7 @@ blockGrantReconciliationRouter.post('/:id/mismatch', requirePermission('blockgra
             `${bg.stage} ${bg.fiscalYear}`,
             formatIdrCompact(toNumber(bg.amount)),
             note.length > 120 ? `${note.slice(0, 117)}...` : note,
+            SARAN_TIDAK_COCOK,
             `Dicatat ${shortActorName(req.user!.fullName)}`,
           ]),
           severity: 'WARNING',

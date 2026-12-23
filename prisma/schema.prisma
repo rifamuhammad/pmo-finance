@@ -1278,7 +1278,8 @@ model BankStatementImport {
   finalizedAt    DateTime?
   createdAt      DateTime    @default(now())
 
-  lines BankStatementLine[]
+  lines       BankStatementLine[]
+  blockGrants BlockGrantStatement[]
 }
 
 model BankStatementLine {
@@ -1736,8 +1737,25 @@ model BlockGrant {
   updatedAt           DateTime    @updatedAt
 
   allocations BudgetAllocation[]
+  statements  BlockGrantStatement[]
 
   @@index([fiscalYear, status])
+}
+
+/// Rekening koran yang diunggah dari baris block grant. Saat mencocokkan, kandidat mutasi hanya dari file yang terkait.
+/// Satu file bisa terkait ke beberapa block grant (rekening koran bulanan berisi lebih dari satu triwulan).
+model BlockGrantStatement {
+  id           String              @id @default(uuid())
+  blockGrantId String
+  blockGrant   BlockGrant          @relation(fields: [blockGrantId], references: [id], onDelete: Cascade)
+  importId     String
+  import       BankStatementImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  linkedById   String
+  linkedByName String
+  createdAt    DateTime            @default(now())
+
+  @@unique([blockGrantId, importId])
+  @@index([importId])
 }
 
 /// FIN-52: geser sisa pagu antarpos DRAUK untuk pengajuan khusus. Dipesan selama diproses, dipindah saat GM mengesahkan.
