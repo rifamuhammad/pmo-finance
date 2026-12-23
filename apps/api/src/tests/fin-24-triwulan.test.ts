@@ -5,7 +5,9 @@ import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { hashPassword } from '../shared/security.js';
 import { BULAN, parseDraukXlsx, splitPerBulan, splitPerTriwulan } from '../modules/budget/drauk.js';
-import { RKATU_HEADERS } from '../modules/budget/draukConstants.js';
+import { RKATU_HEADERS, TW_LABEL } from '../modules/budget/draukConstants.js';
+import { KAK_HEADERS } from '../modules/budget/draukTemplate.js';
+import { buildDraukTemplateLama } from '../modules/budget/draukTemplateLama.js';
 
 /**
  * FIN-24 lanjutan: impor DRAUK format RKATU dengan prognosis per bulan dan per triwulan.
@@ -114,7 +116,7 @@ describe('FIN-24 Impor DRAUK per triwulan', () => {
     expect(months.reduce((a, b) => a + b, 0n)).toBe(7_915_900_000n);
   });
 
-  it('2. Template hanya untuk allocation:create, kolom A-AN sama dengan RKATU, lalu Unit PMO dan prognosis bulanan', async () => {
+  it('2. Template unduhan memakai format RKATU KAK (11 kolom), hanya untuk allocation:create', async () => {
     const denied = await request(app).get(`/api/v1/budgets/drauk/template?fiscalYear=${fiscalYear}`).set(as('viewer'));
     expect(denied.status).toBe(403);
 
@@ -130,8 +132,18 @@ describe('FIN-24 Impor DRAUK per triwulan', () => {
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toContain('spreadsheetml');
     expect(res.headers['content-disposition']).toContain(`Template DRAUK ${fiscalYear}.xlsx`);
-    template = res.body as Buffer;
+    const kak = res.body as Buffer;
+    const kwb = new ExcelJS.Workbook();
+    await kwb.xlsx.load(kak as any);
+    expect(kwb.worksheets.map((w) => w.name)).toEqual(['DRAUK', 'COA', 'Petunjuk']);
+    expect((kwb.getWorksheet('DRAUK')!.getRow(1).values as unknown[]).slice(1).map(String)).toEqual([...KAK_HEADERS]);
+    const kosong = await preview(kak.toString('base64'));
+    expect(kosong.status).toBe(200);
+    expect(kosong.body.data).toMatchObject({ format: 'RKATU_KAK', errorCount: 0, totalLines: 0, hasTriwulan: true });
 
+    // Template lama (40 kolom e-Budgeting) tetap bisa diimpor. Tes berikutnya memakai template lama ini.
+    const units = await prisma.businessUnit.findMany({ where: { isActive: true }, select: { code: true, name: true }, orderBy: { code: 'asc' } });
+    template = await buildDraukTemplateLama(fiscalYear, units);
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(template as any);
     const headers = (wb.getWorksheet('DRAUK')!.getRow(4).values as unknown[]).slice(1).map(String);
@@ -145,6 +157,56 @@ describe('FIN-24 Impor DRAUK per triwulan', () => {
     expect(empty.body.data.errorCount).toBe(0);
     expect(empty.body.data.totalLines).toBe(0);
     expect(empty.body.data.hasTriwulan).toBe(true);
+  });
+
+  it('2b. Template RKATU KAK: unit dari Sub Kegiatan, pagu = jumlah Prognosis TW, Non Operational masuk KSU', async () => {
+    const res = await request(app)
+      .get(`/api/v1/budgets/drauk/template?fiscalYear=${fiscalYear}`)
+      .set(as('bendahara'))
+      .buffer(true)
+      .parse((r, cb) => {
+        const chunks: Buffer[] = [];
+        r.on('data', (c: Buffer) => chunks.push(c));
+        r.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(res.body as any);
+    const ws = wb.getWorksheet('DRAUK')!;
+    const rows: (string | number | null)[][] = [
+      ['26.1.1.1.1', 'PMO UTama IT Solution', 'Proyek Implementasi Promise', '520901070100', null, 80_000_000, 160_000_000, 240_000_000, 80_000_000, 0, 0],
+      ['21.1.2.2', 'PMO UTama Non Operational', 'Honorarium Karyawan PMO', '520901050100', null, 364_386_000, 1_093_158_000, 1_093_158_000, 1_093_158_000, 1_093_158_000, 0],
+      ['21.1.2.2', 'PMO UTama Non Operational', 'Biaya Pajak operasional', null, null, 48_000_000, 48_000_000, 48_000_000, 48_000_000, 48_000_000, 0],
+    ];
+    rows.forEach((v, i) => v.forEach((x, c) => c !== 4 && (ws.getCell(i + 2, c + 1).value = x)));
+    const buf = Buffer.from(await wb.xlsx.writeBuffer());
+    const pv = await preview(buf.toString('base64'));
+    expect(pv.status).toBe(200);
+    expect(pv.body.data).toMatchObject({ format: 'RKATU_KAK', errorCount: 0, totalLines: 3, totalPagu: 480_000_000 + 4_372_632_000 + 192_000_000 });
+    const byCode = Object.fromEntries(pv.body.data.units.map((u: { code: string; pagu: number; triwulan: number[] }) => [u.code, u]));
+    expect(byCode['BU-ITS']).toMatchObject({ pagu: 480_000_000, triwulan: [160_000_000, 240_000_000, 80_000_000, 0] });
+    expect(byCode.KSU.pagu).toBe(4_372_632_000 + 192_000_000);
+    expect(byCode.KSU.missingCoaLines).toBe(1);
+
+    // Salah isi dilaporkan per baris: unit tidak dikenal, prognosis kosong, COA bukan angka, TW minus.
+    const bad: (string | number | null)[][] = [
+      ['1', 'PMO UTama Wisata', 'Unit asing', '520901050100', null, 1, 1, 0, 0, 0, 0],
+      ['1', 'PMO UTama TCI', 'Tanpa prognosis', '520901050100', null, 1, null, null, null, null, 0],
+      ['1', 'PMO UTama TCI', 'COA salah', 'ABC', null, 1, 1, 0, 0, 0, 0],
+      ['1', 'PMO UTama TCI', 'Minus', '520901050100', null, 1, -5, 0, 0, 0, 0],
+    ];
+    const wb2 = new ExcelJS.Workbook();
+    await wb2.xlsx.load(res.body as any);
+    bad.forEach((v, i) => v.forEach((x, c) => c !== 4 && (wb2.getWorksheet('DRAUK')!.getCell(i + 2, c + 1).value = x)));
+    const pv2 = await preview(Buffer.from(await wb2.xlsx.writeBuffer()).toString('base64'));
+    const msgs = pv2.body.data.errors.map((e: { rowNumber: number; message: string }) => `${e.rowNumber}: ${e.message}`);
+    expect(msgs).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^2: Sub Kegiatan "PMO UTama Wisata" belum dikenali/),
+        expect.stringMatching(/^3: Prognosis TW I sampai IV masih kosong/),
+        expect.stringMatching(/^4: COA "ABC" tidak valid/),
+        expect.stringMatching(new RegExp(`^5: ${TW_LABEL[0]} tidak boleh minus`)),
+      ])
+    );
   });
 
   it('3. Prognosis TW dihitung dari prognosis bulanan, atau dipakai langsung kalau hanya TW yang diisi', async () => {
