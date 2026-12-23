@@ -23,7 +23,7 @@ export const KAK_HEADERS = [
   ...TW_LABEL,
   'Realisasi',
 ] as const;
-const WIDTHS = [14, 30, 60, 16, 42, 18, 18, 18, 18, 18, 14];
+const WIDTHS = [12, 34, 60, 15, 48, 16, 16, 16, 16, 16, 12];
 
 /** Sub Kegiatan Unit RKATU per kode unit aplikasi. Pos di luar unit bisnis ditulis
  * Sekretariat Keuangan Umum dan dipegang KSU (honor dan BPJS semua pegawai ada di sini). Nama lama Non Operational tetap dikenali. */
@@ -35,8 +35,6 @@ const SUB_KEGIATAN: Record<string, string> = {
   KSU: 'PMO UTama Sekretariat Keuangan Umum',
 };
 
-const fill = (argb: string): ExcelJS.Fill => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
-
 export async function buildDraukTemplate(
   fiscalYear: number,
   units: { code: string; name: string }[],
@@ -44,17 +42,14 @@ export async function buildDraukTemplate(
 ): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'PMO Finance';
-  const ws = wb.addWorksheet('DRAUK', { views: [{ state: 'frozen', ySplit: HEADER_ROW, xSplit: 3 }] });
+  // Tampilan mengikuti file RKATU PMO hasil mapping KAK: judul tebal polos, baris judul dibekukan.
+  const ws = wb.addWorksheet('DRAUK', { views: [{ state: 'frozen', ySplit: HEADER_ROW, xSplit: 0 }] });
   ws.columns = WIDTHS.map((width) => ({ width }));
 
   const head = ws.getRow(HEADER_ROW);
   head.values = [...KAK_HEADERS];
-  head.height = 22;
-  head.eachCell((cell, i) => {
-    const wajib = ['Sub Kegiatan Unit', 'Detil', 'COA', ...TW_LABEL].includes(KAK_HEADERS[i - 1]);
-    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = fill(KAK_HEADERS[i - 1] === 'Realisasi' ? 'FF6B7280' : wajib ? 'FF0B2144' : 'FF34507A');
-    cell.alignment = { vertical: 'middle', wrapText: true };
+  head.eachCell((cell) => {
+    cell.font = { bold: true, size: 11, name: 'Calibri' };
   });
 
   for (let r = FIRST_DATA_ROW; r <= LAST_DATA_ROW; r++) {
@@ -62,8 +57,8 @@ export async function buildDraukTemplate(
     row.getCell(4).numFmt = '@';
     // Nama COA terisi otomatis dari kode COA.
     row.getCell(5).value = { formula: `IF(D${r}="","",IFERROR(VLOOKUP(D${r},COA!$A:$B,2,FALSE),"COA tidak dikenal"))` } as ExcelJS.CellFormulaValue;
-    for (let c = 6; c <= 11; c++) row.getCell(c).numFmt = RP;
-    row.getCell(11).fill = fill('FFF3F4F6');
+    row.getCell(6).numFmt = '#,##0.00';
+    for (let c = 7; c <= 11; c++) row.getCell(c).numFmt = RP;
   }
 
   const subs = units.map((u) => SUB_KEGIATAN[u.code]).filter((s): s is string => Boolean(s));
@@ -100,6 +95,13 @@ export async function buildDraukTemplate(
     });
   }
 
+  // ---------------- Sheet Alasan Mapping COA ----------------
+  // Catatan kerja seperti di file RKATU PMO: alasan tiap detil KAK dipetakan ke COA. Tidak dibaca saat impor.
+  const alasan = wb.addWorksheet('Alasan Mapping COA', { views: [{ state: 'frozen', ySplit: 1 }] });
+  alasan.columns = [34, 60, 15, 40, 18, 16, 60, 14].map((width) => ({ width }));
+  alasan.getRow(1).values = ['Sub Kegiatan Unit', 'Detil (KAK)', 'COA', 'Nama COA', 'Anggaran KAK', 'Bulan ceklis', 'Alasan', 'Perlu dicek'];
+  alasan.getRow(1).font = { bold: true, size: 11, name: 'Calibri' };
+
   // ---------------- Sheet COA ----------------
   const coa = wb.addWorksheet('COA');
   coa.columns = [{ width: 16 }, { width: 56 }];
@@ -128,6 +130,7 @@ export async function buildDraukTemplate(
     ['5. Harga Satuan diisi rata-rata per bulan, sebagai keterangan saja. Pagu tetap dihitung dari prognosis.'],
     ['6. Kolom Realisasi tidak dibaca. Realisasi dihitung aplikasi dari pembayaran yang dicatat Bendahara.'],
     ['7. Baris yang Detil-nya kosong dilewati. Kode IKPS boleh kosong.'],
+    ['   Sheet Alasan Mapping COA untuk catatan alasan pemetaan COA. Sheet ini tidak dibaca saat impor.'],
     ['8. Simpan sebagai Excel Workbook (.xlsx), maksimal 3 MB, lalu upload lewat Ringkasan DRAUK > Impor DRAUK.'],
     ['9. Aplikasi memeriksa file dulu. Kalau ada yang salah, daftar baris, kolom, dan masalahnya muncul. Perbaiki di Excel lalu upload ulang.'],
     [''],

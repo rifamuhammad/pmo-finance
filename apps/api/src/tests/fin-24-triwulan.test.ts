@@ -135,7 +135,7 @@ describe('FIN-24 Impor DRAUK per triwulan', () => {
     const kak = res.body as Buffer;
     const kwb = new ExcelJS.Workbook();
     await kwb.xlsx.load(kak as any);
-    expect(kwb.worksheets.map((w) => w.name)).toEqual(['DRAUK', 'COA', 'Petunjuk']);
+    expect(kwb.worksheets.map((w) => w.name)).toEqual(['DRAUK', 'Alasan Mapping COA', 'COA', 'Petunjuk']);
     expect((kwb.getWorksheet('DRAUK')!.getRow(1).values as unknown[]).slice(1).map(String)).toEqual([...KAK_HEADERS]);
     const kosong = await preview(kak.toString('base64'));
     expect(kosong.status).toBe(200);
