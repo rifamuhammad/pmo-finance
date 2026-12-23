@@ -6,7 +6,8 @@ import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { hashPassword } from '../shared/security.js';
 import { lineFunds } from '../modules/costrequest/flow.js';
-import { AKUN_UANG_MUKA } from '../modules/perjadin/routes.js';
+import { AKUN_UANG_MUKA, MAKS_SPJ } from '../modules/perjadin/routes.js';
+import { removeAttachments } from '../shared/file-upload.js';
 
 /**
  * Perjalanan dinas: Staff Unit mengajukan tujuan, tanggal, dan peserta: pegawai PMO, pegawai UT di luar PMO, atau dari luar UT (boleh lewat Excel). Manager Unit memilih
@@ -97,6 +98,15 @@ describe('Perjalanan dinas', () => {
         res.on('end', () => cb(null, Buffer.concat(chunks)));
       });
   const base64 = async (wb: ExcelJS.Workbook) => Buffer.from(await wb.xlsx.writeBuffer()).toString('base64');
+  const pdfKecil = `data:application/pdf;base64,${Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF').toString('base64')}`;
+  const unggahSpj = (k: string, id: string, fileName: string, documentType = 'SPJ_DOC') =>
+    request(app).post('/api/v1/reports/attachments').set(as(k)).send({ module: 'PERJADIN', entityId: id, documentType, fileName, dataUrl: pdfKecil });
+  /** Tugas perjalanan dinas ini di Antrean Tugas user k, kalau ada. */
+  const tugas = async (k: string, id: string) => {
+    const res = await request(app).get('/api/v1/pengeluaran/antrean').set(as(k));
+    expect(res.status).toBe(200);
+    return (res.body.data.tasks as any[]).find((t) => t.id === id);
+  };
 
   beforeAll(async () => {
     const ccs = await prisma.costCenter.findMany({ where: { isActive: true }, orderBy: { code: 'asc' } });
@@ -195,7 +205,10 @@ describe('Perjalanan dinas', () => {
     await prisma.notification.deleteMany({ where: { entityType: 'Perjadin', entityId: { in: ids } } });
     await prisma.auditLog.deleteMany({ where: { entityId: { in: ids } } });
     await prisma.auditLog.deleteMany({ where: { actorId: { in: Object.values(userId) }, entityType: 'SbmTarif' } });
-    await prisma.fileAttachment.deleteMany({ where: { module: 'PERJADIN', entityId: { in: ids } } });
+    // Audit unggah dan hapus lampiran tercatat per id lampiran, dan nomor PJD tes nanti dipakai perjalanan asli.
+    if (Object.keys(userId).length) await prisma.auditLog.deleteMany({ where: { module: 'PERJADIN', entityType: 'FileAttachment', actorId: { in: Object.values(userId) } } });
+    // Catatan lampiran beserta filenya di penyimpanan.
+    if (ids.length) await removeAttachments('attachments', { module: 'PERJADIN', entityId: { in: ids } });
     await prisma.perjadin.deleteMany({ where: { id: { in: ids } } });
     if (bgId) {
       await prisma.budgetAllocation.deleteMany({ where: { blockGrantId: bgId } });
@@ -313,9 +326,60 @@ describe('Perjalanan dinas', () => {
     expect((await get('staffB', `/${pj.main}`)).status).toBe(403);
     expect((await post('staff', `/${pj.main}/submit`)).status).toBe(200);
     expect(await prisma.notification.count({ where: { entityType: 'Perjadin', entityId: pj.main, userId: userId.manager } })).toBe(1);
+    // Notifikasi dan Antrean Tugas langsung membuka detailnya di menu Pengajuan. Manager Unit lain tidak mendapat tugasnya.
+    const nm = await prisma.notification.findFirstOrThrow({ where: { entityType: 'Perjadin', entityId: pj.main, userId: userId.manager } });
+    expect(nm.targetUrl).toBe(`/pengeluaran/perjadin/${pj.main}`);
+    expect(await tugas('manager', pj.main)).toMatchObject({ kind: 'PERJADIN', status: 'DIAJUKAN', action: 'Susun rincian, lalu setujui atau tolak', link: `/pengeluaran/perjadin/${pj.main}` });
+    expect(await tugas('managerB', pj.main)).toBeUndefined();
+    expect(await tugas('staff', pj.main)).toBeUndefined();
     expect((await post('managerB', `/${pj.main}/putuskan-unit`, { keputusan: 'SETUJU' })).status).toBe(403);
     expect((await post('gm', `/${pj.main}/putuskan-gm`, { keputusan: 'SETUJU' })).status).toBe(409);
     expect((await post('fm', `/${pj.main}/putuskan-keuangan`, { keputusan: 'SETUJU' })).status).toBe(409);
+  });
+
+  it('5b. Dokumen pendukung bernama: diunggah pengaju selama draf, dilihat penyetuju, terkunci setelah diajukan, ikut terhapus bersama draf', async () => {
+    const pdf = `data:application/pdf;base64,${Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF').toString('base64')}`;
+    const draf = await post('staff', '', staffBody());
+    expect(draf.status).toBe(201);
+    const id: string = draf.body.data.id;
+    const unggah = (k: string, fileName: string) =>
+      request(app).post('/api/v1/reports/attachments').set(as(k)).send({ module: 'PERJADIN', entityId: id, documentType: 'PENDUKUNG', fileName, dataUrl: pdf });
+    const dibuat: string[] = [];
+    try {
+      // Nama dokumen dari form menjadi nama lampiran, lengkap dengan ekstensinya.
+      const a = await unggah('staff', 'Undangan Rapat Koordinasi.pdf');
+      expect([a.status, a.body.data?.displayName, a.body.data?.documentType]).toEqual([201, 'Undangan Rapat Koordinasi.pdf', 'PENDUKUNG']);
+      dibuat.push(a.body.data.id);
+      // Penyetuju tidak mengunggah dokumen pendukung.
+      const mu = await unggah('manager', 'Dari Manager.pdf');
+      expect([mu.status, mu.body.error?.code]).toEqual([403, 'ATTACHMENT_NOT_ALLOWED']);
+      // Paling banyak 10 dokumen.
+      for (let i = 2; i <= 10; i++) {
+        const r = await unggah('staff', `Dokumen ${i}.pdf`);
+        expect(r.status).toBe(201);
+        dibuat.push(r.body.data.id);
+      }
+      const lebih = await unggah('staff', 'Dokumen 11.pdf');
+      expect([lebih.status, lebih.body.error?.message]).toEqual([403, 'Paling banyak 10 dokumen pendukung.']);
+      // Setelah diajukan, dokumen terkunci tetapi tetap bisa dilihat Manager Unit.
+      expect((await post('staff', `/${id}/submit`)).status).toBe(200);
+      const telat = await unggah('staff', 'Telat.pdf');
+      expect([telat.status, telat.body.error?.code]).toEqual([403, 'ATTACHMENT_NOT_ALLOWED']);
+      expect((await request(app).delete(`/api/v1/reports/attachments/${dibuat[0]}`).set(as('staff'))).status).toBe(403);
+      const list = await request(app).get(`/api/v1/reports/attachments?module=PERJADIN&entityId=${id}`).set(as('manager'));
+      expect(list.status).toBe(200);
+      expect((list.body.data as any[]).filter((x) => x.documentType === 'PENDUKUNG')).toHaveLength(10);
+      // Ditarik jadi draf lagi: dokumen bisa dihapus satu per satu.
+      expect((await post('staff', `/${id}/withdraw`)).status).toBe(200);
+      expect((await request(app).delete(`/api/v1/reports/attachments/${dibuat[9]}`).set(as('staff'))).status).toBe(200);
+      // Draf dihapus: dokumen pendukung yang tersisa ikut terhapus.
+      expect((await request(app).delete(url(`/${id}`)).set(as('staff'))).status).toBe(200);
+      expect(await prisma.fileAttachment.count({ where: { module: 'PERJADIN', entityId: id } })).toBe(0);
+    } finally {
+      // Draf ini sudah dihapus lewat API, jadi tidak ikut tersapu afterAll: bersihkan jejaknya di sini.
+      await prisma.auditLog.deleteMany({ where: { entityId: { in: [...dibuat, id] } } });
+      await prisma.notification.deleteMany({ where: { entityType: 'Perjadin', entityId: id } });
+    }
   });
 
   it('6. Manager Unit wajib menyusun rincian yang sesuai SBM dan kelas peserta', async () => {
@@ -369,6 +433,7 @@ describe('Perjalanan dinas', () => {
     expect(res.body.data.actions.canEdit).toBe(false);
     const milikStaff = await get('staff', `/${pj.main}`);
     expect(milikStaff.body.data.actions).toMatchObject({ canEdit: true, canSubmit: true });
+    expect(await tugas('staff', pj.main)).toMatchObject({ kind: 'PERJADIN', action: 'Perbaiki lalu ajukan ulang', amount: 0 });
     const ubah = await request(app).put(url(`/${pj.main}`)).set(as('staff')).send(staffBody('UANG_MUKA', { output: 'Laporan monitoring dan rekomendasi' }));
     expect(ubah.status).toBe(200);
     expect(ubah.body.data.output).toBe('Laporan monitoring dan rekomendasi');
@@ -446,6 +511,40 @@ describe('Perjalanan dinas', () => {
     expect(staff.logs.find((l: any) => l.aksi === 'REVISI_KEUANGAN').perubahan.totalSesudah).toBe(4373000);
   });
 
+  it('10b. Rapat 22 Des: nomor surat tugas diisi GM PMO setelah disahkan, tercatat di riwayat dan audit; data surat tugas ikut', async () => {
+    const put = (k: string, body: object) => request(app).put(url(`/${pj.main}/nomor-surat`)).set(as(k)).send(body);
+    const nomor = `ST/${tag}/001`;
+    expect((await put('staff', { nomorSurat: nomor })).status).toBe(403);
+    const fm = await put('fm', { nomorSurat: nomor });
+    expect([fm.status, fm.body.error?.code]).toEqual([403, 'WRONG_STAGE_ROLE']);
+    expect((await put('gm', { nomorSurat: nomor, extra: 1 })).status).toBe(400);
+    expect((await put('gm', { nomorSurat: 'ST' })).status).toBe(400);
+    expect((await put('gm', { nomorSurat: 'ST<b>1</b>' })).status).toBe(400);
+    // Lebih dari 50 karakter tidak muat satu baris di bawah judul surat.
+    expect((await put('gm', { nomorSurat: `ST/${'1'.repeat(48)}` })).status).toBe(400);
+    expect((await get('gm', `/${pj.main}`)).body.data.actions.canNomorSurat).toBe(true);
+    expect((await get('staff', `/${pj.main}`)).body.data.actions.canNomorSurat).toBe(false);
+    // Manager Keuangan punya izin approve tapi bukan GM PMO, jadi form nomor tidak muncul untuknya.
+    expect((await get('fm', `/${pj.main}`)).body.data.actions.canNomorSurat).toBe(false);
+
+    const isi = await put('gm', { nomorSurat: `  ${nomor}  ` });
+    expect(isi.status).toBe(200);
+    expect(isi.body.data.nomorSurat).toBe(nomor);
+    // Nomor yang sama dikirim ulang tidak menambah riwayat.
+    expect((await put('gm', { nomorSurat: nomor })).status).toBe(200);
+    const ganti = await put('gm', { nomorSurat: `${nomor}A` });
+    expect(ganti.body.data.nomorSurat).toBe(`${nomor}A`);
+    // Jawaban sudah berisi riwayat terbaru, jadi layar tidak perlu memuat ulang.
+    expect(ganti.body.data.logs.filter((l: any) => l.aksi === 'NOMOR_SURAT')).toHaveLength(2);
+
+    const d = (await get('staff', `/${pj.main}`)).body.data;
+    expect(d.logs.filter((l: any) => l.aksi === 'NOMOR_SURAT').map((l: any) => l.catatan)).toEqual([`Nomor surat tugas ${nomor}`, `Nomor surat tugas ${nomor} diganti ${nomor}A`]);
+    expect(await prisma.auditLog.count({ where: { entityId: pj.main, action: 'PERJADIN_NOMOR_SURAT' } })).toBe(2);
+    // Surat tugas butuh tahun anggaran DRAUK dan NIP pegawai PMO; NIK tidak ikut terkirim.
+    expect(d.tahunAnggaran).toBe(fiscalYear);
+    expect(d.peserta[0].employee).toEqual({ nip: `PJD-${tag}-staff` });
+  });
+
   it('11. Bendahara mencairkan uang muka dengan jurnal Uang Muka Kegiatan', async () => {
     expect((await post('bendahara', `/${pj.main}/cair`, { tanggal: `${payYear}-03-01` })).status).toBe(400);
     const res = await post('bendahara', `/${pj.main}/cair`, { tanggal: `${payYear}-03-01`, bankAccountId: bankId, ref: 'TRF-UM-001' });
@@ -472,7 +571,34 @@ describe('Perjalanan dinas', () => {
     expect((list.body.data as any[]).map((x) => x.documentType).sort()).toEqual(['BUKTI_TRANSFER', 'SPJ_DOC']);
   });
 
-  it('12. SPJ: realisasi tidak boleh melebihi, at cost wajib bukti', async () => {
+  it('11c. Menu SPJ: notifikasi membuka detail SPJ, Kirim SPJ jadi tugas setelah pulang, bukti perjalanan paling banyak 20 berkas', async () => {
+    const n = await prisma.notification.findFirstOrThrow({ where: { entityType: 'Perjadin', entityId: pj.main, userId: userId.staff, title: { contains: 'dicairkan' } } });
+    expect(n.targetUrl).toBe(`/pengeluaran/perjadin/spj/${pj.main}`);
+    // Tanggal kembali (12 Nov 2026) sudah lewat, jadi SPJ masuk Antrean Tugas pengaju, dengan nominal karena sudah disahkan.
+    expect(await tugas('staff', pj.main)).toMatchObject({ kind: 'PERJADIN', status: 'BERJALAN', action: 'Kirim SPJ', amount: 4373000, link: `/pengeluaran/perjadin/spj/${pj.main}` });
+    expect(await tugas('bendahara', pj.main)).toBeUndefined();
+    // Sebelum pelaksana pulang, Kirim SPJ belum jadi tugas.
+    const asli = await prisma.perjadin.findUniqueOrThrow({ where: { id: pj.main }, select: { tanggalKembali: true } });
+    await prisma.perjadin.update({ where: { id: pj.main }, data: { tanggalKembali: new Date('2999-01-01T00:00:00.000Z') } });
+    try {
+      expect(await tugas('staff', pj.main)).toBeUndefined();
+    } finally {
+      await prisma.perjadin.update({ where: { id: pj.main }, data: { tanggalKembali: asli.tanggalKembali } });
+    }
+    // Nama bukti dari kartu SPJ menjadi nama lampiran, lengkap dengan ekstensinya.
+    const pertama = await unggahSpj('staff', pj.main, 'Boarding pass Jakarta - Yogyakarta.pdf');
+    expect([pertama.status, pertama.body.data?.displayName, pertama.body.data?.documentType]).toEqual([201, 'Boarding pass Jakarta - Yogyakarta.pdf', 'SPJ_DOC']);
+    const ada = await prisma.fileAttachment.count({ where: { module: 'PERJADIN', entityId: pj.main, documentType: 'SPJ_DOC' } });
+    for (let i = ada + 1; i <= MAKS_SPJ; i++) expect((await unggahSpj('staff', pj.main, `Bukti ${i}.pdf`)).status).toBe(201);
+    const lebih = await unggahSpj('staff', pj.main, 'Bukti lebih.pdf');
+    expect([lebih.status, lebih.body.error?.message]).toEqual([403, `Paling banyak ${MAKS_SPJ} berkas Bukti perjalanan.`]);
+    // Hapus satu, lalu boleh unggah lagi.
+    const satu = await prisma.fileAttachment.findFirstOrThrow({ where: { module: 'PERJADIN', entityId: pj.main, documentType: 'SPJ_DOC', displayName: `Bukti ${MAKS_SPJ}.pdf` } });
+    expect((await request(app).delete(`/api/v1/reports/attachments/${satu.id}`).set(as('staff'))).status).toBe(200);
+    expect((await unggahSpj('staff', pj.main, 'Invoice hotel.pdf')).status).toBe(201);
+  });
+
+  it('12. SPJ: realisasi tidak boleh melebihi, at cost wajib bukti, empat dokumen SPJ wajib', async () => {
     const detail = await get('staff', `/${pj.main}`);
     const items = detail.body.data.items as any[];
     const isi = (fn: (i: any) => object) => ({ laporan: 'Monitoring selesai, hasil terlampir di laporan kegiatan.', items: items.map(fn) });
@@ -481,10 +607,27 @@ describe('Perjalanan dinas', () => {
     const tanpaBukti = await post('staff', `/${pj.main}/spj`, isi((i) => ({ id: i.id, realisasi: String(i.total) })));
     expect(tanpaBukti.status).toBe(400);
     expect(tanpaBukti.body.error.code).toBe('SPJ_BUKTI');
+    // Empat dokumen SPJ wajib. Bukti perjalanan sudah diunggah di 11c, sisanya belum.
+    const isiBenar = isi((i) => ({ id: i.id, realisasi: i.komponen === 'TIKET_PESAWAT' ? '1900000' : String(i.total), buktiRef: `BKT-${i.komponen}` }));
+    const tanpaDok = await post('staff', `/${pj.main}/spj`, isiBenar);
+    expect([tanpaDok.status, tanpaDok.body.error?.code, tanpaDok.body.error?.message]).toEqual([400, 'SPJ_DOKUMEN', 'Unggah dulu: Laporan perjalanan, Kuitansi uang muka, Rampung.']);
+    expect((await get('staff', `/${pj.main}`)).body.data.status).toBe('BERJALAN');
+    for (const j of ['SPJ_LAPORAN', 'SPJ_KUITANSI']) expect((await unggahSpj('staff', pj.main, `${j}.pdf`, j)).status).toBe(201);
+    const kurangSatu = await post('staff', `/${pj.main}/spj`, isiBenar);
+    expect([kurangSatu.status, kurangSatu.body.error?.message]).toEqual([400, 'Unggah dulu: Rampung.']);
+    expect((await unggahSpj('staff', pj.main, 'Rampung.pdf', 'SPJ_RAMPUNG')).status).toBe(201);
     // Tiket ternyata Rp 1.900.000, lainnya sesuai.
     const ok = await post('staff', `/${pj.main}/spj`, isi((i) => ({ id: i.id, realisasi: i.komponen === 'TIKET_PESAWAT' ? '1900000' : String(i.total), buktiRef: `BKT-${i.komponen}` })));
     expect(ok.status).toBe(200);
     expect(ok.body.data.status).toBe('SPJ_DIAJUKAN');
+    // Cek SPJ jadi tugas Bendahara di Antrean Tugas, dan notifikasinya membuka detail di menu SPJ.
+    expect(await tugas('bendahara', pj.main)).toMatchObject({ kind: 'PERJADIN', status: 'SPJ_DIAJUKAN', action: 'Cek SPJ, lalu selesaikan', link: `/pengeluaran/perjadin/spj/${pj.main}` });
+    expect(await tugas('staff', pj.main)).toBeUndefined();
+    const nb = await prisma.notification.findFirstOrThrow({ where: { entityType: 'Perjadin', entityId: pj.main, roleCode: 'BENDAHARA', title: { contains: 'menunggu dicek' } } });
+    expect(nb.targetUrl).toBe(`/pengeluaran/perjadin/spj/${pj.main}`);
+    // Setelah SPJ dikirim, bukti terkunci karena statusnya, bukan karena batas jumlah.
+    const telat = await unggahSpj('staff', pj.main, 'Telat.pdf');
+    expect([telat.status, telat.body.error?.code, telat.body.error?.message]).toEqual([403, 'ATTACHMENT_NOT_ALLOWED', 'Dokumen SPJ hanya bisa diubah saat SPJ belum dikirim atau dikembalikan Bendahara.']);
   });
 
   it('13. Bendahara menyelesaikan: sisa uang muka kembali, realisasi pos sesuai SPJ', async () => {
@@ -512,20 +655,64 @@ describe('Perjalanan dinas', () => {
     const unit = await setujuUnit(id, await susun(id));
     expect(unit.status).toBe(200);
     const total = unit.body.data.totalAmount;
+    const fmNomor = await post('fm', `/${id}/putuskan-keuangan`, { keputusan: 'SETUJU', nomorSurat: `ST/${tag}/FM` });
+    expect([fmNomor.status, fmNomor.body.error?.code]).toEqual([400, 'NOMOR_OLEH_GM']);
     expect((await post('fm', `/${id}/putuskan-keuangan`, { keputusan: 'SETUJU' })).status).toBe(200);
-    expect((await post('gm', `/${id}/putuskan-gm`, { keputusan: 'SETUJU' })).status).toBe(200);
+    // Sebelum disahkan, nomor tidak bisa diisi lewat jalur menyusul. Diisinya saat mengesahkan.
+    const dini = await request(app).put(url(`/${id}/nomor-surat`)).set(as('gm')).send({ nomorSurat: `ST/${tag}/DINI` });
+    expect([dini.status, dini.body.error?.code]).toEqual([409, 'INVALID_STATE']);
+    expect((await get('gm', `/${id}`)).body.data.actions).toMatchObject({ canGmDecide: true, canNomorSurat: false });
+    // Nomor surat GM saat mengesahkan: tidak boleh sama dengan perjalanan lain (huruf besar kecil dianggap sama).
+    const dobel = await post('gm', `/${id}/putuskan-gm`, { keputusan: 'SETUJU', nomorSurat: `st/${tag.toLowerCase()}/001a` });
+    expect([dobel.status, dobel.body.error?.code]).toEqual([409, 'NOMOR_SURAT_DIPAKAI']);
+    expect((await get('gm', `/${id}`)).body.data.status).toBe('MENUNGGU_GM');
+    const sah = await post('gm', `/${id}/putuskan-gm`, { keputusan: 'SETUJU', nomorSurat: `ST/${tag}/002` });
+    expect(sah.status).toBe(200);
+    expect(sah.body.data).toMatchObject({ status: 'MENUNGGU_PENCAIRAN', nomorSurat: `ST/${tag}/002` });
+    expect(await prisma.perjadinLog.count({ where: { perjadinId: id, aksi: 'DISETUJUI_GM', catatan: { contains: `Nomor surat tugas ST/${tag}/002` } } })).toBe(1);
+
+    const nomorPut = (pid: string, nomorSurat: string) => request(app).put(url(`/${pid}/nomor-surat`)).set(as('gm')).send({ nomorSurat });
+    // "_" bukan karakter pengganti: ST_x_001A berbeda dengan ST/x/001A milik perjalanan lain.
+    const garis = await nomorPut(id, `ST_${tag}_001A`);
+    expect([garis.status, garis.body.data?.nomorSurat]).toEqual([200, `ST_${tag}_001A`]);
+    // pj.luar (ditolak, tanpa rincian) dipinjam sebentar sebagai perjalanan kedua yang sudah disahkan.
+    const luar = await prisma.perjadin.findUniqueOrThrow({ where: { id: pj.luar }, select: { createdById: true } });
+    await prisma.perjadin.update({ where: { id: pj.luar }, data: { status: 'MENUNGGU_PENCAIRAN' } });
+    try {
+      // Dua pengisian bersamaan dengan nomor yang sama: kunci transaksi membuat hanya satu yang lolos.
+      const [a, b] = await Promise.all([nomorPut(id, `ST/${tag}/PAR`), nomorPut(pj.luar, `st/${tag}/par`)]);
+      expect([a.status, b.status].sort()).toEqual([200, 409]);
+      expect(await prisma.perjadin.count({ where: { nomorSurat: { equals: `ST/${tag}/PAR`, mode: 'insensitive' } } })).toBe(1);
+      // Pengaju tidak boleh memberi nomor surat tugasnya sendiri, sama seperti saat mengesahkan.
+      await prisma.perjadin.update({ where: { id: pj.luar }, data: { createdById: userId.gm } });
+      const sendiri = await nomorPut(pj.luar, `ST/${tag}/SENDIRI`);
+      expect([sendiri.status, sendiri.body.error?.code]).toEqual([403, 'SEPARATION_OF_DUTIES_VIOLATION']);
+      expect((await get('gm', `/${pj.luar}`)).body.data.actions.canNomorSurat).toBe(false);
+    } finally {
+      await prisma.perjadin.update({ where: { id: pj.luar }, data: { status: 'DITOLAK', nomorSurat: null, createdById: luar.createdById } });
+    }
+
     expect((await post('bendahara', `/${id}/cair`, { tanggal: `${payYear}-04-01` })).status).toBe(200);
     expect(await prisma.journalEntry.count({ where: { sourceId: id } })).toBe(0);
     const items = (await get('staff', `/${id}`)).body.data.items as any[];
+    // Talangan tidak punya kuitansi uang muka: cukup tiga dokumen SPJ.
+    const kuitansi = await unggahSpj('staff', id, 'Kuitansi.pdf', 'SPJ_KUITANSI');
+    expect([kuitansi.status, kuitansi.body.error?.message]).toEqual([403, 'Kuitansi uang muka hanya untuk perjalanan dengan uang muka.']);
+    for (const j of ['SPJ_LAPORAN', 'SPJ_RAMPUNG', 'SPJ_DOC']) expect((await unggahSpj('staff', id, `${j}.pdf`, j)).status).toBe(201);
     const spj = await post('staff', `/${id}/spj`, { laporan: 'Kegiatan selesai sesuai rencana, laporan terlampir.', items: items.map((i) => ({ id: i.id, realisasi: String(i.total), buktiRef: 'BKT-01' })) });
     expect(spj.status).toBe(200);
     expect((await post('bendahara', `/${id}/spj-kembalikan`, { note: 'Lampirkan boarding pass pulang' })).status).toBe(200);
-    expect((await post('staff', `/${id}/spj`, { laporan: 'Kegiatan selesai sesuai rencana, boarding pass dilampirkan.', items: items.map((i) => ({ id: i.id, realisasi: String(i.total), buktiRef: 'BKT-02' })) })).status).toBe(200);
+    // Laporan ketik tidak wajib lagi: laporannya berupa berkas SPJ_LAPORAN.
+    expect((await post('staff', `/${id}/spj`, { items: items.map((i) => ({ id: i.id, realisasi: String(i.total), buktiRef: 'BKT-02' })) })).status).toBe(200);
     const done = await post('bendahara', `/${id}/selesaikan`, { tanggal: `${payYear}-04-20`, bankAccountId: bankId, ref: 'TRF-GANTI-01' });
     expect(done.status).toBe(200);
     const j = await prisma.journalEntry.findFirstOrThrow({ where: { sourceId: id }, include: { lines: true } });
     expect(Number(j.lines.find((l) => l.accountCode === bankCoa)!.credit)).toBe(total);
     expect(j.lines.some((l) => l.accountCode === AKUN_UANG_MUKA)).toBe(false);
+    // Setelah selesai, nomor surat terkunci.
+    const kunci = await request(app).put(url(`/${id}/nomor-surat`)).set(as('gm')).send({ nomorSurat: `ST/${tag}/003` });
+    expect([kunci.status, kunci.body.error?.code]).toEqual([409, 'INVALID_STATE']);
+    expect((await get('gm', `/${id}`)).body.data.actions.canNomorSurat).toBe(false);
   });
 
   it('15. Dana tidak cukup: Manager Unit dan Manager Keuangan tidak bisa menyetujui', async () => {
@@ -548,6 +735,15 @@ describe('Perjalanan dinas', () => {
     const res = await post('fm', `/${id}/putuskan-keuangan`, { keputusan: 'SETUJU' });
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('PERJADIN_EXCEEDS_FUNDS');
+    // Antrean Tugas tidak membocorkan nominal ke pengaju sebelum disahkan GM PMO, juga untuk yang ditolak setelah rinciannya disusun.
+    await prisma.perjadin.update({ where: { id }, data: { status: 'DITOLAK' } });
+    try {
+      const t = await tugas('staff', id);
+      expect(t).toMatchObject({ kind: 'PERJADIN', action: 'Perbaiki lalu ajukan ulang', amount: 0 });
+      expect(Number((await prisma.perjadin.findUniqueOrThrow({ where: { id } })).totalAmount)).toBeGreaterThan(0);
+    } finally {
+      await prisma.perjadin.update({ where: { id }, data: { status: 'MENUNGGU_KEUANGAN' } });
+    }
   });
 
   it('16. Pengaturan tarif hanya Manager Keuangan; perubahan tercatat dan dipakai Susun Rincian', async () => {

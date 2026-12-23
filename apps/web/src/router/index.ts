@@ -114,7 +114,14 @@ export const router = createRouter({
         // Honorarium bulanan karyawan. Izin dicek di API (pengajuan cost, procurement, atau akuntansi).
         { path: 'pengeluaran/honorarium', name: 'pengeluaran-honorarium', component: HonorariumPage, meta: { title: 'Honorarium' } },
         // Perjalanan dinas. Izin dicek di API (pengajuan cost atau procurement).
-        { path: 'pengeluaran/perjadin', name: 'pengeluaran-perjadin', component: PerjadinPage, meta: { title: 'Perjalanan Dinas' } },
+        // Dua menu: Pengajuan (sampai dicairkan) dan SPJ (sesudahnya). Semua rute memakai komponen yang sama,
+        // jadi daftar dan filternya tetap terjaga saat kembali dari detail.
+        { path: 'pengeluaran/perjadin', name: 'pengeluaran-perjadin', component: PerjadinPage, meta: { title: 'Pengajuan Perjalanan Dinas' } },
+        { path: 'pengeluaran/perjadin/baru', name: 'pengeluaran-perjadin-baru', component: PerjadinPage, meta: { title: 'Pengajuan Perjalanan Dinas' } },
+        { path: 'pengeluaran/perjadin/spj', name: 'pengeluaran-perjadin-spj', component: PerjadinPage, meta: { title: 'SPJ Perjalanan Dinas' } },
+        { path: 'pengeluaran/perjadin/spj/:id', name: 'pengeluaran-perjadin-spj-detail', component: PerjadinPage, meta: { title: 'Detail SPJ Perjalanan Dinas' } },
+        { path: 'pengeluaran/perjadin/:id', name: 'pengeluaran-perjadin-detail', component: PerjadinPage, meta: { title: 'Detail Perjalanan Dinas' } },
+        { path: 'pengeluaran/perjadin/:id/ubah', name: 'pengeluaran-perjadin-ubah', component: PerjadinPage, meta: { title: 'Ubah Perjalanan Dinas' } },
         // FIN-58: modul Akuntansi dibuka lagi. Jurnal otomatis, buku besar, tutup buku, dan laporan keuangan.
         { path: 'laporan/keuangan', name: 'laporan-keuangan', component: FinancialStatementsPage, meta: { title: 'Laporan Keuangan', permission: 'report:view' } },
         { path: 'laporan/buku-pajak', name: 'laporan-buku-pajak', component: BukuPajakPage, meta: { title: 'Buku Pajak' } },

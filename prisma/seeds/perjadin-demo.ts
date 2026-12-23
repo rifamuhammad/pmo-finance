@@ -24,6 +24,7 @@ import { prisma } from '../../apps/api/src/shared/prisma.js';
 import { signAccessToken } from '../../apps/api/src/shared/security.js';
 import { AKUN_UANG_MUKA } from '../../apps/api/src/modules/perjadin/routes.js';
 import { DRAUK_ACTIVE_STATUSES } from '../../apps/api/src/modules/budget/drauk.js';
+import { pdfContoh } from './pdf-contoh.js';
 
 const PENANDA = '(contoh)';
 /** Kode akun Beban Perjalanan Dinas Unit Usaha di bagan akun resmi. */
@@ -323,6 +324,19 @@ async function main() {
     if (!res.ok) throw new Error(`${method} ${path} (${peran}) ${res.status}: ${json.error?.message ?? ''}`);
     return json.data;
   };
+  /** Dokumen SPJ wajib (laporan, kuitansi uang muka, rampung, bukti perjalanan) diunggah lewat API lampiran. */
+  const unggahDokSpj = async (id: string, caraBayar: string) => {
+    const jenis = ['SPJ_LAPORAN', ...(caraBayar === 'UANG_MUKA' ? ['SPJ_KUITANSI'] : []), 'SPJ_RAMPUNG', 'SPJ_DOC'];
+    const nama: Record<string, string> = { SPJ_LAPORAN: 'Laporan perjalanan', SPJ_KUITANSI: 'Kuitansi uang muka', SPJ_RAMPUNG: 'Rampung', SPJ_DOC: 'Tiket dan invoice hotel' };
+    for (const j of jenis) {
+      const res = await fetch(base.replace(/\/perjadin$/, '/reports/attachments'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token.staff}` },
+        body: JSON.stringify({ module: 'PERJADIN', entityId: id, documentType: j, fileName: `${nama[j]}.pdf`, dataUrl: pdfContoh(nama[j]) }),
+      });
+      if (!res.ok) throw new Error(`Unggah ${nama[j]} ${res.status}: ${((await res.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? ''}`);
+    }
+  };
 
   try {
     // ---- Pegawai PMO: karyawan yang tertaut ke akun staf, lalu karyawan unitnya, lalu karyawan aktif lain.
@@ -443,6 +457,7 @@ async function main() {
       if (s.spj) {
         const detail = await api('staff', 'GET', `/${id}`);
         const spj = s.spj;
+        await unggahDokSpj(id, s.caraBayar);
         await api('staff', 'POST', `/${id}/spj`, {
           laporan: spj.laporan,
           // Realisasi sama dengan yang disahkan, kecuali komponen yang lebih hemat. At cost wajib nomor bukti.

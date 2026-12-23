@@ -2075,6 +2075,9 @@ model Perjadin {
   fmApprovedAt         DateTime?
   gmApprovedByName     String?
   gmApprovedAt         DateTime?
+  /// Nomor surat tugas. Diisi manual GM PMO saat mengesahkan atau menyusul, karena persuratan belum terintegrasi.
+  /// Tidak boleh dipakai dua perjalanan (dicek di aplikasi dengan kunci transaksi).
+  nomorSurat           String?
   rejectNote           String?
   rejectedByName       String?
   advanceAmount        Decimal           @default(0) @db.Decimal(18, 2)
@@ -2101,6 +2104,7 @@ model Perjadin {
 
   @@index([budgetId, status])
   @@index([businessUnitId, status])
+  @@index([nomorSurat])
 }
 
 /// Peserta perjadin. Pegawai PMO diambil dari akunnya (kelas dari role), pihak luar diisi manual.

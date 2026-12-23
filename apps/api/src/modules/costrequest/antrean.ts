@@ -12,6 +12,7 @@ import { CR_STATUS, TRANSITIONS, type CrAction, canActAsStageRole, hasPermission
 import { STATUS as BG_STATUS } from '../blockgrant/shared.js';
 import { UNIT_STATUS } from '../budget/blockGrantAllocation.js';
 import { buildDraukSummary } from '../budget/draukSummary.js';
+import { tugasPerjadin } from '../perjadin/antrean.js';
 
 export const antreanRouter = Router();
 antreanRouter.use(requireAuth);
@@ -19,7 +20,7 @@ antreanRouter.use(requireAuth);
 type User = NonNullable<Express.Request['user']>;
 
 export interface Task {
-  kind: 'PENGAJUAN' | 'BLOCK_GRANT' | 'ALOKASI';
+  kind: 'PENGAJUAN' | 'BLOCK_GRANT' | 'ALOKASI' | 'PERJADIN';
   id: string;
   docNumber: string;
   title: string;
@@ -107,6 +108,8 @@ export async function buildQueue(user: User): Promise<Task[]> {
       tasks.push({ kind: 'ALOKASI', id: a.id, docNumber: a.budget.docNumber, title: `Alokasi dari ${a.blockGrant.code} dikembalikan unit`, unit: a.budget.businessUnit.code, amount: Number(a.amount), status: a.unitStatus, action: 'Perbaiki alokasi yang dikembalikan', since: a.updatedAt, link: `/budgets/alokasi?buka=${a.blockGrantId}` });
     }
   }
+  // Perjalanan dinas: aturan tugasnya di modul perjadin, sama dengan tombol di halaman detailnya.
+  tasks.push(...(await tugasPerjadin(user)));
   return tasks;
 }
 
