@@ -159,7 +159,7 @@ describe('FIN-24 Impor DRAUK per triwulan', () => {
     expect(empty.body.data.hasTriwulan).toBe(true);
   });
 
-  it('2b. Template RKATU KAK: unit dari Sub Kegiatan, pagu = jumlah Prognosis TW, Non Operational masuk KSU', async () => {
+  it('2b. Template RKATU KAK: unit dari Sub Kegiatan, pagu = jumlah Prognosis TW, Sekretariat Keuangan Umum dan nama lama Non Operational masuk KSU', async () => {
     const res = await request(app)
       .get(`/api/v1/budgets/drauk/template?fiscalYear=${fiscalYear}`)
       .set(as('bendahara'))
@@ -174,7 +174,7 @@ describe('FIN-24 Impor DRAUK per triwulan', () => {
     const ws = wb.getWorksheet('DRAUK')!;
     const rows: (string | number | null)[][] = [
       ['26.1.1.1.1', 'PMO UTama IT Solution', 'Proyek Implementasi Promise', '520901070100', null, 80_000_000, 160_000_000, 240_000_000, 80_000_000, 0, 0],
-      ['21.1.2.2', 'PMO UTama Non Operational', 'Honorarium Karyawan PMO', '520901050100', null, 364_386_000, 1_093_158_000, 1_093_158_000, 1_093_158_000, 1_093_158_000, 0],
+      ['21.1.2.2', 'PMO UTama Sekretariat Keuangan Umum', 'Honorarium Karyawan PMO', '520901050100', null, 364_386_000, 1_093_158_000, 1_093_158_000, 1_093_158_000, 1_093_158_000, 0],
       ['21.1.2.2', 'PMO UTama Non Operational', 'Biaya Pajak operasional', null, null, 48_000_000, 48_000_000, 48_000_000, 48_000_000, 48_000_000, 0],
     ];
     rows.forEach((v, i) => v.forEach((x, c) => c !== 4 && (ws.getCell(i + 2, c + 1).value = x)));

@@ -25,13 +25,14 @@ export const KAK_HEADERS = [
 ] as const;
 const WIDTHS = [14, 30, 60, 16, 42, 18, 18, 18, 18, 18, 14];
 
-/** Sub Kegiatan Unit RKATU per kode unit aplikasi. Non Operational dipegang KSU (honor dan BPJS semua pegawai ada di sini). */
+/** Sub Kegiatan Unit RKATU per kode unit aplikasi. Pos di luar unit bisnis ditulis
+ * Sekretariat Keuangan Umum dan dipegang KSU (honor dan BPJS semua pegawai ada di sini). Nama lama Non Operational tetap dikenali. */
 const SUB_KEGIATAN: Record<string, string> = {
   'BU-MICE': 'PMO UTama MICE',
   'BU-ITS': 'PMO UTama IT Solution',
   'BU-TCI': 'PMO UTama TCI',
   'BU-KLINIK': 'PMO UTama Klinik',
-  KSU: 'PMO UTama Non Operational',
+  KSU: 'PMO UTama Sekretariat Keuangan Umum',
 };
 
 const fill = (argb: string): ExcelJS.Fill => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
@@ -119,7 +120,7 @@ export async function buildDraukTemplate(
     [''],
     ['1. Isi sheet DRAUK mulai baris 2. Satu baris untuk satu detil dari KAK.'],
     [`2. Sub Kegiatan Unit menentukan unit pemilik anggaran: ${subs.join(', ')}.`],
-    ['   PMO UTama Non Operational masuk ke KSU, termasuk honorarium dan BPJS seluruh pegawai PMO.'],
+    ['   Pos di luar unit bisnis ditulis PMO UTama Sekretariat Keuangan Umum (KSU), termasuk honorarium dan BPJS seluruh pegawai PMO.'],
     ['3. COA diisi kode akun 12 angka dari sheet COA. Nama COA terisi otomatis.'],
     ['4. Prognosis TW I sampai TW IV diisi rupiah rencana pemakaian per triwulan:'],
     ['   TW I = Januari-Maret, TW II = April-Juni, TW III = Juli-September, TW IV = Oktober-Desember.'],
