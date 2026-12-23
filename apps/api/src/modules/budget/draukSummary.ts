@@ -60,7 +60,7 @@ async function realisasiPerBulan(db: Db, lineIds: string[], fiscalYear: number) 
   for (const p of perjadin) if (!p.realizedAmount.isZero()) add(p.budgetLineId, p.settledAt!, p.realizedAmount);
   const wanted = new Set(lineIds);
   for (const h of honors) {
-    if (wanted.has(h.honorLineId)) add(h.honorLineId, h.honorarium.paidAt!, h.bruto);
+    if (h.honorLineId && wanted.has(h.honorLineId)) add(h.honorLineId, h.honorarium.paidAt!, h.bruto);
     if (h.bpjsLineId && wanted.has(h.bpjsLineId) && !h.bpjsPmo.isZero()) add(h.bpjsLineId, h.honorarium.paidAt!, h.bpjsPmo);
   }
   return out;
