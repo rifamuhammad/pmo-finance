@@ -102,6 +102,33 @@ const filteredRows = computed(() => {
   );
 });
 
+const JOURNAL_SOURCE_LABELS: Record<string, string> = {
+  CUSTOMER_INVOICE: 'Penerbitan Invoice',
+  CUSTOMER_INVOICE_VOID: 'Pembatalan Invoice',
+  PAYMENT: 'Pembayaran Invoice',
+  PAYMENT_VOID: 'Pembatalan Pembayaran',
+  DIRECT_RECEIPT: 'Buku Harian (Langsung)',
+  DAILY_REVENUE_SETTLEMENT: 'Buku Harian (Pelunasan Invoice)',
+  DAILY_REVENUE_RECON_ADJ: 'Penyesuaian Rekonsiliasi',
+  CASH_DEPOSIT: 'Setoran Tunai',
+  REFUND: 'Pengembalian Dana',
+};
+
+function journalSourceLabel(sourceType: string): string {
+  return JOURNAL_SOURCE_LABELS[sourceType] || sourceType;
+}
+
+const filteredJournals = computed(() => {
+  const list = recapData.value?.journals || [];
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return list;
+  return list.filter((j: any) =>
+    `${j.journalNumber} ${j.sourceDocNumber || ''} ${j.description} ${journalSourceLabel(j.sourceType)}`
+      .toLowerCase()
+      .includes(q)
+  );
+});
+
 const bkuRowsWithRunning = computed(() => {
   let running = 0;
   return filteredRows.value.map((r: any) => {
@@ -350,7 +377,7 @@ onMounted(() => {
         v-model="searchQuery"
         type="search"
         class="pill-search-input"
-        placeholder="Cari kwitansi, klien, COA..."
+        :placeholder="activeSection === 'jurnal' ? 'Cari no. jurnal, dokumen, uraian...' : 'Cari kwitansi, klien, COA...'"
       />
     </div>
 
@@ -426,7 +453,7 @@ onMounted(() => {
         <div class="card-head-row">
           <div>
             <h2 class="card-title">Jurnal Buku Besar Pendapatan · {{ recapData?.period?.label }}</h2>
-            <span class="card-sub">Jurnal otomatis berimbang (Debet = Kredit) untuk seluruh penerbitan invoice, pembayaran, dan penerimaan langsung</span>
+            <span class="card-sub">Jurnal otomatis berimbang (Debet = Kredit) dari invoice, Buku Harian, penyesuaian rekonsiliasi, setoran tunai, dan pengembalian dana</span>
           </div>
         </div>
 
@@ -442,16 +469,18 @@ onMounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-if="!(recapData?.journals?.length)">
-                <td colspan="5" class="empty-cell">Belum ada jurnal penerimaan pada periode ini.</td>
+              <tr v-if="!filteredJournals.length">
+                <td colspan="5" class="empty-cell">
+                  {{ recapData?.journals?.length ? 'Tidak ada jurnal yang cocok dengan pencarian.' : 'Belum ada jurnal penerimaan pada periode ini.' }}
+                </td>
               </tr>
-              <tr v-for="j in recapData?.journals || []" :key="j.id">
+              <tr v-for="j in filteredJournals" :key="j.id">
                 <td>
                   <div class="mono-code">{{ j.journalNumber }}</div>
                   <div class="cell-sub">{{ formatDate(j.entryDate) }}</div>
                 </td>
                 <td>
-                  <span class="tag-pill info">{{ j.sourceType }}</span>
+                  <span class="tag-pill info" :title="j.sourceType">{{ journalSourceLabel(j.sourceType) }}</span>
                   <span class="unit-mini-tag">{{ $unit(j.businessUnitCode) }}</span>
                   <div class="cell-sub">{{ j.sourceDocNumber || '-' }}</div>
                 </td>

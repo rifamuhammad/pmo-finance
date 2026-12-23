@@ -2875,6 +2875,23 @@ penerimaanRouter.get('/payments/:id/proof', requirePermission('revenue:view'), a
 // ============================================================================
 // 6. SHARED HELPER FOR BUKU HARIAN & PERINCIAN PAJAK + BKU + SURAT PENARIKAN
 // ============================================================================
+/**
+ * Semua jenis jurnal yang dibuat alur Pendapatan, untuk Pembukuan > Jurnal Umum.
+ * Pelunasan invoice dari Buku Harian, penyesuaian selisih rekonsiliasi, pembatalan, dan refund
+ * ikut ditampilkan supaya Jurnal Umum sama dengan yang masuk Buku Besar.
+ */
+const REVENUE_JOURNAL_SOURCE_TYPES = [
+  'CUSTOMER_INVOICE',
+  'CUSTOMER_INVOICE_VOID',
+  'PAYMENT',
+  'PAYMENT_VOID',
+  'DIRECT_RECEIPT',
+  'DAILY_REVENUE_SETTLEMENT',
+  'DAILY_REVENUE_RECON_ADJ',
+  'CASH_DEPOSIT',
+  'REFUND',
+] as const;
+
 async function loadMonthlyBukuHarianData(params: {
   month?: string;
   businessUnitId?: string;
@@ -3460,14 +3477,14 @@ async function loadMonthlyBukuHarianData(params: {
     const jWhere: any = {
       status: 'POSTED',
       entryDate: { gte: start, lt: end },
-      sourceType: { in: ['CUSTOMER_INVOICE', 'CUSTOMER_INVOICE_VOID', 'PAYMENT', 'DIRECT_RECEIPT', 'CASH_DEPOSIT'] },
+      sourceType: { in: [...REVENUE_JOURNAL_SOURCE_TYPES] },
     };
     if (scopedUnitId) jWhere.businessUnitId = scopedUnitId;
     const jList = await prisma.journalEntry.findMany({
       where: jWhere,
       include: { businessUnit: true, lines: true },
       orderBy: [{ entryDate: 'desc' }, { createdAt: 'desc' }],
-      take: 150,
+      take: 500,
     });
     journals = jList.map((j) => ({
       id: j.id,
