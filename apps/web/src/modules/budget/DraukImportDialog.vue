@@ -2,8 +2,8 @@
 /**
  * FIN-24 Impor DRAUK. Bendahara mengisi pagu tiap unit dari file Excel DRAUK.
  * File diunggah lewat tarik-lepas atau pilih file, lalu diperiksa server (pratinjau) sebelum disimpan.
- * Template berformat RKATU (40 kolom e-Budgeting, ditambah Unit PMO dan Prognosis Januari sampai Desember) bisa diunduh
- * dari dialog ini. File RKATU dari e-Budgeting dan format Tabel Semula-Menjadi lama tetap diterima.
+ * Template berformat RKATU PMO hasil mapping COA dari KAK (11 kolom: Sub Kegiatan Unit, Detil, COA, Prognosis TW I-IV)
+ * bisa diunduh dari dialog ini. Template lama 40 kolom e-Budgeting dan format Tabel Semula-Menjadi tetap diterima.
  * Pagu adalah rencana setahun, bukan uang yang dibagi ke unit (itu Alokasi Dana).
  */
 import { ref, computed, watch } from 'vue';
@@ -38,7 +38,7 @@ interface Preview {
   /** Tahun yang tertulis di nama file, kalau ada. */
   fileYear: number | null;
   sheetName: string;
-  format: 'TEMPLATE' | 'SEMULA_MENJADI';
+  format: 'TEMPLATE' | 'SEMULA_MENJADI' | 'RKATU_KAK';
   hasUnitColumn: boolean;
   /** Ekspor RKATU mentah: unit dibaca dari Sub Kegiatan "PMO UTama ...", baris unit UT lain dilewati. */
   unitFromSubKegiatan: boolean;
@@ -230,8 +230,8 @@ watch(
 
         <div class="tpl-bar">
           <p class="hint-text">
-            Template memakai kolom yang sama dengan ekspor RKATU e-Budgeting, ditambah kolom Unit PMO dan Prognosis Januari sampai
-            Desember dalam rupiah. Prognosis TW dihitung otomatis dari bulannya. File RKATU langsung dari e-Budgeting juga bisa diunggah.
+            Satu baris untuk satu detil KAK: Sub Kegiatan Unit (unit pemiliknya), Detil, COA, dan Prognosis TW I sampai IV dalam
+            rupiah. Pagu tiap baris adalah jumlah keempat triwulannya. Template lama dari e-Budgeting juga masih bisa diunggah.
           </p>
           <button type="button" class="pill-btn-soft tpl-btn" :disabled="templateBusy" @click="downloadTemplate">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -291,7 +291,7 @@ watch(
             <span>{{ preview.totalLines }} detil · total pagu {{ formatRupiah(preview.totalPagu) }}</span>
           </div>
           <p v-if="preview.unitFromSubKegiatan" class="cell-sub">
-            File ekspor RKATU: unit dibaca dari Sub Kegiatan "PMO UTama ...".<template v-if="preview.skippedRows">
+            Unit dibaca dari Sub Kegiatan "PMO UTama ...".<template v-if="preview.skippedRows">
               {{ preview.skippedRows }} baris unit UT lain dilewati.</template>
           </p>
 
@@ -401,7 +401,7 @@ watch(
             </table>
           </div>
           <p v-if="!preview.hasTriwulan" class="warn-text">
-            File ini belum punya prognosis (kolom Prognosis Januari sampai Desember atau Prognosis TW I sampai IV). Pagu tetap bisa
+            File ini belum punya prognosis (kolom Prognosis TW I sampai IV). Pagu tetap bisa
             diimpor, tetapi rencana per triwulan kosong. Pakai template supaya prognosis ikut terisi.
           </p>
           <p v-if="!preview.periodReady" class="alk-over-text">Tahun buku FY-{{ preview.fiscalYear }} belum ada atau sudah ditutup.</p>

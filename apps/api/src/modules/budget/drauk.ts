@@ -146,7 +146,11 @@ export interface DraukLine {
 
 export interface ParsedDrauk {
   sheetName: string;
-  format: 'TEMPLATE' | 'SEMULA_MENJADI';
+  /**
+   * TEMPLATE: template lama 40 kolom ekspor e-Budgeting. SEMULA_MENJADI: format revisi lama.
+   * RKATU_KAK: template sekarang (RKATU PMO hasil mapping COA dari KAK), 11 kolom, pagu = jumlah Prognosis TW I-IV.
+   */
+  format: 'TEMPLATE' | 'SEMULA_MENJADI' | 'RKATU_KAK';
   hasUnitColumn: boolean;
   /**
    * File ekspor RKATU tanpa kolom Unit PMO: unit dibaca dari Sub Kegiatan Unit "PMO UTama ...",
@@ -214,7 +218,8 @@ export async function parseDraukXlsx(
     let headers: string[] = [];
     for (let r = 1; r <= Math.min(ws.rowCount, 15); r++) {
       const vals = (ws.getRow(r).values as ExcelJS.CellValue[]).map((v) => norm(text(cellValue(v))));
-      if (vals.includes('DETIL') && vals.includes('KELOMPOK PAGU')) {
+      // Template lama punya Kelompok Pagu; template RKATU KAK cukup Detil dan Prognosis TW.
+      if (vals.includes('DETIL') && (vals.includes('KELOMPOK PAGU') || vals.includes('PROGNOSIS TW I'))) {
         headerRow = r;
         headers = Array.from(vals, (h) => h ?? '');
         break;
@@ -268,7 +273,11 @@ export async function parseDraukXlsx(
     const monthCheckCols = MONTH_CHECK_HEADERS.map((names, i) => first([String(i + 1), ...names], col.detil));
     const hasMonthChecks = monthCheckCols.every((i) => i >= 0);
 
-    const missing = [col.harga < 0 && 'Satuan Harga', vols.length === 0 && 'Volume 1'].filter(Boolean);
+    // Template RKATU KAK: tanpa Volume dan Jumlah. Pagu baris = jumlah Prognosis TW I-IV, Harga Satuan hanya keterangan.
+    const kak = vols.length === 0 && col.jumlah < 0 && hasTwCols;
+    const missing = kak
+      ? []
+      : [col.harga < 0 && 'Satuan Harga', vols.length === 0 && 'Volume 1'].filter(Boolean);
     if (missing.length) {
       throw new AppError(
         400,
@@ -354,6 +363,61 @@ export async function parseDraukXlsx(
         });
       // Error di volume, harga, atau Jumlah sudah cukup; prognosis baris itu tidak dibandingkan lagi supaya tidak muncul error ganda.
       const nominalStart = errors.length;
+      if (kak) {
+        const twNum = twCols.map((c, i) => {
+          const n = readNum(c, TW_LABEL[i]) ?? 0;
+          if (n < 0) err(TW_LABEL[i], `${TW_LABEL[i]} tidak boleh minus.`);
+          return toCents(n < 0 ? 0 : n);
+        });
+        const pagu = twNum.reduce((a, c) => a + c, 0n);
+        if (pagu === 0n && errors.length === nominalStart) err('Prognosis TW', 'Prognosis TW I sampai IV masih kosong. Isi rupiah per triwulan.');
+        const subUnitLabelKak = fromSub ? subText.replace(PMO_SUB, '') : '';
+        const unitKak = unitLabel ? unitByAlias(unitLabel) : fromSub ? unitByAlias(subUnitLabelKak) : null;
+        if (unitLabel && !unitKak) err('Unit PMO', `Unit "${unitLabel}" tidak dikenal. Pakai salah satu: ${knownUnitLabels}.`);
+        if (fromSub && !unitKak) err('Sub Kegiatan Unit', `Sub Kegiatan "${subText.slice(0, 60)}" belum dikenali sebagai unit PMO. Contoh yang dikenal: PMO UTama IT Solution, PMO UTama Non Operational.`);
+        const coaRawKak = text(get(col.coa));
+        const coaDigitsKak = coaRawKak.replace(/\D/g, '');
+        if (coaRawKak && coaDigitsKak.length < 6) err('COA', `COA "${coaRawKak.slice(0, 30)}" tidak valid. Isi kode akun angka, contoh 520901050100.`);
+        const harga = num(get(col.harga));
+        lines.push({
+          rowNumber: r,
+          unitLabel: unitLabel || subUnitLabelKak,
+          businessUnitId: unitKak?.id ?? null,
+          kodeProgramSastra: '',
+          programSastra: '',
+          kodeIkps: text(get(col.kodeIkps)),
+          namaIkps: '',
+          kegiatanUnit: '',
+          kegiatanUnit2: '',
+          activityCode: '',
+          activityName: '',
+          kodeSubKegiatan: '',
+          subActivity: subText,
+          kodeDetil: '',
+          jumlahRevisi: null,
+          description: detilText || subText || `Pos baris ${r}`,
+          kelompokPagu: '',
+          fte: '',
+          basCode: '',
+          accountCode: coaDigitsKak.length >= 6 ? coaDigitsKak : '',
+          accountName: text(get(col.namaCoa)),
+          statusBarjas: '',
+          sumberDana: '',
+          detailSumberDana: '',
+          // Harga Satuan di template ini rata-rata per bulan, jadi volume dihitung dari pagu (jumlah bulan pelaksanaan).
+          vols: [{ vol: harga && harga > 0 ? Math.round((Number(pagu) / 100 / harga) * 100) / 100 : 1, sat: harga && harga > 0 ? 'bulan' : '' }],
+          totalVolume: harga && harga > 0 ? Math.round((Number(pagu) / 100 / harga) * 100) / 100 : 1,
+          unitPrice: harga && harga > 0 ? harga : Number(pagu) / 100,
+          semulaCents: pagu,
+          menjadiCents: 0n,
+          paguCents: pagu,
+          months: [],
+          monthCents: null,
+          twCents: twNum,
+          twSource: 'TW',
+        });
+        continue;
+      }
       const semulaVols = readVols(vols, 'Volume');
       const totalVolume = semulaVols.reduce((p, x) => p * x.vol, 1);
 
@@ -484,7 +548,7 @@ export async function parseDraukXlsx(
     }
     return {
       sheetName: ws.name,
-      format: semulaEnd >= 0 ? 'SEMULA_MENJADI' : 'TEMPLATE',
+      format: kak ? 'RKATU_KAK' : semulaEnd >= 0 ? 'SEMULA_MENJADI' : 'TEMPLATE',
       hasUnitColumn: col.unit >= 0,
       unitFromSubKegiatan: fromSub,
       skippedRows,
@@ -496,7 +560,7 @@ export async function parseDraukXlsx(
   throw new AppError(
     400,
     'INVALID_DRAUK_FORMAT',
-    'Tidak ditemukan tabel DRAUK di file ini. Kolom Detil dan Kelompok Pagu wajib ada. Pakai template dari tombol Unduh Template.'
+    'Tidak ditemukan tabel DRAUK di file ini. Kolom Sub Kegiatan Unit, Detil, dan Prognosis TW I sampai IV wajib ada. Pakai template dari tombol Unduh Template.'
   );
 }
 
@@ -622,8 +686,12 @@ draukRouter.get('/template', requirePermission('allocation:create'), async (req,
     const { fiscalYear } = z
       .object({ fiscalYear: z.coerce.number().int().min(2020).max(2100).default(new Date().getFullYear() + 1) })
       .parse(req.query);
-    const units = await prisma.businessUnit.findMany({ where: { isActive: true }, select: { code: true, name: true }, orderBy: { code: 'asc' } });
-    const buf = await buildDraukTemplate(fiscalYear, units);
+    const [units, coas] = await Promise.all([
+      prisma.businessUnit.findMany({ where: { isActive: true }, select: { code: true, name: true }, orderBy: { code: 'asc' } }),
+      // Akun beban dan belanja (kepala 5) untuk pilihan COA di template.
+      prisma.chartOfAccount.findMany({ where: { isActive: true, code: { startsWith: '5' }, isControlAccount: false }, select: { code: true, name: true }, orderBy: { code: 'asc' } }),
+    ]);
+    const buf = await buildDraukTemplate(fiscalYear, units, coas);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="Template DRAUK ${fiscalYear}.xlsx"`);
     res.send(buf);

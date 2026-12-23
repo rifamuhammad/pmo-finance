@@ -2,7 +2,7 @@
 /**
  * FIN-24 Alokasi Budget Unit, mengikuti DRAUK.
  * Dana block grant satu triwulan yang sudah dikonfirmasi GM PMO dibagi ke unit sesuai porsi pagu DRAUK.
- * DRAUK diimpor dari Excel format Tabel Semula-Menjadi. Manager Unit hanya melihat bagian unitnya,
+ * DRAUK diimpor dari Excel format RKATU PMO (mapping COA dari KAK). Manager Unit hanya melihat bagian unitnya,
  * lalu menerima alokasinya atau mengembalikannya ke Bendahara. Dana baru bisa dipakai setelah diterima.
  */
 import { ref, computed, onMounted } from 'vue';
