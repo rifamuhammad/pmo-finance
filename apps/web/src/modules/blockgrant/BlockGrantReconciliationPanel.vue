@@ -3,6 +3,8 @@
  * Block Grant di menu Rekonsiliasi Bank (workspace Pengeluaran): satu tempat untuk seluruh alurnya.
  * FIN-22: Bendahara mencatat dana block grant yang masuk ke rekening ini.
  * FIN-23: Bendahara mencocokkan block grant dengan mutasi uang masuk, lalu meminta konfirmasi GM PMO.
+ * Rekening koran diunggah dari baris block grant, dan hanya mutasi dari file itu yang jadi kandidat (23 Des 2026).
+ * Kalau dana masuk tidak sama dengan nominal, block grant tetap belum cocok: ubah dana atau tambah mutasi.
  * GM PMO mengonfirmasi atau mengembalikan dengan catatan (FIN-46: istilah Konfirmasi, bukan Setujui).
  * Tombol hanya tampilan. Hak akses dan status tetap dicek di server (docs/iterasi-1/security.md).
  */
@@ -49,10 +51,14 @@ export interface QueueItem {
   reconciledByName: string | null;
   approvalRequestedAt: string | null;
   matchedLines: MatchedLine[];
+  /** Rekening koran yang diunggah dari baris ini, dan uang masuk di dalamnya yang belum dipakai. */
+  mutasi?: { imports: { importNumber: string; periodLabel: string; fileName: string }[]; uangMasukTersedia: number; jumlahMutasiMasuk: number };
 }
 
 const props = defineProps<{ bankAccountId: string; accountLabel: string; canUpload?: boolean }>();
-const emit = defineEmits<{ (e: 'changed'): void; (e: 'upload'): void; (e: 'loaded', rows: QueueItem[]): void }>();
+const emit = defineEmits<{ (e: 'changed'): void; (e: 'upload', blockGrantId: string): void; (e: 'loaded', rows: QueueItem[]): void }>();
+const SARAN = 'Ubah dana block grant atau tambah mutasi rekening untuk memenuhi transaksi ini.';
+const UPLOAD_STATUSES = ['DRAFT', 'MENUNGGU_REKONSILIASI', 'BELUM_SESUAI'];
 
 const STATUS_LABEL: Record<string, { label: string; tone: string }> = {
   DRAFT: { label: 'Draft', tone: 'muted' },
@@ -266,6 +272,8 @@ const selectedTotal = computed(() =>
 const selisih = computed(() => (matchTarget.value ? (cents(selectedTotal.value) - cents(matchTarget.value.amount)) / 100 : 0));
 const hasSuggestion = computed(() => candidates.value.some((c) => c.suggested));
 const canSaveSesuai = computed(() => selectedLineIds.value.length > 0 && selisih.value === 0);
+/** Uang masuk di file terkait tidak cukup menutup nominal, meskipun semua dipilih. */
+const totalKandidat = computed(() => candidates.value.reduce((sum, c) => sum + cents(c.amount), 0) / 100);
 
 async function openMatch(row: QueueItem) {
   matchTarget.value = row;
@@ -319,9 +327,17 @@ async function saveAndSend() {
   await afterChange();
 }
 
-function goUpload() {
+/** Unggah rekening koran untuk block grant tertentu. File itu terkait ke block grant ini saja. */
+function goUpload(row?: QueueItem | null) {
+  const target = row ?? matchTarget.value;
   matchOpen.value = false;
-  emit('upload');
+  if (target) emit('upload', target.id);
+}
+/** Dari dialog cocokkan: ubah dana block grant supaya sama dengan yang masuk. */
+function editFromMatch() {
+  const target = matchTarget.value;
+  matchOpen.value = false;
+  if (target) openEdit(target);
 }
 
 // ---------- Catatan: Belum Sesuai / Kembalikan ----------
@@ -511,8 +527,16 @@ defineExpose({ reload: loadQueue });
               Mutasi <span class="mono-code">{{ l.referenceNo }}</span> &middot; {{ formatRupiah(l.amount) }}
             </div>
           </template>
-          <div v-else class="cell-sub">Belum dicocokkan</div>
+          <template v-else>
+            <div v-if="row.mutasi?.imports.length" class="cell-sub">
+              Rekening koran: {{ row.mutasi.imports.map((i) => i.periodLabel || i.importNumber).join(', ') }} &middot;
+              uang masuk {{ formatRupiah(row.mutasi.uangMasukTersedia) }}
+            </div>
+            <div v-else-if="UPLOAD_STATUSES.includes(row.status)" class="cell-sub">Belum ada rekening koran untuk block grant ini</div>
+            <div v-else class="cell-sub">Belum dicocokkan</div>
+          </template>
           <div v-if="row.status === 'BELUM_SESUAI' && row.mismatchNote" class="note-line warn">{{ row.mismatchNote }}</div>
+          <div v-if="row.status === 'BELUM_SESUAI'" class="note-line warn">{{ SARAN }}</div>
           <div v-if="row.status === 'MENUNGGU_REKONSILIASI' && row.returnNote" class="note-line danger">
             Dikembalikan GM PMO: {{ row.returnNote }}
           </div>
@@ -523,10 +547,12 @@ defineExpose({ reload: loadQueue });
         <div class="bg-cell bg-cell-actions">
           <template v-if="canCreate && row.status === 'DRAFT'">
             <button type="button" class="mini-action-btn soft" @click="openEdit(row)">Ubah</button>
+            <button v-if="canUpload && canReconcile" type="button" class="mini-action-btn soft" @click="goUpload(row)">Unggah Mutasi</button>
             <button type="button" class="mini-action-btn navy" @click="submitDraft(row)">Ajukan</button>
           </template>
           <template v-else-if="canReconcile && (row.status === 'MENUNGGU_REKONSILIASI' || row.status === 'BELUM_SESUAI')">
             <button v-if="canCreate && row.canEdit" type="button" class="mini-action-btn soft" @click="openEdit(row)">Ubah</button>
+            <button v-if="canUpload" type="button" class="mini-action-btn soft" @click="goUpload(row)">Unggah Mutasi</button>
             <button type="button" class="mini-action-btn navy" @click="openMatch(row)">Cocokkan</button>
           </template>
           <template v-else-if="canReconcile && row.status === 'SESUAI'">
@@ -685,13 +711,14 @@ defineExpose({ reload: loadQueue });
         <div v-if="!candidatesLoading && candidates.length > 0 && !hasSuggestion" class="next-box">
           <div>
             <strong>Belum ada mutasi masuk sebesar {{ formatRupiah(matchTarget.amount) }}.</strong>
-            <span>Biasanya karena rekening koran yang memuat tanggal dana ini masuk belum diupload.</span>
+            <span>Biasanya karena rekening koran yang memuat tanggal dana ini masuk belum diunggah untuk block grant ini.</span>
           </div>
-          <button v-if="canUpload" type="button" class="pill-btn-navy" @click="goUpload">Upload Rekening Koran</button>
+          <button v-if="canUpload" type="button" class="pill-btn-navy" @click="goUpload()">Unggah Mutasi</button>
         </div>
 
         <p class="hint-text">
-          Pilih mutasi uang masuk untuk block grant ini. Bila dananya masuk bertahap, pilih semua mutasinya.
+          Mutasi di bawah hanya dari rekening koran yang diunggah untuk block grant ini.
+          Pilih mutasi uang masuknya. Bila dananya masuk bertahap, pilih semua mutasinya.
           Mutasi dengan nominal sama dan tanggal terdekat ditandai <strong>Disarankan</strong>.
         </p>
 
@@ -713,9 +740,9 @@ defineExpose({ reload: loadQueue });
               <tr v-else-if="candidates.length === 0">
                 <td colspan="5" class="empty-cell">
                   <div class="empty-next">
-                    <strong>Belum ada mutasi uang masuk di rekening ini.</strong>
-                    <span>Upload rekening koran BTN yang memuat tanggal dana ini masuk, lalu cocokkan lagi.</span>
-                    <button v-if="canUpload" type="button" class="pill-btn-navy" @click="goUpload">Upload Rekening Koran</button>
+                    <strong>Belum ada mutasi uang masuk untuk block grant ini.</strong>
+                    <span>Unggah rekening koran yang memuat tanggal dana ini masuk dari tombol di bawah, lalu cocokkan lagi.</span>
+                    <button v-if="canUpload" type="button" class="pill-btn-navy" @click="goUpload()">Unggah Mutasi</button>
                   </div>
                 </td>
               </tr>
@@ -755,10 +782,24 @@ defineExpose({ reload: loadQueue });
           </div>
         </div>
 
+        <div v-if="!candidatesLoading && candidates.length > 0 && !canSaveSesuai && (selectedLineIds.length > 0 || totalKandidat < matchTarget.amount)" class="next-box warn-box" role="alert">
+          <div>
+            <strong>
+              <template v-if="selectedLineIds.length && selisih !== 0">Mutasi yang dipilih {{ selisih < 0 ? 'kurang' : 'lebih' }} {{ formatRupiah(Math.abs(selisih)) }} dari dana block grant.</template>
+              <template v-else>Seluruh uang masuk di rekening koran ini baru {{ formatRupiah(totalKandidat) }} dari {{ formatRupiah(matchTarget.amount) }}.</template>
+            </strong>
+            <span>{{ SARAN }}</span>
+          </div>
+          <div class="warn-actions">
+            <button v-if="canCreate && matchTarget.canEdit" type="button" class="pill-btn-soft" @click="editFromMatch">Ubah Dana</button>
+            <button v-if="canUpload" type="button" class="pill-btn-navy" @click="goUpload()">Tambah Mutasi</button>
+          </div>
+        </div>
+
         <p class="hint-text">
           <template v-if="canSaveSesuai">Nominal sudah sama. Setelah dikirim, GM PMO mendapat notifikasi untuk mengonfirmasi.</template>
           <template v-else-if="candidates.length > 0">
-            Kalau nominalnya memang tidak sama dengan mutasi mana pun, tandai Belum Sesuai dan tulis alasannya.
+            Kalau dananya memang belum lengkap, tandai Belum Sesuai dan tulis alasannya. Block grant tetap belum cocok sampai dana atau mutasinya dilengkapi.
           </template>
           <template v-else>Kalau dananya belum masuk ke rekening, tandai Belum Sesuai dan tulis alasannya.</template>
         </p>
@@ -1033,6 +1074,7 @@ defineExpose({ reload: loadQueue });
 .next-box > div { display: flex; flex-direction: column; gap: 2px; }
 .next-box strong { color: #92400e; font-weight: 600; }
 .next-box .pill-btn-navy { flex: none; }
+.warn-actions { display: flex; gap: 8px; flex: none; }
 .empty-next { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .empty-next strong { color: #111827; font-weight: 600; }
 .empty-next .pill-btn-navy { margin-top: 6px; }
