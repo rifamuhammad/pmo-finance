@@ -2,20 +2,22 @@
 /**
  * Master Karyawan untuk honorarium: gaji, unit, kelompok pos DRAUK, dan kontrak. Hanya Manager Keuangan yang mengubah.
  * Juga sumber peserta perjalanan dinas, dan tempat menautkan akun login milik karyawan.
+ * Banyak karyawan sekaligus lewat Impor Excel: template berisi data sekarang, NIP sebagai kunci.
  * Server tetap memeriksa. Aturan hitung (pajak, BPJS) ada di halaman Pengaturan.
  */
 import { ref, computed, onMounted } from 'vue';
-import { api, ApiClientError } from '../../services/api';
+import { api, ApiClientError, downloadApiBlob } from '../../services/api';
 import { formatRupiah, formatDate } from '../../utils/format';
 import ModalDialog from '../../components/ModalDialog.vue';
 import AlertBanner from '../../components/AlertBanner.vue';
 import StateBanner from '../../components/StateBanner.vue';
 import SearchSelect from '../../components/SearchSelect.vue';
 
+/** Gaji, NIK, NPWP, dan rekening kosong (null) untuk yang bukan bagian keuangan, misalnya HRD. */
 interface Employee {
   id: string;
   nip: string;
-  nik: string;
+  nik: string | null;
   fullName: string;
   absenName: string | null;
   businessUnitId: string | null;
@@ -25,11 +27,11 @@ interface Employee {
   employmentStatus: string;
   joinDate: string;
   exitDate: string | null;
-  gaji: number;
+  gaji: number | null;
   honorGroup: string;
   ikutBpjs: boolean;
   status: string;
-  bankName: string;
+  bankName: string | null;
   bankAccountNo: string | null;
   npwp: string | null;
   noKontrak: string | null;
@@ -61,6 +63,7 @@ const notice = ref('');
 // ---------------- Karyawan ----------------
 const rows = ref<Employee[]>([]);
 const canManage = ref(false);
+const lihatGaji = ref(false);
 const units = ref<Unit[]>([]);
 const akun = ref<Akun[]>([]);
 const search = ref('');
@@ -136,7 +139,7 @@ function openForm(e?: Employee) {
   form.value = e
     ? {
         nip: e.nip,
-        nik: e.nik,
+        nik: e.nik ?? '',
         fullName: e.fullName,
         businessUnitId: e.businessUnitId ?? '',
         department: e.department,
@@ -144,12 +147,12 @@ function openForm(e?: Employee) {
         employmentStatus: e.employmentStatus,
         joinDate: e.joinDate,
         exitDate: e.exitDate ?? '',
-        gaji: e.gaji,
+        gaji: e.gaji ?? 0,
         honorGroup: e.honorGroup,
         ikutBpjs: e.ikutBpjs,
         status: e.status,
         userId: e.userId ?? '',
-        bankName: e.bankName,
+        bankName: e.bankName ?? '',
         bankAccountNo: e.bankAccountNo ?? '',
         npwp: e.npwp ?? '',
         noKontrak: e.noKontrak ?? '',
@@ -204,9 +207,10 @@ async function saveEmployee() {
 }
 
 async function loadKaryawan() {
-  const res = await api.get<{ rows: Employee[]; canManage: boolean; units: Unit[]; akun: Akun[] }>('/honorarium/karyawan');
+  const res = await api.get<{ rows: Employee[]; canManage: boolean; lihatGaji: boolean; units: Unit[]; akun: Akun[] }>('/honorarium/karyawan');
   rows.value = res.data.rows;
   canManage.value = res.data.canManage;
+  lihatGaji.value = Boolean(res.data.lihatGaji);
   units.value = res.data.units;
   akun.value = res.data.akun;
 }
@@ -229,6 +233,110 @@ async function load() {
   }
 }
 onMounted(load);
+
+// ---------------- Impor Excel ----------------
+interface BarisImpor {
+  baris: number;
+  nip: string;
+  fullName: string;
+  unit: string | null;
+  gaji: number | null;
+  aksi: 'BARU' | 'UBAH' | 'SAMA' | 'SALAH';
+  perubahan: string[];
+  errors: string[];
+}
+interface Ringkasan { baru: number; ubah: number; sama: number; salah: number }
+const imporOpen = ref(false);
+const imporBusy = ref(false);
+const imporFile = ref<{ name: string; base64: string } | null>(null);
+const imporRows = ref<BarisImpor[]>([]);
+const imporErrors = ref<string[]>([]);
+const ringkasan = ref<Ringkasan | null>(null);
+const AKSI: Record<BarisImpor['aksi'], { label: string; tone: string }> = {
+  BARU: { label: 'Baru', tone: 'tone-info' },
+  UBAH: { label: 'Diubah', tone: 'tone-warn' },
+  SAMA: { label: 'Tidak berubah', tone: 'tone-neutral' },
+  SALAH: { label: 'Perlu diperbaiki', tone: 'tone-bad' },
+};
+/** Baris yang perlu dilihat: salah dulu, lalu baru dan diubah. Baris yang sama tidak ditampilkan. */
+const imporTampil = computed(() => {
+  const order = { SALAH: 0, BARU: 1, UBAH: 2, SAMA: 3 };
+  return imporRows.value.filter((r) => r.aksi !== 'SAMA').sort((a, b) => order[a.aksi] - order[b.aksi] || a.baris - b.baris);
+});
+const akanDisimpan = computed(() => (ringkasan.value ? ringkasan.value.baru + ringkasan.value.ubah : 0));
+const bisaSimpan = computed(() => Boolean(imporFile.value && ringkasan.value && ringkasan.value.salah === 0 && akanDisimpan.value > 0 && !imporErrors.value.length));
+
+function openImpor() {
+  imporFile.value = null;
+  imporRows.value = [];
+  imporErrors.value = [];
+  ringkasan.value = null;
+  imporOpen.value = true;
+}
+async function unduhTemplate() {
+  try {
+    await downloadApiBlob('/honorarium/karyawan/template', 'Template Karyawan.xlsx');
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : 'Gagal mengunduh template.';
+  }
+}
+function bacaBase64(f: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+    reader.onerror = () => reject(new Error(`${f.name} tidak bisa dibaca.`));
+    reader.readAsDataURL(f);
+  });
+}
+async function kirimImpor(simpan: boolean) {
+  const res = await api.post<{ rows: BarisImpor[]; errors: string[]; ringkasan: Ringkasan; disimpan: boolean }>('/honorarium/karyawan/impor', {
+    fileName: imporFile.value!.name,
+    contentBase64: imporFile.value!.base64,
+    simpan,
+  });
+  imporRows.value = res.data.rows;
+  imporErrors.value = res.data.errors;
+  ringkasan.value = res.data.ringkasan;
+  return res.data;
+}
+async function pilihFileImpor(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  imporRows.value = [];
+  imporErrors.value = [];
+  ringkasan.value = null;
+  imporFile.value = null;
+  if (file.size > 1024 * 1024) {
+    imporErrors.value = ['Ukuran file lebih dari 1 MB.'];
+    return;
+  }
+  imporBusy.value = true;
+  try {
+    imporFile.value = { name: file.name, base64: await bacaBase64(file) };
+    await kirimImpor(false);
+  } catch (err) {
+    imporErrors.value = [errMsg(err, 'Gagal membaca file.')];
+  } finally {
+    imporBusy.value = false;
+  }
+}
+async function simpanImpor() {
+  if (!bisaSimpan.value) return;
+  imporBusy.value = true;
+  try {
+    const out = await kirimImpor(true);
+    const r = out.ringkasan;
+    notice.value = `Impor selesai: ${r.baru} karyawan baru ditambahkan, ${r.ubah} diperbarui, ${r.sama} tidak berubah.`;
+    imporOpen.value = false;
+    await loadKaryawan();
+  } catch (err) {
+    imporErrors.value = [errMsg(err, 'Gagal menyimpan impor.')];
+  } finally {
+    imporBusy.value = false;
+  }
+}
 </script>
 
 <template>
@@ -240,6 +348,7 @@ onMounted(load);
       </div>
       <div class="header-actions">
         <button type="button" class="ghost-btn" :disabled="loading" @click="load"><i class="pi pi-refresh" :class="{ 'pi-spin': loading }"></i> Muat Ulang</button>
+        <button v-if="canManage" type="button" class="ghost-btn" @click="openImpor"><i class="pi pi-file-excel"></i> Impor Excel</button>
         <button v-if="canManage" type="button" class="primary-btn" @click="openForm()"><i class="pi pi-plus"></i> Tambah Karyawan</button>
       </div>
     </section>
@@ -260,12 +369,12 @@ onMounted(load);
           <input v-model="search" type="search" class="search-input" maxlength="100" placeholder="Cari nama, NIP, jabatan, atau unit" aria-label="Cari karyawan" />
         </div>
       </div>
-      <p v-if="!canManage" class="hint-text"><i class="pi pi-lock"></i> Hanya Manager Keuangan yang bisa menambah atau mengubah data karyawan.</p>
+      <p v-if="!canManage" class="hint-text"><i class="pi pi-lock"></i> Hanya Manager Keuangan yang bisa menambah atau mengubah data karyawan.<template v-if="!lihatGaji"> Gaji hanya terlihat oleh bagian keuangan.</template></p>
       <StateBanner v-if="filtered.length === 0" state="empty" title="Belum Ada Karyawan" message="Tambahkan karyawan supaya file absen bisa dicocokkan." />
       <div v-else class="table-wrap">
         <table class="clean-products-table">
           <thead>
-            <tr><th>Nama</th><th>Unit</th><th>Kelompok</th><th>Kontrak</th><th>Masuk</th><th class="col-price">Gaji</th><th>BPJS</th><th>Status</th><th></th></tr>
+            <tr><th>Nama</th><th>Unit</th><th>Kelompok</th><th>Kontrak</th><th>Masuk</th><th v-if="lihatGaji" class="col-price">Gaji</th><th>BPJS</th><th>Status</th><th></th></tr>
           </thead>
           <tbody>
             <tr v-for="e in filtered" :key="e.id" class="unit-row">
@@ -279,7 +388,7 @@ onMounted(load);
               <td>{{ kelompokLabel(e.honorGroup) }}</td>
               <td>{{ e.noKontrak || '-' }}<div v-if="e.kontrakAkhir" class="cell-sub">s.d. {{ formatDate(e.kontrakAkhir) }}</div></td>
               <td>{{ formatDate(e.joinDate) }}<div v-if="e.exitDate" class="cell-sub">Keluar {{ formatDate(e.exitDate) }}</div></td>
-              <td class="col-price"><strong>{{ formatRupiah(e.gaji) }}</strong></td>
+              <td v-if="lihatGaji" class="col-price"><strong>{{ formatRupiah(e.gaji ?? 0) }}</strong></td>
               <td>{{ e.ikutBpjs ? 'Ikut' : 'Tidak' }}</td>
               <td><span class="tag" :class="e.status === 'RESIGNED' ? 'tone-neutral' : 'tone-ok'">{{ STATUS.find((s) => s.value === e.status)?.label ?? e.status }}</span></td>
               <td><button v-if="canManage" type="button" class="ghost-btn small" @click="openForm(e)"><i class="pi pi-pencil"></i> Ubah</button></td>
@@ -335,6 +444,68 @@ onMounted(load);
             <span class="spacer"></span>
             <button type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="formBusy" @click="formOpen = false">Batal</button>
             <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="formBusy" @click="saveEmployee"><i class="pi pi-save"></i> Simpan</button>
+          </div>
+        </div>
+      </div>
+    </ModalDialog>
+
+    <ModalDialog :open="imporOpen" title="Impor Karyawan dari Excel" maxWidth="900px" @close="imporBusy || (imporOpen = false)">
+      <div class="hnr-modal">
+        <ol class="impor-steps">
+          <li>
+            Unduh template. Isinya data karyawan yang terdaftar sekarang.
+            <button type="button" class="ghost-btn small" @click="unduhTemplate"><i class="pi pi-download"></i> Unduh Template</button>
+          </li>
+          <li>Ubah baris yang perlu, atau tambah karyawan baru di baris paling bawah. Karyawan dikenali dari NIP, jadi jangan ubah NIP karyawan lama.</li>
+          <li>Unggah filenya, periksa hasilnya, lalu simpan.</li>
+        </ol>
+        <div class="field">
+          <label class="form-label" for="k-impor">File Excel (.xlsx)</label>
+          <input id="k-impor" type="file" class="form-input" :disabled="imporBusy" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" @change="pilihFileImpor" />
+          <small class="cell-sub">{{ imporBusy ? 'Memeriksa file...' : imporFile ? imporFile.name : 'Maksimal 1 MB dan 500 karyawan.' }}</small>
+        </div>
+
+        <AlertBanner v-for="(m, i) in imporErrors" :key="i" variant="danger" title="Tidak bisa diimpor" :message="m" />
+
+        <template v-if="ringkasan">
+          <div class="impor-chips">
+            <span class="tag tone-info">{{ ringkasan.baru }} baru</span>
+            <span class="tag tone-warn">{{ ringkasan.ubah }} diubah</span>
+            <span class="tag tone-neutral">{{ ringkasan.sama }} tidak berubah</span>
+            <span v-if="ringkasan.salah" class="tag tone-bad">{{ ringkasan.salah }} perlu diperbaiki</span>
+          </div>
+          <p v-if="ringkasan.salah" class="hint-text"><i class="pi pi-info-circle"></i> Perbaiki baris yang salah di file, lalu unggah ulang. Tidak ada data yang disimpan sebelum semua baris benar.</p>
+          <p v-else-if="!akanDisimpan" class="hint-text"><i class="pi pi-info-circle"></i> Semua data di file sama dengan data sekarang. Tidak ada yang perlu disimpan.</p>
+          <div v-if="imporTampil.length" class="table-wrap impor-table">
+            <table class="clean-products-table">
+              <thead>
+                <tr><th>Baris</th><th>Karyawan</th><th>Unit</th><th class="col-price">Gaji</th><th>Hasil</th><th>Keterangan</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in imporTampil" :key="r.baris">
+                  <td>{{ r.baris }}</td>
+                  <td><strong>{{ r.fullName || '-' }}</strong><div class="cell-sub">{{ r.nip || 'Tanpa NIP' }}</div></td>
+                  <td>{{ r.unit ? $unit(r.unit) : '-' }}</td>
+                  <td class="col-price">{{ r.gaji !== null ? formatRupiah(r.gaji) : '-' }}</td>
+                  <td><span class="tag" :class="AKSI[r.aksi].tone">{{ AKSI[r.aksi].label }}</span></td>
+                  <td>
+                    <ul v-if="r.errors.length" class="impor-errors"><li v-for="(m, i) in r.errors" :key="i">{{ m }}</li></ul>
+                    <span v-else-if="r.perubahan.length" class="cell-sub">{{ r.perubahan.join(', ') }}</span>
+                    <span v-else class="cell-sub">Karyawan baru</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+
+        <div class="drawer-foot modal-foot">
+          <div class="drawer-actions-bar">
+            <span class="spacer"></span>
+            <button type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="imporBusy" @click="imporOpen = false">Batal</button>
+            <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="imporBusy || !bisaSimpan" @click="simpanImpor">
+              <i class="pi pi-save"></i> {{ akanDisimpan ? `Simpan ${akanDisimpan} Karyawan` : 'Simpan' }}
+            </button>
           </div>
         </div>
       </div>
@@ -603,6 +774,11 @@ onMounted(load);
   .drawer-kpi-grid.four { grid-template-columns: 1fr 1fr; }
 }
 .hnr-modal { display: flex; flex-direction: column; gap: 14px; }
+.impor-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; color: #374151; }
+.impor-steps li .ghost-btn { margin-left: 8px; vertical-align: middle; }
+.impor-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.impor-table { max-height: 360px; overflow: auto; }
+.impor-errors { margin: 0; padding-left: 16px; font-size: 12px; color: #991b1b; }
 /* Isi popup punya padding bawah 24px: footer ditarik ke tepi bawah supaya isian tidak kelihatan di bawahnya. */
 .modal-foot { position: sticky; bottom: -24px; z-index: 2; margin-bottom: -24px; padding-bottom: 24px; background: #fff; border-top: 1px solid #e2e8f0; padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
 .req { color: #dc2626; font-weight: 700; }

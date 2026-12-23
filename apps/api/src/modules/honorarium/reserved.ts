@@ -3,7 +3,7 @@ import { prisma } from '../../shared/prisma.js';
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
-/** Status honorarium yang dananya sedang dipesan: sudah disetujui Manager Keuangan, belum disahkan GM PMO. */
+/** Status honorarium yang dananya sedang dipesan: sudah disahkan Manager Keuangan, belum di-ACC GM PMO. */
 export const HONOR_RESERVING_STATUSES = ['MENUNGGU_GM'];
 
 /**
@@ -22,7 +22,8 @@ export async function honorReservedRows(db: Db, filter: { budgetId?: string; lin
   if (lines.length === 0) return [];
   const rows: { budgetLineId: string; totalAmount: Prisma.Decimal }[] = [];
   for (const l of lines) {
-    rows.push({ budgetLineId: l.honorLineId, totalAmount: l.bruto });
+    // Pos selalu terisi sejak diusulkan Bendahara; baris tanpa pos tidak memesan dana.
+    if (l.honorLineId) rows.push({ budgetLineId: l.honorLineId, totalAmount: l.bruto });
     if (l.bpjsLineId && !l.bpjsPmo.isZero()) rows.push({ budgetLineId: l.bpjsLineId, totalAmount: l.bpjsPmo });
   }
   let ids: Set<string>;
