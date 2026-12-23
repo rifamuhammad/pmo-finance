@@ -11,7 +11,11 @@ import { draukForYear } from './drauk.js';
 
 /**
  * FIN-24 Alokasi Budget Unit, mengikuti DRAUK.
- * Dana block grant satu triwulan yang sudah dikonfirmasi GM PMO dibagi ke unit sesuai porsi pagu DRAUK tiap unit.
+ * Dana block grant satu triwulan yang sudah dikonfirmasi GM PMO dibagi ke unit mengikuti Prognosis TW di DRAUK (RKATU).
+ * Contoh: block grant "Triwulan 1" diusulkan sebesar Prognosis TW I tiap unit. Kalau dana kurang dari total prognosis,
+ * dibagi sebanding prognosisnya. Kekurangan triwulan sebelumnya ikut ditagihkan di triwulan berikutnya, karena target
+ * dihitung kumulatif (TW I sampai triwulan ini, dikurangi yang sudah diterima). Block grant tanpa triwulan (misalnya
+ * "Tambahan") atau DRAUK tanpa prognosis memakai porsi pagu setahun.
  * Aplikasi menghitung usulan, Bendahara boleh menyesuaikan, dengan tiga batas:
  *   1. total alokasi satu block grant <= dana block grant;
  *   2. total dana yang diterima satu unit dalam setahun <= pagu DRAUK unit itu;
@@ -73,23 +77,61 @@ export function proposeByDrauk(danaCents: bigint, units: { key: string; paguCent
   return result;
 }
 
-async function buildSummary(db: Db, bg: { id: string; code: string; fiscalYear: number; amount: Prisma.Decimal }) {
+/** Triwulan dari nama tahap block grant: "Triwulan 1", "TW II", "Q3", "Termin 4". Null kalau tidak ada. */
+export function quarterOfStage(stage: string): 1 | 2 | 3 | 4 | null {
+  const m = /(?:triwulan|tw|q|termin|tahap)\s*-?\s*(IV|I{1,3}|[1-4])\b/i.exec(stage);
+  if (!m) return null;
+  const v = m[1].toUpperCase();
+  const n = ({ I: 1, II: 2, III: 3, IV: 4 } as Record<string, number>)[v] ?? Number(v);
+  return n >= 1 && n <= 4 ? (n as 1 | 2 | 3 | 4) : null;
+}
+
+async function buildSummary(db: Db, bg: { id: string; code: string; fiscalYear: number; amount: Prisma.Decimal; stage: string }) {
   const drauks = await draukForYear(db, bg.fiscalYear);
   const danaCents = toCents(bg.amount);
+  const quarter = quarterOfStage(bg.stage);
+  // Prognosis TW I-IV tiap DRAUK, dijumlah dari pos-posnya (hasil impor RKATU).
+  const tw = await db.budgetLine.groupBy({
+    by: ['budgetId'],
+    where: { budgetId: { in: drauks.map((d) => d.id) } },
+    _sum: { prognosisTw1: true, prognosisTw2: true, prognosisTw3: true, prognosisTw4: true },
+  });
+  const twOf = new Map(
+    tw.map((t) => [
+      t.budgetId,
+      [t._sum.prognosisTw1, t._sum.prognosisTw2, t._sum.prognosisTw3, t._sum.prognosisTw4].map((x) => (x ? toCents(x) : 0n)),
+    ])
+  );
+  const hasPrognosis = [...twOf.values()].some((xs) => xs.some((x) => x > 0n));
+  const basis: 'PROGNOSIS_TW' | 'PAGU' = quarter && hasPrognosis ? 'PROGNOSIS_TW' : 'PAGU';
   const units = drauks.map((d) => {
     const paguCents = toCents(d.totalAllocated);
     const thisAlloc = d.allocations.find((a) => a.blockGrantId === bg.id);
     const otherCents = sumCents(d.allocations.filter((a) => a.blockGrantId !== bg.id));
     const usedCents = toCents(d.totalCommitted) + toCents(d.totalActual);
-    return { d, paguCents, thisAlloc, otherCents, usedCents, roomCents: paguCents - otherCents };
+    const twCents = twOf.get(d.id) ?? [0n, 0n, 0n, 0n];
+    const prognosisCents = quarter ? twCents[quarter - 1] : 0n;
+    // Target kumulatif: prognosis TW I sampai triwulan ini, dikurangi dana block grant lain yang sudah dibagi ke unit.
+    const cumulative = quarter ? twCents.slice(0, quarter).reduce((a, b) => a + b, 0n) : 0n;
+    const targetCents = cumulative > otherCents ? cumulative - otherCents : 0n;
+    return { d, paguCents, thisAlloc, otherCents, usedCents, roomCents: paguCents - otherCents, prognosisCents, targetCents };
   });
   const totalPaguCents = units.reduce((s, u) => s + u.paguCents, 0n);
-  const proposal = proposeByDrauk(
-    danaCents,
-    units.map((u) => ({ key: u.d.id, paguCents: u.paguCents, roomCents: u.roomCents > 0n ? u.roomCents : 0n }))
-  );
+  const room = (u: (typeof units)[number]) => (u.roomCents > 0n ? u.roomCents : 0n);
+  const proposal =
+    basis === 'PROGNOSIS_TW'
+      ? // Dana dibagi sebanding target, dan tiap unit paling banyak sebesar targetnya. Sisa dana tidak dibagi otomatis.
+        proposeByDrauk(
+          danaCents,
+          units.map((u) => ({ key: u.d.id, paguCents: u.targetCents, roomCents: u.targetCents < room(u) ? u.targetCents : room(u) }))
+        )
+      : proposeByDrauk(
+          danaCents,
+          units.map((u) => ({ key: u.d.id, paguCents: u.paguCents, roomCents: room(u) }))
+        );
+  const totalTargetCents = units.reduce((s, u) => s + u.targetCents, 0n);
   const allocatedCents = units.reduce((s, u) => s + (u.thisAlloc ? toCents(u.thisAlloc.amount) : 0n), 0n);
-  return { drauks, units, totalPaguCents, proposal, danaCents, allocatedCents };
+  return { drauks, units, totalPaguCents, proposal, danaCents, allocatedCents, quarter, basis, totalTargetCents };
 }
 
 const money = (c: bigint) => Number(fromCents(c));
@@ -131,6 +173,9 @@ blockGrantAllocationRouter.get('/', requirePermission('allocation:view'), async 
           receivedOther: money(u.otherCents),
           room: money(u.roomCents > 0n ? u.roomCents : 0n),
           used: money(u.usedCents),
+          // Prognosis triwulan block grant ini menurut DRAUK, dan target setelah memperhitungkan triwulan sebelumnya.
+          prognosisTw: s.quarter ? money(u.prognosisCents) : null,
+          target: s.basis === 'PROGNOSIS_TW' ? money(u.targetCents) : null,
           proposed: money(s.proposal.get(u.d.id) ?? 0n),
           allocated: u.thisAlloc ? toNumber(u.thisAlloc.amount) : null,
           allocationId: u.thisAlloc?.id ?? null,
@@ -150,6 +195,9 @@ blockGrantAllocationRouter.get('/', requirePermission('allocation:view'), async 
         code: g.code,
         fiscalYear: g.fiscalYear,
         stage: g.stage,
+        quarter: s.quarter,
+        basis: s.basis,
+        totalTarget: unitScoped || s.basis !== 'PROGNOSIS_TW' ? null : money(s.totalTargetCents),
         receivedDate: g.receivedDate.toISOString().slice(0, 10),
         // Manager Unit hanya melihat bagian unitnya, bukan total dana PMO.
         amount: unitScoped ? null : money(s.danaCents),

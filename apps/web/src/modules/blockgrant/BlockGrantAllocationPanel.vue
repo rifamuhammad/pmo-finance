@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * FIN-24 Alokasi Budget Unit, mengikuti DRAUK.
- * Dana block grant satu triwulan yang sudah dikonfirmasi GM PMO dibagi ke unit sesuai porsi pagu DRAUK.
+ * Dana block grant satu triwulan yang sudah dikonfirmasi GM PMO dibagi ke unit mengikuti Prognosis TW di DRAUK (RKATU).
+ * Block grant tanpa triwulan, atau DRAUK tanpa prognosis, dibagi sesuai porsi pagu setahun.
  * DRAUK diimpor dari Excel format RKATU PMO (mapping COA dari KAK). Manager Unit hanya melihat bagian unitnya,
  * lalu menerima alokasinya atau mengembalikannya ke Bendahara. Dana baru bisa dipakai setelah diterima.
  */
@@ -25,6 +26,8 @@ interface UnitRow {
   receivedOther: number;
   room: number;
   used: number;
+  prognosisTw: number | null;
+  target: number | null;
   proposed: number;
   allocated: number | null;
   allocationId: string | null;
@@ -38,6 +41,9 @@ interface Source {
   code: string;
   fiscalYear: number;
   stage: string;
+  quarter: 1 | 2 | 3 | 4 | null;
+  basis: 'PROGNOSIS_TW' | 'PAGU';
+  totalTarget: number | null;
   receivedDate: string;
   amount: number | null;
   allocated: number | null;
@@ -57,6 +63,9 @@ const auth = useAuthStore();
 const canAllocate = computed(() => auth.hasPermission('allocation:create'));
 // Manager Unit tidak membagi dana: yang dia lihat hanya bagian unitnya dan status cek unitnya sendiri.
 const isUnitView = computed(() => !canAllocate.value);
+const TW_ROMAN = ['I', 'II', 'III', 'IV'];
+const twLabel = (s: Source) => (s.quarter ? `Prognosis TW ${TW_ROMAN[s.quarter - 1]}` : 'Prognosis TW');
+const byTw = (s: Source) => s.basis === 'PROGNOSIS_TW';
 
 const loading = ref(true);
 const loadError = ref('');
@@ -464,7 +473,8 @@ defineExpose({ reload: load });
           <div class="dropx-kpi-card mini kpi-grad-navy">
             <span class="kpi-label">Dana untuk Unit</span>
             <div class="kpi-value">{{ myUnit(detail)!.allocated ? formatRupiah(myUnit(detail)!.allocated!) : '-' }}</div>
-            <span class="kpi-foot">Porsi {{ myUnit(detail)!.share.toLocaleString('id-ID') }}% dari pagu DRAUK</span>
+            <span v-if="byTw(detail)" class="kpi-foot">{{ twLabel(detail) }} unit: {{ formatRupiah(myUnit(detail)!.prognosisTw ?? 0) }}</span>
+            <span v-else class="kpi-foot">Porsi {{ myUnit(detail)!.share.toLocaleString('id-ID') }}% dari pagu DRAUK</span>
           </div>
           <div class="dropx-kpi-card mini" :class="unitStateOf(detail).key === 'accepted' ? 'kpi-grad-emerald' : 'kpi-grad-amber'">
             <span class="kpi-label">Status Unit</span>
@@ -495,7 +505,10 @@ defineExpose({ reload: load });
               <i class="pi pi-sitemap text-primary"></i>
               <div>
                 <h3>{{ isUnitView ? 'Bagian Unit Anda' : 'Pembagian per Unit' }}</h3>
-                <p class="section-hint">{{ isUnitView ? 'Nominal mengikuti porsi pagu unit Anda di DRAUK. Cek lalu terima, atau kembalikan ke Bendahara dengan catatan.' : 'Bagian tiap unit mengikuti porsi pagunya di DRAUK. Manager Unit mengecek lalu menerima atau mengembalikan.' }}</p>
+                <p class="section-hint">
+                  <template v-if="byTw(detail)">{{ isUnitView ? `Nominal mengikuti ${twLabel(detail)} unit Anda di RKATU. Cek lalu terima, atau kembalikan ke Bendahara dengan catatan.` : `Bagian tiap unit mengikuti ${twLabel(detail)} di RKATU. Manager Unit mengecek lalu menerima atau mengembalikan.` }}</template>
+                  <template v-else>{{ isUnitView ? 'Nominal mengikuti porsi pagu unit Anda di DRAUK. Cek lalu terima, atau kembalikan ke Bendahara dengan catatan.' : 'Bagian tiap unit mengikuti porsi pagunya di DRAUK. Manager Unit mengecek lalu menerima atau mengembalikan.' }}</template>
+                </p>
               </div>
             </div>
           </div>
@@ -504,7 +517,7 @@ defineExpose({ reload: load });
               <thead>
                 <tr>
                   <th>Unit</th>
-                  <th class="money-col">Porsi</th>
+                  <th class="money-col">{{ byTw(detail) ? twLabel(detail) : 'Porsi' }}</th>
                   <th class="money-col">Dibagi</th>
                   <th class="money-col">Terpakai</th>
                   <th>{{ isUnitView ? 'Status' : 'Cek Manager Unit' }}</th>
@@ -516,7 +529,7 @@ defineExpose({ reload: load });
                     <strong>{{ u.businessUnit.name }}</strong>
                     <div class="cell-sub">{{ u.docNumber }}</div>
                   </td>
-                  <td class="money-col">{{ u.share.toLocaleString('id-ID') }}%</td>
+                  <td class="money-col">{{ byTw(detail) ? formatRupiah(u.prognosisTw ?? 0) : `${u.share.toLocaleString('id-ID')}%` }}</td>
                   <td class="money-col strong">{{ u.allocated !== null ? formatRupiah(u.allocated) : '-' }}</td>
                   <td class="money-col">{{ formatRupiah(u.used) }}</td>
                   <td>
@@ -548,7 +561,7 @@ defineExpose({ reload: load });
             class="btn-drawer-action btn-drawer-primary"
             @click="fromDrawer(() => openAllocate(detail!))"
           >
-            <i class="pi pi-share-alt"></i> {{ detail.isAllocated ? 'Ubah Pembagian' : 'Bagi Sesuai DRAUK' }}
+            <i class="pi pi-share-alt"></i> {{ detail.isAllocated ? 'Ubah Pembagian' : byTw(detail) ? 'Bagi Sesuai RKATU' : 'Bagi Sesuai DRAUK' }}
           </button>
         </div>
       </template>
@@ -575,14 +588,22 @@ defineExpose({ reload: load });
       <form v-if="allocTarget" class="modal-body" @submit.prevent="saveAllocation">
         <AlertBanner v-if="allocError" variant="danger" title="Belum bisa disimpan" :message="allocError" @dismiss="allocError = ''" />
         <p class="hint-text">
-          Usulan dihitung dari porsi pagu tiap unit di DRAUK {{ allocTarget.fiscalYear }}, dibatasi sisa pagu yang belum diterima unit.
-          Ubah nominal kalau perlu.
+          <template v-if="byTw(allocTarget)">
+            Usulan mengikuti {{ twLabel(allocTarget) }} tiap unit di RKATU {{ allocTarget.fiscalYear }}. Kekurangan dari triwulan sebelumnya ikut
+            ditambahkan. Kalau dana kurang dari total prognosis
+            <template v-if="allocTarget.totalTarget !== null">({{ formatRupiah(allocTarget.totalTarget) }})</template>, dana dibagi sebanding
+            prognosisnya. Ubah nominal kalau perlu.
+          </template>
+          <template v-else>
+            Usulan dihitung dari porsi pagu tiap unit di DRAUK {{ allocTarget.fiscalYear }}, dibatasi sisa pagu yang belum diterima unit.
+            Ubah nominal kalau perlu.
+          </template>
         </p>
         <table class="clean-table compact">
           <thead>
             <tr>
               <th>Unit</th>
-              <th class="col-num">Porsi DRAUK</th>
+              <th class="col-num">{{ byTw(allocTarget) ? twLabel(allocTarget) : 'Porsi DRAUK' }}</th>
               <th class="col-num">Sisa pagu</th>
               <th class="col-num">Usulan</th>
               <th class="col-num alk-input-col">Dibagi</th>
@@ -591,7 +612,13 @@ defineExpose({ reload: load });
           <tbody>
             <tr v-for="u in allocTarget.drauk.units" :key="u.budgetId">
               <td>{{ u.businessUnit.name }}</td>
-              <td class="col-num">{{ u.share.toLocaleString('id-ID') }}%</td>
+              <td class="col-num">
+                <template v-if="byTw(allocTarget)">
+                  {{ formatRupiah(u.prognosisTw ?? 0) }}
+                  <div v-if="u.target !== null && u.target !== (u.prognosisTw ?? 0)" class="cell-sub">Target {{ formatRupiah(u.target) }}</div>
+                </template>
+                <template v-else>{{ u.share.toLocaleString('id-ID') }}%</template>
+              </td>
               <td class="col-num">{{ formatRupiah(u.room) }}</td>
               <td class="col-num">{{ formatRupiah(u.proposed) }}</td>
               <td class="col-num">
