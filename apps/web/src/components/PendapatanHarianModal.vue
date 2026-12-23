@@ -8,7 +8,7 @@
  * (tautkan ke invoice yang sudah ada untuk DP/termin/pelunasan, atau buat invoice baru).
  * Unit tidak dipilih di sini: server mengisinya dari akun Staff Unit.
  */
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import ModalDialog from './ModalDialog.vue';
 import CurrencyInput from './CurrencyInput.vue';
 import Select from 'primevue/select';
@@ -124,7 +124,8 @@ const PAYMENT_STAGE_OPTIONS: Array<{ value: PaymentStage; label: string }> = [
 function emptyForm() {
   return {
     revenueType: 'EKSTERNAL' as RevenueType,
-    paymentStage: 'PELUNASAN' as PaymentStage,
+    // Sengaja kosong: Staf Unit wajib memilih DP / Termin / Pelunasan supaya tidak terlewat jadi Pelunasan.
+    paymentStage: '' as PaymentStage | '',
     paymentDate: todayIso(),
     payerName: '',
     // Nama pembayar mengikuti Master Pelanggan: pilih dari master atau ketik manual (tersimpan ke master).
@@ -331,7 +332,7 @@ function fillFrom(data: DailyRevenue) {
   entry.value = data;
   form.value = {
     revenueType: data.revenueType,
-    paymentStage: data.paymentStage || 'PELUNASAN',
+    paymentStage: (data.paymentStage || 'PELUNASAN') as PaymentStage | '',
     paymentDate: data.paymentDate,
     payerName: data.payerName || '',
     payerMode: 'MASTER',
@@ -455,6 +456,7 @@ function toMoneyString(n: number): string {
 
 /** Cek isian sebelum disimpan. Mengembalikan pesan kesalahan atau string kosong. */
 function validate(): string {
+  if (!form.value.paymentStage) return STAGE_REQUIRED_MSG;
   if (rows.value.some((r) => (r.source && !(Number(r.amount) > 0)) || (!r.source && Number(r.amount) > 0))) {
     return 'Setiap baris sumber pembayaran wajib memilih sumber dan mengisi nominal.';
   }
@@ -478,7 +480,7 @@ function validate(): string {
 function buildPayload() {
   return {
     revenueType: form.value.revenueType,
-    paymentStage: form.value.paymentStage,
+    paymentStage: form.value.paymentStage as PaymentStage,
     paymentDate: form.value.paymentDate,
     ...(form.value.payerMode === 'MASTER'
       ? {
@@ -543,9 +545,48 @@ async function saveDraft(): Promise<DailyRevenue> {
   return fresh.data;
 }
 
+const STAGE_REQUIRED_MSG = 'Pilih jenis pembayaran dulu: DP, Termin, atau Pelunasan.';
+// Alert mengambang di kanan bila jenis pembayaran belum dipilih saat Simpan / Kirim.
+const stageToast = ref(false);
+const stageMissing = ref(false);
+let stageToastTimer: ReturnType<typeof setTimeout> | null = null;
+const stageGroupEl = ref<HTMLElement | null>(null);
+
+/** true kalau jenis pembayaran sudah dipilih; kalau belum, tampilkan alert dan sorot pilihannya. */
+function ensureStageChosen(): boolean {
+  if (form.value.paymentStage) return true;
+  stageMissing.value = true;
+  stageToast.value = true;
+  if (stageToastTimer) clearTimeout(stageToastTimer);
+  stageToastTimer = setTimeout(() => (stageToast.value = false), 5000);
+  stageGroupEl.value?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  return false;
+}
+
+function chooseStage(v: PaymentStage) {
+  form.value.paymentStage = v;
+  stageMissing.value = false;
+  stageToast.value = false;
+}
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (!isOpen) {
+      stageToast.value = false;
+      stageMissing.value = false;
+    }
+  }
+);
+
+onBeforeUnmount(() => {
+  if (stageToastTimer) clearTimeout(stageToastTimer);
+});
+
 async function onSaveDraft() {
   if (busy.value) return;
   errorMsg.value = '';
+  if (!ensureStageChosen()) return;
   busy.value = true;
   try {
     const saved = await saveDraft();
@@ -561,6 +602,7 @@ async function onSaveDraft() {
 async function onSubmit() {
   if (busy.value) return;
   errorMsg.value = '';
+  if (!ensureStageChosen()) return;
   const invalid = validate();
   if (invalid) {
     errorMsg.value = invalid;
@@ -635,9 +677,9 @@ async function onSubmit() {
               Internal UT
             </button>
           </div>
-          <div class="ph-stage">
-            <span class="ph-stage-label">Jenis pembayaran</span>
-            <div class="ph-type" role="radiogroup" aria-label="Jenis pembayaran">
+          <div ref="stageGroupEl" class="ph-stage" :class="{ missing: stageMissing }">
+            <span class="ph-stage-label">Jenis pembayaran <span class="ph-req">*</span></span>
+            <div class="ph-type" role="radiogroup" aria-label="Jenis pembayaran" aria-required="true">
               <button
                 v-for="o in PAYMENT_STAGE_OPTIONS"
                 :key="o.value"
@@ -646,7 +688,7 @@ async function onSubmit() {
                 :class="{ active: form.paymentStage === o.value }"
                 role="radio"
                 :aria-checked="form.paymentStage === o.value"
-                @click="form.paymentStage = o.value"
+                @click="chooseStage(o.value)"
               >
                 {{ o.label }}
               </button>
@@ -839,6 +881,18 @@ async function onSubmit() {
       </div>
     </form>
   </ModalDialog>
+  <Teleport to="body">
+    <Transition name="ph-toast">
+      <div v-if="open && stageToast" class="ph-stage-toast" role="alert">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <div>
+          <strong>Jenis pembayaran belum dipilih</strong>
+          <span>Pilih DP, Termin, atau Pelunasan sebelum menyimpan.</span>
+        </div>
+        <button type="button" class="ph-toast-x" aria-label="Tutup pesan" @click="stageToast = false">&times;</button>
+      </div>
+    </Transition>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -868,6 +922,14 @@ async function onSubmit() {
 .ph-type-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .ph-stage { display: inline-flex; align-items: center; gap: 8px; }
 .ph-stage-label { font-size: 0.8rem; color: #6b7280; }
+.ph-stage.missing .ph-type { box-shadow: 0 0 0 2px #dc2626; border-radius: 9px; }
+.ph-stage.missing .ph-stage-label { color: #b91c1c; font-weight: 600; }
+.ph-stage-toast { position: fixed; top: 24px; right: 24px; z-index: 100000; display: flex; align-items: flex-start; gap: 10px; max-width: 360px; padding: 12px 14px; border-radius: 10px; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18); }
+.ph-stage-toast div { display: flex; flex-direction: column; gap: 2px; font-size: 0.84rem; }
+.ph-stage-toast strong { font-size: 0.88rem; }
+.ph-toast-x { border: none; background: transparent; color: #b91c1c; font-size: 18px; line-height: 1; cursor: pointer; }
+.ph-toast-enter-active, .ph-toast-leave-active { transition: opacity 0.2s ease, transform 0.2s ease; }
+.ph-toast-enter-from, .ph-toast-leave-to { opacity: 0; transform: translateX(16px); }
 .ph-type { display: inline-flex; gap: 6px; padding: 4px; background: #f3f4f6; border-radius: 10px; align-self: flex-start; }
 .ph-type-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border: none; border-radius: 7px; background: transparent; color: #6b7280; font-size: 0.84rem; font-weight: 500; cursor: pointer; }
 .ph-type-btn.active { background: #034693; color: #fff; box-shadow: 0 1px 3px rgba(3, 70, 147, 0.3); }
