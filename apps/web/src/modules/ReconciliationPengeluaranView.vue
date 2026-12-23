@@ -88,6 +88,8 @@ function getCurrentPeriodMeta() {
 const initialPeriodMeta = getCurrentPeriodMeta();
 const importForm = ref({
   bankAccountId: '',
+  /** Diisi kalau dibuka dari baris block grant: file dikaitkan ke block grant itu. */
+  blockGrantId: undefined as string | undefined,
   periodLabel: initialPeriodMeta.periodLabel,
   fileName: `mutasi-mandiri-${initialPeriodMeta.fileSlug}.xlsx`,
   rows: [] as Array<{
@@ -470,6 +472,20 @@ const route = useRoute();
 const router = useRouter();
 // Dibuka dari Dana Block Grant untuk upload rekening koran: setelah upload, kembali ke sana.
 const returnToBlockGrant = computed(() => route.query.from === 'block-grant');
+// Dibuka dari tombol Unggah Mutasi di baris block grant: file ini hanya untuk block grant tersebut.
+const blockGrantTarget = ref<{ id: string; code: string; stage: string; fiscalYear: number; bankAccountId: string } | null>(null);
+async function loadBlockGrantTarget() {
+  const id = typeof route.query.blockGrant === 'string' ? route.query.blockGrant : '';
+  if (!id) return;
+  try {
+    const res = await apiFetch(`/block-grants/${encodeURIComponent(id)}`);
+    const bg = res.data;
+    blockGrantTarget.value = { id: bg.id, code: bg.code, stage: bg.stage, fiscalYear: bg.fiscalYear, bankAccountId: bg.bankAccountId };
+    selectedAccountId.value = bg.bankAccountId;
+  } catch (err: any) {
+    errorMsg.value = err.message || 'Block grant tujuan tidak ditemukan.';
+  }
+}
 
 
 
@@ -500,10 +516,12 @@ function openImportModal(startTab: 'upload' | 'manual' = 'upload') {
   parsedTotals.value = { totalCredit: 0, totalDebit: 0 };
   importEntryTab.value = startTab;
   const pm = getCurrentPeriodMeta();
-  const targetAcc = selectedAccount.value || visibleBankAccounts.value[0];
+  const bgAcc = blockGrantTarget.value ? visibleBankAccounts.value.find((b: any) => b.id === blockGrantTarget.value!.bankAccountId) : null;
+  const targetAcc = bgAcc || selectedAccount.value || visibleBankAccounts.value[0];
   const codeSlug = String(targetAcc?.code || 'mandiri').toLowerCase();
   importForm.value = {
     bankAccountId: targetAcc?.id || '',
+    blockGrantId: blockGrantTarget.value?.id,
     periodLabel: pm.periodLabel,
     fileName: `mutasi-${codeSlug}-${pm.fileSlug}.xlsx`,
     rows: [],
@@ -781,9 +799,15 @@ async function commitImport() {
     importModalOpen.value = false;
     selectedAccountId.value = targetAccId;
     const dupText = res.data.duplicateCount > 0 ? `, ${res.data.duplicateCount} baris duplikat dilewati` : '';
-    feedbackMsg.value = `Mutasi ${res.data.importNumber} berhasil disimpan (${res.data.totalLines} baris valid, ${res.data.matchedCount} langsung cocok otomatis${dupText}).`;
+    // File yang sudah pernah diunggah: tidak disimpan ulang, cukup dikaitkan ke block grant tujuan.
+    feedbackMsg.value = res.data.importNumber
+      ? `Mutasi ${res.data.importNumber} berhasil disimpan (${res.data.totalLines} baris valid, ${res.data.matchedCount} langsung cocok otomatis${dupText}).`
+      : `File ini sudah pernah diunggah, jadi mutasinya cukup dikaitkan ke ${res.data.blockGrant?.code}.`;
     if (returnToBlockGrant.value) {
-      await router.push({ path: '/pengeluaran/block-grant', query: { uploaded: res.data.importNumber } });
+      const label = res.data.blockGrant
+        ? `Rekening koran untuk ${res.data.blockGrant.code}`
+        : `Mutasi ${res.data.importNumber}`;
+      await router.push({ path: '/pengeluaran/block-grant', query: { uploaded: label } });
       return;
     }
     await loadReconciliation();
@@ -950,6 +974,7 @@ async function confirmFinalizeReconciliation() {
 
 onMounted(async () => {
   await loadReconciliation();
+  await loadBlockGrantTarget();
   if (route.query.upload === '1' && auth.hasPermission('reconciliation:manage')) openImportModal('upload');
 });
 </script>
@@ -1487,6 +1512,13 @@ onMounted(async () => {
           @dismiss="modalErrorMsg = ''"
         />
 
+        <AlertBanner
+          v-if="blockGrantTarget"
+          variant="info"
+          :title="`Mutasi untuk ${blockGrantTarget.code}`"
+          :message="`${blockGrantTarget.stage} TA ${blockGrantTarget.fiscalYear}. File ini dikaitkan ke block grant tersebut, dan saat mencocokkan hanya mutasi dari file ini yang muncul.`"
+        />
+
         <!-- 2-Mode Entry Switcher -->
         <div class="entry-mode-tabs" role="tablist" aria-label="Cara Memasukkan Mutasi Bank">
           <button
@@ -1513,7 +1545,7 @@ onMounted(async () => {
         <div class="form-3col">
           <div class="field">
             <label for="imp-bank">Rekening Bank Tujuan</label>
-            <select id="imp-bank" v-model="importForm.bankAccountId" class="input" @change="previewResult = null">
+            <select id="imp-bank" v-model="importForm.bankAccountId" class="input" :disabled="Boolean(blockGrantTarget)" @change="previewResult = null">
               <option v-for="b in visibleBankAccounts" :key="b.id" :value="b.id">
                 {{ getFriendlyAccountTitle(b) }}
               </option>

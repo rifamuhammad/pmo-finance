@@ -147,8 +147,9 @@ const events = computed<Event[]>(() => {
 function goAllocate(id: string) {
   router.push({ path: '/budgets/alokasi', query: { allocate: id } });
 }
-function goUpload() {
-  router.push({ path: '/reconciliation', query: { upload: '1', from: 'block-grant' } });
+/** Rekening koran diunggah untuk satu block grant: file itu dikaitkan ke block grant tersebut. */
+function goUpload(blockGrantId: string) {
+  router.push({ path: '/reconciliation', query: { upload: '1', from: 'block-grant', blockGrant: blockGrantId } });
 }
 function dismissUploaded() {
   uploadedNotice.value = '';
@@ -181,7 +182,7 @@ onMounted(() => {
             <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
           </select>
         </label>
-        <button v-if="canUpload" type="button" class="pill-btn-soft" @click="goUpload">Upload Rekening Koran</button>
+        <!-- Rekening koran diunggah per block grant, dari tombol Unggah Mutasi di barisnya. -->
       </div>
     </div>
 
@@ -189,7 +190,7 @@ onMounted(() => {
       v-if="uploadedNotice"
       variant="success"
       title="Rekening koran sudah diupload"
-      :message="`${uploadedNotice} tersimpan. Sekarang klik Cocokkan pada block grant yang menunggu.`"
+      :message="`${uploadedNotice} tersimpan. Sekarang klik Cocokkan pada block grant tersebut.`"
       @dismiss="dismissUploaded"
     />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
