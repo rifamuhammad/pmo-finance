@@ -355,13 +355,13 @@ revenueRouter.put('/customers/:id', requirePermission('revenue:create'), async (
       ) {
         throw new AppError(400, 'NPWP_REQUIRED', 'NPWP wajib diisi untuk pelanggan Bisnis (15 atau 16 digit).');
       }
-      // Pelanggan Bisnis baru yang sekarang sudah lengkap: Buku Harian yang menunggunya terkirim ke Bendahara.
+      // Pelanggan Bisnis baru yang sekarang sudah lengkap: Buku Harian, Kwitansi, dan Invoice yang menunggunya terkirim ke Bendahara.
       if (!updatedRow.dataComplete && isCustomerDataComplete(updatedRow)) {
         const row = await tx.customer.update({ where: { id: updatedRow.id }, data: { dataComplete: true } });
-        const count = await releaseCustomerPendingRevenues(tx, row.id, req.user!);
-        return { updated: row, released: count };
+        const released = await releaseCustomerPendingRevenues(tx, row.id, req.user!);
+        return { updated: row, released };
       }
-      return { updated: updatedRow, released: 0 };
+      return { updated: updatedRow, released: { releasedPayments: 0, releasedInvoices: 0 } };
     });
 
     await recordAuditLog({
@@ -381,7 +381,12 @@ revenueRouter.put('/customers/:id', requirePermission('revenue:create'), async (
 
     res.json({
       success: true,
-      data: { ...updated, creditLimit: Number(updated.creditLimit), releasedRevenueCount: released },
+      data: {
+        ...updated,
+        creditLimit: Number(updated.creditLimit),
+        releasedRevenueCount: released.releasedPayments,
+        releasedInvoiceCount: released.releasedInvoices,
+      },
       meta: { requestId: req.requestId },
     });
   } catch (err) {
@@ -954,6 +959,7 @@ revenueRouter.get('/customer-invoices', requirePermission('revenue:view'), async
         installments: undefined,
         // Jadwal pembayaran (DP / Termin / Pelunasan) beserta status tiap item.
         schedule: scheduleView(inv),
+        customerDataPending: inv.customer?.dataComplete === false,
         invoiceProof: invoiceProofMap.get(inv.id) || null,
         subtotal: Number(inv.subtotal),
         discountPercent: Number(inv.discountPercent),
@@ -1202,11 +1208,13 @@ revenueRouter.post('/payments', requirePermission('payment:create'), async (req,
         taxAlreadyProcessed: parsed.taxAlreadyProcessed,
       });
 
+      const customerIncomplete = invoice.customer?.dataComplete === false;
       // Held in PENDING_APPROVAL until Manager Finance clicks Setujui -> GL journal & invoice settlement happen atomically on approval
       const payment = await tx.payment.create({
         data: {
           receiptNumber,
           receiptType: resolvedReceiptType,
+          customerDataPending: customerIncomplete,
           paymentStage: invoice.invoiceType === 'UANG_MUKA' ? 'UANG_MUKA' : invoice.invoiceType === 'TERMIN' ? 'TERMIN' : 'PELUNASAN',
           customerInvoiceId: invoice.id,
           businessUnitId: invoice.businessUnitId,
@@ -1261,20 +1269,22 @@ revenueRouter.post('/payments', requirePermission('payment:create'), async (req,
       });
 
       const docLabel = resolvedReceiptType === 'KUITANSI_UM' ? 'Kwitansi DP' : 'Kwitansi';
-      await pushNotification(tx, {
-        roleCode: 'BENDAHARA', // FIN-37: persetujuan pendapatan dipegang Bendahara
-        category: 'APPROVAL_REQUIRED',
-        title: `${docLabel} ${payment.receiptNumber}`,
-        message: compactParts([
-          `Pelunasan ${invoice.docNumber} oleh ${shortActorName(req.user!.fullName)}`,
-          invoice.customer.name,
-          formatIdrCompact(gross),
-        ]),
-        severity: 'INFO',
-        targetUrl: '/revenue?tab=kwitansi&status=PENDING_APPROVAL',
-        entityType: 'Payment',
-        entityId: payment.id,
-      });
+      if (!customerIncomplete) {
+        await pushNotification(tx, {
+          roleCode: 'BENDAHARA', // FIN-37: persetujuan pendapatan dipegang Bendahara
+          category: 'APPROVAL_REQUIRED',
+          title: `${docLabel} ${payment.receiptNumber}`,
+          message: compactParts([
+            `Pelunasan ${invoice.docNumber} oleh ${shortActorName(req.user!.fullName)}`,
+            invoice.customer.name,
+            formatIdrCompact(gross),
+          ]),
+          severity: 'INFO',
+          targetUrl: '/revenue?tab=kwitansi&status=PENDING_APPROVAL',
+          entityType: 'Payment',
+          entityId: payment.id,
+        });
+      }
 
       await recordAuditLog(
         {

@@ -544,14 +544,19 @@ async function saveCustomer() {
         body: JSON.stringify(payload),
       });
       const released = Number(res.data?.releasedRevenueCount || 0);
+      const releasedInv = Number(res.data?.releasedInvoiceCount || 0);
+      const releasedParts: string[] = [];
+      if (released > 0) releasedParts.push(`${released} catatan Buku Harian/Kwitansi`);
+      if (releasedInv > 0) releasedParts.push(`${releasedInv} Invoice`);
       feedbackMsg.value =
-        released > 0
-          ? `Data pelanggan "${customerForm.value.name}" sudah lengkap. ${released} catatan Buku Harian terkirim ke Bendahara.`
+        releasedParts.length > 0
+          ? `Data pelanggan "${customerForm.value.name}" sudah lengkap. ${releasedParts.join(' dan ')} terkirim ke Bendahara.`
           : `Data pelanggan "${customerForm.value.name}" berhasil diperbarui. Profil pajak otomatis langsung aktif untuk transaksi baru.`;
-      // Dibuka dari tombol Lengkapi Data Pelanggan di Buku Harian: kembali ke Buku Harian.
-      if (route.query.from === 'buku_harian') {
+      // Dibuka dari tombol Lengkapi Data Pelanggan di Buku Harian / Invoice / Kwitansi: kembali ke tab asal.
+      const fromTab = typeof route.query.from === 'string' ? route.query.from : '';
+      if (['buku_harian', 'invoices', 'kwitansi'].includes(fromTab)) {
         customerModalOpen.value = false;
-        router.push({ path: '/revenue', query: { tab: 'buku_harian' } });
+        router.push({ path: '/revenue', query: { tab: fromTab } });
         return;
       }
     } else {

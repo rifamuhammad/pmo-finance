@@ -437,24 +437,24 @@ const actions = computed<Action[]>(() => {
     out.push({
       count: recon.value.belumLengkap,
       title: "Perlu diperiksa",
-      sub: "Rekonsiliasi Pendapatan",
-      to: "/penerimaan/rekonsiliasi",
+      sub: "Verifikasi Pendapatan",
+      to: "/penerimaan/verifikasi",
       tone: "amber",
     });
   if (recon.value.cocok)
     out.push({
       count: recon.value.cocok,
       title: "Siap finalisasi",
-      sub: "Hasil cocok",
-      to: "/penerimaan/rekonsiliasi",
+      sub: "Verifikasi Pendapatan",
+      to: "/penerimaan/verifikasi",
       tone: "green",
     });
   if (recon.value.unmatchedBankLines)
     out.push({
       count: recon.value.unmatchedBankLines,
       title: "Mutasi belum dicocokkan",
-      sub: "Mutasi Bank",
-      to: "/penerimaan/mutasi-bank",
+      sub: "Rekonsiliasi Pendapatan",
+      to: "/penerimaan/rekonsiliasi",
       tone: "blue",
     });
   if (recon.value.selisih)

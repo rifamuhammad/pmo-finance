@@ -190,18 +190,25 @@ export const router = createRouter({
           meta: { title: 'Rekap per Sumber Bayar', permission: 'revenuerecap:view' },
         },
         {
-          // Pendapatan: upload dan daftar mutasi rekening koran (tanpa panel rekonsiliasi)
+          // Pendapatan: upload dan daftar mutasi rekening koran murni (tanpa status cocok, dokumen, dan aksi)
           path: 'penerimaan/mutasi-bank',
           name: 'penerimaan-mutasi-bank',
           component: ReconciliationPenerimaanView,
-          meta: { title: 'Mutasi Bank', permission: 'reconciliation:view', mutasiOnly: true },
+          meta: { title: 'Mutasi Bank', permission: 'reconciliation:view', reconMode: 'mutasi' },
         },
         {
-          // Pendapatan: rekonsiliasi tiga sumber Buku Harian (Bendahara)
+          // Pendapatan: verifikasi tiga sumber Buku Harian (sebelumnya Rekonsiliasi Pendapatan)
+          path: 'penerimaan/verifikasi',
+          name: 'penerimaan-verifikasi',
+          component: () => import('../modules/RekonsiliasiPenerimaanView.vue'),
+          meta: { title: 'Verifikasi Pendapatan', permission: 'revenue:reconcile' },
+        },
+        {
+          // Pendapatan: rekonsiliasi mutasi rekening koran terhadap Buku Harian (detail pencocokan & penandaan)
           path: 'penerimaan/rekonsiliasi',
           name: 'penerimaan-rekonsiliasi',
-          component: () => import('../modules/RekonsiliasiPenerimaanView.vue'),
-          meta: { title: 'Rekonsiliasi Pendapatan', permission: 'revenue:reconcile' },
+          component: ReconciliationPenerimaanView,
+          meta: { title: 'Rekonsiliasi Pendapatan', permission: 'reconciliation:view', reconMode: 'rekonsiliasi' },
         },
         {
           // FIN-33 Pencatatan Selisih (Bendahara dan Manajer Unit)

@@ -137,6 +137,20 @@ const kuitansiStage = computed(() => {
   }
   return isKuitansiUm.value ? 'Uang Muka' : '';
 });
+
+function formatLineVolume(line: any): string {
+  const qty = Number(line?.quantity || 0);
+  const qUnit = String(line?.quantityUnit || '').trim();
+  const dur = Number(line?.duration || 1);
+  const dUnit = String(line?.durationUnit || '').trim();
+  if (qUnit) {
+    const p1 = `${qty} ${qUnit}`;
+    if (dur !== 1 || dUnit) return `${p1} × ${dur}${dUnit ? ` ${dUnit}` : ''}`;
+    return p1;
+  }
+  if (dur !== 1) return `${qty} × ${dur}${dUnit ? ` ${dUnit}` : ''}`;
+  return dUnit ? `${qty} ${dUnit}` : String(qty);
+}
 function spaced(text: string): string {
   return text.toUpperCase().split(' ').map((w) => w.split('').join(' ')).join('\u00a0\u00a0\u00a0');
 }
@@ -243,10 +257,7 @@ function printDocument() {
           <tbody>
             <tr v-for="line in data.lines" :key="line.id">
               <td>{{ line.description }}</td>
-              <td class="num money">
-                {{ Number(line.quantity) }}{{ line.durationUnit ? ` ${line.durationUnit}` : '' }}
-                <template v-if="Number(line.duration || 1) !== 1">&times; {{ Number(line.duration) }}</template>
-              </td>
+              <td class="num money">{{ formatLineVolume(line) }}</td>
               <td class="num money">{{ formatRupiah(line.unitPrice) }}</td>
               <td class="num money">{{ formatRupiah(line.lineTotal) }}</td>
             </tr>
