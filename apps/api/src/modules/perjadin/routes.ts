@@ -79,11 +79,14 @@ export const PJ = {
   SPJ_DIKEMBALIKAN: 'SPJ_DIKEMBALIKAN',
   SELESAI: 'SELESAI',
   DITOLAK: 'DITOLAK',
+  DIBATALKAN: 'DIBATALKAN',
 } as const;
 const EDITABLE: string[] = [PJ.DRAFT, PJ.DITOLAK];
 const SPJ_OPEN: string[] = [PJ.BERJALAN, PJ.SPJ_DIKEMBALIKAN];
-/** Sudah disahkan GM PMO: rincian dan total boleh dilihat pengaju. */
+/** Sudah disahkan GM PMO dan masih aktif/selesai: komitmen atau realisasi tercatat di DRAUK. */
 const SUDAH_SAH: string[] = [PJ.MENUNGGU_PENCAIRAN, PJ.BERJALAN, PJ.SPJ_DIAJUKAN, PJ.SPJ_DIKEMBALIKAN, PJ.SELESAI];
+/** Status sesudah pengesahan GM yang masih bisa dibatalkan (sebelum SPJ diselesaikan). */
+const STATUS_BATAL: string[] = [PJ.MENUNGGU_PENCAIRAN, PJ.BERJALAN, PJ.SPJ_DIKEMBALIKAN, PJ.SPJ_DIAJUKAN];
 /** Nomor surat tugas boleh diisi atau diganti GM PMO setelah disahkan, sampai perjalanan selesai. */
 const NOMOR_TERBUKA: string[] = [PJ.MENUNGGU_PENCAIRAN, PJ.BERJALAN, PJ.SPJ_DIAJUKAN, PJ.SPJ_DIKEMBALIKAN];
 /** Sedang di tangan penyetuju: dana unit dan pos dicek. */
@@ -107,8 +110,12 @@ const MODULE = 'PERJADIN';
 const TARGET_URL = '/pengeluaran/perjadin';
 /** Sudah dicairkan: perjalanan pindah dari menu Pengajuan ke menu SPJ. */
 export const FASE_SPJ: string[] = [PJ.BERJALAN, PJ.SPJ_DIAJUKAN, PJ.SPJ_DIKEMBALIKAN, PJ.SELESAI];
+/** Perjalanan berada di bawah menu SPJ: sudah masuk fase SPJ, atau dibatalkan setelah pencairan. */
+export const diFaseSpj = (pj: { status: string; advancePaidAt?: Date | string | null }) =>
+  FASE_SPJ.includes(pj.status) || (pj.status === PJ.DIBATALKAN && Boolean(pj.advancePaidAt));
 /** Halaman detail sesuai menunya (Pengajuan atau SPJ), untuk notifikasi dan Antrean Tugas. */
-export const tautanPerjadin = (id: string, status: string) => (FASE_SPJ.includes(status) ? `${TARGET_URL}/spj/${id}` : `${TARGET_URL}/${id}`);
+export const tautanPerjadin = (id: string, status: string, advancePaidAt?: Date | string | null) =>
+  diFaseSpj({ status, advancePaidAt }) ? `${TARGET_URL}/spj/${id}` : `${TARGET_URL}/${id}`;
 /** Uang Muka Kegiatan di bagan akun resmi PMO (Pertor 310). Tetap di kode, tidak diatur dari layar. */
 export const AKUN_UANG_MUKA = '110501010100';
 const VIEW_PERMISSIONS = ['costrequest:view', 'procurement:view'];
@@ -192,7 +199,14 @@ const requireView = (req: Express.Request, _res: unknown, next: (e?: unknown) =>
 /** Susun rincian hanya untuk penyetuju: tarif dan komponen biaya tidak ditampilkan ke pengaju. */
 const requirePenyusun = (req: Express.Request, _res: unknown, next: (e?: unknown) => void) =>
   next(['costrequest:approve', 'procurement:approve'].some((p) => hasPermission(req.user!, p)) ? undefined : new AppError(403, 'FORBIDDEN', 'Rincian biaya disusun Manager Unit.'));
-export const lihatBiaya = (pj: { status: string }, user: User) => SUDAH_SAH.includes(pj.status) || LIHAT_BIAYA_PERMISSIONS.some((p) => hasPermission(user, p));
+const requireBatal = (req: Express.Request, _res: unknown, next: (e?: unknown) => void) =>
+  next(
+    ['procurement:finalize', 'procurement:approve'].some((p) => hasPermission(req.user!, p))
+      ? undefined
+      : new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk membatalkan perjalanan dinas.')
+  );
+export const lihatBiaya = (pj: { status: string }, user: User) =>
+  SUDAH_SAH.includes(pj.status) || pj.status === PJ.DIBATALKAN || LIHAT_BIAYA_PERMISSIONS.some((p) => hasPermission(user, p));
 export const todayJakarta = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
 
 // -------------------------------------------------------------
@@ -235,6 +249,16 @@ export function actionsOf(pj: { status: string; createdById: string }, user: Use
     canSpj: SPJ_OPEN.includes(pj.status) && isCreator && can('costrequest:submit'),
     canSettle: pj.status === PJ.SPJ_DIAJUKAN && !blockedAsCreator && can('procurement:finalize'),
     canNomorSurat: NOMOR_TERBUKA.includes(pj.status) && !blockedAsCreator && can('procurement:approve') && isGm(user),
+    /**
+     * Pembatalan setelah disahkan GM PMO:
+     * - Sebelum dicairkan (MENUNGGU_PENCAIRAN): Bendahara atau GM PMO (melepas komitmen DRAUK).
+     * - Setelah dicairkan / berjalan (BERJALAN, SPJ_DIKEMBALIKAN, SPJ_DIAJUKAN): Bendahara
+     *   (untuk memverifikasi pengembalian uang muka 100% dan mencatat jurnal pembalik bila Uang Muka).
+     */
+    canCancel:
+      !blockedAsCreator &&
+      ((pj.status === PJ.MENUNGGU_PENCAIRAN && (can('procurement:finalize') || (can('procurement:approve') && isGm(user)))) ||
+        (([PJ.BERJALAN, PJ.SPJ_DIKEMBALIKAN, PJ.SPJ_DIAJUKAN] as string[]).includes(pj.status) && can('procurement:finalize'))),
   };
 }
 
@@ -247,6 +271,9 @@ function serialize(pj: PjFull, user: User) {
     peserta: pj.peserta.map((p) => ({ ...p, kelasLabel: KELAS_LABEL[p.kelas as Kelas] ?? p.kelas })),
     /** Tahun anggaran DRAUK, untuk surat tugas. Cara bacanya sama dengan /options. */
     tahunAnggaran: Number(pj.budget.fiscalPeriod.code.replace(/\D/g, '')) || null,
+    cancelNote: pj.status === PJ.DIBATALKAN ? pj.rejectNote : null,
+    cancelledByName: pj.status === PJ.DIBATALKAN ? pj.rejectedByName : null,
+    cancelledAt: pj.status === PJ.DIBATALKAN ? pj.settledAt : null,
     stage: pj.status === PJ.SELESAI ? STAGES.length : STAGES.findIndex((s) => s.statuses.includes(pj.status)),
     actions: actionsOf(pj, user),
   };
@@ -572,10 +599,10 @@ async function tulisPeserta(tx: Prisma.TransactionClient, perjadinId: string, pe
 // Notifikasi
 // -------------------------------------------------------------
 type Cat = Parameters<typeof pushNotification>[1]['category'];
-async function kabari(tx: Prisma.TransactionClient, pj: { id: string; docNumber: string; kotaTujuan: string; totalAmount: Prisma.Decimal; createdById: string; createdByName: string; businessUnitId: string }, status: string, actor: User, note?: string | null) {
+async function kabari(tx: Prisma.TransactionClient, pj: { id: string; docNumber: string; kotaTujuan: string; totalAmount: Prisma.Decimal; createdById: string; createdByName: string; businessUnitId: string; advancePaidAt?: Date | null }, status: string, actor: User, note?: string | null) {
   await tx.notification.updateMany({ where: { entityType: ENTITY_TYPE, entityId: pj.id, category: 'APPROVAL_REQUIRED', isRead: false }, data: { isRead: true } });
   // Klik notifikasi langsung membuka halaman detailnya, di menu Pengajuan atau SPJ.
-  const base = { targetUrl: tautanPerjadin(pj.id, status), entityType: ENTITY_TYPE, entityId: pj.id };
+  const base = { targetUrl: tautanPerjadin(pj.id, status, pj.advancePaidAt), entityType: ENTITY_TYPE, entityId: pj.id };
   // Saat baru diajukan, rincian belum disusun Manager Unit: belum ada nominal.
   const amount = status === PJ.DIAJUKAN || Number(pj.totalAmount) <= 0 ? null : formatIdrCompact(Number(pj.totalAmount));
   const msg = compactParts([`Perjadin ke ${pj.kotaTujuan}`, amount, `Dari ${shortActorName(pj.createdByName)}`]);
@@ -607,6 +634,8 @@ async function kabari(tx: Prisma.TransactionClient, pj: { id: string; docNumber:
       return void (await toCreator(`Perjadin ${pj.docNumber} ditolak, silakan perbaiki`, 'REVISION_REQUIRED', 'WARNING'));
     case PJ.SELESAI:
       return void (await toCreator(`Perjadin ${pj.docNumber} sudah selesai dicatat`, 'APPROVAL_APPROVED'));
+    case PJ.DIBATALKAN:
+      return void (await toCreator(`Perjadin ${pj.docNumber} dibatalkan`, 'REVISION_REQUIRED', 'WARNING'));
   }
 }
 
@@ -787,7 +816,7 @@ perjadinRouter.get('/:id', requireView, async (req, res, next) => {
       // Saat diajukan, rincian belum disusun: Manager Unit melihat dana tersedia (dana) untuk rincian yang disusunnya.
       cekDana && pj.status !== PJ.DIAJUKAN ? masalahDana(prisma, pj) : Promise.resolve([]),
       cekDana ? danaTersedia(prisma, pj) : Promise.resolve(null),
-      actions.canCair || actions.canSettle ? dataBendahara(prisma, pj) : Promise.resolve(null),
+      actions.canCair || actions.canSettle || (actions.canCancel && toCents(pj.advanceAmount) > 0n) ? dataBendahara(prisma, pj) : Promise.resolve(null),
       lihat ? posisiPaguPos(prisma, pj) : Promise.resolve(null),
       lihat ? prisma.chartOfAccount.findUnique({ where: { code: pj.budgetLine.accountCode }, select: { name: true } }) : Promise.resolve(null),
       prisma.fileAttachment.count({ where: { module: MODULE, entityId: pj.id, documentType: 'PENDUKUNG' } }),
@@ -1281,6 +1310,11 @@ async function dataBendahara(db: Db, pj: PjFull) {
     const miss = await akunHilang(db, [pj.budgetLine.accountCode, ...(advance > 0n ? [AKUN_UANG_MUKA] : []), ...(perluBank ? accounts.map((a) => a.glAccountCode) : [])]);
     if (miss.length) problems.push(`Kode akun ${miss.join(', ')} belum ada di bagan akun. Minta Akuntansi menambahkannya dulu.`);
   }
+  if ((pj.status === PJ.BERJALAN || pj.status === PJ.SPJ_DIKEMBALIKAN) && advance > 0n) {
+    if (!accounts.length) problems.push('Belum ada rekening penerima block grant untuk DRAUK ini.');
+    const miss = await akunHilang(db, [AKUN_UANG_MUKA, ...accounts.map((a) => a.glAccountCode)]);
+    if (miss.length) problems.push(`Kode akun ${miss.join(', ')} belum ada di bagan akun. Minta Akuntansi menambahkannya dulu.`);
+  }
   return {
     today: todayJakarta(),
     accounts,
@@ -1529,6 +1563,122 @@ perjadinRouter.post('/:id/selesaikan', requirePermission('procurement:finalize')
         catatan: `SPJ diterima. Realisasi ${rp(realisasi)}, ${ket}${journalNumber ? `, jurnal ${journalNumber}` : ''}`,
       });
       await kabari(tx, pj, PJ.SELESAI, user);
+    });
+    res.json({ success: true, data: serialize(await loadOrThrow(prisma, first.id, user), user), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const batalSchema = z
+  .object({
+    alasan: z.string().trim().min(5, 'Tulis alasan pembatalan, minimal 5 karakter.').max(1000),
+    bankAccountId: z.string().uuid('Pilih rekening penerima pengembalian.').optional(),
+    tanggal: tanggalBayar.optional(),
+    ref: z.string().trim().min(3, 'Nomor bukti minimal 3 karakter.').max(60).optional(),
+  })
+  .strict();
+
+/**
+ * Pembatalan perjalanan dinas setelah disahkan GM PMO (sebelum selesai).
+ * - Komitmen DRAUK sebesar totalAmount dilepas penuh (committedAmount & totalCommitted berkurang, actualAmount tidak berubah).
+ * - Jika uang muka sudah dicairkan (advanceAmount > 0), wajib memilih rekening penerima, tanggal, dan nomor bukti transfer
+ *   pengembalian 100%, lalu sistem mencatat jurnal pembalik (debit bank, kredit Uang Muka Kegiatan).
+ */
+perjadinRouter.post('/:id/batalkan', requireBatal, async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const body = batalSchema.parse(req.body ?? {});
+    const first = await loadOrThrow(prisma, req.params.id, user);
+    enforceSeparationOfDuties(first.createdById, user.userId);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Budget" WHERE id = ${first.budgetId} FOR UPDATE`;
+      const pj = await loadOrThrow(tx, first.id, user);
+      if (!STATUS_BATAL.includes(pj.status)) {
+        throw new AppError(409, 'INVALID_STATE', 'Perjalanan dinas pada status ini tidak bisa dibatalkan. Muat ulang halaman.');
+      }
+      if (!actionsOf(pj, user).canCancel) {
+        throw new AppError(
+          403,
+          'FORBIDDEN',
+          pj.status === PJ.MENUNGGU_PENCAIRAN
+            ? 'Pembatalan sebelum pencairan dilakukan oleh GM PMO atau Bendahara.'
+            : 'Pembatalan setelah pencairan dilakukan oleh Bendahara.'
+        );
+      }
+
+      const total = toCents(pj.totalAmount);
+      const advance = toCents(pj.advanceAmount);
+      let account: Awaited<ReturnType<typeof rekeningLayak>>[number] | undefined;
+      let at: Date | null = null;
+      let journalId: string | null = null;
+      let journalNumber: string | null = null;
+
+      if (advance > 0n) {
+        if (!body.bankAccountId || !body.tanggal || !body.ref) {
+          throw new AppError(400, 'DATA_PEMBATALAN', 'Pilih rekening penerima, tanggal, dan nomor bukti transfer pengembalian uang muka.');
+        }
+        account = (await rekeningLayak(tx, pj.budgetId)).find((a) => a.id === body.bankAccountId);
+        if (!account) throw new AppError(400, 'BANK_ACCOUNT_NOT_ALLOWED', 'Rekening harus rekening aktif yang menerima block grant untuk DRAUK ini.');
+        const miss = await akunHilang(tx, [AKUN_UANG_MUKA, account.glAccountCode]);
+        if (miss.length) throw new AppError(409, 'COA_NOT_FOUND', `Kode akun ${miss.join(', ')} belum ada di bagan akun. Minta Akuntansi menambahkannya dulu.`);
+        at = new Date(`${body.tanggal}T00:00:00.000Z`);
+        const period = await periodeBuka(tx, at, body.tanggal);
+        const journal = await createOrGetBalancedJournal(
+          {
+            monthly: true,
+            entryDate: at,
+            fiscalPeriodId: period.id,
+            businessUnitId: pj.businessUnitId,
+            sourceType: 'PERJADIN_CANCEL',
+            sourceId: pj.id,
+            sourceDocNumber: pj.docNumber,
+            idempotencyKey: `PERJADIN_CANCEL_${pj.id}`,
+            description: `Pembatalan perjadin ${pj.docNumber} ke ${pj.kotaTujuan} (pengembalian uang muka, bukti ${body.ref})`,
+            createdById: user.userId,
+            createdByName: user.fullName,
+            lines: [
+              { accountCode: account.glAccountCode, description: `Pengembalian uang muka batal ke ${account.bankName} ${account.accountNumberMasked}`, debit: fromCents(advance), credit: '0' },
+              { accountCode: AKUN_UANG_MUKA, costCenterId: pj.budgetLine.costCenterId, description: `Pembalikan uang muka perjadin batal ${pj.docNumber}`, debit: '0', credit: fromCents(advance) },
+            ],
+          },
+          tx
+        );
+        journalId = journal.id;
+        journalNumber = journal.journalNumber;
+      }
+
+      // Lepas komitmen DRAUK penuh, realisasi tetap 0.
+      await geserDana(tx, pj, -total, 0n);
+      await pindahStatus(tx, pj.id, STATUS_BATAL, {
+        status: PJ.DIBATALKAN,
+        realizedAmount: '0',
+        rejectNote: body.alasan,
+        rejectedByName: user.fullName,
+        settledAt: at ?? new Date(),
+        settleRef: advance > 0n ? (body.ref ?? null) : null,
+        settledByName: user.fullName,
+        settleBankAccountId: account?.id ?? null,
+        settleJournalId: journalId,
+        spjReturnNote: null,
+      });
+
+      const rincianBatal =
+        advance > 0n && account
+          ? `Uang muka ${rp(advance)} dikembalikan ke ${account.bankName} ${account.accountNumberMasked} (bukti ${body.ref}, jurnal ${journalNumber}), komitmen DRAUK ${rp(total)} dilepas`
+          : `Komitmen DRAUK ${rp(total)} dilepas`;
+      await catat(tx, user, req.requestId, pj, 'DIBATALKAN', 'Membatalkan perjalanan dinas', {
+        catatan: `${body.alasan}. ${rincianBatal}`,
+        perubahan: {
+          alasan: body.alasan,
+          komitmenDilepas: money(total),
+          uangMukaDikembalikan: money(advance),
+          ref: advance > 0n ? (body.ref ?? null) : null,
+          journalNumber,
+        },
+      });
+      await kabari(tx, pj, PJ.DIBATALKAN, user, body.alasan);
     });
     res.json({ success: true, data: serialize(await loadOrThrow(prisma, first.id, user), user), meta: { requestId: req.requestId } });
   } catch (err) {

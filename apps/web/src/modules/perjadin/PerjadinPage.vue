@@ -113,6 +113,9 @@ interface Perjadin {
   spjReturnNote: string | null;
   settleRef: string | null;
   settledAt: string | null;
+  cancelNote?: string | null;
+  cancelledByName?: string | null;
+  cancelledAt?: string | null;
   businessUnit: { id: string; code: string; name: string };
   budget: { id: string; docNumber: string };
   budgetId: string;
@@ -136,6 +139,8 @@ interface Perjadin {
     canSettle: boolean;
     /** GM PMO mengisi atau mengganti nomor surat setelah disahkan. */
     canNomorSurat: boolean;
+    /** Membatalkan perjalanan setelah disahkan GM PMO (sebelum selesai). */
+    canCancel: boolean;
   };
   logs?: Log[];
   fundProblems?: string[];
@@ -181,6 +186,7 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   SPJ_DIKEMBALIKAN: { label: 'SPJ Dikembalikan', tone: 'tone-info' },
   SELESAI: { label: 'Selesai', tone: 'tone-ok' },
   DITOLAK: { label: 'Ditolak', tone: 'tone-bad' },
+  DIBATALKAN: { label: 'Dibatalkan', tone: 'tone-bad' },
 };
 interface Filter { key: string; label: string; statuses: string[] }
 /** Menu Pengajuan: dari draf sampai dicairkan Bendahara. */
@@ -189,6 +195,7 @@ const FILTERS: Filter[] = [
   { key: 'draft', label: 'Draft dan Ditolak', statuses: ['DRAFT', 'DITOLAK'] },
   { key: 'setuju', label: 'Persetujuan', statuses: ['DIAJUKAN', 'MENUNGGU_KEUANGAN', 'MENUNGGU_GM'] },
   { key: 'cair', label: 'Menunggu Pencairan', statuses: ['MENUNGGU_PENCAIRAN'] },
+  { key: 'batal', label: 'Dibatalkan', statuses: ['DIBATALKAN'] },
 ];
 /** Menu SPJ: sesudah dicairkan sampai selesai. */
 const FILTERS_SPJ: Filter[] = [
@@ -196,6 +203,7 @@ const FILTERS_SPJ: Filter[] = [
   { key: 'belum', label: 'Belum SPJ', statuses: ['BERJALAN', 'SPJ_DIKEMBALIKAN'] },
   { key: 'cek', label: 'Menunggu Dicek', statuses: ['SPJ_DIAJUKAN'] },
   { key: 'done', label: 'Selesai', statuses: ['SELESAI'] },
+  { key: 'batal', label: 'Dibatalkan', statuses: ['DIBATALKAN'] },
 ];
 const MODA_LABEL: Record<string, string> = { PESAWAT: 'Pesawat', KERETA: 'Kereta api', DARAT: 'Transport darat', KENDARAAN_DINAS: 'Kendaraan dinas' };
 /** Komponen tanpa tarif SBM yang boleh diajukan tanpa alasan, sama dengan tarif.ts di API. */
@@ -225,19 +233,19 @@ const mode = computed<'daftar' | 'spj' | 'form' | 'detail'>(() => {
   return route.name === RUTE.spj ? 'spj' : 'daftar';
 });
 const ruteId = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''));
-/** Sudah dicairkan: perjalanan pindah dari menu Pengajuan ke menu SPJ (sama dengan FASE_SPJ di API). */
+/** Sudah dicairkan: perjalanan pindah dari menu Pengajuan ke menu SPJ (sama dengan diFaseSpj di API). */
 const FASE_SPJ = ['BERJALAN', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'];
-const diSpj = (status: string) => FASE_SPJ.includes(status);
-const ruteDetailUntuk = (status: string) => (diSpj(status) ? RUTE.spjDetail : RUTE.detail);
+const diSpj = (status: string, advancePaidAt?: string | null) => FASE_SPJ.includes(status) || (status === 'DIBATALKAN' && Boolean(advancePaidAt));
+const ruteDetailUntuk = (status: string, advancePaidAt?: string | null) => (diSpj(status, advancePaidAt) ? RUTE.spjDetail : RUTE.detail);
 /** Detail yang sedang dibuka milik menu SPJ. Sebelum datanya ada, ikuti alamatnya. */
-const faseSpj = computed(() => (detail.value ? diSpj(detail.value.status) : route.name === RUTE.spjDetail));
+const faseSpj = computed(() => (detail.value ? diSpj(detail.value.status, detail.value.advancePaidAt) : route.name === RUTE.spjDetail));
 /** Dari detail kembali ke daftar menu perjalanan itu. Dari form selalu ke daftar Pengajuan. */
 const keDaftar = () => router.push({ name: mode.value === 'detail' && faseSpj.value ? RUTE.spj : RUTE.daftar });
-const keDetail = (id: string, status = 'DRAFT') => router.push({ name: ruteDetailUntuk(status), params: { id } });
+const keDetail = (id: string, status = 'DRAFT', advancePaidAt?: string | null) => router.push({ name: ruteDetailUntuk(status, advancePaidAt), params: { id } });
 /** Dari daftar: buka halaman detail atau pengajuan baru. Pesan berhasil sebelumnya tidak ikut terbawa. */
 function bukaDetail(r: Perjadin) {
   notice.value = '';
-  keDetail(r.id, r.status);
+  keDetail(r.id, r.status, r.advancePaidAt);
 }
 function bukaPengajuanBaru() {
   notice.value = '';
@@ -304,8 +312,8 @@ function buatDaftar(sumber: () => Perjadin[], filters: Filter[]) {
   return { sumber, filter, cari, page, pageSize, filtered, paged, countFor };
 }
 type Daftar = ReturnType<typeof buatDaftar>;
-const rowsPengajuan = computed(() => rows.value.filter((r) => !diSpj(r.status)));
-const rowsSpj = computed(() => rows.value.filter((r) => diSpj(r.status)));
+const rowsPengajuan = computed(() => rows.value.filter((r) => !diSpj(r.status, r.advancePaidAt)));
+const rowsSpj = computed(() => rows.value.filter((r) => diSpj(r.status, r.advancePaidAt)));
 const dPengajuan = buatDaftar(() => rowsPengajuan.value, FILTERS);
 const dSpj = buatDaftar(() => rowsSpj.value, FILTERS_SPJ);
 const { filter: statusFilter, cari: search, page, pageSize, filtered, paged, countFor } = dPengajuan;
@@ -342,6 +350,7 @@ const kpiSpj = computed(() => {
 /** "pulang 3 hari lalu" untuk SPJ yang belum selesai. Uang muka yang belum di-SPJ-kan perlu dipantau umurnya (Pertor 310). */
 function keteranganKembali(r: Perjadin) {
   if (r.status === 'SELESAI') return r.settledAt ? `selesai ${formatDate(r.settledAt)}` : 'selesai';
+  if (r.status === 'DIBATALKAN') return r.settledAt ? `dibatalkan ${formatDate(r.settledAt)}` : 'dibatalkan';
   const t = new Date();
   const hari = Math.round((Date.UTC(t.getFullYear(), t.getMonth(), t.getDate()) - Date.parse(r.tanggalKembali.slice(0, 10))) / 86_400_000);
   return hari < 0 ? 'belum pulang' : hari === 0 ? 'pulang hari ini' : `pulang ${hari} hari lalu`;
@@ -923,6 +932,13 @@ const settlementRingkas = computed(() => {
 const nilaiUtama = computed(() => {
   const p = detail.value;
   if (!p || p.biayaTersembunyi) return null;
+  if (p.status === 'DIBATALKAN') {
+    return {
+      label: 'Status dana',
+      amount: 'Rp 0',
+      sub: p.advanceAmount > 0 ? 'Uang muka dikembalikan' : 'Komitmen DRAUK dilepas',
+    };
+  }
   if (canSusun.value) return { label: 'Total rincian', amount: formatRupiah(susunTotal.value), sub: `${susun.value.items.length} komponen` };
   if (faseSpj.value && totalRealisasiTampil.value !== null) {
     return { label: 'Realisasi SPJ', amount: formatRupiah(totalRealisasiTampil.value), sub: selisihRealisasiKet.value || (p.caraBayar === 'UANG_MUKA' ? 'Uang muka' : 'Talangan') };
@@ -1158,7 +1174,7 @@ async function openDetail(id: string) {
       const { logs: _logs, fundProblems: _f, dana: _d, bendahara: _b, ...ringkas } = p;
       rows.value = rows.value.map((r) => (r.id === p.id ? { ...r, ...ringkas } : r));
       // Detail selalu di bawah menu yang sesuai statusnya: setelah dicairkan pindah ke menu SPJ.
-      const nama = ruteDetailUntuk(p.status);
+      const nama = ruteDetailUntuk(p.status, p.advancePaidAt);
       if (route.name !== nama) {
         pindahSendiri = id;
         router.replace({ name: nama, params: { id } });
@@ -1373,6 +1389,74 @@ function selesaikan() {
   return jalankan('selesaikan', body, `${p.docNumber} selesai. Realisasi dicatat ke pos DRAUK dan jurnal dibuat.`);
 }
 
+// ---------------- Pembatalan perjalanan dinas (lepas komitmen DRAUK + jurnal pembalik bila uang muka sudah cair) ----------------
+const batalOpen = ref(false);
+const batalError = ref('');
+const batalForm = ref({ alasan: '', bankAccountId: '', tanggal: '', ref: '' });
+const perluBankBatal = computed(() => Boolean(detail.value && detail.value.advanceAmount > 0));
+const batalErrors = computed<Errs>(() => {
+  const e: Errs = {};
+  if (batalForm.value.alasan.trim().length < 5) e.bAlasan = 'Tulis alasan pembatalan, minimal 5 karakter.';
+  if (perluBankBatal.value) {
+    if (!batalForm.value.bankAccountId) e.bBank = 'Pilih rekening penerima pengembalian uang muka.';
+    if (!batalForm.value.tanggal) e.bTgl = 'Pilih tanggal pengembalian.';
+    else if (detail.value?.bendahara?.today && batalForm.value.tanggal > detail.value.bendahara.today) e.bTgl = 'Tanggal tidak boleh setelah hari ini.';
+    if (batalForm.value.ref.trim().length < 3) e.bRef = 'Isi nomor bukti transfer, minimal 3 karakter.';
+  }
+  return e;
+});
+const bErr = (k: string) => errShown('batal', batalErrors.value, k);
+const BATAL_ORDER: [string, string][] = [
+  ['bAlasan', 'pj-batal-alasan'],
+  ['bBank', 'pj-batal-bank'],
+  ['bTgl', 'pj-batal-tgl'],
+  ['bRef', 'pj-batal-ref'],
+];
+function bukaBatal() {
+  const p = detail.value;
+  if (!p || !p.actions.canCancel) return;
+  batalError.value = '';
+  const nextTried = new Set(triedForms.value);
+  nextTried.delete('batal');
+  triedForms.value = nextTried;
+  const nextTouched = new Set(touchedKeys.value);
+  for (const k of ['bAlasan', 'bBank', 'bTgl', 'bRef']) nextTouched.delete(k);
+  touchedKeys.value = nextTouched;
+  const b = p.bendahara;
+  batalForm.value = {
+    alasan: '',
+    bankAccountId: b?.accounts.length === 1 ? b.accounts[0].id : '',
+    tanggal: b?.today ?? '',
+    ref: '',
+  };
+  batalOpen.value = true;
+}
+async function jalankanBatal() {
+  const p = detail.value;
+  if (!p || !tryForm('batal', batalErrors.value, BATAL_ORDER)) return;
+  batalError.value = '';
+  busy.value = true;
+  try {
+    const body = {
+      alasan: batalForm.value.alasan.trim(),
+      ...(perluBankBatal.value
+        ? { bankAccountId: batalForm.value.bankAccountId, tanggal: batalForm.value.tanggal, ref: batalForm.value.ref.trim() }
+        : {}),
+    };
+    await api.post(`/perjadin/${p.id}/batalkan`, body);
+    batalOpen.value = false;
+    notice.value = perluBankBatal.value
+      ? `${p.docNumber} dibatalkan. Komitmen DRAUK dilepas dan jurnal pengembalian uang muka dicatat.`
+      : `${p.docNumber} dibatalkan. Komitmen DRAUK sudah dilepas kembali ke pos anggaran.`;
+    await Promise.all([ruteId.value === p.id ? openDetail(p.id) : Promise.resolve(), load()]);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (err) {
+    batalError.value = errMsg(err, 'Gagal membatalkan perjalanan dinas.');
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function hapus() {
   const p = detail.value;
   if (!p || !window.confirm(`Hapus ${p.docNumber}?`)) return;
@@ -1428,7 +1512,7 @@ watch(
       const p = detail.value?.id === id ? detail.value : await ambilDetail(id);
       if (seq !== ruteSeq) return;
       // Hanya pengaju yang boleh mengubah, selama draf atau ditolak.
-      if (!p?.actions.canEdit) return void router.replace({ name: ruteDetailUntuk(p?.status ?? 'DRAFT'), params: { id } });
+      if (!p?.actions.canEdit) return void router.replace({ name: ruteDetailUntuk(p?.status ?? 'DRAFT', p?.advancePaidAt), params: { id } });
       await openForm(p);
     } else if (nama === RUTE.detail || nama === RUTE.spjDetail) {
       formOpen.value = false;
@@ -1459,7 +1543,7 @@ onMounted(async () => {
   await tampilkanSorotan(mode.value === 'spj' ? dSpj : dPengajuan);
   // Langsung ke halaman detailnya. Kembali ke daftar, barisnya tetap ditandai.
   const r = rows.value.find((x) => x.id === bukaAwal);
-  router.replace({ name: ruteDetailUntuk(r?.status ?? 'DRAFT'), params: { id: bukaAwal } });
+  router.replace({ name: ruteDetailUntuk(r?.status ?? 'DRAFT', r?.advancePaidAt), params: { id: bukaAwal } });
 });
 </script>
 
@@ -1732,13 +1816,16 @@ onMounted(async () => {
                     {{ r.caraBayar === 'TALANGAN' ? 'diganti ke pelaksana' : r.advanceAmount > realisasiOf(r) ? `sisa ${formatRupiah(r.advanceAmount - realisasiOf(r))}` : 'pas' }}
                   </div>
                 </template>
+                <template v-else-if="r.status === 'DIBATALKAN'">
+                  <span class="cell-sub">{{ r.advanceAmount > 0 ? 'Dikembalikan' : 'Dibatalkan' }}</span>
+                </template>
                 <span v-else class="cell-sub">Belum SPJ</span>
               </td>
               <td><span class="tag" :class="STATUS[r.status]?.tone">{{ STATUS[r.status]?.label ?? r.status }}</span></td>
               <!-- Klik di kolom ini tidak membuka halaman detail. -->
               <td class="col-dok" @click.stop>
                 <div class="dok-icons">
-                  <button type="button" class="dok-btn pdf" :disabled="!suratSiap(r)" title="Pratinjau dan unduh PDF" :aria-label="`PDF surat tugas ${r.docNumber}`" @click="bukaDokumen(r)">
+                  <button type="button" class="dok-btn pdf" :disabled="!suratSiap(r)" :title="suratSiap(r) ? 'Pratinjau dan unduh PDF' : 'Dokumen tidak aktif pada perjalanan yang dibatalkan'" :aria-label="`PDF surat tugas ${r.docNumber}`" @click="bukaDokumen(r)">
                     <i class="pi pi-file-pdf"></i>
                   </button>
                 </div>
@@ -2053,6 +2140,12 @@ onMounted(async () => {
         </header>
 
         <p v-if="detail.biayaTersembunyi" class="pd-lock-note">Rincian dan total biaya tampil setelah disahkan GM PMO.</p>
+        <p v-if="detail.status === 'DIBATALKAN'" class="note-box bad">
+          <strong>Dibatalkan {{ detail.cancelledByName ?? detail.rejectedByName ?? '' }}:</strong>
+          {{ detail.cancelNote ?? detail.rejectNote ?? 'Perjalanan dinas dibatalkan.' }}
+          <template v-if="detail.advanceAmount > 0"> Uang muka {{ formatRupiah(detail.advanceAmount) }} telah dikembalikan{{ detail.settleRef ? ` (${detail.settleRef})` : '' }} dan komitmen DRAUK dilepas.</template>
+          <template v-else> Komitmen DRAUK telah dilepas kembali ke pos anggaran.</template>
+        </p>
         <p v-if="detail.status === 'DITOLAK' && detail.rejectNote" class="note-box bad"><strong>Ditolak {{ detail.rejectedByName }}:</strong> {{ detail.rejectNote }}</p>
         <p v-if="detail.status === 'SPJ_DIKEMBALIKAN' && detail.spjReturnNote" class="note-box bad"><strong>SPJ perlu dilengkapi:</strong> {{ detail.spjReturnNote }}</p>
         <div v-if="detail.fundProblems?.length" class="note-box bad">
@@ -2409,7 +2502,8 @@ onMounted(async () => {
                 </div>
                 <div>
                   <dt>Realisasi SPJ</dt>
-                  <dd :class="{ redup: totalRealisasiTampil === null, strong: totalRealisasiTampil !== null }">{{ totalRealisasiTampil !== null ? formatRupiah(totalRealisasiTampil) : 'Belum SPJ' }}</dd>
+                  <dd v-if="detail.status === 'DIBATALKAN'" class="redup">Dibatalkan</dd>
+                  <dd v-else :class="{ redup: totalRealisasiTampil === null, strong: totalRealisasiTampil !== null }">{{ totalRealisasiTampil !== null ? formatRupiah(totalRealisasiTampil) : 'Belum SPJ' }}</dd>
                 </div>
               </dl>
 
@@ -2435,12 +2529,12 @@ onMounted(async () => {
                 </div>
                 <div v-if="detail.alasanLebihPlafon && !canSusun"><dt>Alasan lebih plafon</dt><dd>{{ detail.alasanLebihPlafon }}</dd></div>
                 <div v-if="detail.advanceRef"><dt>Bukti uang muka</dt><dd class="pd-mono">{{ detail.advanceRef }}</dd></div>
-                <div v-if="detail.settleRef"><dt>Bukti pelunasan</dt><dd class="pd-mono">{{ detail.settleRef }}</dd></div>
+                <div v-if="detail.settleRef"><dt>{{ detail.status === 'DIBATALKAN' ? 'Bukti pengembalian batal' : 'Bukti pelunasan' }}</dt><dd class="pd-mono">{{ detail.settleRef }}</dd></div>
                 <div v-show="jumlahDok.pendukung > 0">
                   <dt>Dokumen pendukung</dt>
                   <dd><LampiranPanel :key="`pendukung-${detail.id}-${detail.status}`" module="PERJADIN" :entity-id="detail.id" :document-types="LAMPIRAN_PENDUKUNG" only-listed-types compact @change="jumlahDok.pendukung = $event" /></dd>
                 </div>
-                <div v-if="diSpj(detail.status) && !perluBankSelesai" v-show="jumlahDok.bukti > 0">
+                <div v-if="diSpj(detail.status, detail.advancePaidAt) && !perluBankSelesai" v-show="jumlahDok.bukti > 0">
                   <dt>Bukti transfer</dt>
                   <dd><LampiranPanel :key="`lihat-bukti-${detail.id}-${detail.status}`" module="PERJADIN" :entity-id="detail.id" :document-types="LAMPIRAN_BUKTI" only-listed-types compact @change="jumlahDok.bukti = $event" /></dd>
                 </div>
@@ -2457,7 +2551,7 @@ onMounted(async () => {
                   <span
                     class="pd-riwayat-dot"
                     :class="
-                      h.aksi.startsWith('DITOLAK')
+                      h.aksi.startsWith('DITOLAK') || h.aksi === 'DIBATALKAN'
                         ? 'bad'
                         : h.aksi.startsWith('REVISI') || h.aksi === 'SPJ_DIKEMBALIKAN'
                           ? 'warn'
@@ -2514,6 +2608,7 @@ onMounted(async () => {
                       </button>
                     </template>
                     <template v-else-if="detail.actions.canCair">
+                      <button v-if="detail.actions.canCancel" type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="bukaBatal"><i class="pi pi-ban"></i> Batalkan Perjadin</button>
                       <span class="spacer"></span>
                       <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="cairkan"><i class="pi pi-check"></i> {{ detail.caraBayar === 'UANG_MUKA' ? 'Simpan Uang Muka' : 'Tandai Talangan' }}</button>
                     </template>
@@ -2522,9 +2617,14 @@ onMounted(async () => {
                       <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="kirimSpj"><i class="pi pi-send"></i> Kirim SPJ</button>
                     </template>
                     <template v-else-if="detail.actions.canSettle">
+                      <button v-if="detail.actions.canCancel" type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="bukaBatal"><i class="pi pi-ban"></i> Batalkan</button>
                       <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="kembalikanSpj"><i class="pi pi-replay"></i> Kembalikan SPJ</button>
                       <span class="spacer"></span>
                       <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="selesaikan"><i class="pi pi-check"></i> Selesaikan</button>
+                    </template>
+                    <template v-else-if="detail.actions.canCancel">
+                      <span class="spacer"></span>
+                      <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="bukaBatal"><i class="pi pi-ban"></i> Batalkan Perjadin</button>
                     </template>
                     <template v-if="detail.actions.canWithdraw">
                       <span class="spacer"></span>
@@ -2535,7 +2635,108 @@ onMounted(async () => {
       </div>
     </template>
 
-    <!-- ============================== Dokumen: surat tugas, SPP & SPTB, rincian biaya, SPPD (popup) ============================== -->
+    <!-- ============================== Modal Pembatalan Perjalanan Dinas ============================== -->
+    <ModalDialog :open="batalOpen" title="Batalkan Perjalanan Dinas" maxWidth="540px" @close="!busy && (batalOpen = false)">
+      <div v-if="detail" class="batal-modal">
+        <p class="batal-desc">
+          <template v-if="perluBankBatal">
+            Komitmen DRAUK sebesar <strong>{{ formatRupiah(detail.totalAmount ?? 0) }}</strong> akan dilepas, dan jurnal pembalik pengembalian uang muka sebesar <strong>{{ formatRupiah(detail.advanceAmount) }}</strong> ke rekening bank akan dicatat otomatis.
+          </template>
+          <template v-else>
+            Komitmen DRAUK sebesar <strong>{{ formatRupiah(detail.totalAmount ?? 0) }}</strong> akan dilepas kembali ke pos <strong>{{ detail.budgetLine.description }}</strong>.
+          </template>
+        </p>
+
+        <AlertBanner v-if="batalError" variant="danger" title="Gagal" :message="batalError" @dismiss="batalError = ''" />
+        <div v-if="perluBankBatal && detail.bendahara?.problems.length" class="note-box bad">
+          <ul><li v-for="p in detail.bendahara.problems" :key="p">{{ p }}</li></ul>
+        </div>
+
+        <div class="field">
+          <label class="form-label" for="pj-batal-alasan">Alasan pembatalan <span class="req">*</span></label>
+          <textarea
+            id="pj-batal-alasan"
+            v-model="batalForm.alasan"
+            class="form-input pg-notes"
+            :class="{ 'is-invalid': bErr('bAlasan') }"
+            rows="3"
+            maxlength="1000"
+            placeholder="Contoh: Agenda kegiatan mitra ditunda / peserta berhalangan hadir"
+            @blur="touchKey('bAlasan')"
+          />
+          <small v-if="bErr('bAlasan')" class="field-error">{{ bErr('bAlasan') }}</small>
+        </div>
+
+        <template v-if="perluBankBatal">
+          <div class="pd-selisih">
+            <span>Pengembalian uang muka (100%)</span>
+            <strong>{{ formatRupiah(detail.advanceAmount) }}</strong>
+          </div>
+
+          <div class="field">
+            <label class="form-label" for="pj-batal-bank">Rekening penerima <span class="req">*</span></label>
+            <SearchSelect
+              id="pj-batal-bank"
+              v-model="batalForm.bankAccountId"
+              :options="bankPilihan"
+              placeholder="Pilih rekening penerima"
+              :invalid="Boolean(bErr('bBank'))"
+              @blur="touchKey('bBank')"
+            />
+            <small v-if="bErr('bBank')" class="field-error">{{ bErr('bBank') }}</small>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label class="form-label" for="pj-batal-tgl">Tanggal pengembalian <span class="req">*</span></label>
+              <input
+                id="pj-batal-tgl"
+                v-model="batalForm.tanggal"
+                type="date"
+                class="form-input"
+                :class="{ 'is-invalid': bErr('bTgl') }"
+                :max="detail.bendahara?.today"
+                @blur="touchKey('bTgl')"
+              />
+              <small v-if="bErr('bTgl')" class="field-error">{{ bErr('bTgl') }}</small>
+            </div>
+            <div class="field">
+              <label class="form-label" for="pj-batal-ref">Nomor bukti transfer <span class="req">*</span></label>
+              <input
+                id="pj-batal-ref"
+                v-model="batalForm.ref"
+                class="form-input"
+                :class="{ 'is-invalid': bErr('bRef') }"
+                maxlength="60"
+                placeholder="Contoh: TRF-RETUR-001"
+                @blur="touchKey('bRef')"
+              />
+              <small v-if="bErr('bRef')" class="field-error">{{ bErr('bRef') }}</small>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="form-label">Berkas bukti pengembalian (opsional)</span>
+            <LampiranPanel :key="`batal-bukti-${detail.id}-${detail.status}`" module="PERJADIN" :entity-id="detail.id" :document-types="LAMPIRAN_BUKTI" only-listed-types compact can-upload />
+          </div>
+        </template>
+
+        <div class="drawer-actions-bar">
+          <span class="spacer"></span>
+          <button type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="busy" @click="batalOpen = false">Tutup</button>
+          <button
+            type="button"
+            class="btn-drawer-action btn-drawer-danger-solid"
+            :disabled="busy || (perluBankBatal && (detail.bendahara?.problems.length ?? 0) > 0)"
+            @click="jalankanBatal"
+          >
+            <i class="pi" :class="busy ? 'pi-spin pi-spinner' : 'pi-ban'"></i> {{ busy ? 'Membatalkan...' : 'Ya, Batalkan Perjadin' }}
+          </button>
+        </div>
+      </div>
+    </ModalDialog>
+
+    <!-- ============================== Dokumen: surat tugas, SPP & SPTB, rincian biaya (popup) ============================== -->
     <DokumenPerjadinModal :open="dokumen !== null" :data="dokumen" :initial-tab="dokumenTab" @close="dokumen = null" />
   </div>
 </template>
@@ -2668,6 +2869,11 @@ onMounted(async () => {
 .btn-drawer-ghost:hover:not(:disabled) { background: #fff; border-color: #cbd5e1; }
 .btn-drawer-danger { background: #fff; color: #e11d48; border-color: #fecdd3; }
 .btn-drawer-danger:hover:not(:disabled) { background: #fff1f2; }
+.btn-drawer-danger-solid { background: #dc2626; color: #fff; border-color: #dc2626; }
+.btn-drawer-danger-solid:hover:not(:disabled) { background: #b91c1c; border-color: #b91c1c; }
+.batal-modal { display: flex; flex-direction: column; gap: 14px; }
+.batal-desc { margin: 0; font-size: 13px; line-height: 1.5; color: #4b5563; }
+.batal-desc strong { color: #111827; font-weight: 600; }
 .btn-drawer-action:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }

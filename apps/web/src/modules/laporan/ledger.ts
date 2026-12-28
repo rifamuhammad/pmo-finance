@@ -122,6 +122,9 @@ const SOURCE_LABEL: Record<string, string> = {
   GOODS_RECEIPT: 'Penerimaan barang',
   EXPENSE: 'Beban',
   EXPENSE_REVERSAL: 'Pembatalan beban',
+  PERJADIN_ADVANCE: 'Uang muka perjadin',
+  PERJADIN_SETTLEMENT: 'Penyelesaian perjadin',
+  PERJADIN_CANCEL: 'Pembatalan perjadin',
 };
 export const sourceLabel = (s: string | null) => (s ? SOURCE_LABEL[s] ?? s.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase()) : '-');
 

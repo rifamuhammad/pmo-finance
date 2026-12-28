@@ -872,4 +872,107 @@ describe('Perjalanan dinas', () => {
     const darat = r.body.data.items.find((i: any) => i.komponen === 'TRANSPORT_DARAT');
     expect(Number(darat.plafon)).toBe(plafon);
   });
+
+  it('20. Pembatalan sebelum pencairan (MENUNGGU_PENCAIRAN): melepas komitmen DRAUK tanpa jurnal dan mengunci aksi', async () => {
+    // Kembalikan pagu & alokasi dana unit setelah tes 15 menurunkannya untuk uji dana kurang.
+    await prisma.budgetAllocation.updateMany({ where: { blockGrantId: bgId }, data: { amount: new Prisma.Decimal('30000000') } });
+    await prisma.budgetLine.update({ where: { id: lineId }, data: { allocatedAmount: new Prisma.Decimal('30000000'), menjadiAmount: new Prisma.Decimal('30000000') } });
+    const before = await funds();
+    const created = await post('staff', '', staffBody('UANG_MUKA'));
+    expect(created.status).toBe(201);
+    const id = created.body.data.id;
+    expect((await post('staff', `/${id}/submit`)).status).toBe(200);
+    const unit = await setujuUnit(id, await susun(id));
+    expect(unit.status).toBe(200);
+    const total = unit.body.data.totalAmount;
+    expect((await post('fm', `/${id}/putuskan-keuangan`, { keputusan: 'SETUJU' })).status).toBe(200);
+    expect((await post('gm', `/${id}/putuskan-gm`, { keputusan: 'SETUJU' })).status).toBe(200);
+    expect(await funds()).toMatchObject({ committed: before.committed + total, lineCommitted: before.lineCommitted + total });
+    expect(await tugas('bendahara', id)).toMatchObject({ kind: 'PERJADIN', status: 'MENUNGGU_PENCAIRAN' });
+
+    // Pengaju dan alasan terlalu pendek ditolak.
+    expect((await post('staff', `/${id}/batalkan`, { alasan: 'Acara ditunda panitia' })).status).toBe(403);
+    expect((await post('gm', `/${id}/batalkan`, { alasan: 'Btl' })).status).toBe(400);
+
+    // GM PMO membatalkan sebelum dicairkan: komitmen DRAUK kembali 0, tanpa jurnal, keluar dari Antrean Tugas.
+    const batal = await post('gm', `/${id}/batalkan`, { alasan: 'Kegiatan mitra ditunda ke triwulan depan' });
+    expect(batal.status).toBe(200);
+    expect(batal.body.data).toMatchObject({
+      status: 'DIBATALKAN',
+      cancelNote: 'Kegiatan mitra ditunda ke triwulan depan',
+      realizedAmount: 0,
+    });
+    expect(batal.body.data.actions).toMatchObject({ canCancel: false, canCair: false, canNomorSurat: false });
+    expect(await funds()).toMatchObject({ committed: before.committed, lineCommitted: before.lineCommitted, actual: before.actual, lineActual: before.lineActual });
+    expect(await prisma.journalEntry.count({ where: { sourceId: id } })).toBe(0);
+    expect(await tugas('bendahara', id)).toBeUndefined();
+    // Tidak bisa dibatalkan ulang atau dicairkan lagi.
+    expect((await post('bendahara', `/${id}/batalkan`, { alasan: 'Coba batal lagi' })).status).toBe(409);
+    expect((await post('bendahara', `/${id}/cair`, { tanggal: `${payYear}-04-10`, bankAccountId: bankId, ref: 'TRF-X' })).status).toBe(409);
+    // Notifikasi pembatalan ke pengaju mengarah ke detail Pengajuan (karena belum dicairkan).
+    const notif = await prisma.notification.findFirstOrThrow({ where: { entityType: 'Perjadin', entityId: id, userId: userId.staff, title: { contains: 'dibatalkan' } } });
+    expect(notif.targetUrl).toBe(`/pengeluaran/perjadin/${id}`);
+  });
+
+  it('21. Pembatalan setelah cair uang muka (BERJALAN): hanya Bendahara, wajib rekening & bukti, mencatat jurnal pembalik 100%', async () => {
+    const before = await funds();
+    const created = await post('staff', '', staffBody('UANG_MUKA'));
+    const id = created.body.data.id;
+    expect((await post('staff', `/${id}/submit`)).status).toBe(200);
+    const unit = await setujuUnit(id, await susun(id));
+    const total = unit.body.data.totalAmount;
+    expect((await post('fm', `/${id}/putuskan-keuangan`, { keputusan: 'SETUJU' })).status).toBe(200);
+    expect((await post('gm', `/${id}/putuskan-gm`, { keputusan: 'SETUJU' })).status).toBe(200);
+    expect((await post('bendahara', `/${id}/cair`, { tanggal: `${payYear}-05-01`, bankAccountId: bankId, ref: 'TRF-UM-BTL' })).status).toBe(200);
+    expect(await funds()).toMatchObject({ committed: before.committed + total, lineCommitted: before.lineCommitted + total });
+
+    // Setelah dicairkan, GM PMO tidak boleh membatalkan; hanya Bendahara yang menerima pengembalian dana.
+    expect((await post('gm', `/${id}/batalkan`, { alasan: 'Batal oleh GM setelah cair' })).status).toBe(403);
+    // Bendahara wajib mengisi rekening penerima, tanggal, dan nomor bukti transfer pengembalian.
+    const kurang = await post('bendahara', `/${id}/batalkan`, { alasan: 'Peserta sakit mendadak sebelum berangkat' });
+    expect([kurang.status, kurang.body.error?.code]).toEqual([400, 'DATA_PEMBATALAN']);
+
+    // Detail untuk Bendahara menyertakan data rekening (bendahara) agar modal pembatalan bisa memilih rekening.
+    const det = await get('bendahara', `/${id}`);
+    expect(det.body.data.actions.canCancel).toBe(true);
+    expect(det.body.data.bendahara?.accounts?.length).toBeGreaterThan(0);
+
+    const ok = await post('bendahara', `/${id}/batalkan`, {
+      alasan: 'Peserta sakit mendadak sebelum berangkat',
+      bankAccountId: bankId,
+      tanggal: `${payYear}-05-03`,
+      ref: 'TRF-RETUR-BTL',
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).toMatchObject({ status: 'DIBATALKAN', settleRef: 'TRF-RETUR-BTL', realizedAmount: 0 });
+    expect(await funds()).toMatchObject({ committed: before.committed, lineCommitted: before.lineCommitted, actual: before.actual, lineActual: before.lineActual });
+    expect(await tugas('staff', id)).toBeUndefined();
+
+    // Jurnal pembalik seimbang: debit bank = advance, kredit Uang Muka Kegiatan = advance.
+    const row = await prisma.perjadin.findUniqueOrThrow({ where: { id } });
+    const j = await prisma.journalEntry.findUniqueOrThrow({ where: { id: row.settleJournalId! }, include: { lines: true } });
+    expect(j.sourceType).toBe('PERJADIN_CANCEL');
+    expect(Number(j.lines.find((l) => l.accountCode === bankCoa)!.debit)).toBe(total);
+    expect(Number(j.lines.find((l) => l.accountCode === AKUN_UANG_MUKA)!.credit)).toBe(total);
+    // Notifikasi pembatalan setelah pencairan mengarah ke detail SPJ.
+    const notif = await prisma.notification.findFirstOrThrow({ where: { entityType: 'Perjadin', entityId: id, userId: userId.staff, title: { contains: 'dibatalkan' } } });
+    expect(notif.targetUrl).toBe(`/pengeluaran/perjadin/spj/${id}`);
+  });
+
+  it('22. Pembatalan setelah berjalan pada Talangan (tanpa uang muka): cukup alasan, tanpa jurnal, komitmen DRAUK lepas', async () => {
+    const before = await funds();
+    const created = await post('staff', '', staffBody('TALANGAN'));
+    const id = created.body.data.id;
+    expect((await post('staff', `/${id}/submit`)).status).toBe(200);
+    await setujuUnit(id, await susun(id));
+    expect((await post('fm', `/${id}/putuskan-keuangan`, { keputusan: 'SETUJU' })).status).toBe(200);
+    expect((await post('gm', `/${id}/putuskan-gm`, { keputusan: 'SETUJU' })).status).toBe(200);
+    expect((await post('bendahara', `/${id}/cair`, { tanggal: `${payYear}-05-10` })).status).toBe(200);
+
+    const ok = await post('bendahara', `/${id}/batalkan`, { alasan: 'Agenda rapat dibatalkan penyelenggara' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).toMatchObject({ status: 'DIBATALKAN', settleRef: null, realizedAmount: 0 });
+    expect(await funds()).toMatchObject({ committed: before.committed, lineCommitted: before.lineCommitted, actual: before.actual, lineActual: before.lineActual });
+    expect(await prisma.journalEntry.count({ where: { sourceId: id } })).toBe(0);
+  });
 });
