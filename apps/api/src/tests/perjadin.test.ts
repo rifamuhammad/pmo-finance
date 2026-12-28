@@ -598,8 +598,15 @@ describe('Perjalanan dinas', () => {
     expect((await unggahSpj('staff', pj.main, 'Invoice hotel.pdf')).status).toBe(201);
   });
 
-  it('12. SPJ: realisasi tidak boleh melebihi, at cost wajib bukti, empat dokumen SPJ wajib', async () => {
+  it('12. SPJ: realisasi tidak boleh melebihi, at cost wajib bukti, dokumen SPJ wajib + bukti pengembalian kondisional', async () => {
     const detail = await get('staff', `/${pj.main}`);
+    expect(detail.body.data.paguPos).toMatchObject({
+      pagu: 20000000,
+      terpakaiSebelumnya: 0,
+      sppIni: 4373000,
+      totalSdIni: 4373000,
+      sisaPagu: 15627000,
+    });
     const items = detail.body.data.items as any[];
     const isi = (fn: (i: any) => object) => ({ laporan: 'Monitoring selesai, hasil terlampir di laporan kegiatan.', items: items.map(fn) });
     const lebih = await post('staff', `/${pj.main}/spj`, isi((i) => ({ id: i.id, realisasi: String(i.total + 1), buktiRef: 'X-001' })));
@@ -607,15 +614,20 @@ describe('Perjalanan dinas', () => {
     const tanpaBukti = await post('staff', `/${pj.main}/spj`, isi((i) => ({ id: i.id, realisasi: String(i.total) })));
     expect(tanpaBukti.status).toBe(400);
     expect(tanpaBukti.body.error.code).toBe('SPJ_BUKTI');
-    // Empat dokumen SPJ wajib. Bukti perjalanan sudah diunggah di 11c, sisanya belum.
+    // Realisasi < uang muka (ada sisa Rp 368.000): wajib Laporan, Kuitansi, Rampung, Bukti perjalanan, dan Bukti pengembalian dana.
+    // Bukti perjalanan sudah diunggah di 11c, sisanya belum.
     const isiBenar = isi((i) => ({ id: i.id, realisasi: i.komponen === 'TIKET_PESAWAT' ? '1900000' : String(i.total), buktiRef: `BKT-${i.komponen}` }));
     const tanpaDok = await post('staff', `/${pj.main}/spj`, isiBenar);
-    expect([tanpaDok.status, tanpaDok.body.error?.code, tanpaDok.body.error?.message]).toEqual([400, 'SPJ_DOKUMEN', 'Unggah dulu: Laporan perjalanan, Kuitansi uang muka, Rampung.']);
+    expect([tanpaDok.status, tanpaDok.body.error?.code, tanpaDok.body.error?.message]).toEqual([
+      400,
+      'SPJ_DOKUMEN',
+      'Unggah dulu: Laporan perjalanan, Kuitansi uang muka, Rampung, Bukti pengembalian dana.',
+    ]);
     expect((await get('staff', `/${pj.main}`)).body.data.status).toBe('BERJALAN');
-    for (const j of ['SPJ_LAPORAN', 'SPJ_KUITANSI']) expect((await unggahSpj('staff', pj.main, `${j}.pdf`, j)).status).toBe(201);
-    const kurangSatu = await post('staff', `/${pj.main}/spj`, isiBenar);
-    expect([kurangSatu.status, kurangSatu.body.error?.message]).toEqual([400, 'Unggah dulu: Rampung.']);
-    expect((await unggahSpj('staff', pj.main, 'Rampung.pdf', 'SPJ_RAMPUNG')).status).toBe(201);
+    for (const j of ['SPJ_LAPORAN', 'SPJ_KUITANSI', 'SPJ_RAMPUNG']) expect((await unggahSpj('staff', pj.main, `${j}.pdf`, j)).status).toBe(201);
+    const kurangBalik = await post('staff', `/${pj.main}/spj`, isiBenar);
+    expect([kurangBalik.status, kurangBalik.body.error?.message]).toEqual([400, 'Unggah dulu: Bukti pengembalian dana.']);
+    expect((await unggahSpj('staff', pj.main, 'Pengembalian.pdf', 'SPJ_PENGEMBALIAN')).status).toBe(201);
     // Tiket ternyata Rp 1.900.000, lainnya sesuai.
     const ok = await post('staff', `/${pj.main}/spj`, isi((i) => ({ id: i.id, realisasi: i.komponen === 'TIKET_PESAWAT' ? '1900000' : String(i.total), buktiRef: `BKT-${i.komponen}` })));
     expect(ok.status).toBe(200);
@@ -695,9 +707,11 @@ describe('Perjalanan dinas', () => {
     expect((await post('bendahara', `/${id}/cair`, { tanggal: `${payYear}-04-01` })).status).toBe(200);
     expect(await prisma.journalEntry.count({ where: { sourceId: id } })).toBe(0);
     const items = (await get('staff', `/${id}`)).body.data.items as any[];
-    // Talangan tidak punya kuitansi uang muka: cukup tiga dokumen SPJ.
+    // Talangan tidak punya kuitansi uang muka maupun pengembalian dana: cukup tiga dokumen SPJ (Laporan, Rampung, Bukti).
     const kuitansi = await unggahSpj('staff', id, 'Kuitansi.pdf', 'SPJ_KUITANSI');
     expect([kuitansi.status, kuitansi.body.error?.message]).toEqual([403, 'Kuitansi uang muka hanya untuk perjalanan dengan uang muka.']);
+    const pengembalian = await unggahSpj('staff', id, 'Pengembalian.pdf', 'SPJ_PENGEMBALIAN');
+    expect([pengembalian.status, pengembalian.body.error?.message]).toEqual([403, 'Bukti pengembalian dana hanya untuk perjalanan dengan uang muka.']);
     for (const j of ['SPJ_LAPORAN', 'SPJ_RAMPUNG', 'SPJ_DOC']) expect((await unggahSpj('staff', id, `${j}.pdf`, j)).status).toBe(201);
     const spj = await post('staff', `/${id}/spj`, { laporan: 'Kegiatan selesai sesuai rencana, laporan terlampir.', items: items.map((i) => ({ id: i.id, realisasi: String(i.total), buktiRef: 'BKT-01' })) });
     expect(spj.status).toBe(200);

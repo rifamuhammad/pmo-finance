@@ -18,6 +18,7 @@ import {
   KOLOM_SURAT_TUGAS,
   SEMUA_BAGIAN,
   isiRincian,
+  isiSpp,
   isiSuratTugas,
   namaBerkas,
   titik,
@@ -137,14 +138,12 @@ function kop(doc: jsPDF, g: GambarSurat) {
   return 10 + h;
 }
 
-/** Garis kaki di semua halaman, dengan nomor perjadin sebagai rujukan ke sistem. */
-function kaki(doc: jsPDF, g: GambarSurat, docNumber: string) {
+/** Garis kaki resmi PMO UTama di semua halaman (bersih tanpa teks tambahan di atasnya). */
+function kaki(doc: jsPDF, g: GambarSurat) {
   const p = doc.getImageProperties(g.footer);
   const h = (LEBAR * p.height) / p.width;
   const y = HAL_H - 12 - h;
   doc.addImage(g.footer, 'PNG', KIRI, y, LEBAR, h, 'footer-pmo-utama', 'FAST');
-  huruf(doc, 8);
-  doc.text(`Nomor perjadin: ${docNumber}`, KIRI, y - 2.2);
 }
 
 /**
@@ -390,8 +389,138 @@ function rincian(doc: jsPDF, d: SuratTugasData, g: GambarSurat) {
   tabel(doc, { ...opsiRampung, startY: y + 2.5 });
 }
 
+// -------------------------------------------------------------
+// 3. Surat Permintaan Pembayaran (SPP) + SPTB (2 halaman berkop PMO UTama)
+// -------------------------------------------------------------
+function sppDanSptb(doc: jsPDF, d: SuratTugasData, g: GambarSurat) {
+  const { spp, sptb } = isiSpp(d);
+  const lh10 = tinggiBaris(10.5);
+  const lh12 = tinggiBaris(12);
+
+  // --- Halaman 1: SPP ---
+  let y = judulSurat(doc, spp.judul, spp.nomor, kop(doc, g) + 9) + 7;
+  huruf(doc, 10.5);
+  for (const b of spp.kepada) {
+    doc.text(b, KIRI, y);
+    y += lh10;
+  }
+  y += 2;
+  const pembukaBaris = doc.splitTextToSize(spp.pembuka, LEBAR) as string[];
+  for (const b of pembukaBaris) {
+    doc.text(b, KIRI, y);
+    y += lh10;
+  }
+
+  // Tabel Identitas Unit & SPP
+  let akhir = tabel(doc, {
+    startY: y - 1,
+    body: [
+      ...spp.identitas4.map(([l1, v1, l2, v2]) => [
+        { content: l1, styles: { fontStyle: 'bold' as const } },
+        v1,
+        { content: l2, styles: { fontStyle: 'bold' as const } },
+        v2,
+      ]),
+      ...spp.identitas2.map(([l, v]) => [
+        { content: l, styles: { fontStyle: 'bold' as const } },
+        { content: v, colSpan: 3 },
+      ]),
+    ],
+    columnStyles: {
+      0: { cellWidth: 34 },
+      1: { cellWidth: 56 },
+      2: { cellWidth: 34 },
+      3: { cellWidth: 56 },
+    },
+  });
+
+  // Nilai Permintaan & Terbilang
+  akhir = tabel(doc, {
+    startY: akhir + 3,
+    body: spp.nilaiBaris.map(([l, v], idx) => [
+      { content: l, styles: { fontStyle: 'bold' as const } },
+      { content: v, styles: idx === 0 ? { fontStyle: 'bold' as const } : {} },
+    ]),
+    columnStyles: { 0: { cellWidth: 44 }, 1: { cellWidth: 136 } },
+  });
+
+  // Posisi Pagu Pos DRAUK
+  akhir = tabel(doc, {
+    startY: akhir + 3,
+    head: [spp.paguKolom],
+    body: [spp.paguBaris],
+    columnStyles: {
+      0: { cellWidth: 36, halign: 'right' },
+      1: { cellWidth: 36, halign: 'right' },
+      2: { cellWidth: 36, halign: 'right', fontStyle: 'bold' },
+      3: { cellWidth: 36, halign: 'right' },
+      4: { cellWidth: 36, halign: 'right', fontStyle: 'bold' },
+    },
+  });
+
+  // Checklist Lampiran
+  const rowLampiran: CellInput[] = [];
+  for (const item of spp.lampiran) {
+    rowLampiran.push({ content: item.tanda, styles: { halign: 'center', fontStyle: 'bold' } });
+    rowLampiran.push(item.label);
+  }
+  akhir = tabel(doc, {
+    startY: akhir + 3,
+    body: [rowLampiran],
+    columnStyles: {
+      0: { cellWidth: 7 },
+      1: { cellWidth: 38 },
+      2: { cellWidth: 7 },
+      3: { cellWidth: 38 },
+      4: { cellWidth: 7 },
+      5: { cellWidth: 38 },
+      6: { cellWidth: 7 },
+      7: { cellWidth: 38 },
+    },
+  });
+
+  // Tanda tangan SPP (kiri GM PMO, kanan Manager Unit)
+  const tinggiTtd = Math.max(tinggiTandaTangan(spp.ttdKiri.length), tinggiTandaTangan(spp.ttdKanan.length));
+  y = cukup(doc, akhir + 8, tinggiTtd);
+  tandaTangan(doc, KIRI, y, spp.ttdKiri, spp.namaKiri);
+  tandaTangan(doc, X_TTD, y, spp.ttdKanan, spp.namaKanan);
+
+  // --- Halaman 2: SPTB ---
+  doc.addPage();
+  y = judulSurat(doc, sptb.judul, sptb.nomor, kop(doc, g) + 10) + 9;
+  huruf(doc, 11);
+  const lh11 = tinggiBaris(11);
+  for (const [label, nilai] of sptb.meta) {
+    doc.text(label, KIRI, y);
+    doc.text(`: ${nilai}`, KIRI + 42, y);
+    y += lh11;
+  }
+  y = paragraf(doc, sptb.pernyataan, y + 3);
+
+  akhir = tabel(doc, {
+    startY: y - 1,
+    head: [sptb.kolom],
+    body: sptb.baris,
+    foot: [[{ content: 'JUMLAH', colSpan: 4, styles: { halign: 'right' } }, { content: sptb.total, styles: { halign: 'right' } }]],
+    showFoot: 'lastPage',
+    columnStyles: {
+      0: { cellWidth: 10, halign: 'center' },
+      1: { cellWidth: 32 },
+      2: { cellWidth: 46 },
+      3: { cellWidth: 62 },
+      4: { cellWidth: 30, halign: 'right' },
+    },
+  });
+
+  huruf(doc, 12);
+  const tinggiPenutup = sptb.penutup.reduce((s, p) => s + (doc.splitTextToSize(p, LEBAR) as string[]).length * lh12, 0) + lh12;
+  y = cukup(doc, akhir + 8, tinggiPenutup + 8 + tinggiTandaTangan(sptb.ttd.length));
+  for (const p of sptb.penutup) y = paragraf(doc, p, y) + 2;
+  tandaTangan(doc, X_TTD, y + 6, sptb.ttd, sptb.namaTtd);
+}
+
 /**
- * Susun PDF surat tugas, rincian biaya, atau keduanya.
+ * Susun PDF surat tugas, SPP & SPTB, rincian biaya, atau gabungannya.
  * Urutan selalu tetap. Tiap dokumen mulai di halaman baru dengan kop.
  */
 export function susunSuratTugas(d: SuratTugasData, g: GambarSurat, bagian: BagianSurat[] = SEMUA_BAGIAN): jsPDF {
@@ -399,15 +528,16 @@ export function susunSuratTugas(d: SuratTugasData, g: GambarSurat, bagian: Bagia
   const pilih = SEMUA_BAGIAN.filter((b) => bagian.includes(b));
   const urut = pilih.length ? pilih : SEMUA_BAGIAN;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
-  doc.setProperties({ title: namaBerkas(data.docNumber, urut), subject: 'Surat tugas dan rincian biaya perjalanan dinas', author: 'PMO UTama', creator: 'Sistem Keuangan PMO UTama' });
+  doc.setProperties({ title: namaBerkas(data.docNumber, urut), subject: 'Dokumen resmi perjalanan dinas PMO UTama', author: 'PMO UTama', creator: 'Sistem Keuangan PMO UTama' });
   urut.forEach((b, i) => {
     if (i > 0) doc.addPage();
     if (b === 'SURAT_TUGAS') suratTugas(doc, data, g);
+    else if (b === 'SPP') sppDanSptb(doc, data, g);
     else rincian(doc, data, g);
   });
   for (let i = 1; i <= doc.getNumberOfPages(); i++) {
     doc.setPage(i);
-    kaki(doc, g, data.docNumber);
+    kaki(doc, g);
   }
   return doc;
 }

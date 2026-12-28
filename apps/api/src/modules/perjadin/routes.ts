@@ -121,22 +121,33 @@ type User = NonNullable<Express.Request['user']>;
  * - PENDUKUNG: pengaju melampirkan dokumen pendukung (undangan, TOR, surat permohonan) dari form pengajuan, masing-masing
  *   dengan nama dokumen. Bisa diubah selama pengajuan masih draf atau ditolak, paling banyak MAKS_PENDUKUNG.
  * - BUKTI_TRANSFER: Bendahara mengunggah bukti transfer uang muka atau talangan ke rekening pelaksana, supaya staf bisa melihatnya.
- * - Dokumen SPJ (23 Des 2026, seperti SPJ di E-Expenditure UT): empat dokumen, semua wajib sebelum SPJ dikirim.
+ * - Dokumen SPJ (notulen 23 Des 2026 + bukti pengembalian kondisional):
  *   SPJ_LAPORAN laporan perjalanan, SPJ_KUITANSI kuitansi uang muka (hanya kalau dibayar dengan uang muka, karena
- *   talangan belum menerima uang saat SPJ), SPJ_RAMPUNG perhitungan rampung, dan SPJ_DOC bukti perjalanan (tiket,
- *   boarding pass, invoice hotel). Kuitansi dan rampung dicetak dari PDF Rincian Biaya, ditandatangani, lalu diunggah.
- *   Tanpa nama dokumen karena jenisnya sudah jadi judul kartu. Diunggah pengaju selama SPJ belum dikirim atau
- *   dikembalikan Bendahara, paling banyak MAKS_SPJ berkas per dokumen.
+ *   talangan belum menerima uang saat SPJ), SPJ_RAMPUNG perhitungan rampung, SPJ_DOC bukti perjalanan (tiket,
+ *   boarding pass, invoice hotel), dan SPJ_PENGEMBALIAN bukti transfer pengembalian sisa uang muka (wajib hanya jika
+ *   UANG_MUKA dan realisasi < uang muka). Tanpa nama dokumen karena jenisnya sudah jadi judul baris. Diunggah pengaju
+ *   selama SPJ belum dikirim atau dikembalikan Bendahara, paling banyak MAKS_SPJ berkas per dokumen.
  * Semua yang boleh membuka perjalanan dinas boleh melihat lampirannya.
  */
 export const MAKS_PENDUKUNG = 10;
 export const MAKS_SPJ = 20;
 /** Dokumen SPJ dan namanya di layar, urut seperti kartunya. */
-export const DOKUMEN_SPJ = { SPJ_LAPORAN: 'Laporan perjalanan', SPJ_KUITANSI: 'Kuitansi uang muka', SPJ_RAMPUNG: 'Rampung', SPJ_DOC: 'Bukti perjalanan' } as const;
+export const DOKUMEN_SPJ = {
+  SPJ_LAPORAN: 'Laporan perjalanan',
+  SPJ_KUITANSI: 'Kuitansi uang muka',
+  SPJ_RAMPUNG: 'Rampung',
+  SPJ_DOC: 'Bukti perjalanan',
+  SPJ_PENGEMBALIAN: 'Bukti pengembalian dana',
+} as const;
 type JenisSpj = keyof typeof DOKUMEN_SPJ;
 const JENIS_SPJ = Object.keys(DOKUMEN_SPJ) as JenisSpj[];
-/** Dokumen SPJ yang wajib diunggah sebelum SPJ dikirim. */
-export const dokumenSpjWajib = (caraBayar: string) => JENIS_SPJ.filter((j) => j !== 'SPJ_KUITANSI' || caraBayar === 'UANG_MUKA');
+/** Dokumen SPJ yang wajib diunggah sebelum SPJ dikirim. Bukti pengembalian hanya wajib kalau ada sisa uang muka (> 0). */
+export const dokumenSpjWajib = (caraBayar: string, perluPengembalian = false) =>
+  JENIS_SPJ.filter((j) => {
+    if (j === 'SPJ_KUITANSI') return caraBayar === 'UANG_MUKA';
+    if (j === 'SPJ_PENGEMBALIAN') return caraBayar === 'UANG_MUKA' && perluPengembalian;
+    return true;
+  });
 const STATUS_BUKTI_TRANSFER: string[] = [PJ.MENUNGGU_PENCAIRAN, PJ.BERJALAN, PJ.SPJ_DIAJUKAN, PJ.SPJ_DIKEMBALIKAN];
 registerAttachmentTarget({
   module: MODULE,
@@ -165,6 +176,7 @@ registerAttachmentTarget({
     if (pj.createdById !== user.userId || !hasPermission(user, 'costrequest:submit')) return 'Dokumen SPJ diunggah pengaju perjalanan dinas.';
     if (!SPJ_OPEN.includes(pj.status)) return 'Dokumen SPJ hanya bisa diubah saat SPJ belum dikirim atau dikembalikan Bendahara.';
     if (action === 'upload' && documentType === 'SPJ_KUITANSI' && pj.caraBayar !== 'UANG_MUKA') return 'Kuitansi uang muka hanya untuk perjalanan dengan uang muka.';
+    if (action === 'upload' && documentType === 'SPJ_PENGEMBALIAN' && pj.caraBayar !== 'UANG_MUKA') return 'Bukti pengembalian dana hanya untuk perjalanan dengan uang muka.';
     if (action === 'upload' && (await prisma.fileAttachment.count({ where: { module: MODULE, entityId, documentType } })) >= MAKS_SPJ) {
       return `Paling banyak ${MAKS_SPJ} berkas ${DOKUMEN_SPJ[documentType as JenisSpj] ?? 'dokumen SPJ'}.`;
     }
@@ -337,6 +349,27 @@ async function masalahDana(db: Db, pj: { id: string; budgetId: string; budgetLin
   const line = (await lineFunds(db, [pj.budgetLineId], pj.id)).get(pj.budgetLineId);
   if (line && total > line.available) problems.push(`Sisa pagu pos ${rp(line.available > 0n ? line.available : 0n)}, diajukan ${rp(total)}.`);
   return problems;
+}
+
+/** Ringkasan posisi pagu pos DRAUK untuk tabel kontrol pagu di dokumen SPP PMO UTama. */
+async function posisiPaguPos(db: Db, pj: PjFull) {
+  const line = (await lineFunds(db, [pj.budgetLineId], pj.id)).get(pj.budgetLineId);
+  if (!line) return null;
+  // Nilai SPP ini mengikuti total yang disahkan (atau realisasi akhir untuk talangan yang sudah selesai).
+  const sppIni = pj.status === PJ.SELESAI && pj.caraBayar === 'TALANGAN' ? toCents(pj.realizedAmount) : toCents(pj.totalAmount);
+  // Setelah disahkan GM, komitmen/realisasi perjadin ini sudah masuk di line.used; kurangi agar tidak dihitung ganda.
+  const sudahDiUsed = pj.status === PJ.SELESAI ? toCents(pj.realizedAmount) : SUDAH_SAH.includes(pj.status) ? toCents(pj.totalAmount) : 0n;
+  const terpakaiSebelumnyaRaw = line.used + line.reserved - sudahDiUsed;
+  const terpakaiSebelumnya = terpakaiSebelumnyaRaw > 0n ? terpakaiSebelumnyaRaw : 0n;
+  const totalSdIni = terpakaiSebelumnya + sppIni;
+  const sisaPagu = line.pagu - totalSdIni;
+  return {
+    pagu: money(line.pagu),
+    terpakaiSebelumnya: money(terpakaiSebelumnya),
+    sppIni: money(sppIni),
+    totalSdIni: money(totalSdIni),
+    sisaPagu: money(sisaPagu),
+  };
 }
 
 /** Dana yang masih bisa dipakai perjadin ini (pesanannya sendiri tidak dihitung). Dipakai layar susun rincian Manager Unit. */
@@ -749,14 +782,30 @@ perjadinRouter.get('/:id', requireView, async (req, res, next) => {
     const actions = actionsOf(pj, user);
     const lihat = lihatBiaya(pj, user);
     const cekDana = lihat && TAHAP_SETUJU.includes(pj.status);
-    const [logs, problems, dana, bendahara] = await Promise.all([
+    const [logs, problems, dana, bendahara, paguPos, coa, pendukungCount] = await Promise.all([
       prisma.perjadinLog.findMany({ where: { perjadinId: pj.id }, orderBy: { createdAt: 'asc' } }),
       // Saat diajukan, rincian belum disusun: Manager Unit melihat dana tersedia (dana) untuk rincian yang disusunnya.
       cekDana && pj.status !== PJ.DIAJUKAN ? masalahDana(prisma, pj) : Promise.resolve([]),
       cekDana ? danaTersedia(prisma, pj) : Promise.resolve(null),
       actions.canCair || actions.canSettle ? dataBendahara(prisma, pj) : Promise.resolve(null),
+      lihat ? posisiPaguPos(prisma, pj) : Promise.resolve(null),
+      lihat ? prisma.chartOfAccount.findUnique({ where: { code: pj.budgetLine.accountCode }, select: { name: true } }) : Promise.resolve(null),
+      prisma.fileAttachment.count({ where: { module: MODULE, entityId: pj.id, documentType: 'PENDUKUNG' } }),
     ]);
-    res.json({ success: true, data: { ...serialize(pj, user), logs: logsUntuk(logs, pj, user), fundProblems: problems, dana, bendahara }, meta: { requestId: req.requestId } });
+    res.json({
+      success: true,
+      data: {
+        ...serialize(pj, user),
+        logs: logsUntuk(logs, pj, user),
+        fundProblems: problems,
+        dana,
+        bendahara,
+        paguPos,
+        coaName: coa?.name ?? null,
+        adaPendukung: pendukungCount > 0,
+      },
+      meta: { requestId: req.requestId },
+    });
   } catch (err) {
     next(err);
   }
@@ -1366,12 +1415,13 @@ perjadinRouter.post('/:id/spj', requirePermission('costrequest:submit'), async (
         await tx.perjadinItem.update({ where: { id: i.id }, data: { realisasi: fromCents(real), buktiRef: s.buktiRef || null } });
       }
       const ulang = pj.status === PJ.SPJ_DIKEMBALIKAN;
-      const wajib = dokumenSpjWajib(pj.caraBayar);
+      const total = body.items.reduce((s, i) => s + toCents(i.realisasi), 0n);
+      const perluPengembalian = pj.caraBayar === 'UANG_MUKA' && toCents(pj.advanceAmount) > total;
+      const wajib = dokumenSpjWajib(pj.caraBayar, perluPengembalian);
       const ada = await tx.fileAttachment.groupBy({ by: ['documentType'], where: { module: MODULE, entityId: pj.id, documentType: { in: wajib } } });
       const kurang = wajib.filter((j) => !ada.some((a) => a.documentType === j));
       if (kurang.length) throw new AppError(400, 'SPJ_DOKUMEN', `Unggah dulu: ${kurang.map((j) => DOKUMEN_SPJ[j]).join(', ')}.`);
       await pindahStatus(tx, pj.id, SPJ_OPEN, { status: PJ.SPJ_DIAJUKAN, ...(body.laporan ? { spjReport: body.laporan } : {}), spjSubmittedAt: new Date() });
-      const total = body.items.reduce((s, i) => s + toCents(i.realisasi), 0n);
       await catat(tx, user, req.requestId, pj, ulang ? 'SPJ_DIKIRIM_ULANG' : 'SPJ_DIKIRIM', ulang ? 'Mengirim ulang SPJ' : 'Mengirim SPJ', { catatan: `SPJ dikirim, realisasi ${rp(total)}` });
       await kabari(tx, pj, PJ.SPJ_DIAJUKAN, user);
     });

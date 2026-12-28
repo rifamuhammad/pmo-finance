@@ -1,32 +1,85 @@
 <script setup lang="ts">
 /**
- * Dokumen SPJ perjalanan dinas (23 Des 2026, seperti SPJ di E-Expenditure UT): satu kartu per dokumen, semua wajib,
- * tanpa isian nama. Kuitansi uang muka hanya untuk perjalanan dengan uang muka. Daftarnya sama dengan DOKUMEN_SPJ dan
- * dokumenSpjWajib di API. bisaUbah=false untuk melihat saja: klik nama berkas untuk membukanya.
- * Berkas baru ditahan di layar sampai pemanggil menjalankan unggah(), yaitu saat SPJ dikirim.
+ * Dokumen Pertanggungjawaban (SPJ) perjalanan dinas: daftar per baris yang bersih dalam satu kartu putih.
+ * Sesuai notulen 23 Des 2026: Laporan perjalanan, Kuitansi uang muka (khusus Uang Muka), Perhitungan rampung,
+ * Bukti perjalanan, ditambah Bukti pengembalian dana yang otomatis tampil jika Uang Muka memiliki sisa > Rp 0.
  */
 import { computed, onMounted, reactive, ref } from 'vue';
 import { api } from '../../services/api';
+import { formatRupiah } from '../../utils/format';
 import { ACCEPT, MIME, bukaBerkas, bukaLampiran, dataUrl, periksaBerkas, pesanGalat, type Ekstensi, type Lampiran } from './berkas';
 
-const props = withDefaults(defineProps<{ perjadinId: string; caraBayar: string; bisaUbah?: boolean; disabled?: boolean }>(), { bisaUbah: false, disabled: false });
+const props = withDefaults(
+  defineProps<{
+    perjadinId: string;
+    caraBayar: string;
+    bisaUbah?: boolean;
+    bisaCetak?: boolean;
+    disabled?: boolean;
+    /** Sisa uang muka yang harus dikembalikan pelaksana (uangMuka - realisasi). Jika <= 0, bukti pengembalian tidak wajib. */
+    sisaPengembalian?: number;
+    bankPengembalian?: { bankName: string; accountNumberMasked: string; accountHolder?: string } | null;
+  }>(),
+  { bisaUbah: false, bisaCetak: false, disabled: false, sisaPengembalian: 0, bankPengembalian: null }
+);
 
-/** Sama dengan MAKS_SPJ di API: batas berkas per dokumen. */
+const emit = defineEmits<{
+  (e: 'cetak', tab: 'RINCIAN'): void;
+}>();
+
 const MAKS_SPJ = 20;
 const SEMUA = [
-  { jenis: 'SPJ_LAPORAN', judul: 'Laporan perjalanan', ikon: 'pi-file-edit' },
-  { jenis: 'SPJ_KUITANSI', judul: 'Kuitansi uang muka', ikon: 'pi-receipt' },
-  { jenis: 'SPJ_RAMPUNG', judul: 'Rampung', ikon: 'pi-calculator' },
-  { jenis: 'SPJ_DOC', judul: 'Bukti perjalanan', ikon: 'pi-ticket' },
+  {
+    jenis: 'SPJ_LAPORAN',
+    judul: 'Laporan perjalanan',
+    ket: 'Ringkasan pelaksanaan dan hasil kegiatan perjalanan dinas',
+    cetakTab: null,
+    cetakLabel: '',
+  },
+  {
+    jenis: 'SPJ_KUITANSI',
+    judul: 'Kuitansi uang muka',
+    ket: 'Tanda terima pencairan uang muka perjalanan dinas',
+    cetakTab: null,
+    cetakLabel: '',
+  },
+  {
+    jenis: 'SPJ_RAMPUNG',
+    judul: 'Perhitungan rampung',
+    ket: 'Lembar rampung realisasi biaya yang sudah ditandatangani',
+    cetakTab: 'RINCIAN' as const,
+    cetakLabel: 'Cetak PDF Rampung',
+  },
+  {
+    jenis: 'SPJ_DOC',
+    judul: 'Bukti perjalanan',
+    ket: 'Tiket, boarding pass, kuitansi hotel, transport, atau dokumentasi',
+    cetakTab: null,
+    cetakLabel: '',
+  },
+  {
+    jenis: 'SPJ_PENGEMBALIAN',
+    judul: 'Bukti pengembalian dana',
+    ket: 'Bukti transfer pengembalian sisa uang muka ke rekening PMO',
+    cetakTab: null,
+    cetakLabel: '',
+  },
 ] as const;
 type Jenis = (typeof SEMUA)[number]['jenis'];
 interface Baru { key: number; file: File; ext: Ekstensi }
 
-const daftar = computed(() => SEMUA.filter((d) => d.jenis !== 'SPJ_KUITANSI' || props.caraBayar === 'UANG_MUKA'));
+const adaPengembalian = computed(() => props.caraBayar === 'UANG_MUKA' && (props.sisaPengembalian ?? 0) > 0);
 const perJenis = <T,>(isi: () => T) => Object.fromEntries(SEMUA.map((d) => [d.jenis, isi()])) as Record<Jenis, T>;
 const tersimpan = reactive(perJenis<Lampiran[]>(() => []));
 const baru = reactive(perJenis<Baru[]>(() => []));
 const pesan = reactive(perJenis(() => ''));
+const daftar = computed(() =>
+  SEMUA.filter((d) => {
+    if (d.jenis === 'SPJ_KUITANSI') return props.caraBayar === 'UANG_MUKA';
+    if (d.jenis === 'SPJ_PENGEMBALIAN') return adaPengembalian.value || tersimpan.SPJ_PENGEMBALIAN.length > 0 || baru.SPJ_PENGEMBALIAN.length > 0;
+    return true;
+  })
+);
 const seret = ref<Jenis | null>(null);
 const memuat = ref(true);
 const galatMuat = ref('');
@@ -36,16 +89,24 @@ let seq = 0;
 
 const jumlah = (j: Jenis) => tersimpan[j].length + baru[j].length;
 const kosong = (j: Jenis) => dicoba.value && jumlah(j) === 0;
-/** Label dan ukuran kecil di baris berkas. */
+const lengkapCount = computed(() => daftar.value.filter((d) => jumlah(d.jenis) > 0).length);
+const semuaLengkap = computed(() => daftar.value.length > 0 && lengkapCount.value === daftar.value.length);
 const tipe = (mime: string) => (mime === MIME.pdf ? 'PDF' : 'IMG');
 const ukuran = (b: number) => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
 const kunci = computed(() => props.disabled || sibuk.value || memuat.value);
+
+function keteranganUntuk(d: (typeof SEMUA)[number]) {
+  if (d.jenis === 'SPJ_PENGEMBALIAN' && adaPengembalian.value) {
+    const rek = props.bankPengembalian ? ` ke ${props.bankPengembalian.bankName} ${props.bankPengembalian.accountNumberMasked}` : '';
+    return `Transfer pengembalian sisa uang muka ${formatRupiah(props.sisaPengembalian)}${rek}`;
+  }
+  return d.ket;
+}
 
 onMounted(async () => {
   try {
     const qs = new URLSearchParams({ module: 'PERJADIN', entityId: props.perjadinId });
     const res = await api.get<Lampiran[]>(`/reports/attachments?${qs}`);
-    // API mengurutkan dari yang terbaru; di kartu ditampilkan sesuai urutan unggah.
     for (const d of [...(res.data ?? [])].reverse()) if (d.documentType in tersimpan) tersimpan[d.documentType as Jenis].push(d);
   } catch (err) {
     galatMuat.value = pesanGalat(err, 'Gagal memuat dokumen SPJ.');
@@ -99,17 +160,15 @@ async function hapus(j: Jenis, d: Lampiran) {
   }
 }
 
-/** Semua kartu wajib berisi. Yang kosong ditandai, kursor ke kartu kosong pertama. */
 function cek(): boolean {
   dicoba.value = true;
   const salah = daftar.value.find((d) => jumlah(d.jenis) === 0);
   if (!salah) return true;
   const el = document.getElementById(`pj-spj-dok-${salah.jenis}`);
-  el?.closest('.sd-kartu')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el?.closest('.sd-row')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   el?.focus({ preventScroll: true });
   return false;
 }
-/** Unggah satu per satu. Yang berhasil pindah ke tersimpan, jadi kirim ulang hanya mengulang sisanya. */
 async function unggah(perjadinId: string) {
   sibuk.value = true;
   try {
@@ -139,85 +198,151 @@ defineExpose({ cek, unggah });
 </script>
 
 <template>
-  <p v-if="galatMuat" class="sd-galat" role="alert">{{ galatMuat }}</p>
-  <div v-else class="sd">
-    <div class="sd-grid">
-      <article
-        v-for="d in daftar"
-        :key="d.jenis"
-        class="sd-kartu"
-        :class="{ kosong: bisaUbah && jumlah(d.jenis) === 0, salah: bisaUbah && kosong(d.jenis), seret: seret === d.jenis }"
-        @dragover.prevent="seret = bisaUbah && !kunci ? d.jenis : null"
-        @dragleave="seret = null"
-        @drop.prevent="bisaUbah && lepas(d.jenis, $event)"
-      >
-        <header class="sd-kepala">
-          <span class="sd-ikon"><i class="pi" :class="d.ikon"></i></span>
-          <h4>{{ d.judul }}</h4>
-          <i v-if="jumlah(d.jenis)" class="pi pi-check-circle sd-ok" role="img" aria-label="Sudah ada"></i>
-        </header>
+  <section class="sd-card">
+    <header class="sd-head">
+      <h3>Dokumen Pertanggungjawaban (SPJ)</h3>
+      <span v-if="!memuat && !galatMuat" class="sd-count" :class="{ ok: semuaLengkap }">
+        {{ lengkapCount }} dari {{ daftar.length }} lengkap
+      </span>
+    </header>
 
-        <ul v-if="jumlah(d.jenis)" class="sd-list">
-          <li v-for="f in tersimpan[d.jenis]" :key="f.id">
-            <button type="button" class="sd-berkas" :title="f.displayName" @click="buka(d.jenis, f.id)">
-              <span class="sd-tipe" :class="tipe(f.mimeType)">{{ tipe(f.mimeType) }}</span>
-              <span class="sd-teks"><span class="sd-nama">{{ f.displayName }}</span><small>{{ ukuran(f.sizeBytes) }}</small></span>
-            </button>
-            <button v-if="bisaUbah" type="button" class="sd-hapus" :disabled="kunci" :aria-label="`Hapus ${f.displayName}`" @click="hapus(d.jenis, f)"><i class="pi pi-trash"></i></button>
-          </li>
-          <li v-for="f in baru[d.jenis]" :key="f.key">
-            <button type="button" class="sd-berkas" :title="f.file.name" @click="bukaBerkas(f.file)">
-              <span class="sd-tipe" :class="tipe(MIME[f.ext])">{{ tipe(MIME[f.ext]) }}</span>
-              <span class="sd-teks"><span class="sd-nama">{{ f.file.name }}</span><small>{{ ukuran(f.file.size) }}</small></span>
-            </button>
-            <button type="button" class="sd-hapus" :disabled="kunci" :aria-label="`Batal ${f.file.name}`" @click="baru[d.jenis] = baru[d.jenis].filter((x) => x.key !== f.key)"><i class="pi pi-trash"></i></button>
-          </li>
-        </ul>
-        <p v-else-if="!bisaUbah" class="sd-redup">{{ memuat ? 'Memuat...' : 'Belum ada' }}</p>
+    <p v-if="galatMuat" class="sd-galat sd-pad" role="alert">{{ galatMuat }}</p>
+    <template v-else>
+      <div v-if="caraBayar === 'UANG_MUKA' && adaPengembalian" class="sd-banner" role="status">
+        <strong>Pengembalian dana {{ formatRupiah(sisaPengembalian) }}</strong> — unggah bukti transfer pada baris Bukti pengembalian dana
+        <template v-if="bankPengembalian"> ({{ bankPengembalian.bankName }} {{ bankPengembalian.accountNumberMasked }})</template>.
+      </div>
 
-        <label v-if="bisaUbah && jumlah(d.jenis) < MAKS_SPJ" class="sd-pilih" :class="{ penuh: jumlah(d.jenis) === 0 }">
-          <i class="pi" :class="jumlah(d.jenis) ? 'pi-plus' : 'pi-cloud-upload'"></i>
-          <span>{{ jumlah(d.jenis) ? 'Tambah berkas' : 'Pilih berkas' }}</span>
-          <input :id="`pj-spj-dok-${d.jenis}`" type="file" multiple :accept="ACCEPT" :disabled="kunci" :aria-label="`Unggah ${d.judul}`" @change="pilih(d.jenis, $event)" />
-        </label>
-        <p v-if="bisaUbah && kosong(d.jenis)" class="sd-galat">Wajib diunggah.</p>
-        <p v-if="pesan[d.jenis]" class="sd-galat" role="alert">{{ pesan[d.jenis] }}</p>
-      </article>
-    </div>
-  </div>
+      <ul class="sd-list">
+        <li
+          v-for="d in daftar"
+          :key="d.jenis"
+          class="sd-row"
+          :class="{ salah: bisaUbah && kosong(d.jenis), seret: seret === d.jenis }"
+          @dragover.prevent="seret = bisaUbah && !kunci ? d.jenis : null"
+          @dragleave="seret = null"
+          @drop.prevent="bisaUbah && lepas(d.jenis, $event)"
+        >
+          <div class="sd-row-left">
+            <span class="sd-mark" :class="{ ok: jumlah(d.jenis) > 0, err: bisaUbah && kosong(d.jenis) }" aria-hidden="true">
+              <i v-if="jumlah(d.jenis) > 0" class="pi pi-check"></i>
+            </span>
+
+            <div class="sd-meta">
+              <div class="sd-title-line">
+                <span class="sd-title">{{ d.judul }}</span>
+                <button
+                  v-if="bisaCetak && d.cetakTab"
+                  type="button"
+                  class="sd-cetak"
+                  @click="emit('cetak', d.cetakTab)"
+                >
+                  {{ d.cetakLabel }}
+                </button>
+              </div>
+              <span class="sd-desc">{{ keteranganUntuk(d) }}</span>
+              <p v-if="bisaUbah && kosong(d.jenis)" class="sd-galat">Wajib diunggah sebelum SPJ dikirim.</p>
+              <p v-if="pesan[d.jenis]" class="sd-galat" role="alert">{{ pesan[d.jenis] }}</p>
+            </div>
+          </div>
+
+          <div class="sd-row-right">
+            <div v-if="jumlah(d.jenis)" class="sd-files">
+              <div v-for="f in tersimpan[d.jenis]" :key="f.id" class="sd-file">
+                <button type="button" class="sd-file-open" :title="f.displayName" @click="buka(d.jenis, f.id)">
+                  <span class="sd-ext" :class="tipe(f.mimeType)">{{ tipe(f.mimeType) }}</span>
+                  <span class="sd-fname">{{ f.displayName }}</span>
+                  <span class="sd-fsize">{{ ukuran(f.sizeBytes) }}</span>
+                </button>
+                <button v-if="bisaUbah" type="button" class="sd-file-del" :disabled="kunci" :aria-label="`Hapus ${f.displayName}`" @click="hapus(d.jenis, f)">
+                  <i class="pi pi-times"></i>
+                </button>
+              </div>
+              <div v-for="f in baru[d.jenis]" :key="f.key" class="sd-file pending">
+                <button type="button" class="sd-file-open" :title="f.file.name" @click="bukaBerkas(f.file)">
+                  <span class="sd-ext" :class="tipe(MIME[f.ext])">{{ tipe(MIME[f.ext]) }}</span>
+                  <span class="sd-fname">{{ f.file.name }}</span>
+                  <span class="sd-fsize">{{ ukuran(f.file.size) }}</span>
+                </button>
+                <button type="button" class="sd-file-del" :disabled="kunci" :aria-label="`Batal ${f.file.name}`" @click="baru[d.jenis] = baru[d.jenis].filter((x) => x.key !== f.key)">
+                  <i class="pi pi-times"></i>
+                </button>
+              </div>
+            </div>
+            <span v-else-if="!bisaUbah" class="sd-empty">{{ memuat ? 'Memuat...' : 'Belum diunggah' }}</span>
+
+            <label v-if="bisaUbah && jumlah(d.jenis) < MAKS_SPJ" class="sd-upload" :class="{ secondary: jumlah(d.jenis) > 0 }">
+              <span>{{ jumlah(d.jenis) ? 'Tambah' : 'Unggah' }}</span>
+              <input :id="`pj-spj-dok-${d.jenis}`" type="file" multiple :accept="ACCEPT" :disabled="kunci" :aria-label="`Unggah ${d.judul}`" @change="pilih(d.jenis, $event)" />
+            </label>
+          </div>
+        </li>
+      </ul>
+
+      <footer v-if="caraBayar === 'UANG_MUKA' && !adaPengembalian" class="sd-foot">
+        Pengembalian dana Rp 0 — tidak perlu mengunggah bukti pengembalian dana.
+      </footer>
+    </template>
+  </section>
 </template>
 
 <style scoped>
-.sd { container-type: inline-size; }
-.sd-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
-@container (min-width: 520px) { .sd-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@container (min-width: 1000px) { .sd-grid { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); } }
-.sd-kartu { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px; border: 1px solid #e6ebf2; border-radius: 16px; background: #fff; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 24px -20px rgba(15, 23, 42, 0.35); transition: border-color 140ms ease; }
-.sd-kepala { display: flex; align-items: center; gap: 9px; }
-.sd-kepala h4 { flex: 1; min-width: 0; margin: 0; font-size: 0.86rem; font-weight: 700; line-height: 1.3; color: #0f172a; }
-.sd-ikon { flex-shrink: 0; width: 38px; height: 38px; display: inline-flex; align-items: center; justify-content: center; border-radius: 11px; background: #034693; color: #fff; font-size: 1rem; }
-.sd-kartu.kosong .sd-ikon { background: #eef4ff; color: #034693; }
-.sd-ok { flex-shrink: 0; font-size: 1.1rem; color: #16a34a; }
-.sd-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.sd-list li { display: flex; align-items: center; min-width: 0; border-radius: 12px; background: #f5f8fc; transition: background 140ms ease; }
-.sd-list li:hover { background: #eaf1fb; }
-.sd-berkas { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 10px; border: none; border-radius: 12px; background: none; font: inherit; text-align: left; cursor: pointer; }
-.sd-berkas:focus-visible, .sd-hapus:focus-visible { outline: 2px solid #034693; outline-offset: -2px; }
-.sd-tipe { flex-shrink: 0; width: 34px; height: 38px; display: inline-flex; align-items: center; justify-content: center; border-radius: 7px; background: #dc2626; color: #fff; font-size: 0.64rem; font-weight: 800; letter-spacing: 0.02em; }
-.sd-tipe.IMG { background: #0f766e; }
-.sd-teks { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.sd-nama { overflow: hidden; font-size: 0.82rem; font-weight: 600; color: #1e293b; text-overflow: ellipsis; white-space: nowrap; }
-.sd-teks small { font-size: 0.72rem; color: #64748b; }
-.sd-hapus { flex-shrink: 0; width: 32px; height: 32px; margin-right: 6px; display: inline-flex; align-items: center; justify-content: center; border: none; border-radius: 8px; background: none; color: #64748b; cursor: pointer; }
-.sd-hapus .pi { font-size: 0.82rem; }
-.sd-hapus:hover:not(:disabled) { background: #fee2e2; color: #b91c1c; }
-.sd-pilih { position: relative; margin-top: auto; min-height: 38px; display: flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid #d5deea; border-radius: 10px; font-size: 0.8rem; font-weight: 600; color: #034693; cursor: pointer; transition: border-color 140ms ease, background 140ms ease; }
-.sd-pilih:hover, .sd-kartu.seret .sd-pilih { border-color: #034693; background: #f3f8ff; }
-.sd-pilih.penuh { min-height: 110px; flex-direction: column; border: 1.5px dashed #b9c8dc; border-radius: 12px; background: #f8fafc; }
-.sd-pilih.penuh .pi { font-size: 1.35rem; }
-.sd-kartu.salah .sd-pilih { border-color: #ef4444; background: #fff7f7; }
-.sd-pilih input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
-.sd-pilih:has(input:focus-visible) { border-color: #034693; box-shadow: 0 0 0 3px rgba(3, 70, 147, 0.15); }
-.sd-redup { margin: 0; font-size: 0.8rem; color: #64748b; }
-.sd-galat { margin: 0; font-size: 0.76rem; line-height: 1.35; color: #dc2626; }
+.sd-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
+.sd-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 20px; border-bottom: 1px solid #f3f4f6; }
+.sd-head h3 { margin: 0; font-size: 14.5px; font-weight: 600; letter-spacing: -0.015em; color: #111827; }
+.sd-count { font-size: 12.5px; font-weight: 500; color: #6b7280; }
+.sd-count.ok { color: #059669; }
+.sd-pad { padding: 14px 20px; }
+
+.sd-banner { padding: 10px 20px; border-bottom: 1px solid #fecaca; background: #fef2f2; color: #991b1b; font-size: 12.5px; line-height: 1.45; }
+
+.sd-list { list-style: none; margin: 0; padding: 0; }
+.sd-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 20px; transition: background 120ms ease; }
+.sd-row + .sd-row { border-top: 1px solid #f3f4f6; }
+.sd-row:hover { background: #fafafa; }
+.sd-row.seret { background: #f0f6ff; outline: 1px dashed #034693; outline-offset: -2px; }
+.sd-row.salah { background: #fffafa; }
+
+.sd-row-left { display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: 0; }
+.sd-mark { flex-shrink: 0; width: 18px; height: 18px; margin-top: 2px; border-radius: 999px; border: 1.5px solid #d1d5db; display: inline-flex; align-items: center; justify-content: center; background: #fff; color: #fff; }
+.sd-mark .pi { font-size: 9px; font-weight: 700; }
+.sd-mark.ok { border-color: #10b981; background: #10b981; }
+.sd-mark.err { border-color: #ef4444; background: #fef2f2; }
+
+.sd-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sd-title-line { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.sd-title { font-size: 13.5px; font-weight: 500; color: #111827; line-height: 1.35; }
+.sd-desc { font-size: 12px; color: #6b7280; line-height: 1.4; }
+.sd-cetak { padding: 0; border: none; background: none; color: #034693; font-size: 12px; font-weight: 500; cursor: pointer; }
+.sd-cetak:hover { text-decoration: underline; }
+
+.sd-row-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; flex-shrink: 0; max-width: 52%; }
+.sd-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.sd-file { display: inline-flex; align-items: center; max-width: 260px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; overflow: hidden; transition: border-color 120ms ease; }
+.sd-file:hover { border-color: #9ca3af; }
+.sd-file.pending { border-color: #93c5fd; background: #f8fbff; }
+.sd-file-open { display: inline-flex; align-items: center; gap: 7px; min-width: 0; padding: 5px 9px; border: none; background: none; font: inherit; cursor: pointer; text-align: left; }
+.sd-ext { flex-shrink: 0; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 10px; font-weight: 600; color: #b91c1c; }
+.sd-ext.IMG { color: #0f766e; }
+.sd-fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; color: #111827; max-width: 155px; }
+.sd-fsize { flex-shrink: 0; font-size: 11px; color: #9ca3af; }
+.sd-file-del { flex-shrink: 0; width: 26px; align-self: stretch; display: inline-flex; align-items: center; justify-content: center; border: none; border-left: 1px solid #f3f4f6; background: none; color: #9ca3af; cursor: pointer; }
+.sd-file-del .pi { font-size: 10px; }
+.sd-file-del:hover:not(:disabled) { background: #fee2e2; color: #b91c1c; }
+
+.sd-empty { font-size: 12.5px; color: #9ca3af; }
+.sd-upload { position: relative; display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border: 1px solid #d1d5db; border-radius: 7px; background: #fff; color: #111827; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: border-color 120ms ease, color 120ms ease, background 120ms ease; }
+.sd-upload:hover { border-color: #034693; color: #034693; background: #f8fafc; }
+.sd-upload.secondary { color: #4b5563; border-color: #e5e7eb; }
+.sd-upload input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.sd-upload:has(input:focus-visible) { outline: 2px solid #034693; outline-offset: 1px; }
+
+.sd-foot { padding: 10px 20px; border-top: 1px solid #f3f4f6; background: #fafafa; font-size: 12px; color: #6b7280; }
+.sd-galat { margin: 2px 0 0; font-size: 12px; color: #dc2626; }
+
+@media (max-width: 720px) {
+  .sd-row { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .sd-row-right { max-width: 100%; justify-content: flex-start; padding-left: 30px; }
+  .sd-files { justify-content: flex-start; }
+}
 </style>

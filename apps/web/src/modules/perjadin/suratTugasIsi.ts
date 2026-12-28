@@ -7,6 +7,14 @@
  */
 import { unitName } from '../../utils/unitName';
 
+export interface PaguPosInfo {
+  pagu: number;
+  terpakaiSebelumnya: number;
+  sppIni: number;
+  totalSdIni: number;
+  sisaPagu: number;
+}
+
 export interface SuratTugasData {
   docNumber: string;
   nomorSurat: string | null;
@@ -22,14 +30,23 @@ export interface SuratTugasData {
   advanceAmount: number;
   advancePaidAt: string | null;
   realizedAmount: number;
+  /** Nilai realisasi langsung dari isian layar SPJ sebelum selesai, supaya Rampung bisa dicetak lebih dulu. */
+  previewRealizedAmount?: number | null;
   createdByName: string;
+  unitApprovedByName?: string | null;
+  fmApprovedByName?: string | null;
   gmApprovedByName: string | null;
   gmApprovedAt: string | null;
   tahunAnggaran: number | null;
   businessUnit: { code: string; name: string };
-  budgetLine: { description: string };
-  peserta: { id: string; nama: string; instansi: string | null; kelasLabel: string; kategori: string; employee?: { nip: string } | null }[];
-  items: { pesertaId: string; uraian: string; volume: number; satuan: string; hargaSatuan: number; total: number; sifat: string }[];
+  budget?: { docNumber: string };
+  budgetLine: { description: string; accountCode?: string };
+  coaName?: string | null;
+  advanceBankAccount?: { bankName: string; accountNumberMasked: string; accountHolder?: string } | null;
+  paguPos?: PaguPosInfo | null;
+  adaPendukung?: boolean;
+  peserta: { id: string; nama: string; instansi: string | null; jabatan?: string | null; kelasLabel: string; kategori: string; employee?: { nip: string } | null }[];
+  items: { pesertaId: string; uraian: string; volume: number; satuan: string; hargaSatuan: number; total: number; sifat: string; realisasi?: number | null }[];
 }
 
 /** Gambar kop dan kaki surat (PNG). */
@@ -38,10 +55,14 @@ export interface GambarSurat {
   footer: Uint8Array;
 }
 
-/** Dokumen yang bisa dicetak sendiri-sendiri. */
-export type BagianSurat = 'SURAT_TUGAS' | 'RINCIAN';
-export const SEMUA_BAGIAN: BagianSurat[] = ['SURAT_TUGAS', 'RINCIAN'];
-export const NAMA_BAGIAN: Record<BagianSurat, string> = { SURAT_TUGAS: 'Surat Tugas', RINCIAN: 'Rincian Biaya' };
+/** Dokumen resmi yang dicetak dari sistem: Surat Tugas, SPP & SPTB, dan Rincian Biaya. */
+export type BagianSurat = 'SURAT_TUGAS' | 'SPP' | 'RINCIAN';
+export const SEMUA_BAGIAN: BagianSurat[] = ['SURAT_TUGAS', 'SPP', 'RINCIAN'];
+export const NAMA_BAGIAN: Record<BagianSurat, string> = {
+  SURAT_TUGAS: 'Surat Tugas',
+  SPP: 'SPP & SPTB',
+  RINCIAN: 'Rincian Biaya',
+};
 
 /** Nama berkas tanpa ekstensi, misalnya "Surat Tugas PJD-2026-0006". Semua bagian: "Dokumen Perjadin PJD-2026-0006". */
 export function namaBerkas(docNumber: string, bagian: BagianSurat[]): string {
@@ -223,12 +244,35 @@ export function isiRincian(d: SuratTugasData) {
   const dibayar = d.caraBayar === 'UANG_MUKA' ? total : selesai ? d.realizedAmount : null;
   const nominal = dibayar === null ? `Rp ${titik(30)}` : rupiah(dibayar);
 
-  // Perhitungan rampung: diisi sistem setelah Bendahara menyelesaikan SPJ.
-  const dibayarSemula = d.advancePaidAt ? d.advanceAmount : null;
-  const selisih = selesai ? d.advanceAmount - d.realizedAmount : null;
+  // Perhitungan rampung: langsung terisi saat pelaksana mengisi realisasi di layar SPJ, saat SPJ diajukan, atau selesai.
+  const semuaItemTerisi = d.items.length > 0 && d.items.every((i) => i.realisasi !== undefined && i.realisasi !== null);
+  const realisasiRampung = selesai
+    ? d.realizedAmount
+    : d.previewRealizedAmount !== undefined && d.previewRealizedAmount !== null
+      ? d.previewRealizedAmount
+      : semuaItemTerisi
+        ? d.items.reduce((s, i) => s + (i.realisasi ?? 0), 0)
+        : null;
+  const dibayarSemula =
+    d.caraBayar === 'UANG_MUKA'
+      ? d.advancePaidAt
+        ? d.advanceAmount
+        : realisasiRampung !== null
+          ? total
+          : null
+      : realisasiRampung !== null || selesai
+        ? 0
+        : null;
+  const selisih = realisasiRampung !== null && dibayarSemula !== null ? dibayarSemula - realisasiRampung : null;
   const isi = (n: number | null) => (n === null ? `Rp ${titik(30)}` : rupiah(Math.abs(n)));
   const labelSelisih =
-    selisih === null || selisih === 0 ? 'Sisa lebih atau kurang' : selisih > 0 ? 'Sisa lebih, dikembalikan pelaksana' : 'Kekurangan, dibayar ke pelaksana';
+    selisih === null || selisih === 0
+      ? 'Sisa lebih atau kurang'
+      : selisih > 0
+        ? 'Sisa lebih, dikembalikan pelaksana'
+        : d.caraBayar === 'TALANGAN'
+          ? 'Penggantian talangan, dibayar ke pelaksana'
+          : 'Kekurangan, dibayar ke pelaksana';
 
   return {
     judul: 'RINCIAN BIAYA PERJALANAN DINAS',
@@ -247,9 +291,97 @@ export function isiRincian(d: SuratTugasData) {
     namaPenerima: d.createdByName,
     judulRampung: 'Perhitungan rampung:',
     rampung: [
-      ['Ditetapkan sejumlah (realisasi SPJ)', isi(selesai ? d.realizedAmount : null)],
+      ['Ditetapkan sejumlah (realisasi SPJ)', isi(realisasiRampung)],
       [d.caraBayar === 'UANG_MUKA' ? 'Yang telah dibayar semula (uang muka)' : 'Yang telah dibayar semula (talangan, tanpa uang muka)', isi(dibayarSemula)],
       [labelSelisih, isi(selisih)],
     ] as [string, string][],
+  };
+}
+
+// -------------------------------------------------------------
+// 3. Surat Permintaan Pembayaran (SPP) & SPTB versi PMO UTama
+//    Format internal PMO UTama (tanpa istilah SPM/PPK UT Pusat), konsisten kop & tabel dengan surat lain.
+// -------------------------------------------------------------
+export function isiSpp(d: SuratTugasData) {
+  const nomorSpp = `SPP/${d.docNumber}`;
+  const total = d.totalAmount ?? d.items.reduce((s, i) => s + i.total, 0);
+  const nilai = d.paguPos ? d.paguPos.sppIni : d.status === 'SELESAI' && d.caraBayar === 'TALANGAN' ? d.realizedAmount : total;
+  const coaKode = d.budgetLine.accountCode || '-';
+  const coaLengkap = d.coaName ? `${coaKode}\n${d.coaName}` : coaKode;
+  const bankTeks = d.advanceBankAccount
+    ? `${d.advanceBankAccount.bankName} (${d.advanceBankAccount.accountNumberMasked})`
+    : 'Rekening operasional PMO UTama (ditentukan Bendahara)';
+  const p = d.paguPos;
+  const paguBaris = p
+    ? [rupiah(p.pagu), rupiah(p.terpakaiSebelumnya), rupiah(p.sppIni), rupiah(p.totalSdIni), rupiah(p.sisaPagu)]
+    : ['-', '-', rupiah(nilai), '-', '-'];
+
+  const barisSptb = d.peserta.map((ps, idx) => {
+    const subtotal = d.items.filter((i) => i.pesertaId === ps.id).reduce((s, i) => s + i.total, 0);
+    const namaPelaksana = ps.kategori === 'PMO' || !ps.instansi ? ps.nama : `${ps.nama} (${ps.instansi})`;
+    return [
+      String(idx + 1),
+      coaKode,
+      namaPelaksana,
+      `Perjalanan dinas ke ${d.kotaTujuan}, ${judul(d.provinsi)} (${rentang(d)})`,
+      uang(subtotal),
+    ];
+  });
+
+  return {
+    spp: {
+      judul: 'SURAT PERMINTAAN PEMBAYARAN',
+      nomor: `Nomor: ${nomorSpp}`,
+      kepada: ['Kepada Yth. Bendahara', 'Project Management Office UTama', `di ${ASAL_SINGKAT}`],
+      pembuka: 'Dengan ini kami sampaikan Surat Permintaan Pembayaran (SPP) biaya perjalanan dinas dengan rincian sebagai berikut:',
+      identitas4: [
+        ['Unit Bisnis', `${namaUnit(d)} (${d.businessUnit.code})`, 'Pelaksana / Penerima', `${d.createdByName} (${d.peserta.length} orang)`],
+        ['Tanggal SPP', tanggalSah(d), 'Jenis Pencairan', d.caraBayar === 'UANG_MUKA' ? 'Uang Muka Perjadin' : 'Penggantian (Talangan)'],
+        ['Nomor Surat Tugas', d.nomorSurat || '-', 'Nomor Perjadin', d.docNumber],
+        ['Anggaran DRAUK', `${d.budget?.docNumber || '-'}${tahunDrauk(d)}`, 'Kode Akun (COA)', coaLengkap],
+      ] as [string, string, string, string][],
+      identitas2: [
+        ['Pos Anggaran', d.budgetLine.description],
+        ['Tujuan & Jadwal', `${d.kotaTujuan}, ${judul(d.provinsi)} (${rentang(d)}, ${d.hari} hari)`],
+        ['Rekening Sumber', bankTeks],
+      ] as [string, string][],
+      nilaiBaris: [
+        ['Jumlah yang Dimintakan', rupiah(nilai)],
+        ['Terbilang', terbilang(nilai)],
+        ['Untuk Pembayaran', `Biaya perjalanan dinas dalam rangka ${sambung(d.keperluan)} ke ${d.kotaTujuan}, ${judul(d.provinsi)} (${d.peserta.length} pelaksana).`],
+      ] as [string, string][],
+      paguKolom: ['Pagu Pos DRAUK', 'Terpakai Sebelumnya', 'SPP Ini', 'Jumlah s.d. SPP Ini', 'Sisa Pagu'],
+      paguBaris,
+      lampiran: [
+        { tanda: 'X', label: 'Surat Tugas' },
+        { tanda: 'X', label: 'Rincian Biaya' },
+        { tanda: 'X', label: 'SPTB' },
+        { tanda: d.adaPendukung ? 'X' : '', label: 'Dokumen Pendukung' },
+      ],
+      ttdKiri: ['Mengetahui / Mengesahkan,', ...PEMBERI_TUGAS],
+      namaKiri: d.gmApprovedByName,
+      ttdKanan: [`${ASAL_SINGKAT}, ${tanggalSah(d)}`, 'Mengajukan,', `Manager ${namaUnit(d)},`],
+      namaKanan: d.unitApprovedByName ?? null,
+    },
+    sptb: {
+      judul: 'SURAT PERNYATAAN TANGGUNG JAWAB BELANJA',
+      nomor: `Lampiran SPP Nomor: ${nomorSpp}`,
+      meta: [
+        ['1. Unit Bisnis', `${namaUnit(d)} (${d.businessUnit.code})`],
+        ['2. Anggaran DRAUK', `${d.budget?.docNumber || '-'}${tahunDrauk(d)}`],
+        ['3. Tanggal', tanggalSah(d)],
+      ] as [string, string][],
+      pernyataan:
+        'Yang bertanda tangan di bawah ini selaku Penanggung Jawab Kegiatan pada Project Management Office UTama menyatakan bertanggung jawab secara formil dan materiil atas kebenaran perhitungan serta kewajaran pengeluaran biaya perjalanan dinas yang diajukan melalui SPP ini dengan rincian sebagai berikut:',
+      kolom: ['No', 'Kode COA', 'Pelaksana / Penerima', 'Uraian', 'Jumlah (Rp)'],
+      baris: barisSptb,
+      total: uang(nilai),
+      penutup: [
+        'Bukti-bukti pengeluaran yang sah atas perjalanan dinas tersebut akan dipertanggungjawabkan melalui SPJ dan disimpan sesuai ketentuan keuangan Project Management Office UTama untuk keperluan pemeriksaan pengawas internal.',
+        'Demikian surat pernyataan ini dibuat dengan sebenarnya sebagai bagian yang tidak terpisahkan dari Surat Permintaan Pembayaran.',
+      ],
+      ttd: [`${ASAL_SINGKAT}, ${tanggalSah(d)}`, 'Penanggung Jawab Kegiatan,', `Manager ${namaUnit(d)},`],
+      namaTtd: d.unitApprovedByName ?? null,
+    },
   };
 }

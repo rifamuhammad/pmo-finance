@@ -23,6 +23,7 @@ import SearchSelect, { type SearchOption } from '../../components/SearchSelect.v
 import { unitName } from '../../utils/unitName';
 import LampiranPanel from '../../components/LampiranPanel.vue';
 import DokumenPerjadinModal from './DokumenPerjadinModal.vue';
+import type { BagianSurat, PaguPosInfo, SuratTugasData } from './suratTugasIsi';
 import DokumenBernamaForm from './DokumenBernamaForm.vue';
 import DokumenSpj from './DokumenSpj.vue';
 
@@ -141,6 +142,9 @@ interface Perjadin {
   /** Dana yang masih bisa dipakai perjadin ini, untuk penyetuju. */
   dana?: { unit: number; pos: number } | null;
   bendahara?: { today: string; accounts: Bank[]; problems: string[]; uangMuka: number; realisasi: number; advance: number; selisih: number } | null;
+  paguPos?: PaguPosInfo | null;
+  coaName?: string | null;
+  adaPendukung?: boolean;
 }
 interface DraukOption {
   budgetId: string;
@@ -178,16 +182,6 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   SELESAI: { label: 'Selesai', tone: 'tone-ok' },
   DITOLAK: { label: 'Ditolak', tone: 'tone-bad' },
 };
-// Urutan tahap, sama dengan STAGES di API (perjadin/routes.ts).
-const STAGES = [
-  { label: 'Pengajuan', actor: 'Staff Unit' },
-  { label: 'Susun Rincian', actor: 'Manager Unit' },
-  { label: 'Pemeriksaan', actor: 'Manager Keuangan' },
-  { label: 'Pengesahan', actor: 'GM PMO' },
-  { label: 'Pencairan', actor: 'Bendahara' },
-  { label: 'Berangkat dan SPJ', actor: 'Pelaksana' },
-  { label: 'Cek SPJ', actor: 'Bendahara' },
-];
 interface Filter { key: string; label: string; statuses: string[] }
 /** Menu Pengajuan: dari draf sampai dicairkan Bendahara. */
 const FILTERS: Filter[] = [
@@ -259,10 +253,25 @@ const LAMPIRAN_BUKTI = [{ value: 'BUKTI_TRANSFER', label: 'Bukti transfer' }];
 const STATUS_SURAT = ['MENUNGGU_PENCAIRAN', 'BERJALAN', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'];
 const suratSiap = (p: Perjadin) => !p.biayaTersembunyi && STATUS_SURAT.includes(p.status);
 const tampilSurat = computed(() => Boolean(detail.value && suratSiap(detail.value)));
-/** Popup dokumen PDF, dibuka dari ikon PDF di daftar maupun tombol di drawer. */
-const dokumen = ref<Perjadin | null>(null);
-function bukaDokumen(p: Perjadin) {
-  if (suratSiap(p)) dokumen.value = p;
+/** Popup dokumen PDF, dibuka dari ikon PDF di daftar maupun tombol di halaman detail. */
+const dokumen = ref<SuratTugasData | null>(null);
+const dokumenTab = ref<BagianSurat>('SURAT_TUGAS');
+async function bukaDokumen(p: Perjadin, tab: BagianSurat = 'SURAT_TUGAS') {
+  if (!suratSiap(p)) return;
+  dokumenTab.value = tab;
+  const liveRealisasi = detail.value?.id === p.id && detail.value.actions.canSpj ? spjSum.value : undefined;
+  dokumen.value = { ...p, previewRealizedAmount: liveRealisasi };
+  // Jika dibuka dari tabel daftar (belum memuat paguPos/coaName), ambil detail terbaru untuk melengkapi SPP.
+  if (p.paguPos === undefined) {
+    try {
+      const res = await api.get<Perjadin>(`/perjadin/${p.id}`);
+      if (res.data && dokumen.value?.docNumber === p.docNumber) {
+        dokumen.value = { ...res.data, previewRealizedAmount: liveRealisasi };
+      }
+    } catch {
+      // Tetap tampilkan pratinjau dengan data yang sudah ada di layar.
+    }
+  }
 }
 
 const loading = ref(true);
@@ -856,22 +865,73 @@ const riwayatTampil = computed(() => {
   const logs = detail.value?.logs ?? [];
   return riwayatSemua.value ? logs : logs.slice(-2);
 });
-/** "Rina Kartika, S.E." jadi "RK" untuk avatar peserta. */
-const inisial = (nama: string) =>
-  nama
-    .replace(/,.*$/, '')
-    .split(/\s+/)
-    .filter((w) => /^[A-Za-z]/.test(w))
-    .slice(0, 2)
-    .map((w) => w[0].toUpperCase())
-    .join('') || '?';
 /** Plafon dan sifat biaya hanya berguna saat memeriksa rincian, jadi tidak tampil di tahap lain. */
 const lihatPlafon = computed(() => canDecide.value);
+const adaKolomRealisasi = computed(() => Boolean(detail.value && (detail.value.actions.canSpj || detail.value.items.some((i) => i.realisasi !== null))));
+const adaKolomBukti = computed(() => Boolean(detail.value && (detail.value.actions.canSpj || detail.value.items.some((i) => i.buktiRef))));
+/** Jumlah kolom sebelum kolom Jumlah di tabel rincian, untuk baris total di tfoot. */
+const kolomSebelumTotal = computed(() => 3 + (lihatPlafon.value ? 1 : 0));
 /** Jumlah kolom tabel rincian, untuk baris nama peserta yang membentang. */
 const kolomRincian = computed(() => {
   const p = detail.value;
   if (!p) return 4;
-  return 4 + (lihatPlafon.value ? 1 : 0) + (p.actions.canSpj || p.items.some((i) => i.realisasi !== null) ? 1 : 0) + (p.actions.canSpj || p.items.some((i) => i.buktiRef) ? 1 : 0) + (revisiOn.value ? 1 : 0);
+  return 4 + (lihatPlafon.value ? 1 : 0) + (adaKolomRealisasi.value ? 1 : 0) + (adaKolomBukti.value ? 1 : 0) + (revisiOn.value ? 1 : 0);
+});
+const totalRincianTampil = computed(() => {
+  const p = detail.value;
+  if (!p) return 0;
+  if (revisiOn.value) return revisiSum.value;
+  return p.totalAmount ?? p.items.reduce((s, i) => s + i.total, 0);
+});
+const totalRealisasiTampil = computed<number | null>(() => {
+  const p = detail.value;
+  if (!p) return null;
+  if (p.actions.canSpj) return spjSum.value;
+  if (p.status === 'SELESAI') return p.realizedAmount;
+  if (p.items.some((i) => i.realisasi !== null)) return p.items.reduce((s, i) => s + (i.realisasi ?? 0), 0);
+  return null;
+});
+const selisihRealisasiKet = computed(() => {
+  const p = detail.value;
+  const r = totalRealisasiTampil.value;
+  if (!p || r === null) return '';
+  if (p.caraBayar === 'TALANGAN') return p.status === 'SELESAI' ? 'Sudah diganti' : 'Diganti ke pelaksana';
+  if (!p.advancePaidAt) return '';
+  const diff = p.advanceAmount - r;
+  if (diff > 0) return `Sisa ${formatRupiah(diff)} dikembalikan`;
+  if (diff < 0) return `Kurang ${formatRupiah(Math.abs(diff))}`;
+  return 'Sesuai uang muka';
+});
+const settlementRingkas = computed(() => {
+  const p = detail.value;
+  const r = totalRealisasiTampil.value;
+  if (!p || !faseSpj.value || r === null || p.actions.canSpj) return null;
+  if (p.caraBayar === 'UANG_MUKA') {
+    const diff = p.advanceAmount - r;
+    return {
+      label: diff > 0 ? 'Sisa uang muka dikembalikan pelaksana' : diff < 0 ? 'Kekurangan dibayar ke pelaksana' : 'Realisasi sesuai uang muka',
+      formula: `Uang muka ${formatRupiah(p.advanceAmount)} − Realisasi ${formatRupiah(r)}`,
+      amount: formatRupiah(Math.abs(diff)),
+    };
+  }
+  return {
+    label: p.status === 'SELESAI' ? 'Penggantian talangan dibayar' : 'Penggantian talangan ke pelaksana',
+    formula: p.settleRef ? `Ref. ${p.settleRef}` : 'Tanpa uang muka',
+    amount: formatRupiah(r),
+  };
+});
+const nilaiUtama = computed(() => {
+  const p = detail.value;
+  if (!p || p.biayaTersembunyi) return null;
+  if (canSusun.value) return { label: 'Total rincian', amount: formatRupiah(susunTotal.value), sub: `${susun.value.items.length} komponen` };
+  if (faseSpj.value && totalRealisasiTampil.value !== null) {
+    return { label: 'Realisasi SPJ', amount: formatRupiah(totalRealisasiTampil.value), sub: selisihRealisasiKet.value || (p.caraBayar === 'UANG_MUKA' ? 'Uang muka' : 'Talangan') };
+  }
+  return {
+    label: 'Total disetujui',
+    amount: p.totalAmount ? formatRupiah(p.totalAmount) : 'Belum disusun',
+    sub: p.caraBayar === 'UANG_MUKA' ? (p.advancePaidAt ? `Uang muka cair ${formatDate(p.advancePaidAt)}` : 'Uang muka') : 'Talangan',
+  };
 });
 const perluBankCair = computed(() => detail.value?.actions.canCair && detail.value.caraBayar === 'UANG_MUKA');
 const perluBankSelesai = computed(() => Boolean(detail.value?.actions.canSettle && (detail.value.bendahara?.selisih ?? 0) !== 0));
@@ -1971,57 +2031,28 @@ onMounted(async () => {
       </div>
 
       <div v-if="detail" class="pd">
-        <!-- Kepala: identitas, alur, dan angka utama -->
-        <section class="pd-head">
-          <div class="pd-head-atas">
-            <div class="pd-id">
+        <!-- Kepala halaman langsung di atas kanvas (#f9fafb): judul & identitas di kiri, angka utama di kanan (gaya dokumen keuangan) -->
+        <header class="pd-head-bar">
+          <div class="pd-head-left">
+            <div class="pd-header-meta">
               <span class="pd-nomor">{{ detail.docNumber }}</span>
               <span class="tag" :class="STATUS[detail.status]?.tone">{{ STATUS[detail.status]?.label ?? detail.status }}</span>
+              <span v-if="detail.nomorSurat" class="pd-surat-tag">No. {{ detail.nomorSurat }}</span>
             </div>
-            <button v-if="tampilSurat" type="button" class="btn-drawer-action btn-drawer-ghost" @click="bukaDokumen(detail)"><i class="pi pi-file-pdf dok-pdf"></i> Surat Tugas</button>
+            <h1 class="pd-judul">{{ detail.kotaTujuan }}<span>, {{ judul(detail.provinsi) }}</span></h1>
+            <p class="pd-meta-line">
+              {{ tanggalRentang(detail) }} ({{ detail.hari }} hari)<template v-if="detail.moda"> · {{ MODA_LABEL[detail.moda] }}{{ detail.bandaraTujuan ? ` ke ${judul(detail.bandaraTujuan)}` : '' }}</template> · {{ detail.peserta.length }} peserta · {{ detail.createdByName }} ({{ $unit(detail.businessUnit) }})
+            </p>
           </div>
-          <h1 class="pd-judul">{{ detail.kotaTujuan }}<span>, {{ judul(detail.provinsi) }}</span></h1>
-          <div class="pd-chips">
-            <span class="pd-chip"><i class="pi pi-calendar"></i> {{ tanggalRentang(detail) }} · {{ detail.hari }} hari</span>
-            <span v-if="detail.moda" class="pd-chip"><i class="pi pi-send"></i> {{ MODA_LABEL[detail.moda] }}{{ detail.bandaraTujuan ? ` ke ${judul(detail.bandaraTujuan)}` : '' }}</span>
-            <span class="pd-chip"><i class="pi pi-users"></i> {{ detail.peserta.length }} peserta</span>
-            <span class="pd-chip"><i class="pi pi-user"></i> {{ detail.createdByName }} · {{ $unit(detail.businessUnit) }}</span>
-          </div>
-          <ol class="pd-alur" aria-label="Alur perjalanan dinas">
-            <li v-for="(s, i) in STAGES" :key="s.label" :class="i < detail.stage ? 'selesai' : i === detail.stage ? 'kini' : ''" :title="s.actor">
-              <span class="pd-alur-titik"><i v-if="i < detail.stage" class="pi pi-check"></i><template v-else>{{ i + 1 }}</template></span>
-              <span class="pd-alur-label">{{ s.label }}</span>
-            </li>
-          </ol>
-          <div v-if="!detail.biayaTersembunyi" class="pd-angka">
-            <div>
-              <span>{{ canSusun ? 'Total rincian' : 'Total disetujui' }}</span>
-              <strong>{{ canSusun ? formatRupiah(susunTotal) : detail.totalAmount ? formatRupiah(detail.totalAmount) : 'Belum disusun' }}</strong>
-            </div>
-            <!-- Talangan tidak punya uang muka, jadi jangan tampil "Rp 0" -->
-            <div v-if="detail.caraBayar === 'UANG_MUKA'">
-              <span>Uang muka</span>
-              <strong v-if="detail.advancePaidAt" :title="`Dicairkan ${formatDate(detail.advancePaidAt)}`">{{ formatRupiah(detail.advanceAmount) }}</strong>
-              <strong v-else class="kosong">Belum cair</strong>
-            </div>
-            <div v-else>
-              <span>Cara bayar</span>
-              <strong class="teks">Talangan</strong>
-            </div>
-            <div>
-              <span>Realisasi SPJ</span>
-              <strong v-if="detail.actions.canSpj">{{ formatRupiah(spjSum) }}</strong>
-              <strong v-else-if="detail.status === 'SELESAI' || detail.items.some((i) => i.realisasi !== null)">{{ formatRupiah(detail.status === 'SELESAI' ? detail.realizedAmount : detail.items.reduce((s, i) => s + (i.realisasi ?? 0), 0)) }}</strong>
-              <strong v-else class="kosong">Belum SPJ</strong>
-            </div>
-            <div>
-              <span>Pos DRAUK</span>
-              <strong class="teks" :title="`${detail.budgetLine.description} · ${detail.budget.docNumber}`">{{ detail.budgetLine.description }}</strong>
-            </div>
-          </div>
-          <p v-else class="pd-kunci"><i class="pi pi-lock"></i> Biaya tampil setelah disahkan GM PMO.</p>
-        </section>
 
+          <div v-if="nilaiUtama" class="pd-head-total">
+            <span class="pd-head-total-label">{{ nilaiUtama.label }}</span>
+            <strong class="pd-head-total-val">{{ nilaiUtama.amount }}</strong>
+            <span class="pd-head-total-sub">{{ nilaiUtama.sub }}</span>
+          </div>
+        </header>
+
+        <p v-if="detail.biayaTersembunyi" class="pd-lock-note">Rincian dan total biaya tampil setelah disahkan GM PMO.</p>
         <p v-if="detail.status === 'DITOLAK' && detail.rejectNote" class="note-box bad"><strong>Ditolak {{ detail.rejectedByName }}:</strong> {{ detail.rejectNote }}</p>
         <p v-if="detail.status === 'SPJ_DIKEMBALIKAN' && detail.spjReturnNote" class="note-box bad"><strong>SPJ perlu dilengkapi:</strong> {{ detail.spjReturnNote }}</p>
         <div v-if="detail.fundProblems?.length" class="note-box bad">
@@ -2030,14 +2061,47 @@ onMounted(async () => {
         </div>
 
         <div class="pd-grid">
-          <!-- Kolom utama: rincian biaya dan pekerjaan di tahap ini -->
+          <!-- Kolom utama: dokumen & rincian biaya -->
           <div class="pd-utama">
-            <!-- Dokumen SPJ paling atas: itu yang dikerjakan pelaksana dan diperiksa Bendahara -->
-            <section v-if="detail.actions.canSpj || lihatDokSpj" class="pd-dok">
-              <h3 class="pd-card-judul">Dokumen SPJ</h3>
-              <DokumenSpj v-if="detail.actions.canSpj" :key="`spj-isi-${detail.id}-${detail.status}`" ref="dokSpj" :perjadin-id="detail.id" :cara-bayar="detail.caraBayar" bisa-ubah :disabled="busy" />
-              <DokumenSpj v-else :key="`spj-lihat-${detail.id}-${detail.status}`" :perjadin-id="detail.id" :cara-bayar="detail.caraBayar" />
+            <!-- DOKUMEN PENGUSULAN: 3 PDF resmi dalam satu kartu bersih (tanpa kotak ikon warna-warni) -->
+            <section v-if="tampilSurat" class="pd-card pd-card-flush">
+              <div class="pd-card-kepala pd-flush-head">
+                <h3 class="pd-card-judul">Dokumen Pengusulan</h3>
+                <span class="pd-muted-meta">3 berkas PDF</span>
+              </div>
+              <div class="pd-usul-grid">
+                <button type="button" class="pd-usul-item" @click="bukaDokumen(detail, 'SURAT_TUGAS')">
+                  <span class="pd-usul-text"><strong>Surat Tugas</strong><small>Penugasan GM PMO</small></span>
+                  <span class="pd-pdf-tag">PDF</span>
+                </button>
+                <button type="button" class="pd-usul-item" @click="bukaDokumen(detail, 'SPP')">
+                  <span class="pd-usul-text"><strong>SPP &amp; SPTB</strong><small>Permintaan bayar &amp; pagu</small></span>
+                  <span class="pd-pdf-tag">PDF</span>
+                </button>
+                <button type="button" class="pd-usul-item" @click="bukaDokumen(detail, 'RINCIAN')">
+                  <span class="pd-usul-text"><strong>Rincian Biaya</strong><small>{{ faseSpj ? 'Lampiran biaya & rampung' : 'Estimasi & tanda terima' }}</small></span>
+                  <span class="pd-pdf-tag">PDF</span>
+                </button>
+              </div>
             </section>
+
+            <!-- Saat perjalanan masih berlangsung (dilihat selain pelaksana) -->
+            <p v-if="detail.status === 'BERJALAN' && !detail.actions.canSpj" class="pd-wait-bar">
+              Menunggu pelaksana ({{ detail.createdByName }}) mengisi realisasi biaya dan mengunggah dokumen SPJ.
+            </p>
+
+            <!-- FASE SPJ (lihat / verifikasi Bendahara / selesai): Checklist Dokumen SPJ -->
+            <DokumenSpj
+              v-if="lihatDokSpj"
+              :key="`spj-lihat-${detail.id}-${detail.status}`"
+              :perjadin-id="detail.id"
+              :cara-bayar="detail.caraBayar"
+              :bisa-cetak="tampilSurat"
+              :sisa-pengembalian="detail.caraBayar === 'UANG_MUKA' ? Math.max(0, detail.advanceAmount - realisasiOf(detail)) : 0"
+              :bank-pengembalian="detail.advanceBankAccount"
+              @cetak="bukaDokumen(detail, $event)"
+            />
+
             <!-- Manager Unit: susun rincian biaya -->
                     <section v-if="canSusun" class="pd-card pd-kerja">
                       <div class="section-header-custom">
@@ -2140,14 +2204,14 @@ onMounted(async () => {
                       <small v-if="sErr('dana')" class="field-error">{{ sErr('dana') }}</small>
                     </section>
             <!-- Pengaju sebelum disahkan: hanya daftar peserta -->
-            <section v-else-if="detail.biayaTersembunyi" class="pd-card">
-              <div class="pd-card-kepala">
+            <section v-else-if="detail.biayaTersembunyi" class="pd-card pd-card-flush">
+              <div class="pd-card-kepala pd-flush-head">
                 <h3 class="pd-card-judul">Peserta</h3>
-                <span class="pf-jumlah">{{ detail.peserta.length }}</span>
+                <span class="pd-doc-count">{{ detail.peserta.length }} orang</span>
               </div>
               <ul class="pd-orang-list">
-                <li v-for="p in detail.peserta" :key="p.id">
-                  <span class="pd-avatar">{{ inisial(p.nama) }}</span>
+                <li v-for="(p, idx) in detail.peserta" :key="p.id">
+                  <span class="pd-orang-no">{{ idx + 1 }}</span>
                   <div class="pd-orang-info">
                     <strong>{{ p.nama }}</strong>
                     <span class="cell-sub">{{ pesertaSub(p, false) || 'Pegawai PMO' }}</span>
@@ -2157,14 +2221,18 @@ onMounted(async () => {
               </ul>
             </section>
 
-            <!-- Rincian biaya: satu tabel, dikelompokkan per peserta -->
-            <section v-else class="pd-card">
-              <div id="pj-rev-head" class="pd-card-kepala">
-                <h3 class="pd-card-judul">Rincian biaya</h3>
+            <!-- Rincian biaya (dan isian realisasi saat SPJ) -->
+            <section v-else class="pd-card pd-card-flush" :class="{ 'pd-kerja': detail.actions.canSpj }">
+              <div id="pj-rev-head" class="pd-card-kepala pd-flush-head">
+                <div>
+                  <h3 class="pd-card-judul">{{ faseSpj ? 'Rincian & Realisasi Biaya' : 'Rincian Biaya' }}</h3>
+                  <p v-if="detail.actions.canSpj" class="pd-head-sub">Isi realisasi tiap komponen biaya, lalu unggah dokumen SPJ di bawah.</p>
+                </div>
                 <label v-if="canDecide && detail.items.length" class="revisi-toggle"><input v-model="revisiOn" type="checkbox" /> Ubah rincian</label>
+                <span v-else-if="detail.items.length" class="pd-muted-meta">{{ detail.items.length }} komponen</span>
               </div>
-              <p v-if="!detail.items.length" class="pd-kosong-kecil">Belum disusun Manager Unit.</p>
-              <small v-if="revErr('revItems')" class="field-error">{{ revErr('revItems') }}</small>
+              <p v-if="!detail.items.length" class="pd-kosong-kecil pd-flush-pad">Belum disusun Manager Unit.</p>
+              <small v-if="revErr('revItems')" class="field-error pd-flush-pad">{{ revErr('revItems') }}</small>
               <div v-if="detail.items.length" class="table-wrap">
                 <table class="drawer-table pd-tabel">
                   <thead>
@@ -2174,17 +2242,18 @@ onMounted(async () => {
                       <th v-if="lihatPlafon" class="money-col">Plafon</th>
                       <th class="money-col">Harga</th>
                       <th class="money-col">Jumlah</th>
-                      <th v-if="detail.actions.canSpj || detail.items.some((i) => i.realisasi !== null)" class="money-col">Realisasi</th>
-                      <th v-if="detail.actions.canSpj || detail.items.some((i) => i.buktiRef)">No. bukti</th>
+                      <th v-if="adaKolomRealisasi" class="money-col">Realisasi</th>
+                      <th v-if="adaKolomBukti">No. bukti</th>
                       <th v-if="revisiOn"></th>
                     </tr>
                   </thead>
                   <tbody v-for="p in detail.peserta" :key="p.id">
                     <tr class="pd-grup-baris">
                       <td :colspan="kolomRincian">
-                        <span class="pd-avatar kecil">{{ inisial(p.nama) }}</span>
-                        <strong>{{ p.nama }}</strong>
-                        <span class="cell-sub">{{ pesertaSub(p) }}</span>
+                        <div class="pd-grup-inner">
+                          <strong>{{ p.nama }}</strong>
+                          <span class="cell-sub">{{ pesertaSub(p) }}</span>
+                        </div>
                       </td>
                     </tr>
                     <tr v-for="i in pesertaItems(detail, p.id)" :key="i.id" :class="{ 'row-hapus': revisiOn && revisi[i.id]?.hapus }">
@@ -2213,12 +2282,12 @@ onMounted(async () => {
                                           <div :id="`pj-spj-${i.id}`" class="money-cell end" :class="{ invalid: spjErr(`spj-${i.id}`) }"><CurrencyInput v-model="spj.items[i.id].realisasi" :min="0" @focusout="touchKey(`spj-${i.id}`)" /></div>
                                           <small v-if="spjErr(`spj-${i.id}`)" class="field-error">{{ spjErr(`spj-${i.id}`) }}</small>
                                         </td>
-                                        <td v-else-if="detail.items.some((x) => x.realisasi !== null)" class="money-col">{{ i.realisasi !== null ? formatRupiah(i.realisasi) : '-' }}</td>
+                                        <td v-else-if="adaKolomRealisasi" class="money-col">{{ i.realisasi !== null ? formatRupiah(i.realisasi) : '-' }}</td>
                                         <td v-if="detail.actions.canSpj">
                                           <input :id="`pj-bukti-${i.id}`" v-model="spj.items[i.id].buktiRef" class="form-input bukti-input" :class="{ 'is-invalid': spjErr(`bukti-${i.id}`) }" maxlength="120" :placeholder="i.sifat === 'AT_COST' ? 'No. tiket / invoice' : 'Opsional'" @blur="touchKey(`bukti-${i.id}`)" />
                                           <small v-if="spjErr(`bukti-${i.id}`)" class="field-error">{{ spjErr(`bukti-${i.id}`) }}</small>
                                         </td>
-                                        <td v-else-if="detail.items.some((x) => x.buktiRef)" class="cell-sub">{{ i.buktiRef ?? '-' }}</td>
+                                        <td v-else-if="adaKolomBukti" class="cell-sub">{{ i.buktiRef ?? '-' }}</td>
                                         <td v-if="revisiOn">
                                           <button type="button" class="icon-btn" :aria-label="revisi[i.id].hapus ? `Batal hapus ${i.uraian}` : `Hapus ${i.uraian}`" @click="revisi[i.id].hapus = !revisi[i.id].hapus">
                                             <i class="pi" :class="revisi[i.id].hapus ? 'pi-undo' : 'pi-trash'"></i>
@@ -2226,26 +2295,58 @@ onMounted(async () => {
                                         </td>
                                       </tr>
                   </tbody>
+                  <tfoot>
+                    <tr class="pd-total-row">
+                      <td :colspan="kolomSebelumTotal">Total</td>
+                      <td class="money-col strong">{{ formatRupiah(totalRincianTampil) }}</td>
+                      <td v-if="adaKolomRealisasi" class="money-col strong">{{ totalRealisasiTampil !== null ? formatRupiah(totalRealisasiTampil) : '-' }}</td>
+                      <td v-if="adaKolomBukti"></td>
+                      <td v-if="revisiOn"></td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
-              <!-- Selisih SPJ dihitung langsung sambil realisasi diisi -->
+              <!-- Selisih SPJ dihitung langsung sambil realisasi diisi, atau ringkasan penyelesaian setelah SPJ masuk -->
               <div v-if="detail.actions.canSpj" class="pd-selisih">
                 <span>{{ detail.caraBayar === 'UANG_MUKA' ? 'Sisa uang muka dikembalikan' : 'Diganti ke pelaksana' }}</span>
                 <strong>{{ formatRupiah(detail.caraBayar === 'UANG_MUKA' ? detail.advanceAmount - spjSum : spjSum) }}</strong>
               </div>
-              <template v-if="revisiOn">
-                          <div class="compare-bar" :class="revisiSum > (detail.totalAmount ?? 0) ? 'warn' : 'ok'">
-                            <div><span class="box-label">Total sebelum</span><strong>{{ formatRupiah(detail.totalAmount ?? 0) }}</strong></div>
-                            <div><span class="box-label">Total sesudah</span><strong>{{ formatRupiah(revisiSum) }}</strong></div>
-                            <div><span class="box-label">Selisih</span><strong>{{ formatRupiah(revisiSum - (detail.totalAmount ?? 0)) }}</strong></div>
-                          </div>
-                          <div class="field">
-                            <label class="form-label" for="pj-rev-alasan">Alasan perubahan <span class="req">*</span></label>
-                            <textarea id="pj-rev-alasan" v-model="revisiAlasan" class="form-input pg-notes" :class="{ 'is-invalid': revErr('revAlasan') }" rows="2" maxlength="1000" placeholder="Contoh: Cukup satu malam, transport memakai mobil kantor" @blur="touchKey('revAlasan')" />
-                            <small v-if="revErr('revAlasan')" class="field-error">{{ revErr('revAlasan') }}</small>
-                          </div>
-                        </template>
+              <div v-else-if="settlementRingkas" class="pd-settle-bar">
+                <div class="pd-settle-left">
+                  <span class="pd-settle-label">{{ settlementRingkas.label }}</span>
+                  <small>{{ settlementRingkas.formula }}</small>
+                </div>
+                <strong class="pd-settle-val">{{ settlementRingkas.amount }}</strong>
+              </div>
+              <div v-if="revisiOn" class="pd-flush-body">
+                <div class="compare-bar" :class="revisiSum > (detail.totalAmount ?? 0) ? 'warn' : 'ok'">
+                  <div><span class="box-label">Total sebelum</span><strong>{{ formatRupiah(detail.totalAmount ?? 0) }}</strong></div>
+                  <div><span class="box-label">Total sesudah</span><strong>{{ formatRupiah(revisiSum) }}</strong></div>
+                  <div><span class="box-label">Selisih</span><strong>{{ formatRupiah(revisiSum - (detail.totalAmount ?? 0)) }}</strong></div>
+                </div>
+                <div class="field">
+                  <label class="form-label" for="pj-rev-alasan">Alasan perubahan <span class="req">*</span></label>
+                  <textarea id="pj-rev-alasan" v-model="revisiAlasan" class="form-input pg-notes" :class="{ 'is-invalid': revErr('revAlasan') }" rows="2" maxlength="1000" placeholder="Contoh: Cukup satu malam, transport memakai mobil kantor" @blur="touchKey('revAlasan')" />
+                  <small v-if="revErr('revAlasan')" class="field-error">{{ revErr('revAlasan') }}</small>
+                </div>
+              </div>
             </section>
+
+            <!-- FASE SPJ (pelaksana mengisi SPJ): Checklist Dokumen SPJ tepat di bawah isian realisasi -->
+            <DokumenSpj
+              v-if="detail.actions.canSpj"
+              :key="`spj-isi-${detail.id}-${detail.status}`"
+              ref="dokSpj"
+              :perjadin-id="detail.id"
+              :cara-bayar="detail.caraBayar"
+              :bisa-cetak="tampilSurat"
+              :sisa-pengembalian="detail.caraBayar === 'UANG_MUKA' ? Math.max(0, detail.advanceAmount - spjSum) : 0"
+              :bank-pengembalian="detail.advanceBankAccount"
+              bisa-ubah
+              :disabled="busy"
+              @cetak="bukaDokumen(detail, $event)"
+            />
+
             <!-- Bendahara -->
                     <section v-if="detail.bendahara && (detail.actions.canCair || detail.actions.canSettle)" class="pd-card pd-kerja">
                       <div class="section-header-custom">
@@ -2283,40 +2384,42 @@ onMounted(async () => {
                         <LampiranPanel :key="`bukti-${detail.id}-${detail.status}`" module="PERJADIN" :entity-id="detail.id" :document-types="LAMPIRAN_BUKTI" only-listed-types compact can-upload />
                       </div>
                     </section>
-            <!-- Riwayat di kolom utama: lebar, jadi tiap entri cukup satu baris -->
-            <section v-if="detail.logs?.length" class="pd-card">
-              <div class="pd-card-kepala">
-                <h3 class="pd-card-judul">Riwayat</h3>
-                <button v-if="detail.logs.length > 2" type="button" class="pd-tautan" @click="riwayatSemua = !riwayatSemua">{{ riwayatSemua ? 'Ringkas' : `Lihat semua (${detail.logs.length})` }}</button>
-              </div>
-              <ol class="history-list pd-riwayat">
-                <li v-for="h in riwayatTampil" :key="h.id">
-                  <span class="history-dot" :class="{ warn: h.aksi.startsWith('REVISI') || h.aksi.startsWith('DITOLAK') || h.aksi === 'SPJ_DIKEMBALIKAN' }"></span>
-                  <div>
-                    <div class="history-summary"><template v-if="h.aksi.startsWith('REVISI') && h.perubahan">Mengubah rincian: </template>{{ h.catatan }}</div>
-                    <ul v-if="h.perubahan?.rincian?.length" class="change-list">
-                      <li v-for="(c, idx) in h.perubahan.rincian" :key="idx">
-                        {{ c.peserta }} · {{ c.uraian }}:
-                        <template v-if="c.sesudah">{{ angka(c.sebelum.volume) }} × {{ formatRupiah(c.sebelum.hargaSatuan) }} jadi {{ angka(c.sesudah.volume) }} × {{ formatRupiah(c.sesudah.hargaSatuan) }}</template>
-                        <template v-else>dihapus ({{ formatRupiah(c.sebelum.total) }})</template>
-                      </li>
-                      <li v-if="h.perubahan.totalSebelum !== undefined">Total {{ formatRupiah(h.perubahan.totalSebelum) }} jadi {{ formatRupiah(h.perubahan.totalSesudah ?? 0) }}</li>
-                    </ul>
-                    <div class="cell-sub">{{ formatDateTime(h.createdAt) }} · {{ h.actorName }}</div>
-                  </div>
-                </li>
-              </ol>
-            </section>
           </div>
 
-          <!-- Kolom samping: keterangan -->
+          <!-- Kolom samping: Ringkasan Keuangan & Info + Riwayat -->
           <aside class="pd-samping">
-            <section class="pd-card">
-              <h3 class="pd-card-judul">Keterangan</h3>
-              <dl class="pd-ket">
+            <section class="pd-card pd-card-flush">
+              <div class="pd-card-kepala pd-flush-head">
+                <h3 class="pd-card-judul">Ringkasan</h3>
+              </div>
+
+              <!-- Rekap angka akuntansi (baris rapi kiri-kanan) -->
+              <dl v-if="!detail.biayaTersembunyi" class="pd-ledger">
+                <div>
+                  <dt>{{ canSusun ? 'Total rincian' : 'Total disetujui' }}</dt>
+                  <dd>{{ canSusun ? formatRupiah(susunTotal) : detail.totalAmount ? formatRupiah(detail.totalAmount) : 'Belum disusun' }}</dd>
+                </div>
+                <div v-if="detail.caraBayar === 'UANG_MUKA'">
+                  <dt>Uang muka</dt>
+                  <dd :class="{ redup: !detail.advancePaidAt }">{{ detail.advancePaidAt ? formatRupiah(detail.advanceAmount) : 'Belum cair' }}</dd>
+                </div>
+                <div v-else>
+                  <dt>Cara bayar</dt>
+                  <dd>Talangan</dd>
+                </div>
+                <div>
+                  <dt>Realisasi SPJ</dt>
+                  <dd :class="{ redup: totalRealisasiTampil === null, strong: totalRealisasiTampil !== null }">{{ totalRealisasiTampil !== null ? formatRupiah(totalRealisasiTampil) : 'Belum SPJ' }}</dd>
+                </div>
+              </dl>
+
+              <dl class="pd-ket pd-side-body">
+                <div>
+                  <dt>Pos DRAUK</dt>
+                  <dd>{{ detail.budgetLine.description }}<span class="pd-sub-line">{{ detail.budget.docNumber }}</span></dd>
+                </div>
                 <div><dt>Keperluan</dt><dd>{{ detail.keperluan }}</dd></div>
                 <div v-if="detail.output"><dt>Hasil yang diharapkan</dt><dd>{{ detail.output }}</dd></div>
-                <div v-if="detail.biayaTersembunyi"><dt>Pos DRAUK</dt><dd>{{ detail.budgetLine.description }} · {{ detail.budget.docNumber }}</dd></div>
                 <div v-if="detail.biayaTersembunyi"><dt>Cara bayar</dt><dd>{{ detail.caraBayar === 'UANG_MUKA' ? 'Uang muka sebelum berangkat' : 'Talangan, diganti setelah SPJ' }}</dd></div>
                 <div v-if="tampilSurat">
                   <dt>Nomor surat tugas</dt>
@@ -2327,13 +2430,12 @@ onMounted(async () => {
                       <input id="pj-nomor" v-model="nomorSurat" class="form-input" :class="{ 'is-invalid': nomorErr }" maxlength="50" placeholder="Nomor dari persuratan" @blur="touchKey('nomor')" />
                       <small v-if="nomorErr" class="field-error">{{ nomorErr }}</small>
                     </div>
-                    <button type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="busy" @click="simpanNomor"><i class="pi pi-save"></i> Simpan</button>
+                    <button type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="busy" @click="simpanNomor">Simpan</button>
                   </div>
                 </div>
                 <div v-if="detail.alasanLebihPlafon && !canSusun"><dt>Alasan lebih plafon</dt><dd>{{ detail.alasanLebihPlafon }}</dd></div>
-                <div v-if="detail.advanceRef"><dt>Bukti uang muka</dt><dd>{{ detail.advanceRef }}</dd></div>
-                <div v-if="detail.settleRef"><dt>Bukti selisih</dt><dd>{{ detail.settleRef }}</dd></div>
-                <!-- Berkas hanya tampil kalau ada -->
+                <div v-if="detail.advanceRef"><dt>Bukti uang muka</dt><dd class="pd-mono">{{ detail.advanceRef }}</dd></div>
+                <div v-if="detail.settleRef"><dt>Bukti pelunasan</dt><dd class="pd-mono">{{ detail.settleRef }}</dd></div>
                 <div v-show="jumlahDok.pendukung > 0">
                   <dt>Dokumen pendukung</dt>
                   <dd><LampiranPanel :key="`pendukung-${detail.id}-${detail.status}`" module="PERJADIN" :entity-id="detail.id" :document-types="LAMPIRAN_PENDUKUNG" only-listed-types compact @change="jumlahDok.pendukung = $event" /></dd>
@@ -2345,6 +2447,40 @@ onMounted(async () => {
               </dl>
             </section>
 
+            <section v-if="detail.logs?.length" class="pd-card pd-card-flush">
+              <div class="pd-card-kepala pd-flush-head">
+                <h3 class="pd-card-judul">Riwayat</h3>
+                <button v-if="detail.logs.length > 2" type="button" class="pd-tautan" @click="riwayatSemua = !riwayatSemua">{{ riwayatSemua ? 'Ringkas' : `Semua (${detail.logs.length})` }}</button>
+              </div>
+              <ol class="pd-riwayat-list pd-side-body">
+                <li v-for="h in riwayatTampil" :key="h.id">
+                  <span
+                    class="pd-riwayat-dot"
+                    :class="
+                      h.aksi.startsWith('DITOLAK')
+                        ? 'bad'
+                        : h.aksi.startsWith('REVISI') || h.aksi === 'SPJ_DIKEMBALIKAN'
+                          ? 'warn'
+                          : h.aksi === 'SELESAI'
+                            ? 'ok'
+                            : ''
+                    "
+                  ></span>
+                  <div class="pd-riwayat-body">
+                    <div class="pd-riwayat-text"><template v-if="h.aksi.startsWith('REVISI') && h.perubahan">Mengubah rincian: </template>{{ h.catatan }}</div>
+                    <ul v-if="h.perubahan?.rincian?.length" class="change-list">
+                      <li v-for="(c, idx) in h.perubahan.rincian" :key="idx">
+                        {{ c.peserta }} · {{ c.uraian }}:
+                        <template v-if="c.sesudah">{{ angka(c.sebelum.volume) }} × {{ formatRupiah(c.sebelum.hargaSatuan) }} jadi {{ angka(c.sesudah.volume) }} × {{ formatRupiah(c.sesudah.hargaSatuan) }}</template>
+                        <template v-else>dihapus ({{ formatRupiah(c.sebelum.total) }})</template>
+                      </li>
+                      <li v-if="h.perubahan.totalSebelum !== undefined">Total {{ formatRupiah(h.perubahan.totalSebelum) }} jadi {{ formatRupiah(h.perubahan.totalSesudah ?? 0) }}</li>
+                    </ul>
+                    <div class="pd-riwayat-meta">{{ formatDateTime(h.createdAt) }} · {{ h.actorName }}</div>
+                  </div>
+                </li>
+              </ol>
+            </section>
           </aside>
         </div>
 
@@ -2399,8 +2535,8 @@ onMounted(async () => {
       </div>
     </template>
 
-    <!-- ============================== Dokumen: surat tugas dan rincian biaya (popup) ============================== -->
-    <DokumenPerjadinModal :open="dokumen !== null" :data="dokumen" @close="dokumen = null" />
+    <!-- ============================== Dokumen: surat tugas, SPP & SPTB, rincian biaya, SPPD (popup) ============================== -->
+    <DokumenPerjadinModal :open="dokumen !== null" :data="dokumen" :initial-tab="dokumenTab" @close="dokumen = null" />
   </div>
 </template>
 
@@ -2699,86 +2835,136 @@ onMounted(async () => {
 .pf-tombol .btn-drawer-action { justify-content: center; width: 100%; padding: 11px 16px; }
 .pf-kecil { margin: 0; text-align: center; font-size: 0.74rem; color: #94a3b8; }
 
-/* ---------- Detail: kepala dengan alur dan angka utama, lalu dua kolom ---------- */
-.pd { display: flex; flex-direction: column; gap: 16px; }
-.pd-head { display: flex; flex-direction: column; gap: 14px; padding: 24px 26px; border: 1px solid #e6ebf2; border-radius: 20px; background: radial-gradient(120% 140% at 100% 0%, #eef4ff 0%, #ffffff 55%); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
-.pd-head-atas { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.pd-id { display: flex; align-items: center; gap: 10px; }
-.pd-nomor { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.02em; color: #475569; }
-.pd-judul { margin: 0; font-size: 1.65rem; font-weight: 800; line-height: 1.2; letter-spacing: -0.01em; color: #0f172a; }
-.pd-judul span { font-weight: 600; color: #64748b; }
-.pd-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.pd-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid #e6ebf2; border-radius: 999px; background: #fff; font-size: 0.8rem; font-weight: 500; color: #334155; }
-.pd-chip .pi { font-size: 0.78rem; color: #034693; }
-.pd-alur { list-style: none; margin: 4px 0 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
-.pd-alur li { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; text-align: center; }
-.pd-alur li:not(:first-child)::before { content: ''; position: absolute; top: 11px; left: calc(-50% + 16px); right: calc(50% + 16px); height: 2px; border-radius: 2px; background: #e2e8f0; }
-.pd-alur li.selesai::before, .pd-alur li.kini::before { background: #10b981; }
-.pd-alur-titik { width: 24px; height: 24px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.7rem; font-weight: 700; background: #f1f5f9; color: #94a3b8; }
-.pd-alur-titik .pi { font-size: 0.62rem; }
-.selesai .pd-alur-titik { background: #10b981; color: #fff; }
-.kini .pd-alur-titik { background: #034693; color: #fff; box-shadow: 0 0 0 4px rgba(3, 70, 147, 0.15); }
-.pd-alur-label { font-size: 0.72rem; font-weight: 600; line-height: 1.25; color: #94a3b8; }
-.selesai .pd-alur-label { color: #334155; }
-.kini .pd-alur-label { color: #034693; }
-.pd-angka { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding-top: 16px; border-top: 1px solid #e6ebf2; }
-.pd-angka > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0 18px; }
-.pd-angka > div:first-child { padding-left: 0; }
-.pd-angka > div + div { border-left: 1px solid #e6ebf2; }
-.pd-angka span { font-size: 0.74rem; font-weight: 600; color: #64748b; }
-.pd-angka strong { overflow: hidden; font-size: 1.2rem; font-weight: 800; font-variant-numeric: tabular-nums; color: #0f172a; text-overflow: ellipsis; white-space: nowrap; }
-.pd-angka strong.teks { font-size: 0.98rem; }
-.pd-angka strong.kosong { font-size: 0.98rem; font-weight: 600; color: #94a3b8; }
-.pd-kunci { margin: 0; display: flex; align-items: center; gap: 8px; padding-top: 14px; border-top: 1px solid #e6ebf2; font-size: 0.84rem; color: #64748b; }
-.pd-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
-.pd-utama, .pd-samping { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.pd-card { gap: 12px; padding: 20px 22px; }
-/* Kartunya langsung di halaman, tanpa kartu pembungkus */
-.pd-dok { display: flex; flex-direction: column; gap: 12px; }
-.pd-card-kepala { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.pd-card-judul { margin: 0; font-size: 0.95rem; font-weight: 700; color: #0f172a; }
-/* Kartu yang menunggu isian pengguna di tahap ini. */
-.pd-kerja { border-color: #c7dbff; box-shadow: 0 0 0 4px rgba(3, 70, 147, 0.05); }
-.pd-selisih { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-radius: 12px; background: #f1f6ff; font-size: 0.84rem; font-weight: 600; color: #334155; }
-.pd-selisih strong { font-size: 1.05rem; font-weight: 800; font-variant-numeric: tabular-nums; color: #034693; }
-.pd-kosong-kecil { margin: 0; font-size: 0.84rem; color: #94a3b8; }
-.pd-tautan { padding: 0; border: none; background: none; color: #034693; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
-.pd-tautan:hover { text-decoration: underline; }
-.pd-ket { margin: 0; display: flex; flex-direction: column; gap: 12px; }
-.pd-ket > div { display: flex; flex-direction: column; gap: 3px; }
-.pd-ket dt { font-size: 0.72rem; font-weight: 600; color: #94a3b8; }
-.pd-ket dd { margin: 0; font-size: 0.86rem; font-weight: 500; line-height: 1.5; color: #0f172a; white-space: pre-line; }
-.pd-ket dd.pd-redup { font-weight: 500; color: #94a3b8; }
-.pd-nomor-form { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; }
-.pd-nomor-form .field { flex: 1; }
-.pd-nomor-form .form-input { height: 38px; }
-.pd-tabel th { font-size: 0.7rem; letter-spacing: 0.04em; text-transform: uppercase; color: #94a3b8; }
-.pd-grup-baris td { padding: 10px 14px; border-bottom: 1px solid #eef2f7; background: #f8fafc; }
-.pd-grup-baris strong { margin-right: 8px; font-size: 0.86rem; color: #0f172a; }
-.pd-grup-baris .cell-sub { display: inline; }
-.pd-sifat { display: inline-block; margin-top: 4px; padding: 1px 8px; border-radius: 999px; background: #f1f5f9; color: #64748b; font-size: 0.7rem; font-weight: 600; }
-.pd-avatar { flex-shrink: 0; width: 34px; height: 34px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; background: #eef4ff; color: #034693; font-size: 0.76rem; font-weight: 700; }
-.pd-avatar.kecil { width: 24px; height: 24px; margin-right: 8px; font-size: 0.62rem; vertical-align: middle; }
-.pd-orang-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
-.pd-orang-list li { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.pd-orang-info { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-.pd-orang-info strong { font-size: 0.88rem; color: #0f172a; }
-.pd-riwayat { gap: 14px; }
-.pd-riwayat .history-summary { font-size: 0.82rem; }
-.pd-aksi { position: sticky; bottom: 0; z-index: 5; padding: 14px 20px 16px; border: 1px solid #e6ebf2; border-bottom: none; border-radius: 18px 18px 0 0; background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(8px); box-shadow: 0 -12px 28px -20px rgba(15, 23, 42, 0.4); }
+/* ---------- Detail: bersih sesuai DropX Admin (DESIGN.md), tipografi Geist, tanpa ornamen AI slop ---------- */
+.pd { display: flex; flex-direction: column; gap: 18px; }
+.pd-head-bar { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; padding-bottom: 16px; border-bottom: 1px solid #e5e7eb; }
+.pd-head-left { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.pd-header-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pd-nomor { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12.5px; font-weight: 500; color: #034693; }
+.pd-surat-tag { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; color: #6b7280; }
+.pd-judul { margin: 2px 0 0; font-size: 22px; font-weight: 600; line-height: 1.25; letter-spacing: -0.025em; color: #111827; }
+.pd-judul span { font-weight: 400; color: #6b7280; }
+.pd-meta-line { margin: 2px 0 0; font-size: 13.5px; color: #6b7280; line-height: 1.45; }
 
-@media (max-width: 1280px) {
+.pd-head-total { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; flex-shrink: 0; }
+.pd-head-total-label { font-size: 12px; font-weight: 500; color: #6b7280; }
+.pd-head-total-val { font-size: 24px; font-weight: 700; line-height: 1.15; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; color: #111827; }
+.pd-head-total-sub { font-size: 12px; color: #6b7280; }
+.pd-lock-note { margin: 0; padding: 11px 16px; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; font-size: 13px; color: #6b7280; }
+
+.pd-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; }
+.pd-utama, .pd-samping { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.pd-samping { position: sticky; top: 16px; }
+.pd-card { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; border: 1px solid #e5e7eb; border-radius: 12px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
+.pd-card-flush { padding: 0; gap: 0; overflow: hidden; }
+.pd-flush-head { padding: 15px 20px; border-bottom: 1px solid #f3f4f6; }
+.pd-flush-pad { padding: 14px 20px; }
+.pd-flush-body { display: flex; flex-direction: column; gap: 12px; padding: 14px 20px; border-top: 1px solid #f3f4f6; }
+.pd-side-body { padding: 14px 20px 18px; }
+.pd-card-flush .pd-selisih { margin: 0; border-radius: 0; border: none; border-top: 1px solid #e5e7eb; background: #fafafa; padding: 13px 20px; }
+.pd-head-sub { margin: 2px 0 0; font-size: 12px; color: #6b7280; }
+.pd-muted-meta { font-size: 12px; font-weight: 500; color: #6b7280; }
+
+/* 3 Dokumen Pengusulan: hairline grid datar tanpa kotak ikon warna-warni */
+.pd-usul-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pd-usul-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border: none; border-right: 1px solid #f3f4f6; background: #fff; text-align: left; cursor: pointer; transition: background 120ms ease; min-width: 0; }
+.pd-usul-item:last-child { border-right: none; }
+.pd-usul-item:hover { background: #f9fafb; }
+.pd-usul-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pd-usul-text strong { font-size: 13.5px; font-weight: 500; color: #111827; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pd-usul-item:hover .pd-usul-text strong { color: #034693; }
+.pd-usul-text small { font-size: 12px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pd-pdf-tag { flex-shrink: 0; padding: 2px 7px; border: 1px solid #e5e7eb; border-radius: 6px; background: #fafafa; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 10.5px; font-weight: 600; color: #6b7280; transition: border-color 120ms ease, color 120ms ease; }
+.pd-usul-item:hover .pd-pdf-tag { border-color: #034693; color: #034693; background: #fff; }
+
+.pd-wait-bar { margin: 0; padding: 13px 18px; border: 1px solid #e5e7eb; border-radius: 12px; background: #fff; font-size: 13px; color: #4b5563; }
+
+/* Ringkasan penyelesaian finansial datar di kaki tabel */
+.pd-settle-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 13px 20px; border-top: 1px solid #e5e7eb; background: #fafafa; }
+.pd-settle-left { display: flex; flex-direction: column; gap: 1px; }
+.pd-settle-label { font-size: 13px; font-weight: 500; color: #111827; }
+.pd-settle-left small { font-size: 12px; color: #6b7280; }
+.pd-settle-val { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; color: #111827; }
+
+.pd-card-kepala { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pd-card-judul { margin: 0; font-size: 14.5px; font-weight: 600; letter-spacing: -0.015em; color: #111827; }
+.pd-kerja { border-color: #93c5fd; }
+.pd-selisih { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-radius: 9px; background: #fafafa; border: 1px solid #e5e7eb; font-size: 13px; font-weight: 500; color: #374151; }
+.pd-selisih strong { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; color: #034693; }
+.pd-kosong-kecil { margin: 0; font-size: 13px; color: #9ca3af; }
+.pd-tautan { padding: 0; border: none; background: none; color: #034693; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.pd-tautan:hover { text-decoration: underline; }
+
+/* Rekap angka akuntansi di atas sidebar kanan */
+.pd-ledger { margin: 0; padding: 14px 20px; border-bottom: 1px solid #f3f4f6; background: #fafafa; display: flex; flex-direction: column; gap: 8px; }
+.pd-ledger > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.pd-ledger dt { font-size: 12.5px; color: #6b7280; }
+.pd-ledger dd { margin: 0; font-size: 13.5px; font-weight: 500; font-variant-numeric: tabular-nums; color: #111827; text-align: right; }
+.pd-ledger dd.strong { font-weight: 600; }
+.pd-ledger dd.redup { font-weight: 400; color: #9ca3af; }
+
+.pd-ket { margin: 0; display: flex; flex-direction: column; }
+.pd-ket > div { display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-bottom: 1px solid #f3f4f6; }
+.pd-ket > div:first-child { padding-top: 0; }
+.pd-ket > div:last-child { padding-bottom: 0; border-bottom: none; }
+.pd-ket dt { font-size: 12px; font-weight: 500; color: #6b7280; }
+.pd-ket dd { margin: 0; font-size: 13px; font-weight: 400; line-height: 1.5; color: #111827; white-space: pre-line; }
+.pd-ket dd.pd-redup { color: #9ca3af; }
+.pd-ket dd.pd-mono { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12.5px; font-weight: 500; }
+.pd-sub-line { display: block; margin-top: 1px; font-size: 12px; color: #6b7280; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); }
+.pd-nomor-form { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; }
+.pd-nomor-form .field { flex: 1; }
+.pd-nomor-form .form-input { height: 34px; border-radius: 7px; font-size: 12.5px; }
+.pd-nomor-form .btn-drawer-action { height: 34px; padding: 0 12px; border-radius: 7px; font-size: 12.5px; font-weight: 500; }
+
+/* Tabel rincian biaya sesuai DESIGN.md */
+.pd-tabel th { font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; color: #6b7280; background: #fafafa; padding: 10px 20px; border-bottom: 1px solid #e5e7eb; }
+.pd-tabel td { padding: 11px 20px; font-size: 13.5px; color: #111827; border-bottom: 1px solid #f3f4f6; }
+.pd-tabel .cell-main { font-weight: 400; color: #111827; }
+.pd-tabel .strong { font-weight: 600; color: #111827; }
+.pd-grup-baris td { padding: 9px 20px; border-bottom: 1px solid #e5e7eb; background: #f9fafb; }
+.pd-grup-inner { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pd-grup-inner strong { font-size: 13px; font-weight: 600; color: #111827; }
+.pd-grup-inner .cell-sub { font-size: 12px; color: #6b7280; }
+.pd-total-row td { padding: 12px 20px; border-top: 1px solid #e5e7eb; border-bottom: none; background: #fff; font-size: 13.5px; font-weight: 600; color: #111827; }
+.pd-sifat { display: inline-block; margin-top: 2px; font-size: 11.5px; color: #6b7280; }
+
+/* Daftar peserta (sebelum rincian dibuka) */
+.pd-orang-list { list-style: none; margin: 0; padding: 0; }
+.pd-orang-list li { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid #f3f4f6; flex-wrap: wrap; }
+.pd-orang-list li:last-child { border-bottom: none; }
+.pd-orang-no { flex-shrink: 0; width: 20px; font-size: 12px; font-weight: 500; color: #9ca3af; font-variant-numeric: tabular-nums; }
+.pd-orang-info { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.pd-orang-info strong { font-size: 13.5px; font-weight: 500; color: #111827; }
+
+/* Riwayat minimalis tanpa efek pendar */
+.pd-riwayat-list { list-style: none; margin: 0; padding: 16px 20px 18px; display: flex; flex-direction: column; gap: 14px; }
+.pd-riwayat-list li { position: relative; display: flex; gap: 10px; align-items: flex-start; }
+.pd-riwayat-list li:not(:last-child)::before { content: ''; position: absolute; left: 3px; top: 16px; bottom: -18px; width: 1px; background: #e5e7eb; }
+.pd-riwayat-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; background: #9ca3af; }
+.pd-riwayat-dot.ok { background: #10b981; }
+.pd-riwayat-dot.warn { background: #f59e0b; }
+.pd-riwayat-dot.bad { background: #ef4444; }
+.pd-riwayat-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pd-riwayat-text { font-size: 12.5px; line-height: 1.45; color: #111827; }
+.pd-riwayat-meta { font-size: 11.5px; color: #6b7280; }
+
+.pd-aksi { position: sticky; bottom: 0; z-index: 5; padding: 12px 20px; border: 1px solid #e5e7eb; border-bottom: none; border-radius: 12px 12px 0 0; background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(8px); box-shadow: 0 -8px 20px -16px rgba(15, 23, 42, 0.16); }
+
+@media (max-width: 1160px) {
   .pf-layout, .pd-grid { grid-template-columns: minmax(0, 1fr); }
-  .pf-side { position: static; }
+  .pf-side, .pd-samping { position: static; }
+}
+@media (max-width: 820px) {
+  .pd-usul-grid { grid-template-columns: 1fr; }
+  .pd-usul-item { border-right: none; border-bottom: 1px solid #f3f4f6; }
+  .pd-usul-item:last-child { border-bottom: none; }
+  .pd-head-total { align-items: flex-start; }
 }
 @media (max-width: 768px) {
-  .pf-card, .pd-card, .pd-head { padding: 16px; }
+  .pf-card, .pd-card:not(.pd-card-flush) { padding: 14px; }
   .pf-grup-kepala { display: none; }
   .pf-baris, .pf-baris.pmo { grid-template-columns: minmax(0, 1fr) 32px; }
   .pf-baris > .field, .pf-baris > .pf-statis { grid-column: 1; }
-  .pd-angka { grid-template-columns: 1fr 1fr; row-gap: 14px; }
-  .pd-angka > div:nth-child(3) { padding-left: 0; border-left: none; }
-  .pd-alur { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 12px; }
-  .pd-alur li::before { display: none; }
 }
 </style>

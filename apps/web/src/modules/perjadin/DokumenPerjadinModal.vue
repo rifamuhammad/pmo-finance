@@ -8,26 +8,43 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import ModalDialog from '../../components/ModalDialog.vue';
 import kopUrl from '../../assets/kop-pmo-utama.png';
 import footerUrl from '../../assets/footer-pmo-utama.png';
-import { NAMA_BAGIAN, namaBerkas, type BagianSurat, type GambarSurat, type SuratTugasData } from './suratTugasIsi';
+import { namaBerkas, type BagianSurat, type GambarSurat, type SuratTugasData } from './suratTugasIsi';
 
-const props = defineProps<{
-  open: boolean;
-  /** Perjalanan dinas yang dipratinjau. null saat popup tertutup. */
-  data: SuratTugasData | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    /** Perjalanan dinas yang dipratinjau. null saat popup tertutup. */
+    data: SuratTugasData | null;
+    /** Tab awal yang dibuka saat popup muncul. */
+    initialTab?: BagianSurat;
+  }>(),
+  { initialTab: 'SURAT_TUGAS' }
+);
 const emit = defineEmits<{ (e: 'close'): void }>();
 
-const TAB: { key: BagianSurat; label: string; keterangan: string }[] = [
-  { key: 'SURAT_TUGAS', label: NAMA_BAGIAN.SURAT_TUGAS, keterangan: 'Ditandatangani GM PMO.' },
-  { key: 'RINCIAN', label: NAMA_BAGIAN.RINCIAN, keterangan: 'Lampiran surat tugas: rincian biaya, tanda terima, dan perhitungan rampung.' },
-];
+const FASE_SPJ = ['BERJALAN', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'];
+const faseSpj = computed(() => Boolean(props.data && FASE_SPJ.includes(props.data.status)));
+
+const TAB = computed<{ key: BagianSurat; label: string; ikon: string; keterangan: string }[]>(() =>
+  faseSpj.value
+    ? [
+        { key: 'SURAT_TUGAS', label: 'Surat Tugas', ikon: 'pi-verified', keterangan: 'Dokumen pengusulan — ditandatangani General Manager PMO UTama.' },
+        { key: 'SPP', label: 'SPP & SPTB', ikon: 'pi-wallet', keterangan: 'Dokumen pengusulan — Surat Permintaan Pembayaran & posisi pagu DRAUK.' },
+        { key: 'RINCIAN', label: 'Perhitungan Rampung', ikon: 'pi-calculator', keterangan: 'Rincian biaya, tanda terima, dan perhitungan rampung realisasi SPJ.' },
+      ]
+    : [
+        { key: 'SURAT_TUGAS', label: 'Surat Tugas', ikon: 'pi-verified', keterangan: 'Ditandatangani General Manager PMO UTama.' },
+        { key: 'SPP', label: 'SPP & SPTB', ikon: 'pi-wallet', keterangan: 'Surat Permintaan Pembayaran (dengan posisi pagu DRAUK) dan SPTB.' },
+        { key: 'RINCIAN', label: 'Rincian Biaya', ikon: 'pi-calculator', keterangan: 'Lampiran surat tugas: rincian estimasi biaya dan tanda terima.' },
+      ]
+);
 
 const pilihan = ref<BagianSurat>('SURAT_TUGAS');
 const pdfUrl = ref('');
 const memuat = ref(false);
 const gagal = ref('');
 const sibuk = ref(false);
-const aktif = computed(() => TAB.find((t) => t.key === pilihan.value) ?? TAB[0]);
+const aktif = computed(() => TAB.value.find((t) => t.key === pilihan.value) ?? TAB.value[0]);
 /** Satu dokumen per berkas. */
 const bagian = computed<BagianSurat[]>(() => [pilihan.value]);
 const berkas = computed(() => (props.data ? namaBerkas(props.data.docNumber, bagian.value) : ''));
@@ -77,6 +94,14 @@ async function muatPratinjau() {
 }
 
 watch(
+  () => [props.open, props.initialTab] as const,
+  ([open, tab]) => {
+    if (open) pilihan.value = tab ?? 'SURAT_TUGAS';
+  },
+  { immediate: true }
+);
+
+watch(
   () => [props.open, props.data, pilihan.value] as const,
   ([open]) => {
     if (open) return void muatPratinjau();
@@ -85,7 +110,7 @@ watch(
     lepasPratinjau();
     memuat.value = false;
     gagal.value = '';
-    pilihan.value = 'SURAT_TUGAS';
+    pilihan.value = props.initialTab ?? 'SURAT_TUGAS';
   },
   { immediate: true }
 );
@@ -139,7 +164,7 @@ async function unduh() {
           :aria-selected="pilihan === t.key"
           @click="pilihan = t.key"
         >
-          <i class="pi pi-file"></i> {{ t.label }}
+          <i class="pi" :class="t.ikon"></i> {{ t.label }}
         </button>
       </div>
 
