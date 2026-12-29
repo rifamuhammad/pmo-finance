@@ -9,15 +9,23 @@ export function notYetForReviewerWhere(roleCode: string | null | undefined): Rec
     NOT: [
       { approvalStatus: 'DRAFT' },
       { revenueType: { not: null }, approvalStatus: 'PENDING_APPROVAL', customerInvoiceId: null },
-      // Lengkapi Data Pelanggan: pelanggan Bisnis baru belum dilengkapi Staf Unit.
-      { revenueType: { not: null }, approvalStatus: 'PENDING_APPROVAL', customerDataPending: true },
+      // Lengkapi Data Pelanggan: Buku Harian dan Kwitansi pelanggan Bisnis baru belum diserahkan ke Bendahara.
+      { approvalStatus: 'PENDING_APPROVAL', customerDataPending: true },
+      { approvalStatus: 'PENDING_APPROVAL', customer: { dataComplete: false } },
+      { approvalStatus: 'PENDING_APPROVAL', customerInvoice: { customer: { dataComplete: false } } },
     ],
   };
 }
 
 export function invoiceNotYetForReviewerWhere(roleCode: string | null | undefined): Record<string, unknown> {
   if (roleCode === 'STAFF_UNIT') return {};
-  return { NOT: { approvalStatus: 'DRAFT' } };
+  return {
+    NOT: [
+      { approvalStatus: 'DRAFT' },
+      // Pelanggan baru yang datanya belum lengkap: invoice belum diserahkan ke Bendahara.
+      { approvalStatus: 'PENDING_APPROVAL', customer: { dataComplete: false } },
+    ],
+  };
 }
 
 /**

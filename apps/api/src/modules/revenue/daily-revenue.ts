@@ -95,20 +95,73 @@ async function invoiceCustomerIncomplete(tx: any, customerInvoiceId: string | nu
 }
 
 /**
- * Data pelanggan sudah dilengkapi Staf Unit: catatan harian yang menunggu pelanggan ini dilepas
- * dan yang sudah dikirim langsung masuk antrean Bendahara.
+ * Data pelanggan sudah dilengkapi Staf Unit: catatan harian, kwitansi, dan invoice yang menunggu pelanggan ini
+ * dilepas dan yang sudah berstatus PENDING_APPROVAL langsung masuk antrean Bendahara.
  */
 export async function releaseCustomerPendingRevenues(tx: any, customerId: string, actor: TreasurerActor) {
-  const pending = await tx.payment.findMany({
-    where: { customerDataPending: true, customerInvoice: { is: { customerId } } },
-    include: { businessUnit: true },
-  });
-  if (pending.length === 0) return 0;
-  await tx.payment.updateMany({ where: { id: { in: pending.map((p: any) => p.id) } }, data: { customerDataPending: false } });
-  for (const p of pending) {
-    if (p.approvalStatus === SUBMITTED && p.status !== 'VOID') await notifyTreasurer(tx, p, actor);
+  const [pendingPayments, pendingInvoices] = await Promise.all([
+    tx.payment.findMany({
+      where: {
+        OR: [
+          { customerDataPending: true, customerInvoice: { is: { customerId } } },
+          { customerDataPending: true, customerId },
+          { approvalStatus: SUBMITTED, status: { not: 'VOID' }, customerId, revenueType: null },
+        ],
+      },
+      include: { businessUnit: true },
+    }),
+    tx.customerInvoice.findMany({
+      where: { customerId, approvalStatus: SUBMITTED, status: SUBMITTED },
+      include: { businessUnit: true, customer: true },
+    }),
+  ]);
+  if (pendingPayments.length > 0) {
+    await tx.payment.updateMany({ where: { id: { in: pendingPayments.map((p: any) => p.id) } }, data: { customerDataPending: false } });
+    for (const p of pendingPayments) {
+      if (p.approvalStatus === SUBMITTED && p.status !== 'VOID') {
+        if (p.revenueType) {
+          await notifyTreasurer(tx, p, actor);
+        } else {
+          const docLabel = p.receiptType === 'KUITANSI_UM' ? 'Kwitansi DP' : p.receiptType === 'LANGSUNG' ? 'Buku Harian' : 'Kwitansi';
+          await pushNotification(tx, {
+            roleCode: REVENUE_APPROVER_ROLE,
+            category: 'APPROVAL_REQUIRED',
+            title: `${docLabel} ${p.receiptNumber}`,
+            message: compactParts([
+              `Diajukan ${shortActorName(actor.fullName)}`,
+              shortUnitCode(p.businessUnit?.code),
+              p.payerName || 'Pelanggan',
+              formatIdrCompact(p.grossAmount),
+            ]),
+            severity: 'INFO',
+            targetUrl: `/revenue?tab=${p.receiptType === 'LANGSUNG' ? 'buku_harian' : 'kwitansi'}&status=PENDING_APPROVAL`,
+            entityType: 'Payment',
+            entityId: p.id,
+            supersedePending: true,
+          } as any);
+        }
+      }
+    }
   }
-  return pending.length;
+  for (const inv of pendingInvoices) {
+    await pushNotification(tx, {
+      roleCode: REVENUE_APPROVER_ROLE,
+      category: 'APPROVAL_REQUIRED',
+      title: `Invoice ${inv.docNumber}`,
+      message: compactParts([
+        `Diajukan ${shortActorName(actor.fullName)}`,
+        shortUnitCode(inv.businessUnit?.code),
+        inv.customer?.name || 'Pelanggan',
+        formatIdrCompact(inv.totalAmount),
+      ]),
+      severity: 'INFO',
+      targetUrl: '/revenue?tab=invoices&status=PENDING_APPROVAL',
+      entityType: 'CustomerInvoice',
+      entityId: inv.id,
+      supersedePending: true,
+    } as any);
+  }
+  return { releasedPayments: pendingPayments.length, releasedInvoices: pendingInvoices.length };
 }
 
 /**

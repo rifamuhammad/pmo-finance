@@ -635,7 +635,7 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(custs[0].dataComplete).toBe(true);
     });
 
-    it('jumlah baris invoice harus bilangan bulat, satuan maksimal 3 huruf dan disimpan kapital', async () => {
+    it('jumlah baris invoice harus bilangan bulat, satuan maksimal 5 kata', async () => {
       const product = await prisma.productService.findFirstOrThrow({ where: { businessUnitId: unitTciId, isActive: true } });
       const auth = { Authorization: `Bearer ${staffTciToken}` };
       const body = (line: Record<string, unknown>) => ({
@@ -647,13 +647,21 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
         lines: [{ productServiceId: product.id, description: product.name, unitPrice: 100000, ...line }],
       });
       expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(body({ quantity: 1.5, durationUnit: 'PAX' }))).status).toBe(400);
-      expect((await request(app).post('/api/v1/revenue/invoices').set(auth).send(body({ quantity: 2, durationUnit: 'Paket' }))).status).toBe(400);
-      const ok = await request(app).post('/api/v1/revenue/invoices').set(auth).send(body({ quantity: 2, durationUnit: 'pax' }));
+      expect(
+        (await request(app).post('/api/v1/revenue/invoices').set(auth).send(body({ quantity: 2, durationUnit: 'satu dua tiga empat lima enam' }))).status
+      ).toBe(400);
+      const ok = await request(app)
+        .post('/api/v1/revenue/invoices')
+        .set(auth)
+        .send(body({ quantity: 2, quantityUnit: 'Peserta', duration: 3, durationUnit: 'Hari Kerja Efektif' }));
       expect(ok.status, JSON.stringify(ok.body)).toBe(201);
       createdInvoices.push(ok.body.data.id);
       const line = await prisma.customerInvoiceLine.findFirstOrThrow({ where: { customerInvoiceId: ok.body.data.id } });
-      expect(line.durationUnit).toBe('PAX');
+      expect(line.quantityUnit).toBe('Peserta');
+      expect(line.durationUnit).toBe('Hari Kerja Efektif');
       expect(Number(line.quantity)).toBe(2);
+      expect(Number(line.duration)).toBe(3);
+      expect(Number(line.lineTotal)).toBe(600000);
     });
 
     it('invoice dibuat dengan jadwal DP, Termin, Pelunasan; rekon membandingkan nominal dengan item jadwal', async () => {
@@ -737,6 +745,13 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       createdCustomers.push(cust.id);
       expect(cust.category).toBe('BISNIS');
       expect(cust.dataComplete).toBe(false);
+      // Invoice pelanggan Bisnis baru belum diserahkan ke Bendahara sampai data pelanggan dilengkapi.
+      expect(invRes.body.data.customerDataPending).toBe(true);
+      expect(await prisma.notification.count({ where: { entityId: invRes.body.data.id, roleCode: 'BENDAHARA' } })).toBe(0);
+      const invListTreasurer = await request(app).get('/api/v1/revenue/customer-invoices').set(treasurer);
+      expect(invListTreasurer.status).toBe(200);
+      expect(invListTreasurer.body.data.some((i: any) => i.id === invRes.body.data.id)).toBe(false);
+      expect((await request(app).post(`/api/v1/revenue/customer-invoices/${invRes.body.data.id}/approve`).set(treasurer).send({})).status).toBe(409);
       // Nominal invoice mengikuti nominal Buku Harian supaya bisa ditautkan.
       await prisma.customerInvoice.update({ where: { id: invRes.body.data.id }, data: { balanceDue: '550000.00', totalAmount: '550000.00' } });
 
@@ -779,8 +794,12 @@ describe('FIN-30 Buku Harian Staf Unit: dokumen pendukung dan Lengkapi Invoice',
       expect(done.status, JSON.stringify(done.body)).toBe(200);
       expect(done.body.data.dataComplete).toBe(true);
       expect(done.body.data.releasedRevenueCount).toBe(1);
+      expect(done.body.data.releasedInvoiceCount).toBe(1);
       expect((await prisma.payment.findUniqueOrThrow({ where: { id: draft.id } })).customerDataPending).toBe(false);
       expect(await prisma.notification.count({ where: { entityId: draft.id, roleCode: 'BENDAHARA' } })).toBeGreaterThan(0);
+      expect(await prisma.notification.count({ where: { entityId: invRes.body.data.id, roleCode: 'BENDAHARA' } })).toBeGreaterThan(0);
+      const invListAfter = await request(app).get('/api/v1/revenue/customer-invoices').set(treasurer);
+      expect(invListAfter.body.data.some((i: any) => i.id === invRes.body.data.id)).toBe(true);
     });
 
     it('nama pembayar Buku Harian dari Master Pelanggan atau diketik manual dan tersimpan ke master', async () => {
