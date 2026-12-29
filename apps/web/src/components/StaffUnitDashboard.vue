@@ -259,11 +259,11 @@ onMounted(load);
           </div>
         </section>
 
-        <!-- Kwitansi terbit terbaru -->
+        <!-- Kuitansi terbit terbaru -->
         <section class="sd-panel sd-kw-panel">
           <div class="sd-panel-head">
             <div>
-              <h2>Kwitansi Terbit Terbaru</h2>
+              <h2>Kuitansi Terbit Terbaru</h2>
               <span class="sd-muted">Siap dicetak untuk pembayar</span>
             </div>
             <button type="button" class="sd-link" @click="router.push({ path: '/revenue', query: { tab: 'kwitansi' } })">Semua</button>
@@ -398,7 +398,7 @@ onMounted(load);
 .sd-empty.small { padding: 18px 10px; }
 .sd-empty-ico { width: 42px; height: 42px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; background: #ecfdf5; color: #059669; margin-bottom: 4px; }
 
-/* Kwitansi */
+/* Kuitansi */
 .sd-kw { list-style: none; margin: 0; padding: 0; }
 .sd-kw li { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
 .sd-kw li + li { border-top: 1px solid #f1f5f9; }

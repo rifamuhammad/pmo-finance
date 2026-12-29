@@ -6,6 +6,7 @@ import 'primeicons/primeicons.css';
 import App from './App.vue';
 import { router } from './router';
 import './assets/main.css';
+import './assets/finance.css';
 import { unitName } from './utils/unitName';
 
 // Guard against commercial banner injection

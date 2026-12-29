@@ -845,7 +845,7 @@
                 class="btn btn-sm"
                 @click="router.push('/revenue')"
               >
-                Buka Modul Pendapatan
+                Buka Modul Penerimaan
               </button>
             </div>
           </div>

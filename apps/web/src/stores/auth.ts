@@ -156,13 +156,19 @@ export const useAuthStore = defineStore('auth', () => {
     );
   });
 
-  // FIN-48: modul Laporan Keuangan untuk memantau keuangan PMO. Hanya melihat, pencatatan tetap di Penerimaan dan Pengeluaran.
-  // Modul Akuntansi ditunda (Coming Soon) supaya fokus ke Penerimaan dan Pengeluaran. Ubah ke true untuk membukanya lagi.
-  const AKUNTANSI_READY = true;
-  const canAccessLaporan = computed<boolean>(() => {
-    if (!AKUNTANSI_READY || !user.value) return false;
-    return hasPermission('report:view') || hasPermission('accounting:view') || hasPermission('expense:view') || hasPermission('procurement:finalize');
+  const canViewConsolidatedBooks = computed(() => {
+    if (!user.value) return false;
+    if (user.value.businessUnitId && UNIT_ROLE_CODES.includes(user.value.roleCode)) return false;
+    return ['accounting:view', 'accounting:bank:view', 'report:view'].some(p => hasPermission(p));
   });
+  const accountingHome = computed(() => {
+    if (canViewConsolidatedBooks.value) return '/laporan/ringkasan';
+    if (hasPermission('report:view')) return '/laporan/keuangan';
+    if (hasPermission('accounting:view')) return '/laporan/jurnal';
+    return '/laporan/buku-pajak';
+  });
+  const canAccessLaporan = computed(() => canViewConsolidatedBooks.value ||
+    hasPermission('report:view') || hasPermission('accounting:view') || hasPermission('procurement:finalize'));
 
   function setWorkspace(ws: FinanceWorkspace): boolean {
     if (ws === 'LAPORAN' && !canAccessLaporan.value) {
@@ -285,6 +291,8 @@ export const useAuthStore = defineStore('auth', () => {
     canAccessPenerimaan,
     canAccessPengeluaran,
     canAccessLaporan,
+    canViewConsolidatedBooks,
+    accountingHome,
     setWorkspace,
     resetWorkspace,
     ensureValidWorkspace,

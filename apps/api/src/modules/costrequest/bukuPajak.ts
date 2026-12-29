@@ -4,6 +4,7 @@
  * beserta status setornya. Bendahara mencatat setor, lalu jurnal dibuat per unit: debit Utang PPh, kredit Bank.
  * Bagian Penerimaan menyusul setelah modul Penerimaan digabung.
  */
+import type { Prisma } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -13,6 +14,14 @@ import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
 import { CR_STATUS, hasPermission } from './flow.js';
 import { PPH_TYPES, pphAccountCode, serializeTax, type PphType } from './pajak.js';
+import {
+  assertTaxBookRevision,
+  buildTaxBookExcel,
+  taxBookExportSchema,
+  taxBookQuerySchema,
+  taxBookReportFor,
+  taxBookRevisionOf,
+} from './bukuPajakMutasi.js';
 
 export const bukuPajakRouter = Router();
 bukuPajakRouter.use(requireAuth);
@@ -34,10 +43,10 @@ interface UnitShare {
 }
 
 /** PPh dipotong per transaksi di satu tahun pajak, dihitung dengan rumus yang sama seperti saat membayar. */
-export async function withheldRows(year: number) {
+export async function withheldRows(year: number, db: Prisma.TransactionClient = prisma) {
   const from = new Date(`${year}-01-01T00:00:00+07:00`);
   const to = new Date(`${year + 1}-01-01T00:00:00+07:00`);
-  const crs = await prisma.costRequest.findMany({
+  const crs = await db.costRequest.findMany({
     where: { status: CR_STATUS.SELESAI, paidAt: { gte: from, lt: to }, pphType: { notIn: ['NONE'] } },
     include: {
       businessUnit: { select: { id: true, code: true, name: true } },
@@ -154,6 +163,41 @@ bukuPajakRouter.get('/', async (req, res, next) => {
   }
 });
 
+/** Mutasi Buku Pajak bulanan berbasis jurnal kewajiban pajak dengan saldo berjalan dan telusur referensi. */
+bukuPajakRouter.get('/mutasi', async (req, res, next) => {
+  try {
+    const user = req.user!;
+    if (!canView(user)) throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk membuka Buku Pajak.');
+    const { month, taxAccount } = taxBookQuerySchema.parse(req.query);
+    const report = await taxBookReportFor(month, taxAccount);
+    res.json({
+      success: true,
+      data: { ...report, revision: taxBookRevisionOf(report) },
+      meta: { requestId: req.requestId },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Ekspor Excel (.xlsx) mutasi Buku Pajak bulanan memakai hitungan yang sama dengan layar. */
+bukuPajakRouter.get('/mutasi/export', async (req, res, next) => {
+  try {
+    const user = req.user!;
+    if (!canView(user)) throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk mengunduh Buku Pajak.');
+    const { month, taxAccount, revision } = taxBookExportSchema.parse(req.query);
+    const report = await taxBookReportFor(month, taxAccount);
+    assertTaxBookRevision(report, revision);
+    const buffer = await buildTaxBookExcel(report);
+    const suffix = taxAccount === 'ALL' ? '' : `-${taxAccount}`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="buku-pajak-${month}${suffix}.xlsx"`);
+    res.send(buffer);
+  } catch (err) {
+    next(err);
+  }
+});
+
 const remitSchema = z.object({
   period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Masa pajak tidak valid.'),
   pphType: z.enum(Object.keys(PPH_TYPES).filter((k) => k !== 'NONE') as [string, ...string[]]),
@@ -256,9 +300,9 @@ bukuPajakRouter.post('/setor', requirePermission('procurement:finalize'), async 
 });
 
 /** FIN-58: PPh dipotong yang belum disetor untuk satu masa pajak (YYYY-MM), semua jenis. Dipakai daftar cek tutup buku. */
-export async function outstandingPph(period: string) {
-  const rows = (await withheldRows(Number(period.slice(0, 4)))).filter((r) => r.period === period);
+export async function outstandingPph(period: string, db: Prisma.TransactionClient = prisma) {
+  const rows = (await withheldRows(Number(period.slice(0, 4)), db)).filter((r) => r.period === period);
   const withheld = rows.reduce((s, r) => s + toCents(String(r.pph)), 0n);
-  const remitted = (await prisma.taxRemittance.findMany({ where: { period } })).reduce((s, t) => s + toCents(t.amount), 0n);
+  const remitted = (await db.taxRemittance.findMany({ where: { period } })).reduce((s, t) => s + toCents(t.amount), 0n);
   return Number(fromCents(withheld - remitted));
 }

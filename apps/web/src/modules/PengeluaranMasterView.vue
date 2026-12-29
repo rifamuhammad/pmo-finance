@@ -6,7 +6,7 @@
  *  - Vendor: dipilih Purchasing saat pengadaan (FIN-26).
  *  - Akun Beban: dipakai Bendahara saat mencatat pengeluaran (FIN-28).
  *  - Rekening Bank: rekening pengeluaran penerima block grant (FIN-22).
- * Purchasing bisa menambah dan mengubah vendor. Akuntansi dan Manager Keuangan bisa menambah akun.
+ * Purchasing bisa menambah dan mengubah vendor. Akuntansi dan Manajer Keuangan bisa menambah akun.
  * Tiap bagian dijaga izinnya sendiri, dan server tetap memeriksa izin yang sama.
  */
 import { ref, computed, watch } from 'vue';
@@ -241,7 +241,7 @@ async function saveVendor() {
   }
 }
 
-// ---------------- Tambah akun COA (Akuntansi, Manager Keuangan) ----------------
+// ---------------- Tambah akun COA (Akuntansi, Manajer Keuangan) ----------------
 const canAddCoa = computed(() => auth.hasPermission('accounting:manage'));
 const coaOpen = ref(false);
 const coaBusy = ref(false);
@@ -348,7 +348,7 @@ const SEARCH_PLACEHOLDER: Record<Section, string> = {
               <th>Kode</th>
               <th>Nama Unit</th>
               <th>Jenis</th>
-              <th>Manager Unit</th>
+              <th>Manajer Unit</th>
               <th>Status</th>
             </tr>
           </thead>

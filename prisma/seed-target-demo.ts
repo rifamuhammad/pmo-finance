@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { requireDemoDatabase } from './seeds/require-demo-db.js';
 import { PrismaClient, Prisma } from '@prisma/client';
 
 /**
@@ -41,6 +42,7 @@ const SOURCE = 'seed-target-demo';
 const TARGET_TYPE = 'TOTAL';
 
 async function main() {
+  requireDemoDatabase();
   const year = Number(process.argv[2] ?? 2026);
   if (!Number.isInteger(year) || year < 2000 || year > 2100) throw new Error(`Tahun tidak valid: ${process.argv[2]}`);
 

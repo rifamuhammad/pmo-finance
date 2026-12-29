@@ -14,10 +14,14 @@ const displayName = computed(() => {
 const roleLabel = computed(() => auth.effectiveRoleName || 'Pengguna ERP');
 
 const MODULES = {
-  PENERIMAAN: { allowed: () => auth.canAccessPenerimaan, name: 'Modul Pendapatan', home: '/dashboard' },
+  PENERIMAAN: { allowed: () => auth.canAccessPenerimaan, name: 'Modul Penerimaan', home: '/dashboard' },
   PENGELUARAN: { allowed: () => auth.canAccessPengeluaran, name: 'Modul Pengeluaran', home: '/pengeluaran/ringkasan' },
   // FIN-48
-  LAPORAN: { allowed: () => auth.canAccessLaporan, name: 'Modul Akuntansi', home: '/laporan/keuangan' },
+  LAPORAN: {
+    allowed: () => auth.canAccessLaporan,
+    name: 'Modul Akuntansi',
+    get home() { return auth.accountingHome; },
+  },
 } as const;
 
 // Modul di luar Iterasi 1. Dikunci penuh: tidak bisa dibuka sampai masuk iterasi berikutnya.
@@ -74,7 +78,7 @@ function enterModule(domain: keyof typeof MODULES) {
           <p class="picker-meta">Bank Mandiri · 4 Unit Bisnis (MICE, Klinik, ITS, TCI)</p>
 
           <span class="picker-action" :class="{ 'action-primary': auth.canAccessPenerimaan }">
-            {{ auth.canAccessPenerimaan ? 'Masuk Pendapatan' : 'Akses Dibatasi' }}
+            {{ auth.canAccessPenerimaan ? 'Masuk Penerimaan' : 'Akses Dibatasi' }}
           </span>
         </button>
 

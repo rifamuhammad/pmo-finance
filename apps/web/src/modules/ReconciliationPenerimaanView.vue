@@ -210,7 +210,7 @@ function viewImportFromHistory(imp: any) {
   historyModalOpen.value = false;
 }
 
-// Menu Mutasi Bank & Rekonsiliasi Pendapatan: tampilkan semua file upload rekening ini sekaligus, atau satu file saja.
+// Menu Mutasi Bank & Rekonsiliasi Pendapatan: tampilkan semua berkas unggahan rekening ini sekaligus, atau satu file saja.
 const showAllImports = ref(true);
 const viewAllImports = computed(() => showAllImports.value && accountImports.value.length > 0);
 const fileFilter = computed<string>({
@@ -314,7 +314,7 @@ function formatThreeWayResult(res?: string): { label: string; cls: string } {
 function formatComponentStatus(st?: string): { label: string; cls: string } {
   if (st === "COCOK") return { label: "Cocok", cls: "ok" };
   if (st === "SELISIH") return { label: "Selisih", cls: "danger" };
-  return { label: "Belum Ada", cls: "muted" };
+  return { label: "Belum ada", cls: "muted" };
 }
 
 function canMarkLine(line: any): boolean {
@@ -414,7 +414,7 @@ const entityTypeOptions = computed(() => {
     return [
       {
         value: "Payment",
-        label: "Buku Harian Pendapatan (Kwitansi / TT / Bayar Invoice)",
+        label: "Buku Harian Pendapatan (Kuitansi / TT / Bayar Invoice)",
       },
       { value: "Refund", label: "Pengembalian Dana Lebih Bayar (Refund)" },
     ];
@@ -712,7 +712,7 @@ function loadSampleRows() {
       importForm.value.rows = [
         {
           transactionDate: pm.todayIso,
-          description: "Transfer Masuk Pendapatan Layanan PMO UTama",
+          description: "Transfer Masuk Penerimaan Layanan PMO UTama",
           referenceNo: `STR-MDR-${pm.todayIso.replace(/-/g, "")}-01`,
           direction: "CREDIT",
           amount: 1500000,
@@ -1088,19 +1088,19 @@ onMounted(loadReconciliation);
         <p class="recon-subtitle">
           {{
             isMutasiView
-              ? "Upload dan lihat daftar mutasi rekening koran rekening Penerimaan."
-              : "Pantau status pencocokan mutasi rekening koran dengan Buku Harian, lihat detail pencocokan, atau tandai mutasi non-pendapatan."
+              ? "Unggah rekening koran untuk mencocokkan dana masuk dengan Buku Harian."
+              : "Cocokkan mutasi dengan Buku Harian atau tandai dana masuk di luar pendapatan."
           }}
         </p>
       </div>
       <div class="recon-top-actions">
         <button
-          v-if="isMutasiView"
+          v-if="isMutasiView && auth.hasPermission('bankstatement:import')"
           type="button"
           class="pill-btn-soft"
           @click="downloadExcelTemplate"
         >
-          Unduh Template Excel (.xlsx)
+          Unduh Format Excel
         </button>
         <button
           type="button"
@@ -1116,7 +1116,7 @@ onMounted(loadReconciliation);
           class="pill-btn-navy"
           @click="openImportModal('upload')"
         >
-          + Upload Mutasi Bank
+          Unggah Mutasi
         </button>
       </div>
     </div>
@@ -1170,7 +1170,7 @@ onMounted(loadReconciliation);
     <section v-if="isMutasiView && !loading" class="kpi-metric-row">
       <div class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
-          <span class="kpi-label">Total Nominal Mutasi Masuk</span>
+          <span class="kpi-label">Total dana masuk</span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
               <path d="M3 21h18" />
@@ -1187,15 +1187,15 @@ onMounted(loadReconciliation);
         <span class="kpi-foot">
           {{
             viewAllImports
-              ? `Akumulasi ${mutasiStats.creditCount} mutasi masuk dari ${accountImports.length} file upload`
-              : `Dari file ${selectedImport?.fileName || "-"}`
+              ? `Akumulasi ${mutasiStats.creditCount} mutasi masuk dari ${accountImports.length} berkas unggahan`
+              : `${selectedImport?.fileName || "Belum ada berkas"}`
           }}
         </span>
       </div>
 
       <div class="dropx-kpi-card kpi-grad-ocean">
         <div class="kpi-top-row">
-          <span class="kpi-label">Jumlah Baris Mutasi</span>
+          <span class="kpi-label">Jumlah mutasi</span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
               <line x1="8" y1="6" x2="21" y2="6" />
@@ -1208,16 +1208,16 @@ onMounted(loadReconciliation);
           </span>
         </div>
         <div class="kpi-value">
-          {{ mutasiStats.total }} Baris
+          {{ mutasiStats.total }} baris
         </div>
         <span class="kpi-foot">
-          {{ mutasiStats.creditCount }} Masuk<template v-if="mutasiStats.debitCount > 0"> &middot; {{ mutasiStats.debitCount }} Keluar</template><template v-if="mutasiStats.dateRangeLabel"> &middot; {{ mutasiStats.dateRangeLabel }}</template>
+          {{ mutasiStats.creditCount }} masuk<template v-if="mutasiStats.debitCount > 0"> &middot; {{ mutasiStats.debitCount }} Keluar</template><template v-if="mutasiStats.dateRangeLabel"> &middot; {{ mutasiStats.dateRangeLabel }}</template>
         </span>
       </div>
 
       <div class="dropx-kpi-card kpi-grad-emerald">
         <div class="kpi-top-row">
-          <span class="kpi-label">Upload Mutasi Terakhir</span>
+          <span class="kpi-label">Unggahan terakhir</span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -1227,7 +1227,7 @@ onMounted(loadReconciliation);
           </span>
         </div>
         <div class="kpi-value">
-          {{ latestAccountImport ? latestAccountImport.periodLabel : "Belum Ada" }}
+          {{ latestAccountImport ? latestAccountImport.periodLabel : "Belum ada" }}
         </div>
         <span class="kpi-foot">
           {{
@@ -1426,7 +1426,7 @@ onMounted(loadReconciliation);
                 <polyline points="3 3 3 8 8 8" />
                 <polyline points="12 7 12 12 15 14" />
               </svg>
-              Riwayat Upload
+              Riwayat Unggahan
             </button>
 
             <button
@@ -1631,45 +1631,22 @@ onMounted(loadReconciliation);
     <!-- Honest Empty State when no import batch exists yet -->
     <section v-else class="poital-card empty-recon-card">
       <div class="empty-recon-inner">
-        <h2>
-          Belum Ada Mutasi Bank di
-          {{ getFriendlyAccountTitle(selectedAccount) }}
-        </h2>
-        <p>
-          {{
-            isMutasiView
-              ? "Unggah file rekening koran Excel (.xlsx) atau CSV dari Kopra / Internet Banking Bank Mandiri."
-              : "Belum ada mutasi rekening koran yang diunggah. Unggah mutasi terlebih dahulu di menu Mutasi Bank."
-          }}
-        </p>
+        <i class="pi pi-inbox" aria-hidden="true"></i>
+        <h2>Belum ada mutasi bank</h2>
+        <p>{{ getFriendlyAccountTitle(selectedAccount) }}</p>
+        <p v-if="!isMutasiView">Unggah rekening koran di menu Mutasi Bank sebelum melakukan rekonsiliasi.</p>
+        <p v-else-if="auth.hasPermission('bankstatement:import')">Gunakan berkas Excel atau CSV dari bank, atau masukkan mutasi satu per satu.</p>
         <div class="empty-recon-actions">
-          <template v-if="isMutasiView">
-            <button
-              v-if="auth.hasPermission('bankstatement:import')"
-              type="button"
-              class="pill-btn-navy"
-              @click="openImportModal('upload')"
-            >
-              + Upload Excel (.xlsx) Mutasi Bank
-            </button>
-            <button
-              v-if="auth.hasPermission('bankstatement:import')"
-              type="button"
-              class="pill-btn-soft"
-              @click="openImportModal('manual')"
-            >
-              Input Baris Manual
-            </button>
-            <button
-              type="button"
-              class="pill-btn-soft"
-              @click="downloadExcelTemplate"
-            >
-              Unduh Template Excel (.xlsx)
-            </button>
-          </template>
           <button
-            v-else
+            v-if="isMutasiView && auth.hasPermission('bankstatement:import')"
+            type="button"
+            class="pill-btn-soft"
+            @click="openImportModal('manual')"
+          >
+            Tambah Mutasi Manual
+          </button>
+          <button
+            v-else-if="!isMutasiView"
             type="button"
             class="pill-btn-navy"
             @click="router.push('/penerimaan/mutasi-bank')"
@@ -1684,7 +1661,7 @@ onMounted(loadReconciliation);
     <!-- Riwayat upload mutasi bank untuk rekening terpilih (menu Mutasi Bank), hanya untuk dicek -->
     <ModalDialog
       :open="historyModalOpen"
-      title="Riwayat Upload Mutasi Bank"
+      title="Riwayat Unggahan Mutasi Bank"
       maxWidth="980px"
       @close="historyModalOpen = false"
     >
@@ -1771,7 +1748,7 @@ onMounted(loadReconciliation);
 
     <ModalDialog
       :open="importModalOpen"
-      title="Upload & Pratinjau Mutasi Rekening Koran"
+      title="Unggah dan Tinjau Mutasi Rekening Koran"
       maxWidth="920px"
       @close="importModalOpen = false"
     >
@@ -1796,7 +1773,7 @@ onMounted(loadReconciliation);
             :class="{ active: importEntryTab === 'upload' }"
             @click="switchImportTab('upload')"
           >
-            <strong>Upload File Excel (.xlsx) / CSV</strong>
+            <strong>Unggah Excel atau CSV</strong>
             <span
               >Ekspor langsung dari Kopra Bank Mandiri atau Template Excel</span
             >
@@ -1807,7 +1784,7 @@ onMounted(loadReconciliation);
             :class="{ active: importEntryTab === 'manual' }"
             @click="switchImportTab('manual')"
           >
-            <strong>Input Baris Manual</strong>
+            <strong>Tambah Mutasi Manual</strong>
             <span>Ketik beberapa baris mutasi tanpa file Excel</span>
           </button>
         </div>
@@ -1914,7 +1891,7 @@ onMounted(loadReconciliation);
                 class="mini-action-btn soft"
                 @click="downloadExcelTemplate"
               >
-                Unduh Template Excel (.xlsx)
+                Unduh Format Excel
               </button>
               <button
                 type="button"

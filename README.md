@@ -91,7 +91,9 @@ npm run db:seed             # master data, unit bisnis, role, dan akun demo
 npm run dev                 # API di http://localhost:4000, web di http://localhost:5173
 ```
 
-Perhatian: `npm run db:seed` menghapus data yang sudah ada lalu mengisi ulang. Jangan jalankan di database yang datanya masih dipakai.
+`npm run db:seed` mengisi master yang belum ada dalam satu transaksi. Nilai konfigurasi, peran pengguna, riwayat transaksi, serta status periode yang sudah ada dipertahankan. Kebijakan persetujuan bawaan hanya dibuat untuk modul tanpa kebijakan. Akun contoh hanya dibuat pada database lokal tanpa pengguna dengan `NODE_ENV=development` atau `test`.
+
+Skrip data demo dapat mengganti transaksi. Jalankan hanya pada PostgreSQL lokal khusus demo atau tes dengan nama database berakhiran `_demo` atau `_test`. Skrip sinkronisasi tarif SBM terpisah dari seed master.
 
 Seed tambahan untuk data contoh:
 
@@ -125,14 +127,22 @@ Semua akun memakai kata sandi `DemoErp!2026`. Akun ini hanya untuk lingkungan lo
 ```bash
 npm run typecheck   # cek tipe API dan web
 npm run build       # build API dan web
-npm test            # tes API
+npm run test:isolated   # seluruh tes API pada salinan PostgreSQL lokal
 ```
 
-Tes membutuhkan database sendiri karena tes menulis data. Jalankan di database kosong yang sudah di-seed, jangan di database pengembangan sehari-hari. Untuk alur persetujuan, jalankan dengan `ALLOW_SELF_APPROVAL=false`:
+Gunakan Node.js 22.3+ dan utilitas PostgreSQL (pg_dump, pg_restore, createdb, dropdb, psql).
+Siapkan database lokal `pmo_erp_test` dengan skema dan seed PMO terbaru. Pengguna PostgreSQL
+di `DATABASE_URL` perlu akses baca ke database itu dan izin membuat database.
+Perintah ini menyalin `pmo_erp_test` ke database sementara, melengkapi tarif SBM, pelanggan
+Internal UT dan periode simulasi, lalu menjalankan Vitest secara serial dengan persetujuan
+sendiri dinonaktifkan. Setelah selesai, skrip menghapus salinan dan berkas sementara.
+Untuk menguji skema Prisma dari nol tanpa menyalin template, jalankan `npm run test:isolated -- --fresh`.
+Kedua mode memeriksa bahwa seed master tidak mengubah baris lama dan pemanggilan kedua menghasilkan data yang sama.
+Untuk satu berkas, jalankan `npm run test:isolated -- bank-book.test.ts`.
 
-```bash
-ALLOW_SELF_APPROVAL=false npx vitest run --no-file-parallelism   # dari folder apps/api
-```
+Perintah lama `npm test` menulis langsung ke database di `DATABASE_URL`. Gunakan hanya
+dengan database uji khusus. Untuk pemeriksaan UAT, sertakan `prisma/seeds/coa-pmo-official.json`
+saat menyalin aplikasi ke server.
 
 CI di GitHub menjalankan typecheck dan build untuk setiap PR.
 

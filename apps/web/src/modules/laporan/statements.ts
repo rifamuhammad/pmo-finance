@@ -104,6 +104,10 @@ export function buildStatements(fin: any, showZero: boolean): Statement[] {
   const fn = cf.financingActivities ?? {};
   const rec = cf.reconciliation ?? {};
   const out = (n: number | undefined) => -(n ?? 0);
+  const hasUnclassified = Boolean((rec.unclassifiedCount ?? 0) > 0 || Math.abs(rec.unclassifiedCashChange ?? 0) >= 0.005);
+  const unclassifiedRefs = Array.isArray(rec.unclassifiedJournals)
+    ? rec.unclassifiedJournals.map((j: { journalNumber?: string }) => j.journalNumber).filter(Boolean).slice(0, 5).join(', ')
+    : '';
   const aruskas: Statement = {
     key: 'aruskas',
     title: 'Laporan Arus Kas',
@@ -126,10 +130,18 @@ export function buildStatements(fin: any, showZero: boolean): Statement[] {
       { kind: 'row', label: 'Penarikan dana', amount: out(fn.outflows?.capitalWithdrawals), level: 2 },
       { kind: 'subtotal', label: 'Kas Neto dari Aktivitas Pendanaan', amount: fn.netFinancingCashFlow ?? 0, level: 1 },
       { kind: 'total', label: 'Kenaikan (Penurunan) Neto Kas', amount: rec.netCashIncreaseDecrease ?? 0, level: 0 },
+      ...(hasUnclassified ? [{ kind: 'row' as const, label: 'Mutasi kas belum terklasifikasi', amount: rec.unclassifiedCashChange ?? 0, level: 1 }] : []),
       { kind: 'row', label: 'Kas dan setara kas awal periode', amount: rec.beginningCashBalance ?? 0, level: 1 },
       { kind: 'grand', label: 'Kas dan Setara Kas Akhir Periode', amount: rec.endingCashBalance ?? 0, level: 0 },
     ],
   };
+  const cfReconciled = rec.isReconciled !== false && !hasUnclassified;
+  aruskas.note = cfReconciled
+    ? { tone: 'ok', text: 'Cocok: saldo kas awal periode ditambah kenaikan (penurunan) neto sama dengan saldo kas akhir periode.' }
+    : {
+        tone: 'bad',
+        text: `Belum cocok: ditemukan ${rec.unclassifiedCount || 1} mutasi kas belum masuk klasifikasi${unclassifiedRefs ? ` (${unclassifiedRefs})` : ''}. Periksa jurnal terkait di Daftar Jurnal.`,
+      };
 
   return [aktivitas, posisi, aruskas];
 }

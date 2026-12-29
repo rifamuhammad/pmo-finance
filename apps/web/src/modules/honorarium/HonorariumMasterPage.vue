@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * Master Karyawan untuk honorarium: gaji, unit, kelompok pos DRAUK, dan kontrak. Hanya Manager Keuangan yang mengubah.
+ * Master Karyawan untuk honorarium: gaji, unit, kelompok pos DRAUK, dan kontrak. Hanya Manajer Keuangan yang mengubah.
  * Juga sumber peserta perjalanan dinas, dan tempat menautkan akun login milik karyawan.
  * Banyak karyawan sekaligus lewat Impor Excel: template berisi data sekarang, NIP sebagai kunci.
  * Server tetap memeriksa. Aturan hitung (pajak, BPJS) ada di halaman Pengaturan.
@@ -369,7 +369,7 @@ async function simpanImpor() {
           <input v-model="search" type="search" class="search-input" maxlength="100" placeholder="Cari nama, NIP, jabatan, atau unit" aria-label="Cari karyawan" />
         </div>
       </div>
-      <p v-if="!canManage" class="hint-text"><i class="pi pi-lock"></i> Hanya Manager Keuangan yang bisa menambah atau mengubah data karyawan.<template v-if="!lihatGaji"> Gaji hanya terlihat oleh bagian keuangan.</template></p>
+      <p v-if="!canManage" class="hint-text"><i class="pi pi-lock"></i> Hanya Manajer Keuangan yang bisa menambah atau mengubah data karyawan.<template v-if="!lihatGaji"> Gaji hanya terlihat oleh bagian keuangan.</template></p>
       <StateBanner v-if="filtered.length === 0" state="empty" title="Belum Ada Karyawan" message="Tambahkan karyawan supaya file absen bisa dicocokkan." />
       <div v-else class="table-wrap">
         <table class="clean-products-table">

@@ -2,8 +2,8 @@
 /**
  * FIN-24 Anggaran.
  * Anggaran unit mengikuti DRAUK. Bendahara mengimpor DRAUK, lalu membagi dana block grant tiap triwulan ke unit.
- * Manager Unit mengecek dana yang masuk ke unitnya, lalu Staff Unit memakainya untuk pengajuan.
- * Manager Unit hanya melihat unitnya (dibatasi di server).
+ * Manajer Unit mengecek dana yang masuk ke unitnya, lalu Staf Unit memakainya untuk pengajuan.
+ * Manajer Unit hanya melihat unitnya (dibatasi di server).
  */
 import { ref, computed, watch, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
@@ -206,7 +206,7 @@ onMounted(async () => {
       <div>
         <h1 class="rev-title">{{ isAlokasi ? 'Alokasi Dana' : 'Ringkasan DRAUK' }}</h1>
         <p v-if="isAlokasi && canImport" class="rev-subtitle">
-          Bendahara mengimpor DRAUK dan membagi dana block grant tiap triwulan ke unit. Manager Unit mengecek dana yang masuk ke unitnya.
+          Bendahara mengimpor DRAUK dan membagi dana block grant tiap triwulan ke unit. Manajer Unit mengecek dana yang masuk ke unitnya.
         </p>
         <p v-else-if="isAlokasi" class="rev-subtitle">
           Dana block grant yang dibagi Bendahara untuk unit Anda. Cek nominalnya, lalu terima supaya bisa dipakai untuk pengajuan, atau kembalikan kalau tidak sesuai.

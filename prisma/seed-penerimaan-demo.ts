@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { requireDemoDatabase } from './seeds/require-demo-db.js';
 import { PrismaClient } from '@prisma/client';
 import { computePtnbhRevenueTax } from '../apps/api/src/modules/revenue/tax-engine.js';
 
@@ -58,6 +59,7 @@ async function clearDemo() {
 }
 
 async function main() {
+  requireDemoDatabase();
   const args = process.argv.slice(2);
   await clearDemo();
   if (args.includes('--hapus')) return;

@@ -134,7 +134,7 @@ onMounted(load);
       <div>
         <h1 class="mu-title">Unit Bisnis</h1>
         <p class="mu-sub">
-          Daftar unit yang dipakai input pendapatan, alokasi budget, pengajuan cost, dan laporan. Unit tidak bisa dihapus.
+          Daftar unit yang dipakai input pendapatan, alokasi budget, pengajuan biaya, dan laporan. Unit tidak bisa dihapus.
           Unit nonaktif tidak muncul di pilihan form baru, tetapi datanya tetap ada di laporan.
         </p>
       </div>

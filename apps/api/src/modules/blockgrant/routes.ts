@@ -18,6 +18,7 @@ import {
   type BlockGrantWithBank,
 } from './shared.js';
 import { blockGrantReconciliationRouter, getMatchedLines } from './reconciliation.js';
+import { auditBlockGrantJournals, postHistoricalBlockGrantJournal } from './journal.js';
 
 /**
  * FIN-22 Block Grant: input, daftar, ubah, ajukan ke rekonsiliasi. Tampil sebagai panel di menu Rekonsiliasi Bank.
@@ -160,6 +161,43 @@ blockGrantRouter.get('/options', requirePermission('blockgrant:view'), async (re
     });
     const draukYears = [...new Set(drauks.map((d) => Number(d.fiscalPeriod.code.slice(3))).filter((y) => Number.isInteger(y)))].sort((a, b) => b - a);
     res.json({ success: true, data: { bankAccounts, draukYears }, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// -------------------------------------------------------------
+// GET /block-grants/journal-audit : audit jurnal Block Grant historis & status konfigurasi
+// -------------------------------------------------------------
+blockGrantRouter.get('/journal-audit', requirePermission('accounting:view'), async (req, res, next) => {
+  try {
+    const data = await auditBlockGrantJournals(prisma);
+    res.json({ success: true, data, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const postHistoricalSchema = z
+  .object({
+    confirmNoManualDuplicate: z.boolean().optional(),
+  })
+  .strict();
+
+// -------------------------------------------------------------
+// POST /block-grants/:id/post-journal : backfill terkendali 1 Block Grant historis (Manager Keuangan)
+// -------------------------------------------------------------
+blockGrantRouter.post('/:id/post-journal', requirePermission('accounting:manage'), async (req, res, next) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const body = postHistoricalSchema.parse(req.body ?? {});
+    const data = await prisma.$transaction((tx) =>
+      postHistoricalBlockGrantJournal(tx, id, req.user!, {
+        confirmNoManualDuplicate: body.confirmNoManualDuplicate,
+        requestId: req.requestId,
+      })
+    );
+    res.json({ success: true, data, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }

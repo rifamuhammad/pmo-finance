@@ -25,7 +25,7 @@ const accountSummary = ref<any>(null);
 const penerimaanCandidates = ref<any>(null);
 // Rekening Pengeluaran: pembayaran vendor yang belum dicocokkan dengan mutasi bank.
 const pengeluaranCandidates = ref<any[]>([]);
-// Buka kunci bulan (Manager Keuangan atau GM PMO), alasan wajib.
+// Buka kunci bulan (Manajer Keuangan atau GM PMO), alasan wajib.
 const reopenModalOpen = ref(false);
 const reopenReason = ref('');
 const reopening = ref(false);
@@ -257,7 +257,7 @@ const filteredCandidates = computed(() => {
 const entityTypeOptions = computed(() => {
   if (selectedAccountDomain.value === 'PENERIMAAN') {
     return [
-      { value: 'Payment', label: 'Buku Harian Penerimaan (Kwitansi / TT / Bayar Invoice)' },
+      { value: 'Payment', label: 'Buku Harian Penerimaan (Kuitansi / TT / Bayar Invoice)' },
       { value: 'Refund', label: 'Pengembalian Dana Lebih Bayar (Refund)' },
     ];
   }
@@ -1434,7 +1434,7 @@ onMounted(async () => {
         <div>
           <h2 class="card-title">Antrean Buku Harian Menunggu Rekonsiliasi</h2>
           <span class="card-sub">
-            Menampilkan Kwitansi dan pembayaran Invoice yang sudah <strong>Disetujui Manajer Keuangan</strong> pada {{ getFriendlyAccountTitle(selectedAccount) }}.
+            Menampilkan Kuitansi dan pembayaran Invoice yang sudah <strong>Disetujui Manajer Keuangan</strong> pada {{ getFriendlyAccountTitle(selectedAccount) }}.
             ({{ penerimaanCandidates.unreconciledCount }} transaksi &middot; Total <strong class="money">{{ formatRupiah(penerimaanCandidates.unreconciledTotal) }}</strong>)
           </span>
         </div>

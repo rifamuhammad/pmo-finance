@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * FIN-25 Pengajuan Cost.
- * Staff Unit mengajukan kebutuhan biaya dari pos DRAUK unitnya. Manager Unit menyetujui, mengembalikan, atau menolak.
+ * FIN-25 Pengajuan Biaya.
+ * Staf Unit mengajukan kebutuhan biaya dari pos DRAUK unitnya. Manajer Unit menyetujui, mengembalikan, atau menolak.
  * Batas dana: dana block grant yang sudah diterima unit (FIN-24) dan sisa pagu tiap pos DRAUK.
  */
 import { useRoute } from 'vue-router';
@@ -43,7 +43,7 @@ interface CostRequest {
   estimatedAmount: number;
   completedRef: string | null;
   stage: number;
-  /** Semua item Fixed Cost: dari Manager Unit langsung ke Bendahara. */
+  /** Semua item Fixed Cost: dari Manajer Unit langsung ke Bendahara. */
   isFixedCost: boolean;
   overBudgetAtSubmit: boolean;
   createdByName: string;
@@ -73,11 +73,11 @@ interface DraukOption {
 
 const STATUS: Record<string, { label: string; tone: string }> = {
   DRAFT: { label: 'Draft', tone: 'neutral' },
-  DIAJUKAN: { label: 'Menunggu Manager Unit', tone: 'warn' },
+  DIAJUKAN: { label: 'Menunggu Manajer Unit', tone: 'warn' },
   DIKEMBALIKAN: { label: 'Dikembalikan', tone: 'info' },
   DISETUJUI_UNIT: { label: 'Di Purchasing', tone: 'info' },
   MENUNGGU_CC: { label: 'Menunggu Cost Control', tone: 'warn' },
-  MENUNGGU_KEUANGAN: { label: 'Menunggu Manager Keuangan', tone: 'warn' },
+  MENUNGGU_KEUANGAN: { label: 'Menunggu Manajer Keuangan', tone: 'warn' },
   MENUNGGU_GM: { label: 'Menunggu GM PMO', tone: 'warn' },
   MENUNGGU_BENDAHARA: { label: 'Menunggu Bendahara', tone: 'warn' },
   SELESAI: { label: 'Selesai', tone: 'ok' },
@@ -85,18 +85,18 @@ const STATUS: Record<string, { label: string; tone: string }> = {
 };
 // Urutan tahap, sama dengan STAGES di API (flow.ts).
 const STAGES = [
-  { label: 'Pengajuan', actor: 'Staff Unit' },
-  { label: 'Persetujuan Unit', actor: 'Manager Unit' },
+  { label: 'Pengajuan', actor: 'Staf Unit' },
+  { label: 'Persetujuan Unit', actor: 'Manajer Unit' },
   { label: 'Pengadaan', actor: 'Purchasing' },
   { label: 'Cost Control', actor: 'Cost Control' },
-  { label: 'Persetujuan Keuangan', actor: 'Manager Keuangan' },
+  { label: 'Persetujuan Keuangan', actor: 'Manajer Keuangan' },
   { label: 'Pengesahan', actor: 'GM PMO' },
   { label: 'Pembelian dan Pencatatan', actor: 'Bendahara' },
 ];
 const IN_PROCESS = ['DISETUJUI_UNIT', 'MENUNGGU_CC', 'MENUNGGU_KEUANGAN', 'MENUNGGU_GM', 'MENUNGGU_BENDAHARA'];
 const FILTERS: { key: string; label: string; statuses: string[] }[] = [
   { key: '', label: 'Semua', statuses: [] },
-  { key: 'unit', label: 'Menunggu Manager Unit', statuses: ['DIAJUKAN'] },
+  { key: 'unit', label: 'Menunggu Manajer Unit', statuses: ['DIAJUKAN'] },
   { key: 'returned', label: 'Dikembalikan', statuses: ['DIKEMBALIKAN'] },
   { key: 'draft', label: 'Draft', statuses: ['DRAFT'] },
   { key: 'process', label: 'Dalam Proses', statuses: IN_PROCESS },
@@ -214,7 +214,7 @@ async function act(action: 'submit' | 'withdraw' | 'approve' | 'return' | 'rejec
     const res = await api.post<CostRequest>(`/cost-requests/${detail.value.id}/${action}`, { note: decisionNote.value.trim() || undefined });
     const doc = detail.value.docNumber;
     const messages: Record<string, string> = {
-      submit: `${doc} sudah diajukan ke Manager Unit.`,
+      submit: `${doc} sudah diajukan ke Manajer Unit.`,
       withdraw: `${doc} ditarik kembali dan menjadi draft. Silakan ubah, ajukan lagi, atau hapus.`,
       approve: `${doc} disetujui dan diteruskan ke ${detail.value.isFixedCost ? 'Bendahara' : 'Purchasing'}.`,
       return: `${doc} dikembalikan ke pengaju untuk direvisi.`,
@@ -320,7 +320,7 @@ const shiftsCovered = computed(() => {
 });
 const lineOver = computed(() => (shiftsCovered.value ? [] : overLines.value.map((o) => o.description)));
 const overBudget = computed(() => availableAfter.value < 0 || lineOver.value.length > 0);
-/** Semua item Fixed Cost: dari Manager Unit langsung ke Bendahara, sama dengan isFixedCost di API (flow.ts). */
+/** Semua item Fixed Cost: dari Manajer Unit langsung ke Bendahara, sama dengan isFixedCost di API (flow.ts). */
 const formFixed = computed(() => form.value.items.length > 0 && form.value.items.every((i) => i.costType === 'FIXED'));
 
 async function loadOptions(unitId = '') {
@@ -402,7 +402,7 @@ async function saveForm(submit: boolean) {
     const saved = res.data!;
     if (submit) {
       await api.post(`/cost-requests/${saved.id}/submit`);
-      notice.value = `${saved.docNumber} sudah diajukan ke Manager Unit.${formFixed.value ? ' Setelah disetujui, fixed cost langsung ke Bendahara.' : ''}${overBudget.value ? ' Pengajuan melebihi dana tersedia, jadi Manager Unit baru bisa menyetujui setelah dana unit cukup.' : ''}`;
+      notice.value = `${saved.docNumber} sudah diajukan ke Manajer Unit.${formFixed.value ? ' Setelah disetujui, fixed cost langsung ke Bendahara.' : ''}${overBudget.value ? ' Pengajuan melebihi dana tersedia, jadi Manajer Unit baru bisa menyetujui setelah dana unit cukup.' : ''}`;
     } else {
       notice.value = `${saved.docNumber} tersimpan sebagai draft.`;
     }
@@ -435,10 +435,10 @@ onMounted(async () => {
   <div class="pg-page dx-fade-in">
     <div class="pg-top">
       <div>
-        <h1 class="pg-title">Pengajuan Cost</h1>
+        <h1 class="pg-title">Pengajuan Biaya</h1>
         <p class="pg-subtitle">
-          Unit mengajukan kebutuhan biaya dari pos DRAUK. Setelah disetujui Manager Unit, pengajuan diproses Purchasing, diperiksa Cost Control,
-          disetujui Manager Keuangan, disahkan GM PMO, lalu dibeli dan dicatat Bendahara. Pengajuan yang semua itemnya Fixed Cost langsung ke Bendahara setelah disetujui Manager Unit.
+          Unit mengajukan kebutuhan biaya dari pos DRAUK. Setelah disetujui Manajer Unit, pengajuan diproses Purchasing, diperiksa Cost Control,
+          disetujui Manajer Keuangan, disahkan GM PMO, lalu dibeli dan dicatat Bendahara. Pengajuan yang semua itemnya Fixed Cost langsung ke Bendahara setelah disetujui Manajer Unit.
         </p>
       </div>
       <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openForm()">+ Buat Pengajuan</button>
@@ -762,7 +762,7 @@ onMounted(async () => {
         </section>
 
         <div class="field">
-          <label class="form-label" for="pg-notes">Catatan untuk Manager Unit <span class="opt">(opsional)</span></label>
+          <label class="form-label" for="pg-notes">Catatan untuk Manajer Unit <span class="opt">(opsional)</span></label>
           <textarea id="pg-notes" v-model="form.notes" class="form-input pg-notes" rows="2" maxlength="1000" />
         </div>
 
@@ -804,7 +804,7 @@ onMounted(async () => {
         <p v-if="overBudget" class="note-box warn">
           <template v-if="availableAfter < 0">Total melebihi dana unit yang sudah diterima dari block grant.</template>
           <template v-if="lineOver.length"> Pos {{ lineOver.join(', ') }} melebihi sisa pagunya.{{ special.enabled ? ' Pilih pos sumber yang sisanya cukup.' : ' Kalau memang perlu, centang pengajuan khusus untuk menggeser pagu dari pos lain.' }}</template>
-          Pengajuan tetap bisa diajukan, tapi Manager Unit baru bisa menyetujui setelah dananya cukup.
+          Pengajuan tetap bisa diajukan, tapi Manajer Unit baru bisa menyetujui setelah dananya cukup.
         </p>
 
         <div class="modal-footer">

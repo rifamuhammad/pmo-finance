@@ -22,6 +22,7 @@
     "dev:web": "npm --workspace=apps/web run dev",
     "build": "npm --workspace=apps/api run build && npm --workspace=apps/web run build",
     "typecheck": "npm --workspace=apps/api run typecheck && npm --workspace=apps/web run typecheck",
+    "test:isolated": "node apps/api/test-isolated.mjs",
     "test": "npm --workspace=apps/api run test"
   },
   "devDependencies": {

@@ -110,6 +110,7 @@ const SOURCE_LABEL: Record<string, string> = {
   ADJUSTMENT: 'Jurnal koreksi',
   ASSET_DEPRECIATION: 'Penyusutan aset',
   BLOCK_GRANT: 'Block grant',
+  BLOCK_GRANT_RECEIPT: 'Penerimaan Block Grant',
   CUSTOMER_INVOICE: 'Tagihan pelanggan',
   CUSTOMER_INVOICE_VOID: 'Pembatalan tagihan',
   DIRECT_RECEIPT: 'Penerimaan langsung',

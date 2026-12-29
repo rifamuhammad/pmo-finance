@@ -400,8 +400,8 @@ async function finalizeDetail() {
     apiFetch<{ kwitansiNumber?: string | null }>(`/revenue/daily-revenues/${detail.value!.paymentId}/finalize`, { method: 'POST', body: JSON.stringify({}) })
   );
   if (res) {
-    // Kwitansi terbit otomatis saat Final dan langsung masuk ke menu Kwitansi.
-    const msg = res.data.kwitansiNumber ? `${no} Final. Kwitansi ${res.data.kwitansiNumber} terbit di menu Kwitansi.` : `${no} difinalisasi.`;
+    // Kuitansi terbit otomatis saat Final dan langsung masuk ke menu Kuitansi.
+    const msg = res.data.kwitansiNumber ? `${no} Final. Kuitansi ${res.data.kwitansiNumber} terbit di menu Kuitansi.` : `${no} difinalisasi.`;
     infoMsg.value = msg;
     showToast(msg);
     await load();

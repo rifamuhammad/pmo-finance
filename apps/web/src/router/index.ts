@@ -93,10 +93,10 @@ export const router = createRouter({
           path: 'pengeluaran/pengajuan',
           name: 'pengeluaran-pengajuan',
           component: CostRequestPage,
-          meta: { title: 'Pengajuan Cost', permission: 'costrequest:view' },
+          meta: { title: 'Pengajuan Biaya', permission: 'costrequest:view' },
         },
         {
-          // FIN-26: Purchasing, Cost Control, Manager Keuangan, dan GM PMO memproses pengajuan yang disetujui unit.
+          // FIN-26: Purchasing, Cost Control, Manajer Keuangan, dan GM PMO memproses pengajuan yang disetujui unit.
           path: 'pengeluaran/pengadaan',
           name: 'pengeluaran-pengadaan',
           component: PengadaanPage,
@@ -111,9 +111,9 @@ export const router = createRouter({
         },
         // FIN-54: Buku Pajak di Pengeluaran. Izin dicek di API (report:view, accounting:view, atau procurement:finalize).
         { path: 'pengeluaran/buku-pajak', name: 'pengeluaran-buku-pajak', component: BukuPajakPage, meta: { title: 'Buku Pajak' } },
-        // Honorarium bulanan karyawan. Izin dicek di API (pengajuan cost, procurement, atau akuntansi).
+        // Honorarium bulanan karyawan. Izin dicek di API (pengajuan biaya, procurement, atau akuntansi).
         { path: 'pengeluaran/honorarium', name: 'pengeluaran-honorarium', component: HonorariumPage, meta: { title: 'Honorarium' } },
-        // Perjalanan dinas. Izin dicek di API (pengajuan cost atau procurement).
+        // Perjalanan dinas. Izin dicek di API (pengajuan biaya atau procurement).
         // Dua menu: Pengajuan (sampai dicairkan) dan SPJ (sesudahnya). Semua rute memakai komponen yang sama,
         // jadi daftar dan filternya tetap terjaga saat kembali dari detail.
         { path: 'pengeluaran/perjadin', name: 'pengeluaran-perjadin', component: PerjadinPage, meta: { title: 'Pengajuan Perjalanan Dinas' } },
@@ -123,11 +123,35 @@ export const router = createRouter({
         { path: 'pengeluaran/perjadin/:id', name: 'pengeluaran-perjadin-detail', component: PerjadinPage, meta: { title: 'Detail Perjalanan Dinas' } },
         { path: 'pengeluaran/perjadin/:id/ubah', name: 'pengeluaran-perjadin-ubah', component: PerjadinPage, meta: { title: 'Ubah Perjalanan Dinas' } },
         // FIN-58: modul Akuntansi dibuka lagi. Jurnal otomatis, buku besar, tutup buku, dan laporan keuangan.
+        {
+          path: 'laporan/ringkasan',
+          name: 'laporan-ringkasan',
+          component: () => import('../modules/laporan/OverviewPage.vue'),
+          meta: { title: 'Ringkasan Akuntansi', permission: ['accounting:view', 'accounting:bank:view', 'report:view'] },
+        },
         { path: 'laporan/keuangan', name: 'laporan-keuangan', component: FinancialStatementsPage, meta: { title: 'Laporan Keuangan', permission: 'report:view' } },
         { path: 'laporan/buku-pajak', name: 'laporan-buku-pajak', component: BukuPajakPage, meta: { title: 'Buku Pajak' } },
         { path: 'laporan/jurnal', name: 'laporan-jurnal', component: DaftarJurnalPage, meta: { title: 'Daftar Jurnal', permission: 'accounting:view' } },
         { path: 'laporan/siklus-akuntansi', name: 'laporan-siklus-akuntansi', component: SiklusAkuntansiPage, meta: { title: 'Tutup Buku', permission: 'accounting:view' } },
         { path: 'laporan/buku-besar', name: 'laporan-buku-besar', component: BukuBesarPage, meta: { title: 'Buku Besar', permission: 'accounting:view' } },
+        {
+          path: 'laporan/bku',
+          name: 'laporan-bku',
+          component: () => import('../modules/laporan/BukuKasUmumPage.vue'),
+          meta: { title: 'Buku Kas Umum', permission: ['accounting:view', 'accounting:bank:view'] },
+        },
+        {
+          path: 'laporan/buku-bank',
+          name: 'laporan-buku-bank',
+          component: () => import('../modules/laporan/BukuBankPage.vue'),
+          meta: { title: 'Buku Bank', permission: ['accounting:view', 'accounting:bank:view'] },
+        },
+        {
+          path: 'laporan/lpj',
+          name: 'laporan-lpj',
+          component: () => import('../modules/laporan/PaketLpjPage.vue'),
+          meta: { title: 'Paket LPJ Bulanan', permission: ['accounting:view', 'accounting:bank:view', 'report:view'] },
+        },
         // Aset Tetap dan Penggajian masih Coming Soon.
         { path: 'laporan/:rest(.*)*', redirect: '/' },
         {
@@ -145,7 +169,7 @@ export const router = createRouter({
           meta: { title: 'Ringkasan DRAUK', permission: 'budget:view' },
         },
         {
-          // Bendahara mengimpor DRAUK dan membagi dana block grant ke unit. Manager Unit mengecek dana yang masuk.
+          // Bendahara mengimpor DRAUK dan membagi dana block grant ke unit. Manajer Unit mengecek dana yang masuk.
           path: 'budgets/alokasi',
           name: 'budgets-alokasi',
           component: AnggaranPage,
@@ -242,7 +266,7 @@ export const router = createRouter({
         },
         // Master untuk honorarium. Ditaruh sebelum rute master umum supaya tidak tertangkap :section.
         { path: 'pengeluaran/master/karyawan', name: 'pengeluaran-master-karyawan', component: HonorariumMasterPage, meta: { title: 'Karyawan' } },
-        // Pengaturan Pengeluaran (angka acuan per bagian). Hanya Manager Keuangan yang mengubah, dicek di API.
+        // Pengaturan Pengeluaran (angka acuan per bagian). Hanya Manajer Keuangan yang mengubah, dicek di API.
         { path: 'pengeluaran/pengaturan', redirect: '/pengeluaran/pengaturan/honorarium' },
         { path: 'pengeluaran/pengaturan/:section(honorarium|perjadin)', name: 'pengeluaran-pengaturan', component: PengaturanPage, meta: { title: 'Pengaturan', permission: 'procurement:approve' } },
         // Unit Bisnis dan Rekening Bank pindah ke master bersama (FIN-38, FIN-39), supaya tidak dobel.

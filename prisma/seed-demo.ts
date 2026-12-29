@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { requireDemoDatabase } from './seeds/require-demo-db.js';
 import crypto from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { hashPassword } from '../apps/api/src/shared/security.js';
@@ -12,6 +13,7 @@ function computeLineFingerprint(bankAccountId: string, dateStr: string, refNo: s
 }
 
 async function main() {
+  requireDemoDatabase();
   console.log('Memulai proses seed DATA DEMO untuk ERP Keuangan & Operasional PMO UTama...');
 
   // Clean existing tables in dependency order
@@ -29,6 +31,7 @@ async function main() {
   await prisma.accountMapping.deleteMany();
   await prisma.chartOfAccount.deleteMany();
   await prisma.bankStatementLine.deleteMany();
+  await prisma.bankStatementBalance.deleteMany();
   await prisma.bankStatementImport.deleteMany();
   await prisma.cashDeposit.deleteMany();
   await prisma.refund.deleteMany();

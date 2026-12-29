@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * FIN-26 Pengadaan.
- * Pengajuan Cost yang sudah disetujui Manager Unit diproses di sini:
- * Purchasing (penawaran minimal 3 vendor, vendor terpilih, harga final) → Cost Control → Manager Keuangan → GM PMO.
+ * Pengajuan Biaya yang sudah disetujui Manajer Unit diproses di sini:
+ * Purchasing (penawaran minimal 3 vendor, vendor terpilih, harga final) → Cost Control → Manajer Keuangan → GM PMO.
  * Setelah disahkan GM, pengajuan lanjut ke Bendahara (FIN-27). Server tetap memeriksa izin dan urutan tahap.
  */
 import { useRoute } from 'vue-router';
@@ -81,7 +81,7 @@ interface VendorOption { id: string; code: string; name: string; status: string;
 const STATUS: Record<string, { label: string; tone: string }> = {
   DISETUJUI_UNIT: { label: 'Di Purchasing', tone: 'info' },
   MENUNGGU_CC: { label: 'Menunggu Cost Control', tone: 'warn' },
-  MENUNGGU_KEUANGAN: { label: 'Menunggu Manager Keuangan', tone: 'warn' },
+  MENUNGGU_KEUANGAN: { label: 'Menunggu Manajer Keuangan', tone: 'warn' },
   MENUNGGU_GM: { label: 'Menunggu GM PMO', tone: 'warn' },
   MENUNGGU_BENDAHARA: { label: 'Menunggu Bendahara', tone: 'warn' },
   SELESAI: { label: 'Selesai', tone: 'ok' },
@@ -89,11 +89,11 @@ const STATUS: Record<string, { label: string; tone: string }> = {
 };
 // Urutan tahap, sama dengan STAGES di API (flow.ts).
 const STAGES = [
-  { label: 'Pengajuan', actor: 'Staff Unit' },
-  { label: 'Persetujuan Unit', actor: 'Manager Unit' },
+  { label: 'Pengajuan', actor: 'Staf Unit' },
+  { label: 'Persetujuan Unit', actor: 'Manajer Unit' },
   { label: 'Pengadaan', actor: 'Purchasing' },
   { label: 'Cost Control', actor: 'Cost Control' },
-  { label: 'Persetujuan Keuangan', actor: 'Manager Keuangan' },
+  { label: 'Persetujuan Keuangan', actor: 'Manajer Keuangan' },
   { label: 'Pengesahan', actor: 'GM PMO' },
   { label: 'Pembelian dan Pencatatan', actor: 'Bendahara' },
 ];
@@ -123,7 +123,7 @@ const FILTERS = computed(() => [
 const WAITING_FOR: Record<string, string> = {
   DISETUJUI_UNIT: 'Purchasing',
   MENUNGGU_CC: 'Cost Control',
-  MENUNGGU_KEUANGAN: 'Manager Keuangan',
+  MENUNGGU_KEUANGAN: 'Manajer Keuangan',
   MENUNGGU_GM: 'GM PMO',
   MENUNGGU_BENDAHARA: 'Bendahara',
 };
@@ -346,7 +346,7 @@ async function saveProcurement(andSubmit: boolean) {
 
 const ACTION_MESSAGES: Record<string, string> = {
   'procure-return': 'dikembalikan ke pengaju.',
-  'cc-accept': 'diterima dan diteruskan ke Manager Keuangan.',
+  'cc-accept': 'diterima dan diteruskan ke Manajer Keuangan.',
   'cc-return': 'dikembalikan ke Purchasing.',
   'finance-approve': 'disetujui dan diteruskan ke GM PMO.',
   'finance-return': 'dikembalikan ke Purchasing.',
@@ -378,7 +378,7 @@ async function act(action: string) {
   }
 }
 
-/** Penyetuju (Cost Control, Manager Keuangan, GM) selalu melihat kolom catatan. Purchasing hanya saat mengembalikan ke pengaju. */
+/** Penyetuju (Cost Control, Manajer Keuangan, GM) selalu melihat kolom catatan. Purchasing hanya saat mengembalikan ke pengaju. */
 const isApproverStage = computed(() => {
   const a = proc.value?.actions;
   return Boolean(a && (a.canControl || a.canFinanceApprove || a.canRatify));
@@ -411,7 +411,7 @@ onMounted(async () => {
       <div>
         <h1 class="page-title">Pengadaan Barang dan Jasa</h1>
         <p class="page-subtitle">
-          Purchasing membandingkan minimal 3 vendor dan mengisi harga final, lalu Cost Control, Manager Keuangan, dan GM PMO menyetujui berurutan.
+          Purchasing membandingkan minimal 3 vendor dan mengisi harga final, lalu Cost Control, Manajer Keuangan, dan GM PMO menyetujui berurutan.
         </p>
       </div>
       <button type="button" class="ghost-btn" :disabled="loading" @click="load">
@@ -487,12 +487,12 @@ onMounted(async () => {
         </button>
       </div>
 
-      <StateBanner v-if="loading" state="loading" title="Memuat Pengadaan" message="Mengambil pengajuan yang sudah disetujui Manager Unit beserta tahapnya..." />
+      <StateBanner v-if="loading" state="loading" title="Memuat Pengadaan" message="Mengambil pengajuan yang sudah disetujui Manajer Unit beserta tahapnya..." />
       <StateBanner
         v-else-if="filtered.length === 0"
         state="empty"
         :title="rows.length === 0 ? 'Belum Ada Pengadaan' : 'Tidak Ada yang Cocok'"
-        :message="rows.length === 0 ? 'Pengajuan akan muncul di sini setelah disetujui Manager Unit.' : 'Tidak ada pengadaan di tahap ini atau yang cocok dengan kata kunci. Coba pilih filter lain.'"
+        :message="rows.length === 0 ? 'Pengajuan akan muncul di sini setelah disetujui Manajer Unit.' : 'Tidak ada pengadaan di tahap ini atau yang cocok dengan kata kunci. Coba pilih filter lain.'"
       />
 
       <div v-else class="table-wrap">

@@ -274,7 +274,7 @@ onMounted(() => {
           Cetak Surat Pajak
         </button>
         <button type="button" class="pill-btn-navy" :disabled="exporting" @click="exportMonthlyExcel">
-          {{ exporting ? 'Menyiapkan...' : 'Export Excel 5-Sheet (.xlsx)' }}
+          {{ exporting ? 'Menyiapkan...' : 'Ekspor Excel (5 lembar)' }}
         </button>
       </div>
     </div>
@@ -1223,5 +1223,10 @@ onMounted(() => {
     width: 100%;
     min-width: 0;
   }
+}
+.rev-top-actions { max-width: 100%; }
+@media (max-width: 600px) {
+  .rev-top-actions { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr); }
+  .rev-top-actions > * { width: 100%; min-width: 0; justify-content: center; box-sizing: border-box; }
 }
 </style>

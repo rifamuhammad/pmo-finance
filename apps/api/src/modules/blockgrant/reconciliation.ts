@@ -16,6 +16,7 @@ import {
   actor,
   type BlockGrantWithBank,
 } from './shared.js';
+import { postBlockGrantReceipts } from './journal.js';
 import { SARAN_TIDAK_COCOK, selisihText, statementSummary } from './statements.js';
 
 /**
@@ -518,14 +519,16 @@ blockGrantReconciliationRouter.post('/:id/approve', requirePermission('blockgran
     await prisma.$transaction(async (tx) => {
       const bg = await loadBlockGrant(tx, id);
       assertNotOwnBlockGrant(bg, req.user!.userId);
+      const approvedAt = new Date();
       await transition(
         tx,
         id,
         [STATUS.MENUNGGU_APPROVAL_GM],
-        { status: STATUS.DISETUJUI, approvedById: req.user!.userId, approvedByName: req.user!.fullName, approvedAt: new Date() },
+        { status: STATUS.DISETUJUI, approvedById: req.user!.userId, approvedByName: req.user!.fullName, approvedAt },
         'Block grant ini tidak sedang menunggu konfirmasi GM PMO.'
       );
-      await audit(req, tx, bg, 'BLOCK_GRANT_APPROVED', `Mengonfirmasi rekonsiliasi block grant ${bg.code}. Dana siap dialokasikan ke unit.`, { status: bg.status }, { status: STATUS.DISETUJUI });
+      const journalNumbers = await postBlockGrantReceipts(tx, bg, approvedAt, req.user!);
+      await audit(req, tx, bg, 'BLOCK_GRANT_APPROVED', `Mengonfirmasi rekonsiliasi block grant ${bg.code}. Dana siap dialokasikan ke unit.`, { status: bg.status }, { status: STATUS.DISETUJUI, journalNumbers, journalStatus: journalNumbers.length ? 'POSTED' : 'NOT_CONFIGURED' });
       if (bg.reconciledById) {
         await pushNotification(tx, {
           userId: bg.reconciledById,

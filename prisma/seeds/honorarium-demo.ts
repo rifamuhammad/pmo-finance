@@ -21,6 +21,7 @@
  * Pakai: npx tsx prisma/seeds/honorarium-demo.ts
  */
 import 'dotenv/config';
+import { requireDemoDatabase } from './require-demo-db.js';
 import type { AddressInfo } from 'node:net';
 import ExcelJS from 'exceljs';
 import { app } from '../../apps/api/src/app.js';
@@ -121,6 +122,7 @@ async function fileAbsen(y: number, m: number, orang: Karyawan[], izinId: string
 
 
 async function main() {
+  requireDemoDatabase();
   const sudah = await prisma.honorariumAbsenFile.count({ where: { fileName: { startsWith: PENANDA_FILE } } });
   if (sudah > 0) throw new Berhenti(`Contoh honorarium sudah ada (${sudah} file absen contoh). Tidak diisi ulang.`);
 

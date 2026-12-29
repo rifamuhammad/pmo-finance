@@ -3,7 +3,7 @@
  * FIN-24 Alokasi Budget Unit, mengikuti DRAUK.
  * Dana block grant satu triwulan yang sudah dikonfirmasi GM PMO dibagi ke unit mengikuti Prognosis TW di DRAUK (RKATU).
  * Block grant tanpa triwulan, atau DRAUK tanpa prognosis, dibagi sesuai porsi pagu setahun.
- * DRAUK diimpor dari Excel format RKATU PMO (mapping COA dari KAK). Manager Unit hanya melihat bagian unitnya,
+ * DRAUK diimpor dari Excel format RKATU PMO (mapping COA dari KAK). Manajer Unit hanya melihat bagian unitnya,
  * lalu menerima alokasinya atau mengembalikannya ke Bendahara. Dana baru bisa dipakai setelah diterima.
  */
 import { ref, computed, onMounted } from 'vue';
@@ -61,7 +61,7 @@ const emit = defineEmits<{ (e: 'allocated', message: string): void }>();
 
 const auth = useAuthStore();
 const canAllocate = computed(() => auth.hasPermission('allocation:create'));
-// Manager Unit tidak membagi dana: yang dia lihat hanya bagian unitnya dan status cek unitnya sendiri.
+// Manajer Unit tidak membagi dana: yang dia lihat hanya bagian unitnya dan status cek unitnya sendiri.
 const isUnitView = computed(() => !canAllocate.value);
 const TW_ROMAN = ['I', 'II', 'III', 'IV'];
 const twLabel = (s: Source) => (s.quarter ? `Prognosis TW ${TW_ROMAN[s.quarter - 1]}` : 'Prognosis TW');
@@ -81,7 +81,7 @@ const UNIT_STATUS: Record<string, { label: string; tone: string }> = {
   DIKEMBALIKAN: { label: 'Dikembalikan', tone: 'bad' },
 };
 
-// Manager Unit: terima atau kembalikan alokasi unitnya.
+// Manajer Unit: terima atau kembalikan alokasi unitnya.
 const decideBusy = ref(false);
 const returnOpen = ref(false);
 const returnTarget = ref<{ source: Source; unit: UnitRow } | null>(null);
@@ -93,7 +93,7 @@ async function acceptAllocation(s: Source, u: UnitRow) {
   decideBusy.value = true;
   try {
     await api.post(`/budgets/block-grant-allocation/${u.allocationId}/accept`);
-    emit('allocated', `Dana ${s.stage} ${s.fiscalYear} untuk ${u.businessUnit.name} sudah diterima. Staff Unit bisa memakainya untuk pengajuan.`);
+    emit('allocated', `Dana ${s.stage} ${s.fiscalYear} untuk ${u.businessUnit.name} sudah diterima. Staf Unit bisa memakainya untuk pengajuan.`);
     await load();
   } catch (err) {
     loadError.value = err instanceof ApiClientError ? err.message : 'Gagal menerima alokasi.';
@@ -136,7 +136,7 @@ function stateOf(s: Source): { key: 'todo' | 'waiting' | 'done' | 'nodrauk'; lab
   if (waitingUnits(s)) return { key: 'waiting', label: 'Menunggu cek unit', tone: 'tone-info' };
   return { key: 'done', label: 'Selesai', tone: 'tone-ok' };
 }
-// Status dari sisi Manager Unit: bagian unitnya sendiri, bukan status pembagian seluruh block grant.
+// Status dari sisi Manajer Unit: bagian unitnya sendiri, bukan status pembagian seluruh block grant.
 const myUnit = (s: Source): UnitRow | null => s.drauk.units.find((u) => u.allocated) ?? s.drauk.units[0] ?? null;
 function unitStateOf(s: Source): { key: 'pending' | 'check' | 'accepted' | 'returned'; label: string; tone: string } {
   const u = myUnit(s);
@@ -187,7 +187,7 @@ const kpi = computed(() => {
     waitingCount: waiting.length,
   };
 });
-// Kartu ringkasan Manager Unit: dana unitnya sendiri.
+// Kartu ringkasan Manajer Unit: dana unitnya sendiri.
 const unitKpi = computed(() => {
   const mine = sources.value.map(myUnit).filter((u): u is UnitRow => !!u?.allocated && !!u.unitStatus);
   const by = (st: string) => mine.filter((u) => u.unitStatus === st);
@@ -281,7 +281,7 @@ async function saveAllocation() {
     const code = allocTarget.value.code;
     allocOpen.value = false;
     await load();
-    emit('allocated', `Dana ${code} sudah dibagi ke unit sesuai DRAUK. Manager Unit tiap unit perlu mengecek dan menerimanya sebelum dana bisa dipakai.`);
+    emit('allocated', `Dana ${code} sudah dibagi ke unit sesuai DRAUK. Manajer Unit tiap unit perlu mengecek dan menerimanya sebelum dana bisa dipakai.`);
   } catch (err) {
     allocError.value = err instanceof ApiClientError ? err.message : 'Gagal menyimpan pembagian.';
   } finally {
@@ -368,7 +368,7 @@ defineExpose({ reload: load });
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-user-edit"></i></span>
         </div>
         <div class="kpi-value">{{ formatRupiah(kpi.waiting) }}</div>
-        <span class="kpi-foot">{{ kpi.waitingCount }} alokasi belum diterima Manager Unit</span>
+        <span class="kpi-foot">{{ kpi.waitingCount }} alokasi belum diterima Manajer Unit</span>
       </article>
     </section>
 
@@ -413,7 +413,7 @@ defineExpose({ reload: load });
                 <th class="col-price">Dana</th>
                 <th class="col-price">Sudah dibagi</th>
                 <th class="col-price">Belum dibagi</th>
-                <th>Cek Manager Unit</th>
+                <th>Cek Manajer Unit</th>
               </template>
               <th>Status</th>
             </tr>
@@ -506,8 +506,8 @@ defineExpose({ reload: load });
               <div>
                 <h3>{{ isUnitView ? 'Bagian Unit Anda' : 'Pembagian per Unit' }}</h3>
                 <p class="section-hint">
-                  <template v-if="byTw(detail)">{{ isUnitView ? `Nominal mengikuti ${twLabel(detail)} unit Anda di RKATU. Cek lalu terima, atau kembalikan ke Bendahara dengan catatan.` : `Bagian tiap unit mengikuti ${twLabel(detail)} di RKATU. Manager Unit mengecek lalu menerima atau mengembalikan.` }}</template>
-                  <template v-else>{{ isUnitView ? 'Nominal mengikuti porsi pagu unit Anda di DRAUK. Cek lalu terima, atau kembalikan ke Bendahara dengan catatan.' : 'Bagian tiap unit mengikuti porsi pagunya di DRAUK. Manager Unit mengecek lalu menerima atau mengembalikan.' }}</template>
+                  <template v-if="byTw(detail)">{{ isUnitView ? `Nominal mengikuti ${twLabel(detail)} unit Anda di RKATU. Cek lalu terima, atau kembalikan ke Bendahara dengan catatan.` : `Bagian tiap unit mengikuti ${twLabel(detail)} di RKATU. Manajer Unit mengecek lalu menerima atau mengembalikan.` }}</template>
+                  <template v-else>{{ isUnitView ? 'Nominal mengikuti porsi pagu unit Anda di DRAUK. Cek lalu terima, atau kembalikan ke Bendahara dengan catatan.' : 'Bagian tiap unit mengikuti porsi pagunya di DRAUK. Manajer Unit mengecek lalu menerima atau mengembalikan.' }}</template>
                 </p>
               </div>
             </div>
@@ -520,7 +520,7 @@ defineExpose({ reload: load });
                   <th class="money-col">{{ byTw(detail) ? twLabel(detail) : 'Porsi' }}</th>
                   <th class="money-col">Dibagi</th>
                   <th class="money-col">Terpakai</th>
-                  <th>{{ isUnitView ? 'Status' : 'Cek Manager Unit' }}</th>
+                  <th>{{ isUnitView ? 'Status' : 'Cek Manajer Unit' }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -566,7 +566,7 @@ defineExpose({ reload: load });
         </div>
       </template>
     </Drawer>
-    <!-- Modal: Manager Unit mengembalikan alokasi -->
+    <!-- Modal: Manajer Unit mengembalikan alokasi -->
     <ModalDialog :open="returnOpen" title="Kembalikan Alokasi ke Bendahara" maxWidth="520px" @close="returnOpen = false">
       <form v-if="returnTarget" class="modal-body" @submit.prevent="submitReturn">
         <AlertBanner v-if="returnError" variant="danger" title="Belum bisa dikirim" :message="returnError" @dismiss="returnError = ''" />

@@ -2,90 +2,22 @@ import 'dotenv/config';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 import { hashPassword } from '../apps/api/src/shared/security.js';
-import { CORE_ROLES_PERMISSIONS, RETIRED_ROLES } from '../apps/api/src/modules/master/syncRoles.js';
+import { CORE_ROLES_PERMISSIONS } from '../apps/api/src/modules/master/syncRoles.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const prisma = new PrismaClient();
+const client = new PrismaClient();
 
-async function main() {
-  console.log('Memulai seed MASTER DATA (Bersih / Tanpa Data Transaksi) untuk ERP Keuangan & Operasional PMO UTama...');
-
-  // Clean existing tables in dependency order
-  await prisma.auditLog.deleteMany();
-  await prisma.notification.deleteMany();
-  await prisma.fileAttachment.deleteMany();
-  await prisma.approvalRequest.deleteMany();
-  await prisma.approvalPolicy.deleteMany();
-  await prisma.systemSetting.deleteMany();
-  await prisma.strategicEvaluation.deleteMany();
-  await prisma.fixedAsset.deleteMany();
-  await prisma.taxConfiguration.deleteMany();
-  await prisma.journalLine.deleteMany();
-  await prisma.journalEntry.deleteMany();
-  await prisma.accountMapping.deleteMany();
-  await prisma.chartOfAccount.deleteMany();
-  await prisma.bankStatementLine.deleteMany();
-  await prisma.bankStatementImport.deleteMany();
-  await prisma.cashDeposit.deleteMany();
-  await prisma.refund.deleteMany();
-  await prisma.payment.deleteMany();
-  await prisma.cashierSession.deleteMany();
-  await prisma.cashRegister.deleteMany();
-  await prisma.bankAccount.deleteMany();
-  await prisma.customerInvoiceLine.deleteMany();
-  await prisma.customerInvoice.deleteMany();
-  await prisma.salesOrderLine.deleteMany();
-  await prisma.salesOrder.deleteMany();
-  await prisma.productPriceHistory.deleteMany();
-  // Rincian target RAB menunjuk ke Tarif Layanan, jadi dihapus dulu.
-  await prisma.revenueTargetDetail.deleteMany();
-  await prisma.productService.deleteMany();
-  await prisma.customer.deleteMany();
-  await prisma.expense.deleteMany();
-  await prisma.vendorInvoice.deleteMany();
-  await prisma.goodsReceiptLine.deleteMany();
-  await prisma.goodsReceipt.deleteMany();
-  await prisma.purchaseOrderLine.deleteMany();
-  await prisma.purchaseOrder.deleteMany();
-  await prisma.vendorQuotation.deleteMany();
-  await prisma.purchaseRequestLine.deleteMany();
-  await prisma.purchaseRequest.deleteMany();
-  await prisma.vendor.deleteMany();
-  await prisma.budgetCommitment.deleteMany();
-  await prisma.budgetRevision.deleteMany();
-  await prisma.budgetLine.deleteMany();
-  await prisma.budget.deleteMany();
-
-  // Remember existing users' business unit codes before wiping businessUnit table
-  const userUnitCodes = new Map<string, string>();
-  try {
-    const usersWithUnits = await prisma.user.findMany({
-      where: { businessUnitId: { not: null } },
-      include: { businessUnit: true },
-    });
-    for (const u of usersWithUnits) {
-      if (u.businessUnit?.code) {
-        userUnitCodes.set(u.id, u.businessUnit.code);
-      }
-    }
-  } catch (err) {
-    console.warn('Could not read existing user business unit mappings:', err);
-  }
-
-  // NOTE: User and Role tables are preserved per requirement!
-  // await prisma.user.deleteMany();
-  // await prisma.role.deleteMany();
-  await prisma.costCenter.deleteMany();
-  await prisma.fundSource.deleteMany();
-  await prisma.fiscalPeriod.deleteMany();
-  await prisma.businessUnit.deleteMany();
+async function seedMaster(prisma: Prisma.TransactionClient) {
+  // Serialize concurrent seeds, including policies which have no unique key.
+  await prisma.$executeRaw`SELECT pg_advisory_xact_lock(79125061)`;
 
   // 1. System Settings
   await prisma.systemSetting.createMany({
+    skipDuplicates: true,
     data: [
       {
         key: 'APP_BRAND_NAME',
@@ -124,19 +56,16 @@ async function main() {
   for (const [code, r] of Object.entries(CORE_ROLES_PERMISSIONS)) {
     await prisma.role.upsert({
       where: { code },
-      update: {
-        name: r.name,
-        description: r.description,
-        permissions: r.permissions,
-        approvalLimit: r.approvalLimit,
-      },
+      update: {},
       create: { code, ...r },
     });
   }
 
   // 3. Business Units (4 Divisi Operasional PMO UTama + Divisi Manajemen/Pusat)
-  const unitItSolution = await prisma.businessUnit.create({
-    data: {
+  const unitItSolution = await prisma.businessUnit.upsert({
+    where: { code: 'BU-ITS' },
+    update: {},
+    create: {
       code: 'BU-ITS',
       name: 'Divisi IT Solution',
       type: 'REVENUE_CENTER',
@@ -144,8 +73,10 @@ async function main() {
     },
   });
 
-  const unitMice = await prisma.businessUnit.create({
-    data: {
+  const unitMice = await prisma.businessUnit.upsert({
+    where: { code: 'BU-MICE' },
+    update: {},
+    create: {
       code: 'BU-MICE',
       name: 'Divisi MICE (Wisma, Ballroom & F&B)',
       type: 'REVENUE_CENTER',
@@ -153,8 +84,10 @@ async function main() {
     },
   });
 
-  const unitTci = await prisma.businessUnit.create({
-    data: {
+  const unitTci = await prisma.businessUnit.upsert({
+    where: { code: 'BU-TCI' },
+    update: {},
+    create: {
       code: 'BU-TCI',
       name: 'Divisi TCI (Training, Certification & Innovation)',
       type: 'REVENUE_CENTER',
@@ -162,8 +95,10 @@ async function main() {
     },
   });
 
-  const unitKlinik = await prisma.businessUnit.create({
-    data: {
+  const unitKlinik = await prisma.businessUnit.upsert({
+    where: { code: 'BU-KLINIK' },
+    update: {},
+    create: {
       code: 'BU-KLINIK',
       name: 'Divisi Klinik Pratama',
       type: 'REVENUE_CENTER',
@@ -171,8 +106,10 @@ async function main() {
     },
   });
 
-  const unitPusat = await prisma.businessUnit.create({
-    data: {
+  const unitPusat = await prisma.businessUnit.upsert({
+    where: { code: 'KSU' },
+    update: {},
+    create: {
       code: 'KSU',
       name: 'Keuangan Sekretariat Umum',
       type: 'COST_CENTER',
@@ -180,21 +117,9 @@ async function main() {
     },
   });
 
-  // Re-link existing users to newly created business units
-  const allCreatedUnits = await prisma.businessUnit.findMany();
-  const unitIdByCode = new Map(allCreatedUnits.map((bu) => [bu.code, bu.id]));
-  for (const [userId, buCode] of userUnitCodes.entries()) {
-    const targetBuId = unitIdByCode.get(buCode) || (buCode === 'BU-PUSAT' ? unitIdByCode.get('KSU') : undefined);
-    if (targetBuId) {
-      await prisma.user.update({
-        where: { id: userId },
-        data: { businessUnitId: targetBuId },
-      }).catch(() => {});
-    }
-  }
-
   // Cost Centers per Division (Berdasarkan Tabel Kerja Anggaran PMO 2027)
   await prisma.costCenter.createMany({
+    skipDuplicates: true,
     data: [
       { code: 'CC-ITS-01', name: 'Software Engineering, Promise & Cloud Hosting', businessUnitId: unitItSolution.id },
       { code: 'CC-ITS-02', name: 'IT Infrastructure, Security & Network Operations', businessUnitId: unitItSolution.id },
@@ -213,6 +138,7 @@ async function main() {
 
   // Fund Sources
   await prisma.fundSource.createMany({
+    skipDuplicates: true,
     data: [
       {
         code: 'FS-RKAP',
@@ -231,6 +157,7 @@ async function main() {
 
   // Fiscal Periods (Tahunan 2025-2027 & Bulanan 2026 dengan Status OPEN, LOCKED, CLOSED)
   await prisma.fiscalPeriod.createMany({
+    skipDuplicates: true,
     data: [
       // Periode Tahunan
       {
@@ -274,120 +201,129 @@ async function main() {
       { code: 'FP-2026-11', name: 'Periode November 2026 (Aktif Berjalan)', startDate: new Date('2026-11-01T00:00:00.000Z'), endDate: new Date('2026-11-30T23:59:59.000Z'), status: 'OPEN', isClosed: false },
       // Periode Desember (OPEN - Mendatang)
       { code: 'FP-2026-12', name: 'Periode Desember 2026 (Mendatang)', startDate: new Date('2026-12-01T00:00:00.000Z'), endDate: new Date('2026-12-31T23:59:59.000Z'), status: 'OPEN', isClosed: false },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        code: `FP-2027-${String(i + 1).padStart(2, '0')}`,
+        name: `Periode ${String(i + 1).padStart(2, '0')}/2027`,
+        startDate: new Date(Date.UTC(2027, i, 1)),
+        endDate: new Date(Date.UTC(2027, i + 1, 1) - 1),
+        status: 'OPEN',
+        isClosed: false,
+      })),
     ],
   });
 
-  // 4. Users demo (Password: DemoErp!2026). STAFF_UNIT dan UNIT_MANAGER wajib terikat ke satu unit (FIN-37).
-  const defaultPassHash = hashPassword('DemoErp!2026');
+  // Akun demo hanya untuk instalasi lokal pengembangan dan tes.
+  const host = new URL(process.env.DATABASE_URL!).hostname;
+  if (['localhost', '127.0.0.1', '[::1]'].includes(host) &&
+      ['development', 'test'].includes(process.env.NODE_ENV ?? '') &&
+      await prisma.user.count() === 0) {
+    const defaultPassHash = hashPassword('DemoErp!2026');
 
-  const usersData = [
-    {
-      email: 'admin@pmoutama.demo.id',
-      fullName: 'Arif Budiman (Super Admin)',
-      passwordHash: defaultPassHash,
-      roleCode: 'SUPER_ADMIN',
-      businessUnitId: null,
-      isDemoData: true,
-    },
-    {
-      email: 'gm@pmoutama.demo.id',
-      fullName: 'Ir. Hendra Wijaya, MBA (GM PMO)',
-      passwordHash: defaultPassHash,
-      roleCode: 'GM_PMO',
-      businessUnitId: null,
-      isDemoData: true,
-    },
-    {
-      email: 'finance@pmoutama.demo.id',
-      fullName: 'Siti Rahmawati, SE, Ak (Manajer Keuangan)',
-      passwordHash: defaultPassHash,
-      roleCode: 'FINANCE_MANAGER',
-      businessUnitId: null,
-      isDemoData: true,
-    },
-    {
-      email: 'bendahara@pmoutama.demo.id',
-      fullName: 'Maya Lestari, SE (Bendahara)',
-      passwordHash: defaultPassHash,
-      roleCode: 'BENDAHARA',
-      businessUnitId: null,
-      isDemoData: true,
-    },
-    {
-      email: 'unit.manager@pmoutama.demo.id',
-      fullName: 'Rendra Pratama, M.Kom (Manajer Unit TCI)',
-      passwordHash: defaultPassHash,
-      roleCode: 'UNIT_MANAGER',
-      businessUnitId: unitTci.id,
-      isDemoData: true,
-    },
-    {
-      email: 'procurement@pmoutama.demo.id',
-      fullName: 'Bagus Santoso (Procurement Officer)',
-      passwordHash: defaultPassHash,
-      roleCode: 'PROCUREMENT',
-      businessUnitId: null,
-      isDemoData: true,
-    },
-    {
-      email: 'accounting@pmoutama.demo.id',
-      fullName: 'Larasati Putri, CPA (Accounting Officer)',
-      passwordHash: defaultPassHash,
-      roleCode: 'ACCOUNTING',
-      businessUnitId: null,
-      isDemoData: true,
-    },
-    {
-      email: 'staf.its@pmoutama.demo.id',
-      fullName: 'Rina Kartika (Staf Unit IT Solution)',
-      passwordHash: defaultPassHash,
-      roleCode: 'STAFF_UNIT',
-      businessUnitId: unitItSolution.id,
-      isDemoData: true,
-    },
-    {
-      email: 'staf.tci@pmoutama.demo.id',
-      fullName: 'Dimas Aditya (Staf Unit TCI)',
-      passwordHash: defaultPassHash,
-      roleCode: 'STAFF_UNIT',
-      businessUnitId: unitTci.id,
-      isDemoData: true,
-    },
-    {
-      email: 'tax@pmoutama.demo.id',
-      fullName: 'Fajar Nugroho, BKP (Tax Officer)',
-      passwordHash: defaultPassHash,
-      roleCode: 'TAX_OFFICER',
-      businessUnitId: null,
-      isDemoData: true,
-    },
-    {
-      email: 'auditor@pmoutama.demo.id',
-      fullName: 'Dewi Anggraini, CIA (Internal Auditor)',
-      passwordHash: defaultPassHash,
-      roleCode: 'AUDITOR',
-      businessUnitId: null,
-      isDemoData: true,
-    },
-  ];
-
-  for (const u of usersData) {
-    await prisma.user.upsert({
-      where: { email: u.email },
-      update: {
-        fullName: u.fullName,
-        roleCode: u.roleCode,
-        businessUnitId: u.businessUnitId,
+    const usersData = [
+      {
+        email: 'admin@pmoutama.demo.id',
+        fullName: 'Arif Budiman (Super Admin)',
+        passwordHash: defaultPassHash,
+        roleCode: 'SUPER_ADMIN',
+        businessUnitId: null,
+        isDemoData: true,
       },
-      create: u,
-    });
+      {
+        email: 'gm@pmoutama.demo.id',
+        fullName: 'Ir. Hendra Wijaya, MBA (GM PMO)',
+        passwordHash: defaultPassHash,
+        roleCode: 'GM_PMO',
+        businessUnitId: null,
+        isDemoData: true,
+      },
+      {
+        email: 'finance@pmoutama.demo.id',
+        fullName: 'Siti Rahmawati, SE, Ak (Manajer Keuangan)',
+        passwordHash: defaultPassHash,
+        roleCode: 'FINANCE_MANAGER',
+        businessUnitId: null,
+        isDemoData: true,
+      },
+      {
+        email: 'bendahara@pmoutama.demo.id',
+        fullName: 'Maya Lestari, SE (Bendahara)',
+        passwordHash: defaultPassHash,
+        roleCode: 'BENDAHARA',
+        businessUnitId: null,
+        isDemoData: true,
+      },
+      {
+        email: 'unit.manager@pmoutama.demo.id',
+        fullName: 'Rendra Pratama, M.Kom (Manajer Unit TCI)',
+        passwordHash: defaultPassHash,
+        roleCode: 'UNIT_MANAGER',
+        businessUnitId: unitTci.id,
+        isDemoData: true,
+      },
+      {
+        email: 'procurement@pmoutama.demo.id',
+        fullName: 'Bagus Santoso (Procurement Officer)',
+        passwordHash: defaultPassHash,
+        roleCode: 'PROCUREMENT',
+        businessUnitId: null,
+        isDemoData: true,
+      },
+      {
+        email: 'accounting@pmoutama.demo.id',
+        fullName: 'Larasati Putri, CPA (Accounting Officer)',
+        passwordHash: defaultPassHash,
+        roleCode: 'ACCOUNTING',
+        businessUnitId: null,
+        isDemoData: true,
+      },
+      {
+        email: 'staf.its@pmoutama.demo.id',
+        fullName: 'Rina Kartika (Staf Unit IT Solution)',
+        passwordHash: defaultPassHash,
+        roleCode: 'STAFF_UNIT',
+        businessUnitId: unitItSolution.id,
+        isDemoData: true,
+      },
+      {
+        email: 'staf.tci@pmoutama.demo.id',
+        fullName: 'Dimas Aditya (Staf Unit TCI)',
+        passwordHash: defaultPassHash,
+        roleCode: 'STAFF_UNIT',
+        businessUnitId: unitTci.id,
+        isDemoData: true,
+      },
+      {
+        email: 'tax@pmoutama.demo.id',
+        fullName: 'Fajar Nugroho, BKP (Tax Officer)',
+        passwordHash: defaultPassHash,
+        roleCode: 'TAX_OFFICER',
+        businessUnitId: null,
+        isDemoData: true,
+      },
+      {
+        email: 'auditor@pmoutama.demo.id',
+        fullName: 'Dewi Anggraini, CIA (Internal Auditor)',
+        passwordHash: defaultPassHash,
+        roleCode: 'AUDITOR',
+        businessUnitId: null,
+        isDemoData: true,
+      },
+    ];
+
+    for (const u of usersData) {
+      await prisma.user.upsert({
+        where: { email: u.email },
+        update: {},
+        create: u,
+      });
+    }
   }
-  // Role lama yang dilebur ke STAFF_UNIT dihapus setelah semua user demo pindah role.
-  await prisma.role.deleteMany({ where: { code: { in: [...RETIRED_ROLES] }, users: { none: {} } } });
 
   // 5. Approval Policies
-  await prisma.approvalPolicy.createMany({
-    data: [
+  const configuredModules = new Set((await prisma.approvalPolicy.findMany({
+    select: { module: true },
+  })).map(p => p.module));
+  const policies = [
       {
         module: 'BUDGET',
         name: 'Persetujuan Plafon & Revisi Anggaran Tahunan',
@@ -424,7 +360,9 @@ async function main() {
         minQuotations: 0,
         requireSeparationOfDuties: true,
       },
-    ],
+  ];
+  await prisma.approvalPolicy.createMany({
+    data: policies.filter(p => !configuredModules.has(p.module)),
   });
 
   // 6. Chart of Accounts (COA) - Official PMO UTama. Akun beban aktif = COA PMO di RKATU 2026
@@ -438,21 +376,14 @@ async function main() {
     isActive?: boolean; // false = COA unit UT lain, tidak dipakai PMO (RKATU 2026)
   }> = [];
 
-  if (fs.existsSync(officialCoaPath)) {
-    officialCoaList = JSON.parse(fs.readFileSync(officialCoaPath, 'utf-8'));
-  }
+  officialCoaList = JSON.parse(fs.readFileSync(officialCoaPath, 'utf-8'));
+  if (!officialCoaList.length) throw new Error('Katalog COA kosong.');
 
   // Seed official 12-digit accounts
   for (const c of officialCoaList) {
     await prisma.chartOfAccount.upsert({
       where: { code: c.code },
-      update: {
-        name: c.name,
-        type: c.type,
-        normalBalance: c.normalBalance,
-        isControlAccount: c.isControlAccount,
-        isActive: c.isActive ?? true,
-      },
+      update: {},
       create: {
         code: c.code,
         name: c.name,
@@ -488,13 +419,14 @@ async function main() {
   for (const c of legacyCoaList) {
     await prisma.chartOfAccount.upsert({
       where: { code: c.code },
-      update: { name: c.name, isActive: false },
+      update: {},
       create: { ...c, isActive: false },
     });
   }
 
   // Account Mappings (Termasuk pemetaan resmi 12-digit & fallback legacy)
   await prisma.accountMapping.createMany({
+    skipDuplicates: true,
     data: [
       // Pemetaan Resmi 12-digit Pertor 310 / PMO
       {
@@ -551,6 +483,7 @@ async function main() {
 
   // 7. Tax Configurations
   await prisma.taxConfiguration.createMany({
+    skipDuplicates: true,
     data: [
       {
         taxCode: 'PPN-11',
@@ -586,6 +519,7 @@ async function main() {
 
   // 8. Vendors
   await prisma.vendor.createMany({
+    skipDuplicates: true,
     data: [
       {
         code: 'VND-0001',
@@ -646,6 +580,7 @@ async function main() {
 
   // 9. Customers
   await prisma.customer.createMany({
+    skipDuplicates: true,
     data: [
       {
         code: 'CUST-0001',
@@ -685,6 +620,7 @@ async function main() {
 
   // 10. Product & Service Catalog (Pemetaan Akun Pendapatan Resmi 12-Digit)
   await prisma.productService.createMany({
+    skipDuplicates: true,
     data: [
       {
         sku: 'SRV-DKL-001',
@@ -771,6 +707,7 @@ async function main() {
 
   // 11. Bank Accounts & Cash Registers (2 Rekening Resmi: Mandiri Penerimaan & BTN Pengeluaran)
   await prisma.bankAccount.createMany({
+    skipDuplicates: true,
     data: [
       {
         code: 'BNK-MDR-01',
@@ -796,6 +733,7 @@ async function main() {
   });
 
   await prisma.cashRegister.createMany({
+    skipDuplicates: true,
     data: [
       {
         code: 'REG-TCI-01',
@@ -825,14 +763,12 @@ async function main() {
     ],
   });
 
-  console.log('✅ SEED MASTER DATA BERHASIL. Seluruh data transaksi bersih / 0.');
 }
 
-main()
-  .catch((e) => {
-    console.error('Gagal menjalankan seed master data:', e);
-    process.exit(1);
+client.$transaction(seedMaster, { timeout: 60_000 })
+  .then(() => console.log('Master data dilengkapi. Data lama dipertahankan.'))
+  .catch((error) => {
+    console.error('Gagal melengkapi master data:', error);
+    process.exitCode = 1;
   })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+  .finally(() => client.$disconnect());

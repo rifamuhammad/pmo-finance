@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import './report.css';
+import { useLedgerFilters } from './filters';
 /**
  * FIN-48: Laporan Keuangan PMO sesuai ISAK 335 (entitas nirlaba).
  * Laporan Aktivitas, Laporan Posisi Keuangan, dan Laporan Arus Kas, per unit atau konsolidasi, per periode.
@@ -19,8 +21,7 @@ interface Period { id: string; code: string; name: string; status?: string; star
 const auth = useAuthStore();
 const units = ref<Unit[]>([]);
 const periods = ref<Period[]>([]);
-const unitId = ref('');
-const periodId = ref('');
+const { unitId, periodId, restore } = useLedgerFilters(units, periods);
 const showZero = ref(false);
 const tab = ref<Statement['key']>('aktivitas');
 const fin = ref<any>(null);
@@ -31,15 +32,14 @@ const errorMsg = ref('');
 const statements = computed(() => buildStatements(fin.value, showZero.value));
 const current = computed(() => statements.value.find((s) => s.key === tab.value) ?? null);
 const unitLabel = computed(() => (unitId.value ? units.value.find((u) => u.id === unitId.value)?.name ?? 'Unit' : 'Konsolidasi Seluruh Unit PMO UTama'));
-// FIN-58: laporan final hanya kalau semua bulan di periode ini sudah ditutup Manager Keuangan.
+// FIN-58: laporan final hanya kalau semua bulan di periode ini sudah ditutup Manajer Keuangan.
 const openMonths = computed(() => {
   const p = periods.value.find((x) => x.id === periodId.value);
   const months = periods.value.filter((x) => x.code.startsWith('FP-'));
   const inScope = !p ? months : p.code.startsWith('FP-') ? [p] : months.filter((m) => m.code.startsWith(`FP-${p.code.replace(/^FY-/, '')}-`));
-  const today = new Date().toISOString().slice(0, 10);
-  return inScope.filter((m) => m.status !== 'CLOSED' && (m.startDate ?? '').slice(0, 10) <= today);
+  return inScope.filter((m) => m.status !== 'CLOSED');
 });
-const isDraft = computed(() => openMonths.value.length > 0);
+const isDraft = computed(() => !periods.value.length || openMonths.value.length > 0);
 const periodLabel = computed(() => {
   const p = periods.value.find((x) => x.id === periodId.value);
   if (!p) return 'Seluruh periode';
@@ -76,12 +76,12 @@ async function loadMaster() {
   const res = await api.get<any>('/master/overview');
   units.value = res.data?.businessUnits ?? [];
   periods.value = res.data?.fiscalPeriods ?? [];
-  const year = new Date().getFullYear();
-  const def = periods.value.find((p) => p.code === `FY-${year}`) ?? periods.value.find((p) => p.status === 'OPEN') ?? periods.value[0];
-  periodId.value = def?.id ?? '';
+  restore();
 }
 
+let sequence = 0;
 async function load() {
+  const request = ++sequence;
   loading.value = true;
   errorMsg.value = '';
   try {
@@ -89,11 +89,14 @@ async function load() {
     if (unitId.value) q.set('businessUnitId', unitId.value);
     if (periodId.value) q.set('fiscalPeriodId', periodId.value);
     const res = await api.get<any>(`/reports/financial${q.toString() ? `?${q}` : ''}`);
+    if (request !== sequence) return;
     fin.value = res.data ?? null;
   } catch (err) {
+    if (request !== sequence) return;
+    fin.value = null;
     errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal memuat laporan keuangan.';
   } finally {
-    loading.value = false;
+    if (request === sequence) loading.value = false;
   }
 }
 
@@ -124,16 +127,19 @@ onMounted(async () => {
   } catch {
     // Filter tetap kosong, laporan konsolidasi seluruh periode tetap bisa dimuat.
   }
-  await load();
+  if (!unitId.value && !periodId.value) await load();
 });
 </script>
 
 <template>
-  <div class="fs-page dx-fade-in">
-    <div class="fs-top">
-      <div>
-        <h1 class="fs-title">Laporan Keuangan</h1>
-        <p class="fs-subtitle">Laporan Aktivitas, Posisi Keuangan, dan Arus Kas PMO UTama sesuai ISAK 335. Angka berasal dari jurnal yang sudah diposting.</p>
+  <div class="fs-page report-view dx-fade-in">
+    <div class="report-heading">
+      <div class="report-intro">
+        <i class="pi pi-chart-bar" aria-hidden="true"></i>
+        <div>
+          <h1>Laporan Keuangan</h1>
+          <p>Tinjau aktivitas, posisi keuangan, dan arus kas dari jurnal yang sudah diposting (ISAK 335).</p>
+        </div>
       </div>
       <div class="fs-actions">
         <button type="button" class="pill-btn-soft" :disabled="exporting || loading || !fin" @click="exportPdf(false)">Unduh PDF</button>
@@ -141,11 +147,12 @@ onMounted(async () => {
       </div>
     </div>
 
-    <StepHint :step="4" />
-    <div v-if="isDraft" class="fs-draft" role="status">
+    <StepHint />
+    <div v-if="!loading && !periods.length" class="fs-draft" role="status">Draf · Status periode belum tersedia.</div>
+    <div v-else-if="!loading && isDraft" class="fs-draft" role="status">
       <strong>Sementara, belum tutup buku.</strong>
-      {{ openMonths.length === 1 ? `Bulan ${new Date(openMonths[0].startDate!).toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' })} belum ditutup` : `${openMonths.length} bulan belum ditutup` }}, jadi angka masih bisa berubah. Laporan menjadi final setelah Manager Keuangan menutup buku.
-      <router-link to="/laporan/siklus-akuntansi">Buka Tutup Buku</router-link>
+      {{ openMonths.length === 1 ? `Bulan ${new Date(openMonths[0].startDate!).toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' })} belum ditutup` : `${openMonths.length} bulan belum ditutup` }}, jadi angka masih bisa berubah. Laporan menjadi final setelah Manajer Keuangan menutup buku.
+      <router-link v-if="auth.hasPermission('accounting:view')" to="/laporan/siklus-akuntansi" >Buka Tutup Buku</router-link>
     </div>
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
 
@@ -218,7 +225,7 @@ onMounted(async () => {
 
       <article v-else-if="current" class="fs-sheet" :aria-label="current.title">
         <header class="fs-sheet-head">
-          <span class="fs-org">PMO UTama</span>
+          <span class="fs-org">PMO UTama · {{ isDraft ? 'Draf' : 'Final' }}</span>
           <h2>{{ current.title }}</h2>
           <p>{{ unitLabel }}</p>
           <p>{{ periodLabel }}</p>
@@ -252,10 +259,6 @@ onMounted(async () => {
 <style scoped src="../../assets/dropx-kit.css"></style>
 <style scoped>
 .fs-page { width: 100%; max-width: 1440px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; padding-bottom: 28px; }
-.fs-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
-.fs-top > div:first-child { flex: 1; min-width: 240px; }
-.fs-title { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; color: #111827; letter-spacing: -0.025em; }
-.fs-subtitle { margin: 2px 0 0; font-size: 14px; color: #6b7280; line-height: 1.45; max-width: 720px; }
 .fs-actions { display: flex; gap: 8px; align-items: center; }
 
 .fs-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px 18px 22px; display: flex; flex-direction: column; gap: 18px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
@@ -270,7 +273,7 @@ onMounted(async () => {
 .fs-draft a { color: #034693; font-weight: 500; margin-left: 6px; }
 .fs-zero { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #4b5563; cursor: pointer; }
 
-.fs-sheet { width: 100%; max-width: 880px; margin: 0 auto; border: 1px solid #eef0f3; border-radius: 10px; padding: 28px 32px 22px; background: #fff; }
+.fs-sheet { width: 100%; max-width: 880px; margin: 0 auto; border: 1px solid var(--line); border-top: 5px solid #14467d; box-shadow: 0 10px 30px #132c4810; overflow-x: auto; border-radius: 10px; padding: 28px 32px 22px; background: #fff; }
 .fs-sheet-head { text-align: center; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid #e5e7eb; }
 .fs-org { font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #034693; }
 .fs-sheet-head h2 { margin: 4px 0 6px; font-size: 18px; font-weight: 600; color: #111827; letter-spacing: -0.01em; }

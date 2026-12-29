@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 
 // Penyusutan saat tutup buku menyentuh semua aset aktif. Di tes diganti tiruan supaya aset tes lain tidak berubah.
-const depr = vi.hoisted(() => ({ calls: [] as Array<{ periodYear: number; periodMonth: number }> }));
+const depr = vi.hoisted(() => ({ calls: [] as Array<{ periodYear: number; periodMonth: number }>, pause: undefined as (() => Promise<void>) | undefined }));
 vi.mock('../modules/assets/routes.js', async (orig) => ({
   ...(await orig<typeof import('../modules/assets/routes.js')>()),
   runDepreciation: async (input: { periodYear: number; periodMonth: number }) => {
     depr.calls.push({ periodYear: input.periodYear, periodMonth: input.periodMonth });
+    await depr.pause?.();
     return { data: { depreciatedCount: 2, totalDepreciationAmount: 150000, journalEntry: null }, message: 'tiruan' };
   },
 }));
@@ -14,6 +15,7 @@ import { app } from '../app.js';
 import { prisma } from '../shared/prisma.js';
 import { hashPassword } from '../shared/security.js';
 import { createOrGetBalancedJournal } from '../shared/accounting-engine.js';
+import { postDirectReceiptJournal } from '../modules/revenue/penerimaan-routes.js';
 
 /**
  * FIN-58 Siklus akuntansi bulanan.
@@ -194,6 +196,57 @@ describe('FIN-58 Siklus Akuntansi', () => {
     const list = await request(app).get('/api/v1/siklus/bulan?year=2091').set(auth('akuntansi'));
     expect(list.body.data.map((m: { code: string; status: string }) => `${m.code}:${m.status}`)).toEqual(['FP-2091-01:CLOSED', 'FP-2091-02:OPEN']);
   });
+  it('jurnal Penerimaan mengikuti bulan Jakarta dan menolak bulan tertutup atau belum tersedia', async () => {
+    const actor = { userId: userIds[0], fullName: 'Tes FIN-58' };
+    const post = (date: string) => prisma.$transaction((tx) => postDirectReceiptJournal(tx, {
+      id: `FIN58_${tag}_${date}`,
+      receiptNumber: `FIN58_${tag}`,
+      businessUnitId: unitId,
+      paymentDate: new Date(date),
+      grossAmount: 100000,
+      netAmount: 100000,
+      taxScheme: 'NONE',
+      method: 'TRANSFER',
+    }, actor));
+    await expect(post('2026-09-15T10:00:00+07:00')).rejects.toMatchObject({ code: 'FISCAL_PERIOD_CLOSED' });
+    await expect(post('2026-10-15T10:00:00+07:00')).rejects.toMatchObject({ code: 'FISCAL_PERIOD_LOCKED' });
+    await expect(post('2091-02-28T17:00:00Z')).rejects.toMatchObject({ code: 'FISCAL_MONTH_MISSING' });
+    const boundary = await post('2091-01-31T17:00:00Z');
+    expect(boundary.fiscalPeriodId).toBe(periodIds['02']);
+    await prisma.journalEntry.delete({ where: { id: boundary.id } });
+  });
+
+  it('posting yang berjalan saat tutup buku menunggu lalu ditolak', async () => {
+    const base = `/api/v1/siklus/bulan/${periodIds['01']}`;
+    const reopened = await request(app).post(`${base}/buka`).set(auth('menkeu')).send({ reason: 'Uji posting bersamaan dengan penutupan' });
+    expect(reopened.status).toBe(200);
+
+    let entered!: () => void;
+    let release!: () => void;
+    const enteredClose = new Promise<void>((resolve) => { entered = resolve; });
+    const releaseClose = new Promise<void>((resolve) => { release = resolve; });
+    depr.pause = () => { entered(); return releaseClose; };
+    const closing = request(app).post(`${base}/tutup`).set(auth('menkeu')).send({}).then((res) => res);
+    try {
+      await Promise.race([enteredClose, closing.then((res) => { throw new Error(`Tutup buku berhenti: ${res.status}`); })]);
+      const posting = request(app).post('/api/v1/accounting/journals').set(auth('akuntansi')).send({
+        businessUnitId: unitId,
+        entryDate: '2091-01-20T10:00:00+07:00',
+        description: 'Jurnal bersamaan',
+        lines: [
+          { accountCode: '520901050100', description: 'Beban', debit: 1, credit: 0 },
+          { accountCode: '110102010300', description: 'Bank', debit: 0, credit: 1 },
+        ],
+      }).then((res) => res);
+      release();
+      expect((await closing).status).toBe(200);
+      expect((await posting).body.error.code).toBe('FISCAL_PERIOD_CLOSED');
+    } finally {
+      release();
+      depr.pause = undefined;
+    }
+  });
+
   it('jurnal umum manual ikut periode bulanan dan ditolak di bulan yang sudah ditutup', async () => {
     const fy = await prisma.fiscalPeriod.findFirstOrThrow({ where: { code: 'FY-2026' } });
     const body = (date: string) => ({
