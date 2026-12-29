@@ -69,7 +69,7 @@ function setSingleOpenGroup(groupId: string | null) {
 
 function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/revenue')) return 'rev-transaksi';
-  if (p === '/penerimaan/mutasi-bank' || p === '/penerimaan/rekonsiliasi') return 'rev-rekonsiliasi';
+  if (p === '/penerimaan/mutasi-bank' || p === '/penerimaan/verifikasi' || p === '/penerimaan/rekonsiliasi') return 'rev-rekonsiliasi';
   if (p.startsWith('/penerimaan/pembukuan')) return 'rev-pembukuan';
   if (p.startsWith('/penerimaan/laporan')) return 'rev-laporan';
   if (p.startsWith('/penerimaan/master')) return 'rev-master';
@@ -253,11 +253,18 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                 permission: 'reconciliation:view',
               },
               {
+                id: 'rev-verifikasi-pendapatan',
+                label: 'Verifikasi Pendapatan',
+                to: '/penerimaan/verifikasi',
+                icon: 'check',
+                permission: 'revenue:reconcile',
+              },
+              {
                 id: 'rev-rekon-pendapatan',
                 label: 'Rekonsiliasi Pendapatan',
                 to: '/penerimaan/rekonsiliasi',
                 icon: 'match',
-                permission: 'revenue:reconcile',
+                permission: 'reconciliation:view',
               },
             ],
           },
@@ -701,6 +708,10 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   }
   if (route.path === '/penerimaan/mutasi-bank') {
     base.push({ label: 'Rekonsiliasi Bank' }, { label: 'Mutasi Bank' });
+    return base;
+  }
+  if (route.path === '/penerimaan/verifikasi') {
+    base.push({ label: 'Rekonsiliasi Bank' }, { label: 'Verifikasi Pendapatan' });
     return base;
   }
   if (route.path === '/penerimaan/rekonsiliasi') {

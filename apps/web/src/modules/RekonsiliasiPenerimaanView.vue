@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
- * Rekonsiliasi Pendapatan (workspace Penerimaan): hanya rekonsiliasi tiga sumber untuk Buku Harian
- * yang sudah sampai di Bendahara. Upload mutasi rekening koran ada di Rekonsiliasi Bank > Mutasi Bank.
+ * Verifikasi Pendapatan (workspace Penerimaan): verifikasi tiga sumber untuk Buku Harian
+ * yang sudah sampai di Bendahara. Upload mutasi ada di Mutasi Bank, dan pantau hasil pencocokan
+ * per mutasi bank ada di Rekonsiliasi Pendapatan.
  */
 import RekonsiliasiTigaSumberPanel from '../components/RekonsiliasiTigaSumberPanel.vue';
 </script>
@@ -10,7 +11,7 @@ import RekonsiliasiTigaSumberPanel from '../components/RekonsiliasiTigaSumberPan
   <div class="rekon-page">
     <header class="rekon-head">
       <div>
-        <h1>Rekonsiliasi Pendapatan</h1>
+        <h1>Verifikasi Pendapatan</h1>
         <p>
           Pendapatan harian yang sudah sampai di Bendahara (invoice sudah dilengkapi) dicocokkan ke mutasi rekening koran, invoice, dan faktur pajak.
           Nominal harus sama persis. Tunai diperiksa dari bukti yang diunggah.

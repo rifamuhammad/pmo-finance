@@ -860,14 +860,25 @@ const createOfficialInvoiceSchema = z.object({
       z.object({
         productServiceId: z.string().optional().nullable(),
         description: z.string().min(2),
-        // Jumlah bilangan bulat, satuan maksimal 3 huruf kapital (mis. PAX, JAM, HRI).
+        // Jumlah 1 & Jumlah 2 (opsional) bilangan bulat; satuan masing-masing maksimal 5 kata.
         quantity: z.number().int('Jumlah harus bilangan bulat.').positive('Jumlah minimal 1.'),
-        duration: z.number().positive().default(1),
+        quantityUnit: z
+          .string()
+          .trim()
+          .transform((v) => v.replace(/\s+/g, ' '))
+          .refine((v) => v.length <= 80, 'Satuan maksimal 80 karakter.')
+          .refine((v) => v.length === 0 || v.split(' ').filter(Boolean).length <= 5, 'Satuan maksimal 5 kata.')
+          .transform((v) => (v.length ? v : null))
+          .optional()
+          .nullable(),
+        duration: z.number().int('Jumlah kedua harus bilangan bulat.').positive('Jumlah kedua minimal 1.').default(1),
         durationUnit: z
           .string()
           .trim()
-          .transform((v) => v.toUpperCase())
-          .pipe(z.string().regex(/^[A-Z]{1,3}$/, 'Satuan diisi 1 sampai 3 huruf, mis. PAX atau JAM.'))
+          .transform((v) => v.replace(/\s+/g, ' '))
+          .refine((v) => v.length <= 80, 'Satuan maksimal 80 karakter.')
+          .refine((v) => v.length === 0 || v.split(' ').filter(Boolean).length <= 5, 'Satuan maksimal 5 kata.')
+          .transform((v) => (v.length ? v : null))
           .optional()
           .nullable(),
         unitPrice: z.number().nonnegative(),
@@ -949,6 +960,7 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
       return {
         description: l.description.trim(),
         quantity: fromCents(toCents(l.quantity)),
+        quantityUnit: l.quantityUnit?.trim() || null,
         duration: fromCents(toCents(dur)),
         durationUnit: l.durationUnit?.trim() || null,
         unitPrice: fromCents(toCents(l.unitPrice)),
@@ -1042,6 +1054,7 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
             create: normalizedLines.map((l) => ({
               description: l.description,
               quantity: l.quantity,
+              quantityUnit: l.quantityUnit,
               duration: l.duration,
               durationUnit: l.durationUnit,
               unitPrice: l.unitPrice,
@@ -1055,21 +1068,25 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
       });
       await createSchedule(tx, inv, parsed.installments);
 
-      await pushNotification(tx, {
-        roleCode: REVENUE_APPROVER_ROLE,
-        category: 'APPROVAL_REQUIRED',
-        title: `Invoice ${inv.docNumber}`,
-        message: compactParts([
-          `Diajukan ${shortActorName(req.user!.fullName)}`,
-          shortUnitCode(unit.code),
-          customer.name,
-          formatIdrCompact(totalStr),
-        ]),
-        severity: 'INFO',
-        targetUrl: '/revenue?tab=invoices&status=PENDING_APPROVAL',
-        entityType: 'CustomerInvoice',
-        entityId: inv.id,
-      });
+      // Pelanggan baru yang datanya belum lengkap: invoice belum diserahkan ke Bendahara sampai data dilengkapi.
+      const customerIncomplete = customer.dataComplete === false;
+      if (!customerIncomplete) {
+        await pushNotification(tx, {
+          roleCode: REVENUE_APPROVER_ROLE,
+          category: 'APPROVAL_REQUIRED',
+          title: `Invoice ${inv.docNumber}`,
+          message: compactParts([
+            `Diajukan ${shortActorName(req.user!.fullName)}`,
+            shortUnitCode(unit.code),
+            customer.name,
+            formatIdrCompact(totalStr),
+          ]),
+          severity: 'INFO',
+          targetUrl: '/revenue?tab=invoices&status=PENDING_APPROVAL',
+          entityType: 'CustomerInvoice',
+          entityId: inv.id,
+        });
+      }
 
       await recordAuditLog(
         {
@@ -1081,8 +1098,10 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
           entityType: 'CustomerInvoice',
           entityId: inv.id,
           entityCode: inv.docNumber,
-          summary: `Mengajukan Invoice ${inv.invoiceType} ${inv.docNumber} (${unit.code}, ${customer.name}) Bruto Rp ${Number(brutoStr).toLocaleString('id-ID')} / Tagihan Neto Rp ${Number(totalStr).toLocaleString('id-ID')} untuk persetujuan Bendahara`,
-          afterData: { docNumber: inv.docNumber, invoiceType: inv.invoiceType, taxScheme: inv.taxScheme, bruto: brutoStr, netReceivable: totalStr, approvalStatus: 'PENDING_APPROVAL' },
+          summary: customerIncomplete
+            ? `Menyimpan Invoice ${inv.invoiceType} ${inv.docNumber} (${unit.code}, ${customer.name}) Bruto Rp ${Number(brutoStr).toLocaleString('id-ID')} / Tagihan Neto Rp ${Number(totalStr).toLocaleString('id-ID')} menunggu kelengkapan data pelanggan`
+            : `Mengajukan Invoice ${inv.invoiceType} ${inv.docNumber} (${unit.code}, ${customer.name}) Bruto Rp ${Number(brutoStr).toLocaleString('id-ID')} / Tagihan Neto Rp ${Number(totalStr).toLocaleString('id-ID')} untuk persetujuan Bendahara`,
+          afterData: { docNumber: inv.docNumber, invoiceType: inv.invoiceType, taxScheme: inv.taxScheme, bruto: brutoStr, netReceivable: totalStr, approvalStatus: 'PENDING_APPROVAL', customerDataPending: customerIncomplete },
           requestId: req.requestId,
         },
         tx as any
@@ -1107,6 +1126,7 @@ penerimaanRouter.post('/invoices', requirePermission('revenue:create'), async (r
       success: true,
       data: {
         ...created,
+        customerDataPending: created.customer?.dataComplete === false,
         subtotal: Number(created.subtotal),
         discountPercent: Number(created.discountPercent),
         discountAmount: Number(created.discountAmount),
@@ -1337,6 +1357,7 @@ penerimaanRouter.post('/customer-invoices/:id/reissue', requirePermission('reven
             create: oldInv.lines.map((l) => ({
               description: l.description,
               quantity: l.quantity,
+              quantityUnit: l.quantityUnit,
               duration: l.duration,
               durationUnit: l.durationUnit,
               unitPrice: l.unitPrice,
@@ -1349,20 +1370,22 @@ penerimaanRouter.post('/customer-invoices/:id/reissue', requirePermission('reven
         include: { customer: true, businessUnit: true, lines: true },
       });
 
-      await pushNotification(tx, {
-        roleCode: REVENUE_APPROVER_ROLE,
-        category: 'APPROVAL_REQUIRED',
-        title: `Invoice ${clone.docNumber}`,
-        message: compactParts([
-          `Terbit ulang oleh ${shortActorName(req.user!.fullName)}`,
-          oldInv.customer.name,
-          formatIdrCompact(clone.totalAmount),
-        ]),
-        severity: 'INFO',
-        targetUrl: '/revenue?tab=invoices&status=PENDING_APPROVAL',
-        entityType: 'CustomerInvoice',
-        entityId: clone.id,
-      });
+      if (oldInv.customer.dataComplete !== false) {
+        await pushNotification(tx, {
+          roleCode: REVENUE_APPROVER_ROLE,
+          category: 'APPROVAL_REQUIRED',
+          title: `Invoice ${clone.docNumber}`,
+          message: compactParts([
+            `Terbit ulang oleh ${shortActorName(req.user!.fullName)}`,
+            oldInv.customer.name,
+            formatIdrCompact(clone.totalAmount),
+          ]),
+          severity: 'INFO',
+          targetUrl: '/revenue?tab=invoices&status=PENDING_APPROVAL',
+          entityType: 'CustomerInvoice',
+          entityId: clone.id,
+        });
+      }
 
       await recordAuditLog(
         {
@@ -1478,6 +1501,13 @@ penerimaanRouter.post('/customer-invoices/:id/approve', requirePermission('payme
     if (inv.approvalStatus !== 'PENDING_APPROVAL') {
       throw new AppError(409, 'INVALID_APPROVAL_STATE', `Invoice ${inv.docNumber} berstatus ${inv.approvalStatus}. Ajukan ulang terlebih dahulu sebelum disetujui.`);
     }
+    if (inv.customer?.dataComplete === false) {
+      throw new AppError(
+        409,
+        'CUSTOMER_DATA_INCOMPLETE',
+        `Data pelanggan ${inv.customer.name} belum lengkap. Lengkapi data pelanggan terlebih dahulu sebelum invoice disetujui Bendahara.`
+      );
+    }
 
     const updated = await prisma.$transaction((tx) =>
       approveCustomerInvoiceInTx(tx, inv, {
@@ -1583,6 +1613,13 @@ penerimaanRouter.post('/customer-invoices/:id/remind', requirePermission('revenu
     if (inv.approvalStatus !== 'PENDING_APPROVAL') {
       throw new AppError(409, 'NOT_PENDING_APPROVAL', `Invoice ${inv.docNumber} tidak sedang menunggu persetujuan.`);
     }
+    if (inv.customer?.dataComplete === false) {
+      throw new AppError(
+        409,
+        'CUSTOMER_DATA_INCOMPLETE',
+        `Data pelanggan ${inv.customer.name} belum lengkap. Lengkapi data pelanggan dulu supaya invoice diserahkan ke Bendahara.`
+      );
+    }
     if (inv.lastRemindedAt) {
       const elapsed = Date.now() - inv.lastRemindedAt.getTime();
       if (elapsed < REMIND_COOLDOWN_MS) {
@@ -1682,22 +1719,24 @@ penerimaanRouter.post('/customer-invoices/:id/resubmit', requirePermission('reve
         },
       });
 
-      await pushNotification(tx, {
-        roleCode: REVENUE_APPROVER_ROLE,
-        category: 'APPROVAL_RESUBMIT',
-        title: `Invoice ${inv.docNumber}`,
-        message: compactParts([
-          `Diajukan ulang ${shortActorName(req.user!.fullName)}`,
-          shortUnitCode(inv.businessUnit.code),
-          inv.customer.name,
-          formatIdrCompact(inv.totalAmount),
-        ]),
-        severity: 'INFO',
-        targetUrl: '/revenue?tab=invoices&status=PENDING_APPROVAL',
-        entityType: 'CustomerInvoice',
-        entityId: inv.id,
-        supersedePending: true,
-      });
+      if (inv.customer?.dataComplete !== false) {
+        await pushNotification(tx, {
+          roleCode: REVENUE_APPROVER_ROLE,
+          category: 'APPROVAL_RESUBMIT',
+          title: `Invoice ${inv.docNumber}`,
+          message: compactParts([
+            `Diajukan ulang ${shortActorName(req.user!.fullName)}`,
+            shortUnitCode(inv.businessUnit.code),
+            inv.customer.name,
+            formatIdrCompact(inv.totalAmount),
+          ]),
+          severity: 'INFO',
+          targetUrl: '/revenue?tab=invoices&status=PENDING_APPROVAL',
+          entityType: 'CustomerInvoice',
+          entityId: inv.id,
+          supersedePending: true,
+        });
+      }
 
       await recordAuditLog(
         {
@@ -1883,11 +1922,13 @@ async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directR
   const receiptNumber = await generateOfficialDocNo(tx, receiptKind, payDate);
   const idempKey = `DIRECT_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
+  const customerIncomplete = customer?.dataComplete === false;
   // Held in PENDING_APPROVAL until Manager Finance approves -> GL journal & BKU posting happen strictly on approval
   const payment = await tx.payment.create({
     data: {
       receiptNumber,
       receiptType: parsed.receiptType,
+      customerDataPending: customerIncomplete,
       paymentStage: parsed.paymentStage,
       customerInvoiceId: null,
       businessUnitId: unit.id,
@@ -1942,21 +1983,23 @@ async function recordSingleDirectReceipt(tx: any, parsed: z.infer<typeof directR
   });
 
   const docKindLabel = paymentShortDocLabel(parsed.receiptType);
-  await pushNotification(tx, {
-    roleCode: REVENUE_APPROVER_ROLE,
-    category: 'APPROVAL_REQUIRED',
-    title: `${docKindLabel} ${payment.receiptNumber}`,
-    message: compactParts([
-      `Diajukan ${shortActorName(req.user!.fullName)}`,
-      shortUnitCode(unit.code),
-      parsed.payerName.trim(),
-      formatIdrCompact(grossStr),
-    ]),
-    severity: 'INFO',
-    targetUrl: paymentTabUrl(parsed.receiptType, 'PENDING_APPROVAL'),
-    entityType: 'Payment',
-    entityId: payment.id,
-  });
+  if (!customerIncomplete) {
+    await pushNotification(tx, {
+      roleCode: REVENUE_APPROVER_ROLE,
+      category: 'APPROVAL_REQUIRED',
+      title: `${docKindLabel} ${payment.receiptNumber}`,
+      message: compactParts([
+        `Diajukan ${shortActorName(req.user!.fullName)}`,
+        shortUnitCode(unit.code),
+        parsed.payerName.trim(),
+        formatIdrCompact(grossStr),
+      ]),
+      severity: 'INFO',
+      targetUrl: paymentTabUrl(parsed.receiptType, 'PENDING_APPROVAL'),
+      entityType: 'Payment',
+      entityId: payment.id,
+    });
+  }
 
   await recordAuditLog(
     {
@@ -2033,7 +2076,7 @@ penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:
     const parsed = schema.parse(req.body || {});
     const existing = await prisma.payment.findUnique({
       where: { id: req.params.id },
-      include: { businessUnit: true, bankAccount: true },
+      include: { businessUnit: true, bankAccount: true, customer: true, customerInvoice: { include: { customer: true } } },
     });
     if (!existing) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Data Buku Harian tidak ditemukan.');
     enforceUnitScope(req.user, existing.businessUnitId);
@@ -2089,7 +2132,11 @@ penerimaanRouter.post('/payments/:id/issue-receipt', requirePermission('payment:
         include: { businessUnit: true, bankAccount: true },
       });
 
-      if (row.approvalStatus === 'PENDING_APPROVAL') {
+      const customerIncomplete =
+        Boolean(existing.customerDataPending) ||
+        existing.customer?.dataComplete === false ||
+        existing.customerInvoice?.customer?.dataComplete === false;
+      if (row.approvalStatus === 'PENDING_APPROVAL' && !customerIncomplete) {
         const docLabel = paymentShortDocLabel(receiptType);
         await pushNotification(tx, {
           roleCode: REVENUE_APPROVER_ROLE,
@@ -2168,7 +2215,10 @@ penerimaanRouter.patch('/payments/:id/tax-meta', async (req, res, next) => {
       notes: z.string().nullable().optional(),
     });
     const parsed = schema.parse(req.body);
-    const existing = await prisma.payment.findUnique({ where: { id: req.params.id } });
+    const existing = await prisma.payment.findUnique({
+      where: { id: req.params.id },
+      include: { customer: true, customerInvoice: { include: { customer: true } } },
+    });
     if (!existing) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Data penerimaan tidak ditemukan.');
 
     const updated = await prisma.payment.update({
@@ -2200,6 +2250,7 @@ penerimaanRouter.post('/payments/:id/approve', requirePermission('payment:approv
       include: {
         businessUnit: true,
         bankAccount: true,
+        customer: true,
         customerInvoice: { include: { customer: true, businessUnit: true } },
       },
     });
@@ -2216,6 +2267,13 @@ penerimaanRouter.post('/payments/:id/approve', requirePermission('payment:approv
     }
     if (payment.approvalStatus !== 'PENDING_APPROVAL') {
       throw new AppError(409, 'INVALID_APPROVAL_STATE', `Dokumen ${payment.receiptNumber} berstatus ${payment.approvalStatus}. Ajukan ulang terlebih dahulu sebelum disetujui.`);
+    }
+    if (payment.customerDataPending || payment.customer?.dataComplete === false || payment.customerInvoice?.customer?.dataComplete === false) {
+      throw new AppError(
+        409,
+        'CUSTOMER_DATA_INCOMPLETE',
+        'Data pelanggan belum lengkap. Lengkapi data pelanggan terlebih dahulu sebelum dokumen disetujui Bendahara.'
+      );
     }
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -2512,11 +2570,18 @@ penerimaanRouter.post('/payments/:id/remind', async (req, res, next) => {
     }
     const payment = await prisma.payment.findUnique({
       where: { id: req.params.id },
-      include: { businessUnit: true },
+      include: { businessUnit: true, customer: true, customerInvoice: { include: { customer: true } } },
     });
     if (!payment) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Data penerimaan tidak ditemukan.');
     if (payment.approvalStatus !== 'PENDING_APPROVAL') {
       throw new AppError(409, 'NOT_PENDING_APPROVAL', `Dokumen ${payment.receiptNumber} tidak sedang menunggu persetujuan.`);
+    }
+    if (payment.customerDataPending || payment.customer?.dataComplete === false || payment.customerInvoice?.customer?.dataComplete === false) {
+      throw new AppError(
+        409,
+        'CUSTOMER_DATA_INCOMPLETE',
+        'Data pelanggan belum lengkap. Lengkapi data pelanggan dulu supaya dokumen diserahkan ke Bendahara.'
+      );
     }
     if (payment.lastRemindedAt) {
       const elapsed = Date.now() - payment.lastRemindedAt.getTime();
@@ -2596,7 +2661,10 @@ penerimaanRouter.post('/payments/:id/resubmit', requirePermission('payment:creat
       notes: z.string().nullable().optional(),
     });
     const parsed = schema.parse(req.body || {});
-    const existing = await prisma.payment.findUnique({ where: { id: req.params.id } });
+    const existing = await prisma.payment.findUnique({
+      where: { id: req.params.id },
+      include: { customer: true, customerInvoice: { include: { customer: true } } },
+    });
     if (!existing) throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Data penerimaan tidak ditemukan.');
     if (existing.approvalStatus !== 'REJECTED') {
       throw new AppError(409, 'NOT_REJECTED', 'Hanya transaksi berstatus Perlu Revisi yang dapat diajukan ulang.');
@@ -2652,21 +2720,27 @@ penerimaanRouter.post('/payments/:id/resubmit', requirePermission('payment:creat
       });
 
       const docLabel = paymentShortDocLabel(existing.receiptType);
-      await pushNotification(tx, {
-        roleCode: REVENUE_APPROVER_ROLE,
-        category: 'APPROVAL_RESUBMIT',
-        title: `${docLabel} ${existing.receiptNumber}`,
-        message: compactParts([
-          `Diajukan ulang ${shortActorName(req.user!.fullName)}`,
-          nextPay.payerName || 'Pelanggan',
-          formatIdrCompact(nextPay.grossAmount),
-        ]),
-        severity: 'INFO',
-        targetUrl: paymentTabUrl(existing.receiptType, 'PENDING_APPROVAL'),
-        entityType: 'Payment',
-        entityId: existing.id,
-        supersedePending: true,
-      });
+      const customerIncomplete =
+        Boolean(existing.customerDataPending) ||
+        existing.customer?.dataComplete === false ||
+        existing.customerInvoice?.customer?.dataComplete === false;
+      if (!customerIncomplete) {
+        await pushNotification(tx, {
+          roleCode: REVENUE_APPROVER_ROLE,
+          category: 'APPROVAL_RESUBMIT',
+          title: `${docLabel} ${existing.receiptNumber}`,
+          message: compactParts([
+            `Diajukan ulang ${shortActorName(req.user!.fullName)}`,
+            nextPay.payerName || 'Pelanggan',
+            formatIdrCompact(nextPay.grossAmount),
+          ]),
+          severity: 'INFO',
+          targetUrl: paymentTabUrl(existing.receiptType, 'PENDING_APPROVAL'),
+          entityType: 'Payment',
+          entityId: existing.id,
+          supersedePending: true,
+        });
+      }
 
       await recordAuditLog(
         {
@@ -2875,6 +2949,23 @@ penerimaanRouter.get('/payments/:id/proof', requirePermission('revenue:view'), a
 // ============================================================================
 // 6. SHARED HELPER FOR BUKU HARIAN & PERINCIAN PAJAK + BKU + SURAT PENARIKAN
 // ============================================================================
+/**
+ * Semua jenis jurnal yang dibuat alur Pendapatan, untuk Pembukuan > Jurnal Umum.
+ * Pelunasan invoice dari Buku Harian, penyesuaian selisih rekonsiliasi, pembatalan, dan refund
+ * ikut ditampilkan supaya Jurnal Umum sama dengan yang masuk Buku Besar.
+ */
+const REVENUE_JOURNAL_SOURCE_TYPES = [
+  'CUSTOMER_INVOICE',
+  'CUSTOMER_INVOICE_VOID',
+  'PAYMENT',
+  'PAYMENT_VOID',
+  'DIRECT_RECEIPT',
+  'DAILY_REVENUE_SETTLEMENT',
+  'DAILY_REVENUE_RECON_ADJ',
+  'CASH_DEPOSIT',
+  'REFUND',
+] as const;
+
 async function loadMonthlyBukuHarianData(params: {
   month?: string;
   businessUnitId?: string;
@@ -3131,6 +3222,31 @@ async function loadMonthlyBukuHarianData(params: {
       invoicePreviousPaidAmount: number;
       invoicePaymentHistory: typeof invoicePaymentHistory;
       invoiceBalanceAfter: number;
+      invoiceTaxBreakdown: {
+        taxScheme: string;
+        brutoDocumentAmount: number;
+        nilaiJual: number;
+        dppPb1: number;
+        dppPpn: number;
+        dppPph: number;
+        ppnAmount: number;
+        pph42Amount: number;
+        pph23Amount: number;
+        pph23Rate15Amount: number;
+        pph21Amount: number;
+        pb1Amount: number;
+        taxWithheldByCustomer: boolean;
+      } | null;
+      invoiceLines: Array<{
+        id: string;
+        description: string;
+        quantity: number;
+        quantityUnit: string | null;
+        duration: number;
+        durationUnit: string | null;
+        unitPrice: number;
+        lineTotal: number;
+      }>;
       refundBankName: string;
       refundAccountNumber: string;
       refundAccountHolder: string;
@@ -3236,6 +3352,37 @@ async function loadMonthlyBukuHarianData(params: {
       invoicePreviousPaidAmount,
       invoicePaymentHistory,
       invoiceBalanceAfter,
+      invoiceTaxBreakdown: inv
+        ? {
+            taxScheme: normalizeTaxScheme(inv.taxScheme),
+            brutoDocumentAmount:
+              Number(inv.nilaiJual) + Number(inv.ppnAmount) + Number(inv.pb1Amount) + Number(inv.roundingAmount || 0) ||
+              Number(inv.totalAmount),
+            nilaiJual: Number(inv.nilaiJual),
+            dppPb1: Number(inv.dppPb1),
+            dppPpn: Number(inv.dppPpn),
+            dppPph: Number(inv.dppPph),
+            ppnAmount: Number(inv.ppnAmount),
+            pph42Amount: Number(inv.pph42Amount),
+            pph23Amount: Number(inv.pph23Amount),
+            pph23Rate15Amount: Number(inv.pph23Rate15Amount || 0),
+            pph21Amount: Number(inv.pph21Amount || 0),
+            pb1Amount: Number(inv.pb1Amount),
+            taxWithheldByCustomer: Boolean(inv.taxWithheldByCustomer),
+          }
+        : null,
+      invoiceLines: inv
+        ? (inv.lines || []).map((l) => ({
+            id: l.id,
+            description: l.description,
+            quantity: Number(l.quantity),
+            quantityUnit: l.quantityUnit || null,
+            duration: Number(l.duration || 1),
+            durationUnit: l.durationUnit || null,
+            unitPrice: Number(l.unitPrice),
+            lineTotal: Number(l.lineTotal),
+          }))
+        : [],
       invoiceBalanceDue: inv ? Number(inv.balanceDue) : 0,
       isReconciled,
       reconciliationStatus: isReconciled ? 'RECONCILED' : 'UNRECONCILED',
@@ -3244,10 +3391,12 @@ async function loadMonthlyBukuHarianData(params: {
       reconciledImportNumber: reconLine?.statementImport?.importNumber || null,
       reconciledImportFinalized: reconLine?.statementImport?.status === 'FINALIZED',
       status: p.status,
-      // Lengkapi Data Pelanggan: pelanggan Bisnis baru di invoice belum dilengkapi Staf Unit.
-      customerDataPending: Boolean(p.customerDataPending),
+      // Lengkapi Data Pelanggan: pelanggan Bisnis baru belum dilengkapi Staf Unit.
+      customerDataPending:
+        Boolean(p.customerDataPending) ||
+        (p.approvalStatus === 'PENDING_APPROVAL' && (p.customer?.dataComplete === false || inv?.customer?.dataComplete === false)),
       isAdhoc: Boolean(p.isAdhoc),
-      invoiceCustomerId: inv?.customerId || null,
+      invoiceCustomerId: inv?.customerId || p.customerId || null,
       // Item jadwal invoice yang dibayar catatan ini (DP / Termin ke-n / Pelunasan).
       invoiceInstallmentId: p.invoiceInstallmentId || null,
       installmentLabel: p.invoiceInstallment ? stageLabel(p.invoiceInstallment.stage, p.invoiceInstallment.terminNo) : null,
@@ -3460,14 +3609,14 @@ async function loadMonthlyBukuHarianData(params: {
     const jWhere: any = {
       status: 'POSTED',
       entryDate: { gte: start, lt: end },
-      sourceType: { in: ['CUSTOMER_INVOICE', 'CUSTOMER_INVOICE_VOID', 'PAYMENT', 'DIRECT_RECEIPT', 'CASH_DEPOSIT'] },
+      sourceType: { in: [...REVENUE_JOURNAL_SOURCE_TYPES] },
     };
     if (scopedUnitId) jWhere.businessUnitId = scopedUnitId;
     const jList = await prisma.journalEntry.findMany({
       where: jWhere,
       include: { businessUnit: true, lines: true },
       orderBy: [{ entryDate: 'desc' }, { createdAt: 'desc' }],
-      take: 150,
+      take: 500,
     });
     journals = jList.map((j) => ({
       id: j.id,
