@@ -1215,7 +1215,14 @@ onMounted(async () => {
             <tr v-for="l in invDetail.lines || []" :key="l.id">
               <td>{{ l.description }}</td>
               <td class="num">{{ Number(l.quantity) }}</td>
-              <td class="num">{{ Number(l.duration || 1) !== 1 ? `${Number(l.duration)} × ` : '' }}{{ l.durationUnit || '-' }}</td>
+              <td class="num">
+                <template v-if="l.quantityUnit">
+                  {{ l.quantityUnit }}<template v-if="Number(l.duration || 1) !== 1 || l.durationUnit"> &times; {{ Number(l.duration || 1) }} {{ l.durationUnit || '' }}</template>
+                </template>
+                <template v-else>
+                  {{ Number(l.duration || 1) !== 1 ? `${Number(l.duration)} × ` : '' }}{{ l.durationUnit || '-' }}
+                </template>
+              </td>
               <td class="num">{{ idr(l.unitPrice) }}</td>
               <td class="num">{{ idr(l.lineTotal) }}</td>
             </tr>

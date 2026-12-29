@@ -973,6 +973,7 @@ model CustomerInvoiceLine {
   customerInvoice   CustomerInvoice @relation(fields: [customerInvoiceId], references: [id], onDelete: Cascade)
   description       String
   quantity          Decimal         @db.Decimal(12, 2)
+  quantityUnit      String?
   duration          Decimal         @default(1) @db.Decimal(12, 2)
   durationUnit      String?
   unitPrice         Decimal         @db.Decimal(18, 2)

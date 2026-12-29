@@ -123,7 +123,7 @@ export async function buildStaffDashboard(req: Request) {
         totalAmount: true,
         balanceDue: true,
         taxCollectorProfile: true,
-        customer: { select: { name: true } },
+        customer: { select: { id: true, name: true, dataComplete: true } },
         installments: true,
         payments: {
           where: { revenueType: { not: null } },
@@ -223,7 +223,13 @@ export async function buildStaffDashboard(req: Request) {
     if (i.approvalStatus === 'REJECTED') {
       push({ ...base, key: `inv-${i.id}`, type: 'INVOICE_REJECTED', label: 'Invoice dikembalikan', tone: 'bad', note: i.rejectionReason ? `Alasan: ${i.rejectionReason}` : 'Perbaiki invoice' }, parts.invRejected);
     } else if (i.approvalStatus === 'PENDING_APPROVAL') {
-      push({ ...base, key: `inv-${i.id}`, type: 'INVOICE_PENDING', label: 'Invoice di Bendahara', tone: 'info', note: 'Menunggu persetujuan Bendahara' }, parts.invPending);
+      if (i.customer?.dataComplete === false) {
+        const row = customersPending.get(i.customer.id) ?? { id: i.customer.id, name: i.customer.name, count: 0 };
+        row.count += 1;
+        customersPending.set(i.customer.id, row);
+      } else {
+        push({ ...base, key: `inv-${i.id}`, type: 'INVOICE_PENDING', label: 'Invoice di Bendahara', tone: 'info', note: 'Menunggu persetujuan Bendahara' }, parts.invPending);
+      }
     }
   }
   // Jadwal pembayaran invoice Eksternal yang belum dibayar: lewat jatuh tempo atau jatuh tempo dalam 7 hari.

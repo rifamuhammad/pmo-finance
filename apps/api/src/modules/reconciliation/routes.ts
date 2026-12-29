@@ -8,7 +8,7 @@ import { recordAuditLog } from '../../shared/audit.js';
 import { pushNotification, shortActorName, compactParts } from '../../shared/notifications.js';
 import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
 import { blockGrantsBlockingFinalize, blockGrantsForLine, findOpenBlockGrants } from '../blockgrant/monthlyGuard.js';
-import { threeWayRouter, autoMatchDailyRevenueLines } from './three-way.js';
+import { threeWayRouter, autoMatchDailyRevenueLines, threeWayForPayment } from './three-way.js';
 
 export const reconciliationRouter = Router();
 
@@ -1398,13 +1398,13 @@ reconciliationRouter.post('/lines/:id/match', requirePermission('reconciliation:
     }
 
     if (line.matchedEntityType === 'PaymentSourceLine' || parsed.matchedEntityType === 'PaymentSourceLine') {
-      // FIN-32: pasangan mutasi dan sumber bayar pendapatan harian diatur lewat rekonsiliasi tiga sumber.
-      throw new AppError(409, 'USE_THREE_WAY_RECONCILIATION', 'Mutasi ini dicocokkan ke pendapatan harian. Ubah lewat Rekonsiliasi Tiga Sumber.');
+      // FIN-32: pasangan mutasi dan sumber bayar pendapatan harian diatur lewat Verifikasi Pendapatan (tiga sumber).
+      throw new AppError(409, 'USE_THREE_WAY_RECONCILIATION', 'Mutasi ini dicocokkan ke pendapatan harian. Ubah lewat menu Verifikasi Pendapatan.');
     }
 
     if (bankAccountDomain(line.bankAccount) === 'PENERIMAAN' && parsed.matchStatus === 'MATCHED') {
-      // Rekening Penerimaan: menu Mutasi Bank hanya untuk Exception dan Perlu Dicek.
-      throw new AppError(409, 'USE_THREE_WAY_RECONCILIATION', 'Pasangkan mutasi ke Buku Harian lewat menu Rekonsiliasi Pendapatan.');
+      // Rekening Penerimaan: menu Rekonsiliasi Pendapatan hanya untuk Exception dan Perlu Dicek.
+      throw new AppError(409, 'USE_THREE_WAY_RECONCILIATION', 'Pasangkan mutasi ke Buku Harian lewat menu Verifikasi Pendapatan.');
     }
 
     if (parsed.matchStatus === 'EXCEPTION' && (!parsed.exceptionNote || parsed.exceptionNote.trim().length < 4)) {
@@ -1605,6 +1605,102 @@ reconciliationRouter.post('/imports/:id/finalize', requirePermission('reconcilia
     });
 
     res.json({ success: true, data: updated, meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Detail pencocokan satu baris mutasi bank (untuk modal Detail Pencocokan di menu Rekonsiliasi Pendapatan)
+reconciliationRouter.get('/lines/:id/detail', requirePermission('reconciliation:view'), async (req, res, next) => {
+  try {
+    const line = await prisma.bankStatementLine.findUnique({
+      where: { id: req.params.id },
+      include: {
+        bankAccount: { select: { id: true, code: true, bankName: true, accountNumberMasked: true, domain: true } },
+        statementImport: { select: { id: true, importNumber: true, periodLabel: true, fileName: true, status: true } },
+      },
+    });
+    if (!line) throw new AppError(404, 'LINE_NOT_FOUND', 'Baris mutasi bank tidak ditemukan.');
+
+    let threeWay: Awaited<ReturnType<typeof threeWayForPayment>> | null = null;
+    let sourceLine: { id: string; source: string; amount: string; mdrFeeAmount: string | null } | null = null;
+    let payment: {
+      id: string;
+      receiptNumber: string;
+      paymentDate: string;
+      payerName: string | null;
+      activityTitle: string | null;
+      rincianLabel: string | null;
+      grossAmount: string;
+      businessUnitCode: string | null;
+      invoiceDocNumber: string | null;
+      approvalStatus: string;
+    } | null = null;
+
+    if (line.matchedEntityType === 'PaymentSourceLine' && line.matchedEntityId) {
+      const sl = await prisma.paymentSourceLine.findUnique({
+        where: { id: line.matchedEntityId },
+        select: { id: true, paymentId: true, source: true, amount: true, mdrFeeAmount: true },
+      });
+      if (sl) {
+        sourceLine = {
+          id: sl.id,
+          source: sl.source,
+          amount: fromCents(toCents(sl.amount)),
+          mdrFeeAmount: sl.mdrFeeAmount ? fromCents(toCents(sl.mdrFeeAmount)) : null,
+        };
+        threeWay = await threeWayForPayment(prisma, sl.paymentId);
+      }
+    } else if (line.matchedEntityType === 'Payment' && line.matchedEntityId) {
+      const p = await prisma.payment.findUnique({
+        where: { id: line.matchedEntityId },
+        include: {
+          businessUnit: { select: { code: true } },
+          customerInvoice: { select: { docNumber: true } },
+        },
+      });
+      if (p) {
+        payment = {
+          id: p.id,
+          receiptNumber: p.receiptNumber,
+          paymentDate: p.paymentDate.toISOString().slice(0, 10),
+          payerName: p.payerName,
+          activityTitle: p.activityTitle,
+          rincianLabel: p.rincianLabel,
+          grossAmount: fromCents(toCents(p.grossAmount)),
+          businessUnitCode: p.businessUnit?.code ?? null,
+          invoiceDocNumber: p.customerInvoice?.docNumber ?? null,
+          approvalStatus: p.approvalStatus,
+        };
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        line: {
+          id: line.id,
+          transactionDate: line.transactionDate.toISOString().slice(0, 10),
+          referenceNo: line.referenceNo,
+          description: line.description,
+          direction: line.direction,
+          amount: Number(line.amount),
+          matchStatus: line.matchStatus,
+          matchedEntityType: line.matchedEntityType,
+          matchedEntityId: line.matchedEntityId,
+          matchedDocNumber: line.matchedDocNumber,
+          exceptionNote: line.exceptionNote,
+          reconciledByName: line.reconciledByName,
+          reconciledAt: line.reconciledAt ? line.reconciledAt.toISOString() : null,
+          bankAccount: line.bankAccount,
+          statementImport: line.statementImport,
+        },
+        sourceLine,
+        threeWay,
+        payment,
+      },
+      meta: { requestId: req.requestId },
+    });
   } catch (err) {
     next(err);
   }
