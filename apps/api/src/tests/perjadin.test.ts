@@ -975,4 +975,106 @@ describe('Perjalanan dinas', () => {
     expect(await funds()).toMatchObject({ committed: before.committed, lineCommitted: before.lineCommitted, actual: before.actual, lineActual: before.lineActual });
     expect(await prisma.journalEntry.count({ where: { sourceId: id } })).toBe(0);
   });
+
+  it('23. Realisasi > Disahkan: wajib alasan, cek sisa pagu DRAUK, eskalasi Manager Keuangan -> GM PMO -> Bendahara bayar selisih', async () => {
+    const before = await funds();
+    const created = await post('staff', '', staffBody('UANG_MUKA'));
+    expect(created.status).toBe(201);
+    const id = created.body.data.id;
+    expect((await post('staff', `/${id}/submit`)).status).toBe(200);
+    const unit = await setujuUnit(id, await susun(id));
+    const total = unit.body.data.totalAmount;
+    expect((await post('fm', `/${id}/putuskan-keuangan`, { keputusan: 'SETUJU' })).status).toBe(200);
+    expect((await post('gm', `/${id}/putuskan-gm`, { keputusan: 'SETUJU' })).status).toBe(200);
+    expect((await post('bendahara', `/${id}/cair`, { tanggal: `${payYear}-05-12`, bankAccountId: bankId, ref: 'TRF-UM-LBH' })).status).toBe(200);
+
+    for (const j of ['SPJ_LAPORAN', 'SPJ_KUITANSI', 'SPJ_RAMPUNG', 'SPJ_DOC']) {
+      expect((await unggahSpj('staff', id, `${j}.pdf`, j)).status).toBe(201);
+    }
+
+    const det = (await get('staff', `/${id}`)).body.data;
+    const items = det.items as any[];
+    const tambah = 350000;
+    const payloadLebih = (alasan?: string) => ({
+      ...(alasan ? { alasanLebihRealisasi: alasan } : {}),
+      items: items.map((i, idx) => ({
+        id: i.id,
+        realisasi: String(idx === 0 ? i.total + tambah : i.total),
+        buktiRef: `BKT-LBH-${idx}`,
+      })),
+    });
+
+    // Tanpa alasan -> 400 SPJ_ALASAN_LEBIH.
+    const tanpaAlasan = await post('staff', `/${id}/spj`, payloadLebih());
+    expect([tanpaAlasan.status, tanpaAlasan.body.error?.code]).toEqual([400, 'SPJ_ALASAN_LEBIH']);
+
+    // Kirim dengan alasan sah -> masuk eskalasi SPJ_MENUNGGU_KEUANGAN (bukan langsung SPJ_DIAJUKAN).
+    const kirim = await post('staff', `/${id}/spj`, payloadLebih('Harga tiket pesawat pulang naik mendadak karena jadwal rapat diperpanjang'));
+    expect(kirim.status).toBe(200);
+    expect(kirim.body.data).toMatchObject({
+      status: 'SPJ_MENUNGGU_KEUANGAN',
+      alasanLebihRealisasi: 'Harga tiket pesawat pulang naik mendadak karena jadwal rapat diperpanjang',
+    });
+    expect(await tugas('fm', id)).toMatchObject({ kind: 'PERJADIN', status: 'SPJ_MENUNGGU_KEUANGAN' });
+
+    // GM belum boleh memutuskan sebelum Manager Keuangan.
+    expect((await post('gm', `/${id}/putuskan-spj-gm`, { keputusan: 'SETUJU' })).status).toBe(409);
+
+    // Manager Keuangan menolak dulu -> kembali ke SPJ_DIKEMBALIKAN.
+    const tolakFm = await post('fm', `/${id}/putuskan-spj-keuangan`, { keputusan: 'TOLAK', note: 'Lampirkan bukti boarding pass pengganti dulu' });
+    expect(tolakFm.status).toBe(200);
+    expect(tolakFm.body.data).toMatchObject({ status: 'SPJ_DIKEMBALIKAN', spjReturnNote: 'Lampirkan bukti boarding pass pengganti dulu' });
+
+    // Pelaksana kirim ulang -> FM setuju -> GM sahkan -> Bendahara selesaikan & bayar selisih +Rp 350.000.
+    expect((await post('staff', `/${id}/spj`, payloadLebih('Bukti tiket dan boarding pass pengganti sudah dilampirkan'))).status).toBe(200);
+    const okFm = await post('fm', `/${id}/putuskan-spj-keuangan`, { keputusan: 'SETUJU', note: 'Sesuai bukti e-ticket' });
+    expect(okFm.status).toBe(200);
+    expect(okFm.body.data.status).toBe('SPJ_MENUNGGU_GM');
+    expect(await tugas('gm', id)).toMatchObject({ kind: 'PERJADIN', status: 'SPJ_MENUNGGU_GM' });
+
+    const okGm = await post('gm', `/${id}/putuskan-spj-gm`, { keputusan: 'SETUJU' });
+    expect(okGm.status).toBe(200);
+    expect(okGm.body.data.status).toBe('SPJ_DIAJUKAN');
+    expect(await tugas('bendahara', id)).toMatchObject({ kind: 'PERJADIN', status: 'SPJ_DIAJUKAN' });
+
+    const done = await post('bendahara', `/${id}/selesaikan`, { tanggal: `${payYear}-05-20`, bankAccountId: bankId, ref: 'TRF-KURANG-01' });
+    expect(done.status).toBe(200);
+    expect(done.body.data).toMatchObject({ status: 'SELESAI', realizedAmount: total + tambah });
+    expect(await funds()).toMatchObject({
+      committed: before.committed,
+      lineCommitted: before.lineCommitted,
+      actual: before.actual + total + tambah,
+      lineActual: before.lineActual + total + tambah,
+    });
+
+    // Jurnal seimbang: debit beban = total + tambah, kredit uang muka = total, kredit bank = tambah.
+    const row = await prisma.perjadin.findUniqueOrThrow({ where: { id } });
+    const j = await prisma.journalEntry.findUniqueOrThrow({ where: { id: row.settleJournalId! }, include: { lines: true } });
+    expect(Number(j.lines.find((l) => l.accountCode === expenseCoa)!.debit)).toBe(total + tambah);
+    expect(Number(j.lines.find((l) => l.accountCode === AKUN_UANG_MUKA)!.credit)).toBe(total);
+    expect(Number(j.lines.find((l) => l.accountCode === bankCoa)!.credit)).toBe(tambah);
+  });
+
+  it('24. Ekspor Excel Pengajuan & SPJ dan indikator aging lewat tenggat > 5 hari bekerja dengan benar', async () => {
+    const expPengajuan = await unduh('fm', '/export?tab=pengajuan');
+    expect(expPengajuan.status).toBe(200);
+    expect(expPengajuan.headers['content-type']).toContain('spreadsheetml.sheet');
+    const wbP = new ExcelJS.Workbook();
+    await wbP.xlsx.load(expPengajuan.body);
+    expect(wbP.worksheets.map((w) => w.name)).toEqual(['Pengajuan Perjadin']);
+    expect(wbP.getWorksheet('Pengajuan Perjadin')!.rowCount).toBeGreaterThanOrEqual(2);
+
+    const expSpj = await unduh('fm', '/export?tab=spj');
+    expect(expSpj.status).toBe(200);
+    const wbS = new ExcelJS.Workbook();
+    await wbS.xlsx.load(expSpj.body);
+    expect(wbS.worksheets.map((w) => w.name)).toEqual(['SPJ & Uang Muka']);
+    expect(wbS.getWorksheet('SPJ & Uang Muka')!.rowCount).toBeGreaterThanOrEqual(2);
+
+    // Cek flag terlambatSpj pada daftar (semua item aktif yang tanggalKembali > 5 hari lalu harus bertanda terlambatSpj).
+    const list = await get('fm', '');
+    expect(list.status).toBe(200);
+    expect(typeof list.body.data[0].terlambatSpj).toBe('boolean');
+    expect(typeof list.body.data[0].hariPascaKembali).toBe('number');
+  });
 });

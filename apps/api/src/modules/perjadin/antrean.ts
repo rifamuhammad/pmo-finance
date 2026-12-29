@@ -31,6 +31,8 @@ const STATUS_TUGAS: string[] = [
   PJ.MENUNGGU_PENCAIRAN,
   PJ.BERJALAN,
   PJ.SPJ_DIKEMBALIKAN,
+  PJ.SPJ_MENUNGGU_KEUANGAN,
+  PJ.SPJ_MENUNGGU_GM,
   PJ.SPJ_DIAJUKAN,
 ];
 
@@ -44,6 +46,8 @@ function tugasUntuk(pj: Baris, user: User, hariIni: string): string | null {
   if (a.canFmDecide) return 'Periksa sebagai Manager Keuangan';
   if (a.canGmDecide) return 'Sahkan sebagai GM PMO';
   if (a.canCair) return pj.caraBayar === 'UANG_MUKA' ? 'Catat uang muka' : 'Catat talangan';
+  if (a.canSpjFmDecide) return 'Periksa kelebihan biaya SPJ (Manager Keuangan)';
+  if (a.canSpjGmDecide) return 'Sahkan kelebihan biaya SPJ (GM PMO)';
   if (a.canSettle) return 'Cek SPJ, lalu selesaikan';
   if (a.canSpj && pj.status === PJ.SPJ_DIKEMBALIKAN) return 'Lengkapi SPJ sesuai catatan Bendahara';
   // SPJ baru jadi tugas setelah pelaksana pulang.

@@ -110,7 +110,10 @@ interface Perjadin {
   advanceRef: string | null;
   advancePaidAt: string | null;
   spjReport: string | null;
+  alasanLebihRealisasi?: string | null;
   spjReturnNote: string | null;
+  hariPascaKembali?: number;
+  terlambatSpj?: boolean;
   settleRef: string | null;
   settledAt: string | null;
   cancelNote?: string | null;
@@ -136,6 +139,8 @@ interface Perjadin {
     canGmDecide: boolean;
     canCair: boolean;
     canSpj: boolean;
+    canSpjFmDecide: boolean;
+    canSpjGmDecide: boolean;
     canSettle: boolean;
     /** GM PMO mengisi atau mengganti nomor surat setelah disahkan. */
     canNomorSurat: boolean;
@@ -182,13 +187,15 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   MENUNGGU_GM: { label: 'Menunggu GM PMO', tone: 'tone-warn' },
   MENUNGGU_PENCAIRAN: { label: 'Menunggu Pencairan', tone: 'tone-warn' },
   BERJALAN: { label: 'Berjalan', tone: 'tone-info' },
+  SPJ_MENUNGGU_KEUANGAN: { label: 'Kelebihan SPJ · Keuangan', tone: 'tone-warn' },
+  SPJ_MENUNGGU_GM: { label: 'Kelebihan SPJ · GM PMO', tone: 'tone-warn' },
   SPJ_DIAJUKAN: { label: 'SPJ Diajukan', tone: 'tone-warn' },
   SPJ_DIKEMBALIKAN: { label: 'SPJ Dikembalikan', tone: 'tone-info' },
   SELESAI: { label: 'Selesai', tone: 'tone-ok' },
   DITOLAK: { label: 'Ditolak', tone: 'tone-bad' },
   DIBATALKAN: { label: 'Dibatalkan', tone: 'tone-bad' },
 };
-interface Filter { key: string; label: string; statuses: string[] }
+interface Filter { key: string; label: string; statuses: string[]; match?: (r: Perjadin) => boolean }
 /** Menu Pengajuan: dari draf sampai dicairkan Bendahara. */
 const FILTERS: Filter[] = [
   { key: 'all', label: 'Semua', statuses: [] },
@@ -201,7 +208,8 @@ const FILTERS: Filter[] = [
 const FILTERS_SPJ: Filter[] = [
   { key: 'all', label: 'Semua', statuses: [] },
   { key: 'belum', label: 'Belum SPJ', statuses: ['BERJALAN', 'SPJ_DIKEMBALIKAN'] },
-  { key: 'cek', label: 'Menunggu Dicek', statuses: ['SPJ_DIAJUKAN'] },
+  { key: 'telat', label: 'Lewat Tenggat', statuses: [], match: (r) => Boolean(r.terlambatSpj) },
+  { key: 'cek', label: 'Menunggu Dicek', statuses: ['SPJ_MENUNGGU_KEUANGAN', 'SPJ_MENUNGGU_GM', 'SPJ_DIAJUKAN'] },
   { key: 'done', label: 'Selesai', statuses: ['SELESAI'] },
   { key: 'batal', label: 'Dibatalkan', statuses: ['DIBATALKAN'] },
 ];
@@ -234,7 +242,7 @@ const mode = computed<'daftar' | 'spj' | 'form' | 'detail'>(() => {
 });
 const ruteId = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''));
 /** Sudah dicairkan: perjalanan pindah dari menu Pengajuan ke menu SPJ (sama dengan diFaseSpj di API). */
-const FASE_SPJ = ['BERJALAN', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'];
+const FASE_SPJ = ['BERJALAN', 'SPJ_MENUNGGU_KEUANGAN', 'SPJ_MENUNGGU_GM', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'];
 const diSpj = (status: string, advancePaidAt?: string | null) => FASE_SPJ.includes(status) || (status === 'DIBATALKAN' && Boolean(advancePaidAt));
 const ruteDetailUntuk = (status: string, advancePaidAt?: string | null) => (diSpj(status, advancePaidAt) ? RUTE.spjDetail : RUTE.detail);
 /** Detail yang sedang dibuka milik menu SPJ. Sebelum datanya ada, ikuti alamatnya. */
@@ -258,7 +266,7 @@ function bukaPengajuanBaru() {
 const LAMPIRAN_PENDUKUNG = [{ value: 'PENDUKUNG', label: 'Dokumen pendukung' }];
 const LAMPIRAN_BUKTI = [{ value: 'BUKTI_TRANSFER', label: 'Bukti transfer' }];
 /** Surat tugas dan rincian biaya bisa dibuka semua yang membuka perjadin, setelah disahkan GM PMO. */
-const STATUS_SURAT = ['MENUNGGU_PENCAIRAN', 'BERJALAN', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'];
+const STATUS_SURAT = ['MENUNGGU_PENCAIRAN', 'BERJALAN', 'SPJ_MENUNGGU_KEUANGAN', 'SPJ_MENUNGGU_GM', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'];
 const suratSiap = (p: Perjadin) => !p.biayaTersembunyi && STATUS_SURAT.includes(p.status);
 const tampilSurat = computed(() => Boolean(detail.value && suratSiap(detail.value)));
 /** Popup dokumen PDF, dibuka dari ikon PDF di daftar maupun tombol di halaman detail. */
@@ -296,7 +304,9 @@ function buatDaftar(sumber: () => Perjadin[], filters: Filter[]) {
   const pageSize = ref(15);
   const cocok = (r: Perjadin, key: string) => {
     const f = filters.find((x) => x.key === key);
-    return !f || f.statuses.length === 0 || f.statuses.includes(r.status);
+    if (!f) return true;
+    if (f.match) return f.match(r);
+    return f.statuses.length === 0 || f.statuses.includes(r.status);
   };
   const filtered = computed(() => {
     const q = cari.value.trim().toLowerCase();
@@ -338,15 +348,30 @@ const realisasiOf = (r: Perjadin) => (r.status === 'SELESAI' ? r.realizedAmount 
 const kpiSpj = computed(() => {
   const all = rowsSpj.value;
   const belum = all.filter((r) => r.status === 'BERJALAN' || r.status === 'SPJ_DIKEMBALIKAN');
-  const cek = all.filter((r) => r.status === 'SPJ_DIAJUKAN');
+  const telat = belum.filter((r) => r.terlambatSpj).length;
+  const cek = all.filter((r) => ['SPJ_MENUNGGU_KEUANGAN', 'SPJ_MENUNGGU_GM', 'SPJ_DIAJUKAN'].includes(r.status));
   const done = all.filter((r) => r.status === 'SELESAI');
   return {
-    saya: all.filter((r) => r.actions.canSpj || r.actions.canSettle).length,
-    belum: { count: belum.length, uangMuka: belum.reduce((t, r) => t + r.advanceAmount, 0) },
+    saya: all.filter((r) => r.actions.canSpj || r.actions.canSpjFmDecide || r.actions.canSpjGmDecide || r.actions.canSettle).length,
+    belum: { count: belum.length, telat, uangMuka: belum.reduce((t, r) => t + r.advanceAmount, 0) },
     cek: { count: cek.length, amount: cek.reduce((t, r) => t + realisasiOf(r), 0) },
     done: { count: done.length, amount: done.reduce((t, r) => t + r.realizedAmount, 0) },
   };
 });
+const exportBusy = ref(false);
+async function eksporExcel(tab: 'pengajuan' | 'spj') {
+  if (exportBusy.value) return;
+  exportBusy.value = true;
+  errorMsg.value = '';
+  try {
+    const name = tab === 'pengajuan' ? 'Rekap Pengajuan Perjadin.xlsx' : 'Rekap SPJ Perjadin.xlsx';
+    await downloadApiBlob(`/perjadin/export?tab=${tab}`, name);
+  } catch (err) {
+    errorMsg.value = errMsg(err, 'Gagal mengekspor Excel.');
+  } finally {
+    exportBusy.value = false;
+  }
+}
 /** "pulang 3 hari lalu" untuk SPJ yang belum selesai. Uang muka yang belum di-SPJ-kan perlu dipantau umurnya (Pertor 310). */
 function keteranganKembali(r: Perjadin) {
   if (r.status === 'SELESAI') return r.settledAt ? `selesai ${formatDate(r.settledAt)}` : 'selesai';
@@ -443,7 +468,7 @@ const dokumenAwalId = ref<string | null>(null);
 // Dokumen SPJ di kartu SPJ halaman detail, diunggah saat SPJ dikirim.
 const dokSpj = ref<InstanceType<typeof DokumenSpj> | null>(null);
 /** Dokumen SPJ untuk dilihat: sesudah SPJ pernah dikirim, oleh yang tidak sedang mengisinya. */
-const lihatDokSpj = computed(() => Boolean(detail.value && ['SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'].includes(detail.value.status) && !detail.value.actions.canSpj));
+const lihatDokSpj = computed(() => Boolean(detail.value && ['SPJ_MENUNGGU_KEUANGAN', 'SPJ_MENUNGGU_GM', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'].includes(detail.value.status) && !detail.value.actions.canSpj));
 
 /** Ringkasan di samping form: terisi sambil pengguna mengisi. */
 const ringkasan = computed(() => {
@@ -833,6 +858,7 @@ const revisiOn = ref(false);
 const revisi = ref<Record<string, { volume: number; hargaSatuan: number; hapus: boolean }>>({});
 const revisiAlasan = ref('');
 const spj = ref<{ items: Record<string, { realisasi: number; buktiRef: string }> }>({ items: {} });
+const spjAlasan = ref('');
 const bayar = ref({ bankAccountId: '', tanggal: '', ref: '' });
 /** Nomor surat tugas yang diketik GM PMO, saat mengesahkan atau menyusul. */
 const nomorSurat = ref('');
@@ -840,6 +866,7 @@ const nomorSurat = ref('');
 const nomorDipakai = ref<{ nilai: string; pesan: string } | null>(null);
 
 const canDecide = computed(() => Boolean(detail.value && (detail.value.actions.canUnitDecide || detail.value.actions.canFmDecide || detail.value.actions.canGmDecide)));
+const canSpjDecide = computed(() => Boolean(detail.value && (detail.value.actions.canSpjFmDecide || detail.value.actions.canSpjGmDecide)));
 const canSusun = computed(() => Boolean(detail.value?.actions.canUnitDecide));
 const pesertaItems = (p: Perjadin, pesertaId: string) => p.items.filter((i) => i.pesertaId === pesertaId);
 const itemTotal = (i: { volume: number; hargaSatuan: number }) => Math.round((Number(i.volume) || 0) * (Number(i.hargaSatuan) || 0) * 100) / 100;
@@ -857,6 +884,18 @@ const revisiBerubah = computed(() =>
   )
 );
 const spjSum = computed(() => Object.values(spj.value.items).reduce((s, i) => s + (Number(i.realisasi) || 0), 0));
+const adaLebihRealisasi = computed(() => {
+  const p = detail.value;
+  if (!p) return false;
+  return p.items.some((i) => Number(spj.value.items[i.id]?.realisasi ?? 0) > i.total) || spjSum.value > (p.totalAmount ?? 0);
+});
+const spjMelebihiTersimpan = computed(() => {
+  const p = detail.value;
+  if (!p || p.actions.canSpj) return false;
+  const r = totalRealisasiTampil.value;
+  if (r === null) return false;
+  return p.items.some((i) => (i.realisasi ?? 0) > i.total) || r > (p.totalAmount ?? 0);
+});
 // Isi nomor surat bukan langkah alur, jadi tombol Tutup tetap muncul untuk GM PMO.
 const hasAction = computed(() => (detail.value ? Object.entries(detail.value.actions).some(([k, v]) => k !== 'canNomorSurat' && v) : false));
 
@@ -1132,6 +1171,7 @@ function resetDetailState(p: Perjadin) {
   spj.value = {
     items: Object.fromEntries(p.items.map((i) => [i.id, { realisasi: i.realisasi ?? i.total, buktiRef: i.buktiRef ?? '' }])),
   };
+  spjAlasan.value = p.alasanLebihRealisasi ?? p.spjReport ?? '';
   const b = p.bendahara;
   bayar.value = { bankAccountId: b?.accounts.length === 1 ? b.accounts[0].id : '', tanggal: b?.today ?? '', ref: '' };
   nomorSurat.value = p.nomorSurat ?? '';
@@ -1290,8 +1330,11 @@ const spjErrors = computed<Errs>(() => {
   for (const i of p.items) {
     const s = spj.value.items[i.id];
     if (!s) continue;
-    if (Number(s.realisasi) > i.total) e[`spj-${i.id}`] = `Maksimal ${formatRupiah(i.total)} (yang disahkan).`;
+    if (Number(s.realisasi) < 0) e[`spj-${i.id}`] = 'Realisasi tidak boleh negatif.';
     else if (i.sifat === 'AT_COST' && Number(s.realisasi) > 0 && s.buktiRef.trim().length < 3) e[`bukti-${i.id}`] = 'Isi nomor bukti (e-ticket, invoice, kuitansi).';
+  }
+  if (adaLebihRealisasi.value && spjAlasan.value.trim().length < 10) {
+    e.spjAlasan = 'Realisasi melebihi rincian disetujui. Tulis alasan kelebihan biaya, minimal 10 karakter.';
   }
   return e;
 });
@@ -1300,15 +1343,16 @@ const spjErr = (k: string) => errShown('spj', spjErrors.value, k);
 async function kirimSpj() {
   const p = detail.value;
   if (!p) return;
-  const order = p.items.flatMap((i): [string, string][] => [[`spj-${i.id}`, `pj-spj-${i.id}`], [`bukti-${i.id}`, `pj-bukti-${i.id}`]]);
-  // Semua diperiksa supaya pesannya tampil sekaligus. Dokumen ada di atas rincian, jadi kursor ke kartu kosong lebih dulu.
+  const order: [string, string][] = [
+    ...p.items.flatMap((i): [string, string][] => [[`spj-${i.id}`, `pj-spj-${i.id}`], [`bukti-${i.id}`, `pj-bukti-${i.id}`]]),
+    ['spjAlasan', 'pj-spj-alasan'],
+  ];
   const isianBenar = tryForm('spj', spjErrors.value, order);
   const dokBenar = dokSpj.value?.cek() ?? true;
   if (!isianBenar || !dokBenar) return;
-  // Isi SPJ diambil sekarang, sebelum menunggu unggahan, supaya tidak berubah kalau halaman dimuat ulang selama unggah.
   const items = p.items.map((i) => ({ id: i.id, realisasi: uang(spj.value.items[i.id]?.realisasi ?? 0), buktiRef: spj.value.items[i.id]?.buktiRef.trim() || undefined }));
-  const body = { items };
-  // Dokumen baru diunggah dulu. Kalau ada yang gagal, SPJ belum dikirim dan yang sudah terunggah tetap tersimpan.
+  const lebih = adaLebihRealisasi.value;
+  const body = { items, ...(lebih ? { alasanLebihRealisasi: spjAlasan.value.trim() } : {}) };
   detailError.value = '';
   busy.value = true;
   try {
@@ -1319,7 +1363,25 @@ async function kirimSpj() {
   } finally {
     busy.value = false;
   }
-  return jalankan('spj', body, `SPJ ${p.docNumber} dikirim ke Bendahara.`, undefined, p.id);
+  const pesan = lebih
+    ? `SPJ ${p.docNumber} dikirim ke Manager Keuangan untuk persetujuan kelebihan biaya.`
+    : `SPJ ${p.docNumber} dikirim ke Bendahara.`;
+  return jalankan('spj', body, pesan, undefined, p.id);
+}
+
+function putuskanSpjLebih(keputusan: 'SETUJU' | 'TOLAK') {
+  const p = detail.value;
+  if (!p) return;
+  const path = p.actions.canSpjGmDecide ? 'putuskan-spj-gm' : 'putuskan-spj-keuangan';
+  if (keputusan === 'TOLAK') {
+    triedForms.value = new Set(triedForms.value).add('kembalikan');
+    if (note.value.trim().length < 5) return document.getElementById('pj-note')?.focus();
+    return jalankan(path, { keputusan, note: note.value.trim() }, `Kelebihan SPJ ${p.docNumber} dikembalikan ke ${p.createdByName}.`);
+  }
+  const msg = p.actions.canSpjGmDecide
+    ? `Kelebihan SPJ ${p.docNumber} disahkan GM PMO dan diteruskan ke Bendahara.`
+    : `Kelebihan SPJ ${p.docNumber} disetujui Manager Keuangan dan diteruskan ke GM PMO.`;
+  return jalankan(path, { keputusan, ...(note.value.trim() ? { note: note.value.trim() } : {}) }, msg);
 }
 
 function kembalikanSpj() {
@@ -1557,6 +1619,10 @@ onMounted(async () => {
         <p class="page-subtitle">Sampai dicairkan Bendahara. Sesudah itu lanjut di menu SPJ.</p>
       </div>
       <div class="header-actions">
+        <button type="button" class="ghost-btn" :disabled="exportBusy || loading" @click="eksporExcel('pengajuan')">
+          <i class="pi" :class="exportBusy ? 'pi-spin pi-spinner' : 'pi-file-excel'"></i>
+          Ekspor Excel
+        </button>
         <button type="button" class="ghost-btn" :disabled="loading" @click="load">
           <i class="pi pi-refresh" :class="{ 'pi-spin': loading }"></i>
           Muat Ulang
@@ -1702,6 +1768,10 @@ onMounted(async () => {
         <p class="page-subtitle">Pelaksana kirim SPJ setelah pulang, lalu Bendahara mengecek dan menyelesaikan.</p>
       </div>
       <div class="header-actions">
+        <button type="button" class="ghost-btn" :disabled="exportBusy || loading" @click="eksporExcel('spj')">
+          <i class="pi" :class="exportBusy ? 'pi-spin pi-spinner' : 'pi-file-excel'"></i>
+          Ekspor Excel
+        </button>
         <button type="button" class="ghost-btn" :disabled="loading" @click="load">
           <i class="pi pi-refresh" :class="{ 'pi-spin': loading }"></i>
           Muat Ulang
@@ -1727,7 +1797,10 @@ onMounted(async () => {
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-clock"></i></span>
         </div>
         <div class="kpi-value">{{ kpiSpj.belum.count }} perjalanan</div>
-        <span class="kpi-foot">{{ kpiSpj.belum.uangMuka ? `Uang muka ${formatRupiah(kpiSpj.belum.uangMuka)} belum di-SPJ-kan` : 'Tidak ada uang muka tertahan' }}</span>
+        <span class="kpi-foot">
+          <template v-if="kpiSpj.belum.telat">{{ kpiSpj.belum.telat }} lewat tenggat (&gt; 5 hari) · </template>
+          {{ kpiSpj.belum.uangMuka ? `Uang muka ${formatRupiah(kpiSpj.belum.uangMuka)}` : 'Tidak ada uang muka tertahan' }}
+        </span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
         <div class="kpi-top-row">
@@ -1799,7 +1872,8 @@ onMounted(async () => {
               </td>
               <td>
                 {{ formatDate(r.tanggalKembali) }}
-                <div class="cell-sub">{{ keteranganKembali(r) }}</div>
+                <div v-if="r.terlambatSpj" class="cell-sub text-late">Terlambat {{ r.hariPascaKembali }} hari (&gt; 5 hari)</div>
+                <div v-else class="cell-sub">{{ keteranganKembali(r) }}</div>
               </td>
               <td>
                 {{ r.peserta[0]?.nama ?? '-' }}
@@ -1810,10 +1884,18 @@ onMounted(async () => {
                 <span v-else class="cell-sub">Talangan</span>
               </td>
               <td class="col-price">
-                <template v-if="r.status === 'SPJ_DIAJUKAN' || r.status === 'SELESAI'">
+                <template v-if="['SPJ_MENUNGGU_KEUANGAN', 'SPJ_MENUNGGU_GM', 'SPJ_DIAJUKAN', 'SELESAI'].includes(r.status)">
                   <strong>{{ formatRupiah(realisasiOf(r)) }}</strong>
                   <div class="cell-sub">
-                    {{ r.caraBayar === 'TALANGAN' ? 'diganti ke pelaksana' : r.advanceAmount > realisasiOf(r) ? `sisa ${formatRupiah(r.advanceAmount - realisasiOf(r))}` : 'pas' }}
+                    {{
+                      r.caraBayar === 'TALANGAN'
+                        ? 'diganti ke pelaksana'
+                        : r.advanceAmount > realisasiOf(r)
+                          ? `sisa ${formatRupiah(r.advanceAmount - realisasiOf(r))}`
+                          : realisasiOf(r) > r.advanceAmount
+                            ? `kurang ${formatRupiah(realisasiOf(r) - r.advanceAmount)}`
+                            : 'pas'
+                    }}
                   </div>
                 </template>
                 <template v-else-if="r.status === 'DIBATALKAN'">
@@ -2148,6 +2230,12 @@ onMounted(async () => {
         </p>
         <p v-if="detail.status === 'DITOLAK' && detail.rejectNote" class="note-box bad"><strong>Ditolak {{ detail.rejectedByName }}:</strong> {{ detail.rejectNote }}</p>
         <p v-if="detail.status === 'SPJ_DIKEMBALIKAN' && detail.spjReturnNote" class="note-box bad"><strong>SPJ perlu dilengkapi:</strong> {{ detail.spjReturnNote }}</p>
+        <p v-if="spjMelebihiTersimpan && (detail.alasanLebihRealisasi || detail.spjReport)" class="note-box warn">
+          <strong>Realisasi melebihi rincian disetujui
+            <template v-if="totalRealisasiTampil !== null && (detail.totalAmount ?? 0) < totalRealisasiTampil">(+{{ formatRupiah(totalRealisasiTampil - (detail.totalAmount ?? 0)) }})</template>:
+          </strong>
+          {{ detail.alasanLebihRealisasi || detail.spjReport }}
+        </p>
         <div v-if="detail.fundProblems?.length" class="note-box bad">
           <strong>Dana belum cukup:</strong>
           <ul><li v-for="p in detail.fundProblems" :key="p">{{ p }}</li></ul>
@@ -2401,8 +2489,35 @@ onMounted(async () => {
               </div>
               <!-- Selisih SPJ dihitung langsung sambil realisasi diisi, atau ringkasan penyelesaian setelah SPJ masuk -->
               <div v-if="detail.actions.canSpj" class="pd-selisih">
-                <span>{{ detail.caraBayar === 'UANG_MUKA' ? 'Sisa uang muka dikembalikan' : 'Diganti ke pelaksana' }}</span>
-                <strong>{{ formatRupiah(detail.caraBayar === 'UANG_MUKA' ? detail.advanceAmount - spjSum : spjSum) }}</strong>
+                <span>
+                  {{
+                    detail.caraBayar === 'UANG_MUKA'
+                      ? detail.advanceAmount >= spjSum
+                        ? 'Sisa uang muka dikembalikan'
+                        : 'Kekurangan dibayar ke pelaksana (perlu persetujuan Keuangan & GM)'
+                      : 'Diganti ke pelaksana'
+                  }}
+                </span>
+                <strong>{{ formatRupiah(detail.caraBayar === 'UANG_MUKA' ? Math.abs(detail.advanceAmount - spjSum) : spjSum) }}</strong>
+              </div>
+              <div v-if="detail.actions.canSpj && adaLebihRealisasi" class="pd-flush-body">
+                <p class="note-box warn">
+                  <strong>Realisasi melebihi rincian yang disetujui.</strong> SPJ akan diteruskan ke Manager Keuangan dan GM PMO untuk persetujuan kelebihan biaya serta pengecekan sisa pagu DRAUK.
+                </p>
+                <div class="field">
+                  <label class="form-label" for="pj-spj-alasan">Alasan kelebihan biaya SPJ <span class="req">*</span></label>
+                  <textarea
+                    id="pj-spj-alasan"
+                    v-model="spjAlasan"
+                    class="form-input pg-notes"
+                    :class="{ 'is-invalid': spjErr('spjAlasan') }"
+                    rows="2"
+                    maxlength="1000"
+                    placeholder="Contoh: Harga tiket pesawat pulang naik karena jadwal rapat diperpanjang satu hari"
+                    @blur="touchKey('spjAlasan')"
+                  />
+                  <small v-if="spjErr('spjAlasan')" class="field-error">{{ spjErr('spjAlasan') }}</small>
+                </div>
               </div>
               <div v-else-if="settlementRingkas" class="pd-settle-bar">
                 <div class="pd-settle-left">
@@ -2586,7 +2701,7 @@ onMounted(async () => {
                     <input id="pj-nomor-sah" v-model="nomorSurat" class="form-input" :class="{ 'is-invalid': nomorErr }" maxlength="50" placeholder="Nomor dari persuratan" @blur="touchKey('nomor')" />
                     <small v-if="nomorErr" class="field-error">{{ nomorErr }}</small>
                   </div>
-                  <div v-if="canDecide || detail.actions.canSettle" class="field">
+                  <div v-if="canDecide || canSpjDecide || detail.actions.canSettle" class="field">
                     <label class="sr-only" for="pj-note">Catatan</label>
                     <textarea id="pj-note" v-model="note" class="form-input pg-notes" :class="{ 'is-invalid': noteErr }" rows="1" maxlength="1000" :placeholder="canDecide ? 'Catatan, wajib kalau menolak' : 'Catatan, wajib kalau SPJ dikembalikan'" />
                     <small v-if="noteErr" class="field-error">{{ noteErr }}</small>
@@ -2614,7 +2729,16 @@ onMounted(async () => {
                     </template>
                     <template v-else-if="detail.actions.canSpj">
                       <span class="spacer"></span>
-                      <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="kirimSpj"><i class="pi pi-send"></i> Kirim SPJ</button>
+                      <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="kirimSpj">
+                        <i class="pi pi-send"></i> {{ adaLebihRealisasi ? 'Ajukan Kelebihan SPJ' : 'Kirim SPJ' }}
+                      </button>
+                    </template>
+                    <template v-else-if="canSpjDecide">
+                      <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="putuskanSpjLebih('TOLAK')"><i class="pi pi-replay"></i> Kembalikan SPJ</button>
+                      <span class="spacer"></span>
+                      <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy || (detail.fundProblems?.length ?? 0) > 0" @click="putuskanSpjLebih('SETUJU')">
+                        <i class="pi pi-check"></i> {{ detail.actions.canSpjGmDecide ? 'Sahkan Kelebihan' : 'Setujui Kelebihan' }}
+                      </button>
                     </template>
                     <template v-else-if="detail.actions.canSettle">
                       <button v-if="detail.actions.canCancel" type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="bukaBatal"><i class="pi pi-ban"></i> Batalkan</button>
@@ -2827,6 +2951,8 @@ onMounted(async () => {
 .note-box { margin: 0; padding: 12px 14px; border-radius: 14px; font-size: 0.84rem; line-height: 1.5; }
 .note-box ul { margin: 4px 0 0; padding-left: 18px; }
 .note-box.bad { background: #fff1f2; color: #9f1239; border: 1px solid #ffe4e6; }
+.note-box.warn { background: #fffbeb; color: #92400e; border: 1px solid #fde68a; }
+.text-late { color: #dc2626; font-weight: 600; }
 
 .drawer-section { display: flex; flex-direction: column; gap: 12px; }
 .section-header-custom { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }

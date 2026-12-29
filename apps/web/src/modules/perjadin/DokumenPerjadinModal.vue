@@ -22,7 +22,7 @@ const props = withDefaults(
 );
 const emit = defineEmits<{ (e: 'close'): void }>();
 
-const FASE_SPJ = ['BERJALAN', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'];
+const FASE_SPJ = ['BERJALAN', 'SPJ_MENUNGGU_KEUANGAN', 'SPJ_MENUNGGU_GM', 'SPJ_DIAJUKAN', 'SPJ_DIKEMBALIKAN', 'SELESAI'];
 const faseSpj = computed(() => Boolean(props.data && FASE_SPJ.includes(props.data.status)));
 
 const TAB = computed<{ key: BagianSurat; label: string; ikon: string; keterangan: string }[]>(() =>
