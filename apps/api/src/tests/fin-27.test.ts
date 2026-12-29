@@ -117,8 +117,7 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
       }
     }
 
-    // Periode DRAUK dibuat tertutup. Kalau OPEN, accounting-engine bisa memilihnya sebagai periode cadangan
-    // (startDate paling akhir) untuk jurnal erp.test.ts yang berjalan paralel. Pembayaran memakai periode bayar di bawah.
+    // DRAUK memakai tahun anggarannya, sementara pembayaran memakai periode Maret tahun bayar.
     const draukPeriod = await prisma.fiscalPeriod.create({
       data: {
         code: `FY-${fiscalYear}`,
@@ -131,7 +130,7 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     });
     payPeriodId = (
       await prisma.fiscalPeriod.create({
-        data: { code: `T27-${tag}`, name: `Periode bayar tes FIN-27`, startDate: new Date(`${payYear}-01-01T00:00:00.000Z`), endDate: new Date(`${payYear}-12-31T00:00:00.000Z`) },
+        data: { code: `FP-${payYear}-03`, name: `Periode bayar tes FIN-27`, startDate: new Date(`${payYear}-03-01T00:00:00.000Z`), endDate: new Date(`${payYear}-03-31T23:59:59.999Z`) },
       })
     ).id;
     periodIds.push(draukPeriod.id, payPeriodId);
@@ -213,8 +212,7 @@ describe('FIN-27 Pencatatan Pengeluaran', () => {
     if (budgetId) await step(() => prisma.budget.deleteMany({ where: { id: budgetId } }));
     // Hapus menurut kode bertag, bukan hanya id: tetap kena walau beforeAll berhenti sebelum id tersimpan.
     await step(() => prisma.bankAccount.deleteMany({ where: { code: { startsWith: `TST-${tag}-` } } }));
-    // Periode bayar harus OPEN selama tes. Kalau saat itu tidak ada periode OPEN lain (erp.test.ts mengunci FP-2026-12),
-    // jurnal tes lain bisa masuk ke sini. Jurnal itu bukan milik tes ini, jadi periodenya dibiarkan tertutup, tidak dihapus.
+    // Hapus periode tes setelah jurnal pembayaran dibersihkan.
     for (const pid of periodIds) {
       await step(async () => {
         if (!(await prisma.journalEntry.count({ where: { fiscalPeriodId: pid } }))) await prisma.fiscalPeriod.delete({ where: { id: pid } });

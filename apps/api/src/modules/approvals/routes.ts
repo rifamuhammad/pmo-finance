@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
-import { requireAuth, requirePermission, AppError, enforceSeparationOfDuties } from '../../middleware/auth.js';
+import { requireAuth, isSelfApprovalAllowed, requirePermission, AppError, enforceSeparationOfDuties } from '../../middleware/auth.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import {
   pushNotification,
@@ -34,11 +34,11 @@ type UserPayload = NonNullable<Express.Request['user']>;
 function checkCanApprove(approval: any, user: UserPayload): boolean {
   if (approval.status !== 'PENDING') return false;
 
-  const isDevOrTest = process.env.NODE_ENV !== 'production' || process.env.ALLOW_SELF_APPROVAL === 'true';
+  const selfApprovalAllowed = isSelfApprovalAllowed();
   const isRequester = approval.requestedById === user.userId;
 
-  // Separation of Duties (SoD): Requester cannot approve their own document unless dev/test or SUPER_ADMIN
-  if (isRequester && !isDevOrTest && user.roleCode !== 'SUPER_ADMIN') {
+  // Separation of Duties (SoD): Requester cannot approve their own document unless explicitly enabled in dev/test
+  if (isRequester && !selfApprovalAllowed) {
     return false;
   }
 
@@ -634,8 +634,8 @@ approvalsRouter.post('/batch-approve', requirePermission('approval:action'), asy
         }
 
         // SoD check
-        const isDevOrTest = process.env.NODE_ENV !== 'production' || process.env.ALLOW_SELF_APPROVAL === 'true';
-        if (approval.requestedById === user.userId && !isDevOrTest && user.roleCode !== 'SUPER_ADMIN') {
+        const selfApprovalAllowed = isSelfApprovalAllowed();
+        if (approval.requestedById === user.userId && !selfApprovalAllowed) {
           results.push({ id, success: false, entityCode: approval.entityCode, error: 'Pelanggaran Separation of Duties (SoD)' });
           failedCount++;
           continue;

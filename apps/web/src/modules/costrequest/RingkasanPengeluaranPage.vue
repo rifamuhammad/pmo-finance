@@ -3,7 +3,7 @@
  * FIN-55: halaman awal modul Pengeluaran, mengikuti alur baru:
  * block grant > alokasi ke unit > pengajuan > pengadaan > pembayaran.
  * Menggantikan Ringkasan Keuangan lama (pendapatan faktur, piutang, laba rugi) di modul Pengeluaran.
- * Staf dan Manager Unit hanya melihat unitnya (disaring di API).
+ * Staf dan Manajer Unit hanya melihat unitnya (disaring di API).
  */
 import { ref, computed, onMounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
@@ -111,7 +111,7 @@ onMounted(load);
       <article class="dropx-kpi-card kpi-grad-ocean">
         <div class="kpi-top-row"><span class="kpi-label">Dana Diterima Unit</span></div>
         <strong class="kpi-value">{{ formatRupiah(t?.received ?? 0) }}</strong>
-        <span class="kpi-foot">{{ t?.receivedUnchecked ? `${formatRupiah(t.receivedUnchecked)} belum dicek Manager Unit` : `Dari pagu ${formatRupiah(t?.pagu ?? 0)}` }}</span>
+        <span class="kpi-foot">{{ t?.receivedUnchecked ? `${formatRupiah(t.receivedUnchecked)} belum dicek Manajer Unit` : `Dari pagu ${formatRupiah(t?.pagu ?? 0)}` }}</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-amber">
         <div class="kpi-top-row"><span class="kpi-label">Terpakai</span></div>
@@ -179,7 +179,7 @@ onMounted(load);
 
       <section v-if="data.pengajuan" class="rp-card">
         <div class="rp-card-head">
-          <h2>Pengajuan Cost {{ data.year }}</h2>
+          <h2>Pengajuan Biaya {{ data.year }}</h2>
           <button type="button" class="rp-link" @click="router.push('/pengeluaran/pengajuan')">Buka</button>
         </div>
         <ul class="rp-stages">
@@ -205,7 +205,7 @@ onMounted(load);
 .rp-year { height: 36px; padding: 0 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 13.5px; background: #fff; color: #111827; }
 .rp-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .rp-wide { grid-column: 1 / -1; }
-.rp-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
+.rp-card { min-width: 0; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
 .rp-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .rp-card-head h2 { margin: 0; font-size: 15px; font-weight: 600; color: #111827; }
 .rp-link { border: none; background: none; padding: 0; font-size: 13px; font-weight: 500; color: #034693; cursor: pointer; }
@@ -241,4 +241,9 @@ onMounted(load);
 .st-selesai .dot { background: #10b981; }
 .st-ditolak .dot { background: #ef4444; }
 @media (max-width: 1000px) { .rp-grid { grid-template-columns: 1fr; } }
+@media (max-width: 600px) {
+  .rp-card-head { flex-wrap: wrap; }
+  .rp-stages li { grid-template-columns: 14px minmax(0, 1fr) auto; gap: 6px; }
+  .rp-stages .amt { grid-column: 2 / -1; text-align: left; }
+}
 </style>

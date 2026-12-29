@@ -1390,7 +1390,7 @@ onMounted(loadAllData);
       <section class="form-panel">
         <header class="form-panel-header">
           <div>
-            <h3 class="form-panel-title">4. Dokumen Bukti SPJ (Invoice & Kwitansi Standar UT)</h3>
+            <h3 class="form-panel-title">4. Dokumen Bukti SPJ (Invoice & Kuitansi Standar UT)</h3>
             <p class="form-panel-subtitle">Lampirkan dokumen tagihan rekanan dan kwitansi bukti pembayaran untuk verifikasi pajak.</p>
           </div>
           <span class="step-badge">Langkah Terakhir</span>
@@ -1445,7 +1445,7 @@ onMounted(loadAllData);
 
             <div class="form-field">
               <div class="field-label-row">
-                <label>File Kwitansi Standar UT <span class="req">*</span></label>
+                <label>File Kuitansi Standar UT <span class="req">*</span></label>
               </div>
               <div class="file-picker-box">
                 <label class="file-picker-btn">

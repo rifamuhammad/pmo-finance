@@ -73,7 +73,7 @@ export function isSuperAdminAllStages(user?: { roleCode: string } | null): boole
 
 /** Pembuat boleh memproses dokumennya sendiri hanya di dev (ALLOW_SELF_APPROVAL=true). */
 export function isSelfApprovalAllowed(): boolean {
-  return process.env.ALLOW_SELF_APPROVAL === 'true';
+  return ['development', 'test'].includes(process.env.NODE_ENV ?? '') && process.env.ALLOW_SELF_APPROVAL === 'true';
 }
 
 export function requireRoles(...allowedRoles: string[]) {
@@ -141,9 +141,9 @@ export function enforceUnitScope(user: Express.Request['user'], targetBusinessUn
  * Enforces Separation of Duties (SoD): a user cannot approve a transaction they created themselves.
  * In development or non-production test mode, self-approval is permitted to allow end-to-end testing with a single user account.
  */
-export function enforceSeparationOfDuties(creatorUserId: string, approverUserId: string, allowSelfOverride = false): void {
-  const allowSelf = process.env.ALLOW_SELF_APPROVAL === 'true';
-  if (!allowSelfOverride && !allowSelf && creatorUserId === approverUserId) {
+export function enforceSeparationOfDuties(creatorUserId: string, approverUserId: string): void {
+  const allowSelf = isSelfApprovalAllowed();
+  if (!allowSelf && creatorUserId === approverUserId) {
     throw new AppError(
       403,
       'SEPARATION_OF_DUTIES_VIOLATION',

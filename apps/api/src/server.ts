@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './shared/load-env.js';
 import { app } from './app.js';
 import { prisma } from './shared/prisma.js';
 import { syncCoreRoles } from './modules/master/syncRoles.js';

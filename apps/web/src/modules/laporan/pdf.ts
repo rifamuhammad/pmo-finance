@@ -67,7 +67,7 @@ function signatures(doc: jsPDF, startY: number) {
   doc.setTextColor(...INK);
   doc.text(today, w - 15, y, { align: 'right' });
   const cols = [
-    { x: 50, role: 'Disusun oleh,', title: 'Manager Keuangan' },
+    { x: 50, role: 'Disusun oleh,', title: 'Manajer Keuangan' },
     { x: w - 50, role: 'Disetujui oleh,', title: 'General Manager PMO' },
   ];
   for (const c of cols) {

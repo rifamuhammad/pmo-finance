@@ -2,7 +2,7 @@
 /**
  * Pengaturan Pengeluaran: angka acuan yang jarang berubah, dikelompokkan per bagian.
  * Tiap bagian jadi sub menu Pengaturan di sidebar: Aturan Hitung Honorarium dan Tarif Perjalanan Dinas.
- * Hanya Manager Keuangan yang mengubah. Server tetap memeriksa.
+ * Hanya Manajer Keuangan yang mengubah. Server tetap memeriksa.
  */
 import { ref, computed, watch, onMounted, nextTick } from 'vue';
 import { useRoute } from 'vue-router';
@@ -294,7 +294,7 @@ onMounted(load);
         </div>
         <span v-if="param?.updatedByName" class="cell-sub">Terakhir diubah {{ param.updatedByName }}</span>
       </div>
-      <p v-if="!param?.canManage" class="hint-text"><i class="pi pi-lock"></i> Hanya Manager Keuangan yang bisa mengubah pengaturan ini.</p>
+      <p v-if="!param?.canManage" class="hint-text"><i class="pi pi-lock"></i> Hanya Manajer Keuangan yang bisa mengubah pengaturan ini.</p>
 
       <fieldset class="param-block" :disabled="!param?.canManage || paramBusy">
         <legend>Kehadiran dan pajak</legend>

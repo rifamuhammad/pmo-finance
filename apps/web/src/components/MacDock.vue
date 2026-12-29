@@ -100,7 +100,7 @@ const dockItems = computed<DockItem[]>(() => [
   },
   {
     id: 'revenue',
-    name: 'Buku Harian (Invoice, Kwitansi & Tanda Terima)',
+    name: 'Buku Harian (Invoice, Kuitansi & Tanda Terima)',
     route: '/revenue',
     permission: 'revenue:view',
     gradient: 'linear-gradient(135deg, #059669, #047857)',

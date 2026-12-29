@@ -180,7 +180,7 @@ const pageMeta = computed(() => {
     case 'penandatangan':
       return {
         title: 'Pejabat Penandatangan',
-        subtitle: 'Konfigurasi pejabat penandatangan dan format nomor surat resmi untuk Kwitansi, Invoice, serta Surat Pajak.',
+        subtitle: 'Konfigurasi pejabat penandatangan dan format nomor surat resmi untuk Kuitansi, Invoice, serta Surat Pajak.',
       };
     default:
       return {
@@ -546,13 +546,13 @@ async function saveCustomer() {
       const released = Number(res.data?.releasedRevenueCount || 0);
       const releasedInv = Number(res.data?.releasedInvoiceCount || 0);
       const releasedParts: string[] = [];
-      if (released > 0) releasedParts.push(`${released} catatan Buku Harian/Kwitansi`);
+      if (released > 0) releasedParts.push(`${released} catatan Buku Harian/Kuitansi`);
       if (releasedInv > 0) releasedParts.push(`${releasedInv} Invoice`);
       feedbackMsg.value =
         releasedParts.length > 0
           ? `Data pelanggan "${customerForm.value.name}" sudah lengkap. ${releasedParts.join(' dan ')} terkirim ke Bendahara.`
           : `Data pelanggan "${customerForm.value.name}" berhasil diperbarui. Profil pajak otomatis langsung aktif untuk transaksi baru.`;
-      // Dibuka dari tombol Lengkapi Data Pelanggan di Buku Harian / Invoice / Kwitansi: kembali ke tab asal.
+      // Dibuka dari tombol Lengkapi Data Pelanggan di Buku Harian / Invoice / Kuitansi: kembali ke tab asal.
       const fromTab = typeof route.query.from === 'string' ? route.query.from : '';
       if (['buku_harian', 'invoices', 'kwitansi'].includes(fromTab)) {
         customerModalOpen.value = false;
@@ -702,7 +702,7 @@ onMounted(async () => {
     <AlertBanner v-if="feedbackMsg" variant="success" title="Berhasil" :message="feedbackMsg" @dismiss="feedbackMsg = ''" />
     <AlertBanner v-if="errorMsg" variant="danger" title="Perhatian" :message="errorMsg" @dismiss="errorMsg = ''" />
 
-    <StateBanner v-if="loading" state="loading" title="Memuat Master Data" message="Mengambil referensi resmi Modul Pendapatan..." />
+    <StateBanner v-if="loading" state="loading" title="Memuat Master Data" message="Mengambil referensi resmi Modul Penerimaan..." />
 
     <!-- ==================== 1. LAYANAN & TARIF ==================== -->
     <section v-else-if="activeSection === 'layanan'" class="master-card table-card-flush">
@@ -982,7 +982,7 @@ onMounted(async () => {
         <section class="master-card">
           <div class="card-head-pad">
             <h2 class="card-title">Rekening Bank Pendapatan (Sumber)</h2>
-            <p class="card-sub">Kode {{ primaryBankForm.code }} · COA {{ primaryBankForm.glAccountCode }} · Dipakai pada Kwitansi, Invoice, dan Rekonsiliasi.</p>
+            <p class="card-sub">Kode {{ primaryBankForm.code }} · COA {{ primaryBankForm.glAccountCode }} · Dipakai pada Kuitansi, Invoice, dan Rekonsiliasi.</p>
             <p class="card-sub">
               Rekening PMO dikelola bersama di
               <RouterLink to="/master/rekening-bank">Master Rekening Bank</RouterLink>
@@ -1010,7 +1010,7 @@ onMounted(async () => {
         <section class="master-card">
           <div class="card-head-pad">
             <h2 class="card-title">Rekening Tujuan Setor Pajak (UT)</h2>
-            <p class="card-sub">Tampil otomatis pada Surat Penarikan Dana Pajak dan Export Excel 5-Sheet.</p>
+            <p class="card-sub">Tampil otomatis pada Surat Penarikan Dana Pajak dan Ekspor Excel 5-Sheet.</p>
           </div>
           <div class="form-stack">
             <div class="field">
@@ -1037,7 +1037,7 @@ onMounted(async () => {
       <section class="master-card">
         <div class="card-head-pad">
           <h2 class="card-title">Pejabat Penandatangan dan Format Surat Resmi</h2>
-          <p class="card-sub">Digunakan otomatis saat mencetak Kwitansi (KU-001), Invoice (KU-003), dan Surat Penarikan Pajak.</p>
+          <p class="card-sub">Digunakan otomatis saat mencetak Kuitansi (KU-001), Invoice (KU-003), dan Surat Penarikan Pajak.</p>
         </div>
 
         <div class="form-stack">

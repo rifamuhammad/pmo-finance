@@ -14,7 +14,7 @@ export interface JournalLineInput {
 export interface CreateJournalInput {
   entryDate: Date;
   fiscalPeriodId?: string;
-  /** FIN-58: pakai aturan periode bulanan dan kunci bulan. */
+  /** Kompatibilitas pemanggil lama. Semua jurnal mengikuti periode bulanan. */
   monthly?: boolean;
   /** FIN-58: UMUM (bawaan), PENYESUAIAN, atau PENUTUP. */
   entryKind?: 'UMUM' | 'PENYESUAIAN' | 'PENUTUP';
@@ -74,16 +74,55 @@ export async function resolveOpenFiscalPeriodForDate(
   return coveringNow[0] || openPeriods[0];
 }
 
+const jakartaMonth = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit' });
+const jakartaMonthCode = (date: Date) => 'FP-' + jakartaMonth.format(date);
+
 /** FIN-58: periode bulanan (FP-YYYY-MM) untuk satu tanggal, dihitung dengan kalender Asia/Jakarta. */
 export async function monthPeriodFor(tx: Prisma.TransactionClient | typeof prisma, date: Date) {
-  const ym = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit' }).format(date);
-  return tx.fiscalPeriod.findUnique({ where: { code: `FP-${ym}` } });
+  return tx.fiscalPeriod.findUnique({ where: { code: jakartaMonthCode(date) } });
+}
+
+export async function lockJournalPosting(tx: Prisma.TransactionClient) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('journal-number'))`;
+}
+
+function assertPeriodOpen(period: { code: string; name: string; status: string; isClosed: boolean }) {
+  if (period.isClosed || period.status === 'CLOSED') {
+    throw new AppError(409, 'FISCAL_PERIOD_CLOSED', `Periode akuntansi ${period.code} (${period.name}) telah ditutup.`);
+  }
+  if (period.status !== 'OPEN') {
+    throw new AppError(409, 'FISCAL_PERIOD_LOCKED', `Periode akuntansi ${period.code} (${period.name}) sedang dikunci.`);
+  }
+}
+
+export async function requireOpenJournalMonth(tx: Prisma.TransactionClient, date: Date, requestedId?: string) {
+  if (!Number.isFinite(date.getTime())) throw new AppError(400, 'INVALID_JOURNAL_DATE', 'Tanggal jurnal tidak valid.');
+  const code = jakartaMonthCode(date);
+  const annualCode = 'FY-' + code.slice(3, 7);
+  const periods = await tx.$queryRaw<Array<{ id: string; code: string; name: string; status: string; isClosed: boolean }>>`
+    SELECT id, code, name, status, "isClosed" FROM "FiscalPeriod"
+    WHERE code IN (${code}, ${annualCode}) OR id = ${requestedId ?? ''}
+    ORDER BY code FOR UPDATE
+  `;
+  if (requestedId && !periods.some((p) => p.id === requestedId)) {
+    throw new AppError(400, 'NO_OPEN_FISCAL_PERIOD', 'Periode fiskal yang dipilih tidak ditemukan.');
+  }
+  for (const period of periods) assertPeriodOpen(period);
+  const month = periods.find((p) => p.code === code);
+  if (!month) throw new AppError(409, 'FISCAL_MONTH_MISSING', `Periode bulanan ${code} belum tersedia.`);
+  return month;
 }
 
 export async function createOrGetBalancedJournal(
   input: CreateJournalInput,
-  tx: Prisma.TransactionClient | typeof prisma = prisma
+  tx?: Prisma.TransactionClient
 ) {
+  if (!tx) return prisma.$transaction((db) => saveBalancedJournal(input, db));
+  return saveBalancedJournal(input, tx);
+}
+
+async function saveBalancedJournal(input: CreateJournalInput, tx: Prisma.TransactionClient) {
+  await lockJournalPosting(tx);
   // Idempotency check: if already posted/created with the same key, return existing
   const existing = await tx.journalEntry.findUnique({
     where: { idempotencyKey: input.idempotencyKey },
@@ -124,43 +163,8 @@ export async function createOrGetBalancedJournal(
     );
   }
 
-  // Resolve fiscal period matching entryDate (prefers monthly FP-* over annual FY-*)
-  let period = input.fiscalPeriodId
-    ? await tx.fiscalPeriod.findUnique({ where: { id: input.fiscalPeriodId } })
-    : await resolveOpenFiscalPeriodForDate(tx, input.entryDate);
-
-  if (!period) {
-    throw new AppError(400, 'NO_OPEN_FISCAL_PERIOD', 'Tidak ditemukan periode fiskal aktif untuk memposting jurnal.');
-  }
-
-  // FIN-58: siklus akuntansi bulanan untuk alur yang sudah memakainya (input.monthly).
-  // Jurnal masuk periode bulan tanggal transaksinya (kalender Jakarta), dan bulan yang sedang ditutup (LOCKED)
-  // atau sudah ditutup (CLOSED) menolak jurnal baru, walaupun pemanggil mengirim periode tahunan.
-  // Modul lama (Penerimaan, PR/PO) belum memakai aturan ini. TODO: koordinasi dengan pemegang modul Penerimaan.
-  if (input.monthly) {
-    const month = await monthPeriodFor(tx, input.entryDate);
-    if (month) period = month;
-  }
-
-  if (period.isClosed || period.status === 'CLOSED') {
-    throw new AppError(
-      409,
-      'FISCAL_PERIOD_CLOSED',
-      `Periode akuntansi ${period.code} (${period.name}) telah ditutup. Buka kembali periode melalui prosedur otorisasi jika diperlukan koreksi.`
-    );
-  }
-
-  if (period.status === 'LOCKED') {
-    throw new AppError(
-      409,
-      'FISCAL_PERIOD_LOCKED',
-      `Periode akuntansi ${period.code} (${period.name}) sedang dikunci sementara (LOCKED) untuk proses rekonsiliasi dan tutup buku. Transaksi baru tidak diperkenankan.`
-    );
-  }
-
+  const period = await requireOpenJournalMonth(tx, input.entryDate, input.fiscalPeriodId);
   const jPrefix = `JRN-${period.code}-`;
-  // Antre per transaksi supaya dua jurnal yang diposting bersamaan tidak mendapat nomor yang sama.
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('journal-number'))`;
   const existingJournals = await tx.journalEntry.findMany({
     where: { journalNumber: { startsWith: jPrefix } },
     select: { journalNumber: true },

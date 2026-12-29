@@ -2,7 +2,7 @@
 /**
  * Honorarium bulanan karyawan PMO (alur rapat 22 Des 2026).
  * HRD menyiapkan rekap absen dan bukti izin/sakit tanpa melihat nominal gaji, Bendahara memilih pos dan mengusulkan
- * gaji, Manager Keuangan memverifikasi dan mengesahkan, GM PMO memberi ACC atau meminta koreksi ke Bendahara,
+ * gaji, Manajer Keuangan memverifikasi dan mengesahkan, GM PMO memberi ACC atau meminta koreksi ke Bendahara,
  * Bendahara membayar, lalu Pajak mencatat bukti PPh 21. Semua aturan dan izin dicek lagi di server.
  */
 import { ref, computed, onMounted } from 'vue';
@@ -128,7 +128,7 @@ interface Detail extends Row, Partial<BpjsSplit> {
 const STAGES = [
   { status: 'DRAFT', label: 'HRD', actor: 'Rekap absen' },
   { status: 'MENUNGGU_USULAN', label: 'Bendahara', actor: 'Usulkan gaji' },
-  { status: 'DIAJUKAN', label: 'Manager Keuangan', actor: 'Verifikasi & sahkan' },
+  { status: 'DIAJUKAN', label: 'Manajer Keuangan', actor: 'Verifikasi & sahkan' },
   { status: 'MENUNGGU_GM', label: 'GM PMO', actor: 'ACC' },
   { status: 'MENUNGGU_PEMBAYARAN', label: 'Bendahara', actor: 'Bayar' },
   { status: 'MENUNGGU_PAJAK', label: 'Pajak', actor: 'Bukti PPh 21' },
@@ -139,7 +139,7 @@ const STATUS_LABEL: Record<string, string> = {
   DIREVISI: 'Dikembalikan ke HRD',
   MENUNGGU_USULAN: 'Menunggu usulan Bendahara',
   PERLU_KOREKSI: 'Perlu koreksi Bendahara',
-  DIAJUKAN: 'Verifikasi Manager Keuangan',
+  DIAJUKAN: 'Verifikasi Manajer Keuangan',
   MENUNGGU_GM: 'Menunggu ACC GM PMO',
   MENUNGGU_PEMBAYARAN: 'Menunggu pembayaran',
   MENUNGGU_PAJAK: 'Menunggu bukti PPh 21',
@@ -578,14 +578,14 @@ function simpanUsulan() {
 function usulkan() {
   const order = (detail.value?.usulan?.combos ?? []).flatMap((c): [string, string][] => [[`honor-${c.key}`, `hp-${c.key}`], [`bpjs-${c.key}`, `bp-${c.key}`]]);
   if (!tryForm('usulkan', posErrors.value, order)) return;
-  act('usulkan', { pembebanan: pembebananDipilih(), ...withNote() }, `Usulan gaji ${doc()} dikirim ke Manager Keuangan.`);
+  act('usulkan', { pembebanan: pembebananDipilih(), ...withNote() }, `Usulan gaji ${doc()} dikirim ke Manajer Keuangan.`);
 }
 function kembalikanKeHrd() {
   if (!cekCatatan()) return;
   act('kembalikan', { catatan: note.value.trim() }, `${doc()} dikembalikan ke HRD.`);
 }
 
-// Manager Keuangan, GM PMO, Bendahara bayar, Pajak
+// Manajer Keuangan, GM PMO, Bendahara bayar, Pajak
 const pngErr = computed(() => {
   const v = pengesahanNo.value.trim();
   return triedForms.value.has('sahkan') && v && v.length < 3 ? 'Nomor pengesahan minimal 3 karakter.' : '';
@@ -675,7 +675,7 @@ const pajakErrors = computed<Errs>(() => {
 const payErr = (k: string) => errShown('bayar', payErrors.value, k);
 const pajakErr = (k: string) => errShown('pajak', pajakErrors.value, k);
 const fileErr = computed(() => (triedForms.value.has('create') && !preview.value ? (uploads.value.length ? 'Klik Baca Absen dulu.' : 'Unggah file absen lalu klik Baca Absen.') : ''));
-/** Kotak catatan di footer: untuk tahap Bendahara, Manager Keuangan, GM PMO, bayar, dan pajak. */
+/** Kotak catatan di footer: untuk tahap Bendahara, Manajer Keuangan, GM PMO, bayar, dan pajak. */
 const butuhCatatan = computed(() => {
   const a = detail.value?.actions;
   return Boolean(a && (a.canUsulan || a.canVerifikasi || a.canSahkan || a.canBayar || a.canPajak));
@@ -701,7 +701,7 @@ onMounted(async () => {
       <div>
         <h1 class="page-title">Honorarium</h1>
         <p class="page-subtitle">
-          Honorarium bulanan karyawan PMO. HRD menyiapkan rekap absen, Bendahara mengusulkan gaji, Manager Keuangan mengesahkan, GM PMO memberi ACC, lalu Bendahara membayar dan Pajak mencatat PPh 21.
+          Honorarium bulanan karyawan PMO. HRD menyiapkan rekap absen, Bendahara mengusulkan gaji, Manajer Keuangan mengesahkan, GM PMO memberi ACC, lalu Bendahara membayar dan Pajak mencatat PPh 21.
         </p>
       </div>
       <div class="header-actions">
@@ -958,7 +958,7 @@ onMounted(async () => {
       <div v-if="preview" class="hnr-modal">
         <p class="hint-text">
           Nama di file absen ini belum ada di Master Karyawan. Pilih karyawannya. Pasangan disimpan, jadi bulan depan tidak ditanya lagi.
-          Kalau orangnya memang belum ada di Master, pilih "Belum ada di Master" dan minta Manager Keuangan menambahkannya.
+          Kalau orangnya memang belum ada di Master, pilih "Belum ada di Master" dan minta Manajer Keuangan menambahkannya.
         </p>
         <div v-for="u in preview.unmatched" :key="u.nama" class="match-row">
           <div class="match-name"><i class="pi pi-file-excel"></i> {{ u.nama }}</div>
@@ -1035,7 +1035,7 @@ onMounted(async () => {
               <div>
                 <h3>{{ detail.lihatNominal ? 'Rincian per Karyawan' : 'Rekap Absen' }}</h3>
                 <p v-if="detail.actions.canVerifikasi" class="section-hint">PPh 21 bisa disesuaikan per penerima sebelum disahkan. Total PPh 21 baru {{ formatRupiah(pphTotalBaru) }}.</p>
-                <p v-else-if="!detail.lihatNominal" class="section-hint">Nominal gaji diurus Bendahara dan Manager Keuangan.</p>
+                <p v-else-if="!detail.lihatNominal" class="section-hint">Nominal gaji diurus Bendahara dan Manajer Keuangan.</p>
               </div>
             </div>
           </div>
@@ -1060,7 +1060,7 @@ onMounted(async () => {
                   <td class="money-col">{{ formatRupiah(l.bruto) }}<div v-if="l.potongan" class="cell-sub text-warn">potong {{ angka(l.potongan) }}<template v-if="l.potonganHari"> ({{ l.potonganHari }} hari)</template></div></td>
                   <td class="money-col">
                     <input v-if="detail.actions.canVerifikasi" v-model.number="pphEdits[l.id]" type="number" min="0" step="1" class="form-input pph-input" :aria-label="`PPh 21 ${l.nama}`" />
-                    <template v-else>{{ formatRupiah(l.pph21) }}<div v-if="l.pph21Diubah" class="cell-sub">diubah Manager Keuangan</div></template>
+                    <template v-else>{{ formatRupiah(l.pph21) }}<div v-if="l.pph21Diubah" class="cell-sub">diubah Manajer Keuangan</div></template>
                   </td>
                   <td class="money-col">{{ formatRupiah(l.bpjsKaryawan) }}<div class="cell-sub">Kes {{ angka(l.bpjsKesKaryawan) }} · TK {{ angka(l.bpjsTkKaryawan) }}</div><div v-if="l.bpjsPmo" class="cell-sub">PMO {{ angka(l.bpjsPmo) }}</div></td>
                   <td class="money-col strong col-bersih">{{ formatRupiah(l.bersih) }}</td>
@@ -1349,7 +1349,7 @@ onMounted(async () => {
               <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="kembalikanKeHrd"><i class="pi pi-replay"></i> Kembalikan ke HRD</button>
               <span class="spacer"></span>
               <button type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="busy" @click="simpanUsulan"><i class="pi pi-save"></i> Simpan Pos</button>
-              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="usulkan"><i class="pi pi-send"></i> Usulkan ke Manager Keuangan</button>
+              <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="usulkan"><i class="pi pi-send"></i> Usulkan ke Manajer Keuangan</button>
             </template>
             <template v-else-if="detail.actions.canVerifikasi">
               <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="verifikasi('REVISI')"><i class="pi pi-replay"></i> Kembalikan ke Bendahara</button>

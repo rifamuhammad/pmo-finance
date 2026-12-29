@@ -39,7 +39,7 @@ const STAGE_TASKS: { status: string; actions: CrAction[]; label: string; page: s
   { status: CR_STATUS.DIAJUKAN, actions: ['unit_approve'], label: 'Setujui, kembalikan, atau tolak pengajuan', page: '/pengeluaran/pengajuan' },
   { status: CR_STATUS.DISETUJUI_UNIT, actions: ['procure_submit'], label: 'Proses pengadaan dan pilih vendor', page: '/pengeluaran/pengadaan' },
   { status: CR_STATUS.MENUNGGU_CC, actions: ['cc_accept'], label: 'Periksa sebagai Cost Control', page: '/pengeluaran/pengadaan' },
-  { status: CR_STATUS.MENUNGGU_KEUANGAN, actions: ['fm_approve'], label: 'Setujui pengadaan sebagai Manager Keuangan', page: '/pengeluaran/pengadaan' },
+  { status: CR_STATUS.MENUNGGU_KEUANGAN, actions: ['fm_approve'], label: 'Setujui pengadaan sebagai Manajer Keuangan', page: '/pengeluaran/pengadaan' },
   { status: CR_STATUS.MENUNGGU_GM, actions: ['gm_ratify'], label: 'Sahkan pengadaan sebagai GM PMO', page: '/pengeluaran/pengadaan' },
   { status: CR_STATUS.MENUNGGU_BENDAHARA, actions: ['finalize'], label: 'Bayar dan catat pengeluaran', page: '/pengeluaran/pencatatan' },
 ];
@@ -87,7 +87,7 @@ export async function buildQueue(user: User): Promise<Task[]> {
     }
   }
 
-  // Manager Unit mengecek alokasi untuk unitnya. Bendahara memperbaiki alokasi yang dikembalikan unit.
+  // Manajer Unit mengecek alokasi untuk unitnya. Bendahara memperbaiki alokasi yang dikembalikan unit.
   if (hasPermission(user, 'allocation:view') && user.businessUnitId && isUnitScoped(user)) {
     const allocs = await prisma.budgetAllocation.findMany({
       where: { unitStatus: UNIT_STATUS.MENUNGGU, budget: { businessUnitId: user.businessUnitId } },
@@ -147,7 +147,7 @@ antreanRouter.get('/antrean', async (req, res, next) => {
 
 const STATUS_GROUPS: { key: string; label: string; statuses: string[] }[] = [
   { key: 'draft', label: 'Draft dan dikembalikan', statuses: [CR_STATUS.DRAFT, CR_STATUS.DIKEMBALIKAN] },
-  { key: 'unit', label: 'Menunggu Manager Unit', statuses: [CR_STATUS.DIAJUKAN] },
+  { key: 'unit', label: 'Menunggu Manajer Unit', statuses: [CR_STATUS.DIAJUKAN] },
   { key: 'pengadaan', label: 'Proses pengadaan', statuses: [CR_STATUS.DISETUJUI_UNIT, CR_STATUS.MENUNGGU_CC, CR_STATUS.MENUNGGU_KEUANGAN, CR_STATUS.MENUNGGU_GM] },
   { key: 'bayar', label: 'Menunggu dibayar', statuses: [CR_STATUS.MENUNGGU_BENDAHARA] },
   { key: 'selesai', label: 'Selesai dibayar', statuses: [CR_STATUS.SELESAI] },

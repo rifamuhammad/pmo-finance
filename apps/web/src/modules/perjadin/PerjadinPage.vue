@@ -1,10 +1,10 @@
 <script setup lang="ts">
 /**
  * Perjalanan Dinas (alur di docs/usulan/flow-honorarium-perjadin.drawio halaman 2).
- * Staff Unit mengajukan tujuan, tanggal, keperluan, peserta (pegawai PMO, pegawai UT di luar PMO, atau dari luar UT lewat
+ * Staf Unit mengajukan tujuan, tanggal, keperluan, peserta (pegawai PMO, pegawai UT di luar PMO, atau dari luar UT lewat
  * Excel di popup), pos DRAUK, dan cara bayar.
- * Manager Unit memilih moda dan menyusun rincian biaya dari SBM Peraturan Rektor UT No. 62 Tahun 2026 saat menyetujui.
- * Manager Keuangan lalu GM PMO menyetujui (boleh mengubah langsung, tercatat di riwayat) atau menolak (kembali ke staff).
+ * Manajer Unit memilih moda dan menyusun rincian biaya dari SBM Peraturan Rektor UT No. 62 Tahun 2026 saat menyetujui.
+ * Manajer Keuangan lalu GM PMO menyetujui (boleh mengubah langsung, tercatat di riwayat) atau menolak (kembali ke staff).
  * Pengaju baru melihat moda, rincian, dan total setelah disahkan GM PMO. Bendahara mencairkan uang muka,
  * pelaksana mengirim SPJ, Bendahara mengecek dan menyelesaikan.
  */
@@ -79,7 +79,7 @@ interface Perjadin {
   provinsi: string;
   kotaTujuan: string;
   bandaraTujuan: string | null;
-  /** Kosong sampai Manager Unit menyusun rincian, atau disembunyikan dari pengaju sebelum disahkan. */
+  /** Kosong sampai Manajer Unit menyusun rincian, atau disembunyikan dari pengaju sebelum disahkan. */
   moda: string | null;
   tanggalBerangkat: string;
   tanggalKembali: string;
@@ -182,8 +182,8 @@ interface Options {
 
 const STATUS: Record<string, { label: string; tone: string }> = {
   DRAFT: { label: 'Draft', tone: 'tone-neutral' },
-  DIAJUKAN: { label: 'Menunggu Manager Unit', tone: 'tone-warn' },
-  MENUNGGU_KEUANGAN: { label: 'Menunggu Manager Keuangan', tone: 'tone-warn' },
+  DIAJUKAN: { label: 'Menunggu Manajer Unit', tone: 'tone-warn' },
+  MENUNGGU_KEUANGAN: { label: 'Menunggu Manajer Keuangan', tone: 'tone-warn' },
   MENUNGGU_GM: { label: 'Menunggu GM PMO', tone: 'tone-warn' },
   MENUNGGU_PENCAIRAN: { label: 'Menunggu Pencairan', tone: 'tone-warn' },
   BERJALAN: { label: 'Berjalan', tone: 'tone-info' },
@@ -436,7 +436,7 @@ function tryForm(form: string, errs: Errs, order: [string, string][]) {
 }
 
 // =====================================================================
-// Data pendukung (dipakai form staff dan susun rincian Manager Unit)
+// Data pendukung (dipakai form staff dan susun rincian Manajer Unit)
 // =====================================================================
 const options = ref<Options | null>(null);
 let seq = 0;
@@ -544,7 +544,7 @@ watch(() => [form.value.jenis, form.value.kotaTujuan, form.value.tanggalBerangka
 const batasHint = computed(() => {
   if (batasMemuat.value) return 'Memeriksa batas atas SBM...';
   if (!form.value.kotaTujuan.trim()) return 'Pilih kota tujuan dulu untuk melihat batas atasnya.';
-  if (!batasTransport.value) return 'Kota ini belum punya batas atas transport di SBM. Nilainya ditentukan Manager Unit.';
+  if (!batasTransport.value) return 'Kota ini belum punya batas atas transport di SBM. Nilainya ditentukan Manajer Unit.';
   return `Batas atas SBM ${formatRupiah(batasTransport.value.besaran)} sekali jalan. Kosongkan kalau mengikuti tarif SBM.`;
 });
 
@@ -826,7 +826,7 @@ async function saveForm(submit: boolean) {
     await dokumenForm.value?.unggah(saved.id);
     tahap = 'ajukan';
     if (submit) await api.post<Perjadin>(`/perjadin/${saved.id}/submit`);
-    notice.value = submit ? `${saved.docNumber} sudah diajukan. Manager Unit menyusun rincian biayanya.` : `${saved.docNumber} tersimpan sebagai draft.`;
+    notice.value = submit ? `${saved.docNumber} sudah diajukan. Manajer Unit menyusun rincian biayanya.` : `${saved.docNumber} tersimpan sebagai draft.`;
     formOpen.value = false;
     // Sesudah disimpan, lanjut ke halaman detailnya.
     await keDetail(saved.id);
@@ -853,7 +853,7 @@ const memuatDetail = ref(false);
 const detailError = ref('');
 const busy = ref(false);
 const note = ref('');
-// Ubah rincian oleh Manager Keuangan / GM PMO: volume, nilai, atau hapus.
+// Ubah rincian oleh Manajer Keuangan / GM PMO: volume, nilai, atau hapus.
 const revisiOn = ref(false);
 const revisi = ref<Record<string, { volume: number; hargaSatuan: number; hapus: boolean }>>({});
 const revisiAlasan = ref('');
@@ -995,7 +995,7 @@ const bankPilihan = computed<SearchOption[]>(() =>
 );
 const pesertaSub = (p: Peserta, kelasLuar = true) => [p.jabatan, p.instansi, !p.pihakLuar || kelasLuar ? p.kelasLabel : null, p.pihakLuar ? KATEGORI_LABEL[p.kategori] : null].filter(Boolean).join(' · ');
 
-// ---------------- Susun rincian oleh Manager Unit ----------------
+// ---------------- Susun rincian oleh Manajer Unit ----------------
 interface SusunItem {
   key: string;
   pesertaId: string;
@@ -1133,7 +1133,7 @@ async function susunRincian() {
       }
     );
     susun.value.items = (res.data?.items ?? []).map(({ pesertaKey, ...i }) => {
-      // Usulan transport pengaju (dalam kota) jadi nilai awal transport darat. Manager Unit tetap bisa mengubahnya.
+      // Usulan transport pengaju (dalam kota) jadi nilai awal transport darat. Manajer Unit tetap bisa mengubahnya.
       const usulan = i.komponen === 'TRANSPORT_DARAT' ? usulanPeserta(pesertaKey) : null;
       return {
         ...i,
@@ -1202,7 +1202,7 @@ async function openDetail(id: string) {
   memuatDetail.value = true;
   try {
     const p = await ambilDetail(id);
-    // Manager Unit butuh daftar bandara dan kelas untuk menyusun rincian.
+    // Manajer Unit butuh daftar bandara dan kelas untuk menyusun rincian.
     if (p?.actions.canUnitDecide && !options.value) await ambilOptions();
     // Pengguna sudah pindah halaman, atau ada pemuatan yang lebih baru.
     const diDetail = route.name === RUTE.detail || route.name === RUTE.spjDetail;
@@ -1285,7 +1285,7 @@ function putuskan(keputusan: 'SETUJU' | 'TOLAK') {
       items: s.items.map((i) => ({ pesertaId: i.pesertaId, komponen: i.komponen, uraian: i.uraian.trim(), volume: Number(i.volume), sbmTarifId: i.sbmTarifId, hargaSatuan: uang(i.hargaSatuan) })),
       alasanLebihPlafon: adaLebih.value ? s.alasan.trim() : undefined,
     };
-    return jalankan(path, body, `${p.docNumber} disetujui dengan total ${formatRupiah(susunTotal.value)} dan diteruskan ke Manager Keuangan.`);
+    return jalankan(path, body, `${p.docNumber} disetujui dengan total ${formatRupiah(susunTotal.value)} dan diteruskan ke Manajer Keuangan.`);
   }
   const order: [string, string][] = [['revItems', 'pj-rev-head'], ...p.items.map((i): [string, string] => [`rev-${i.id}`, `pj-rev-${i.id}`]), ['revAlasan', 'pj-rev-alasan']];
   if (!tryForm('setuju', revisiErrors.value, order)) return;
@@ -1364,7 +1364,7 @@ async function kirimSpj() {
     busy.value = false;
   }
   const pesan = lebih
-    ? `SPJ ${p.docNumber} dikirim ke Manager Keuangan untuk persetujuan kelebihan biaya.`
+    ? `SPJ ${p.docNumber} dikirim ke Manajer Keuangan untuk persetujuan kelebihan biaya.`
     : `SPJ ${p.docNumber} dikirim ke Bendahara.`;
   return jalankan('spj', body, pesan, undefined, p.id);
 }
@@ -1380,7 +1380,7 @@ function putuskanSpjLebih(keputusan: 'SETUJU' | 'TOLAK') {
   }
   const msg = p.actions.canSpjGmDecide
     ? `Kelebihan SPJ ${p.docNumber} disahkan GM PMO dan diteruskan ke Bendahara.`
-    : `Kelebihan SPJ ${p.docNumber} disetujui Manager Keuangan dan diteruskan ke GM PMO.`;
+    : `Kelebihan SPJ ${p.docNumber} disetujui Manajer Keuangan dan diteruskan ke GM PMO.`;
   return jalankan(path, { keputusan, ...(note.value.trim() ? { note: note.value.trim() } : {}) }, msg);
 }
 
@@ -1616,7 +1616,7 @@ onMounted(async () => {
     <section class="overview-header">
       <div>
         <h1 class="page-title">Pengajuan Perjalanan Dinas</h1>
-        <p class="page-subtitle">Sampai dicairkan Bendahara. Sesudah itu lanjut di menu SPJ.</p>
+        <p class="page-subtitle">Pantau pengajuan hingga pencairan oleh Bendahara. Lanjutkan pelaporan di menu SPJ.</p>
       </div>
       <div class="header-actions">
         <button type="button" class="ghost-btn" :disabled="exportBusy || loading" @click="eksporExcel('pengajuan')">
@@ -1702,7 +1702,7 @@ onMounted(async () => {
         v-else-if="filtered.length === 0"
         state="empty"
         :title="rowsPengajuan.length === 0 ? 'Belum Ada Pengajuan' : 'Tidak Ada yang Cocok'"
-        :message="rowsPengajuan.length === 0 ? 'Pengajuan baru dibuat lewat tombol Buat Pengajuan. Yang sudah dicairkan ada di menu SPJ.' : 'Coba pilih filter lain atau ubah kata kunci.'"
+        :message="rowsPengajuan.length === 0 ? (canCreate ? 'Pilih Buat Pengajuan untuk memulai perjalanan dinas.' : 'Pengajuan yang sudah dicairkan tersedia di menu SPJ.') : 'Coba pilih filter lain atau ubah kata kunci.'"
       />
       <div v-else class="table-wrap">
         <table class="clean-products-table">
@@ -1940,7 +1940,7 @@ onMounted(async () => {
                 <button type="button" class="seg-btn" :class="{ active: form.jenis === 'DALAM_KOTA' }" role="radio" :aria-checked="form.jenis === 'DALAM_KOTA'" @click="form.jenis = 'DALAM_KOTA'">Dalam kota</button>
               </div>
             </header>
-            <p v-if="form.jenis === 'DALAM_KOTA'" class="pf-catatan"><i class="pi pi-info-circle"></i> Hanya untuk tugas lebih dari 8 jam. Kurang dari itu, lewat Pengajuan Cost.</p>
+            <p v-if="form.jenis === 'DALAM_KOTA'" class="pf-catatan"><i class="pi pi-info-circle"></i> Hanya untuk tugas lebih dari 8 jam. Kurang dari itu, lewat Pengajuan Biaya.</p>
             <div class="form-grid">
               <div class="field">
                 <label class="form-label" for="pj-prov">Provinsi <span class="req">*</span></label>
@@ -2033,7 +2033,7 @@ onMounted(async () => {
                     <label class="sr-only" :for="`pj-jab-${p.key}`">Jabatan</label>
                     <input :id="`pj-jab-${p.key}`" v-model="p.jabatan" class="form-input" maxlength="120" placeholder="Opsional" />
                   </div>
-                  <span class="pf-statis kelas-nanti" title="Manager Unit memilih kelasnya sesuai eselon/golongan saat menyusun rincian.">Dipilih Manager Unit</span>
+                  <span class="pf-statis kelas-nanti" title="Manajer Unit memilih kelasnya sesuai eselon/golongan saat menyusun rincian.">Dipilih Manajer Unit</span>
                   <button type="button" class="icon-btn" :aria-label="`Hapus peserta ${p.nama || g.label}`" :disabled="form.peserta.length === 1" @click="hapusPeserta(p.key)"><i class="pi pi-trash"></i></button>
                   <div v-if="usulanAktif" class="field usulan-field">
                     <label class="form-label" :for="`pj-usulan-${p.key}`">Usulan transport sekali jalan</label>
@@ -2147,7 +2147,7 @@ onMounted(async () => {
               <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="formBusy" @click="saveForm(true)"><i class="pi" :class="formBusy ? 'pi-spin pi-spinner' : 'pi-send'"></i> {{ formBusy ? 'Menyimpan...' : 'Ajukan' }}</button>
               <button type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="formBusy" @click="saveForm(false)"><i class="pi pi-save"></i> Simpan draf</button>
             </div>
-            <p class="pf-kecil">Rincian biaya disusun Manager Unit.</p>
+            <p class="pf-kecil">Rincian biaya disusun Manajer Unit.</p>
           </div>
         </aside>
       </div>
@@ -2283,7 +2283,7 @@ onMounted(async () => {
               @cetak="bukaDokumen(detail, $event)"
             />
 
-            <!-- Manager Unit: susun rincian biaya -->
+            <!-- Manajer Unit: susun rincian biaya -->
                     <section v-if="canSusun" class="pd-card pd-kerja">
                       <div class="section-header-custom">
                         <div class="section-title-wrap">
@@ -2412,7 +2412,7 @@ onMounted(async () => {
                 <label v-if="canDecide && detail.items.length" class="revisi-toggle"><input v-model="revisiOn" type="checkbox" /> Ubah rincian</label>
                 <span v-else-if="detail.items.length" class="pd-muted-meta">{{ detail.items.length }} komponen</span>
               </div>
-              <p v-if="!detail.items.length" class="pd-kosong-kecil pd-flush-pad">Belum disusun Manager Unit.</p>
+              <p v-if="!detail.items.length" class="pd-kosong-kecil pd-flush-pad">Belum disusun Manajer Unit.</p>
               <small v-if="revErr('revItems')" class="field-error pd-flush-pad">{{ revErr('revItems') }}</small>
               <div v-if="detail.items.length" class="table-wrap">
                 <table class="drawer-table pd-tabel">
@@ -2502,7 +2502,7 @@ onMounted(async () => {
               </div>
               <div v-if="detail.actions.canSpj && adaLebihRealisasi" class="pd-flush-body">
                 <p class="note-box warn">
-                  <strong>Realisasi melebihi rincian yang disetujui.</strong> SPJ akan diteruskan ke Manager Keuangan dan GM PMO untuk persetujuan kelebihan biaya serta pengecekan sisa pagu DRAUK.
+                  <strong>Realisasi melebihi rincian yang disetujui.</strong> SPJ akan diteruskan ke Manajer Keuangan dan GM PMO untuk persetujuan kelebihan biaya serta pengecekan sisa pagu DRAUK.
                 </p>
                 <div class="field">
                   <label class="form-label" for="pj-spj-alasan">Alasan kelebihan biaya SPJ <span class="req">*</span></label>
@@ -2711,7 +2711,7 @@ onMounted(async () => {
                       <button v-if="detail.actions.canDelete" type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="hapus"><i class="pi pi-trash"></i> Hapus</button>
                       <span class="spacer"></span>
                       <button v-if="detail.actions.canEdit" type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="busy" @click="ubah"><i class="pi pi-pencil"></i> Ubah</button>
-                      <button v-if="detail.actions.canSubmit" type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="jalankan('submit', {}, `${detail.docNumber} sudah diajukan ke Manager Unit.`)">
+                      <button v-if="detail.actions.canSubmit" type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="jalankan('submit', {}, `${detail.docNumber} sudah diajukan ke Manajer Unit.`)">
                         <i class="pi pi-send"></i> {{ detail.status === 'DITOLAK' ? 'Ajukan Ulang' : 'Ajukan' }}
                       </button>
                     </template>
@@ -3070,7 +3070,7 @@ onMounted(async () => {
 .total-box strong { font-size: 1.1rem; font-weight: 800; color: #0f172a; font-variant-numeric: tabular-nums; }
 /* Isi popup punya padding bawah 24px: footer ditarik ke tepi bawah supaya isian tidak kelihatan di bawahnya. */
 
-/* Form ringkas staff, upload peserta luar, dan susun rincian Manager Unit */
+/* Form ringkas staff, upload peserta luar, dan susun rincian Manajer Unit */
 .form-grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .peserta-group { display: flex; flex-direction: column; gap: 8px; }
 .group-label { font-size: 0.72rem; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em; }

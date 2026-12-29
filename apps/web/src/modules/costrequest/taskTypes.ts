@@ -16,10 +16,10 @@ export interface Task {
 /** Posisi dokumen sekarang, per jenis tugas. Pengajuan ikut urutan STAGES di API (flow.ts). */
 const CR_STAGE: Record<string, { label: string; step: number }> = {
   DIKEMBALIKAN: { label: 'Dikembalikan ke pengaju', step: 1 },
-  DIAJUKAN: { label: 'Menunggu Manager Unit', step: 2 },
+  DIAJUKAN: { label: 'Menunggu Manajer Unit', step: 2 },
   DISETUJUI_UNIT: { label: 'Di Purchasing', step: 3 },
   MENUNGGU_CC: { label: 'Menunggu Cost Control', step: 4 },
-  MENUNGGU_KEUANGAN: { label: 'Menunggu Manager Keuangan', step: 5 },
+  MENUNGGU_KEUANGAN: { label: 'Menunggu Manajer Keuangan', step: 5 },
   MENUNGGU_GM: { label: 'Menunggu GM PMO', step: 6 },
   MENUNGGU_BENDAHARA: { label: 'Menunggu Bendahara', step: 7 },
 };
@@ -36,8 +36,8 @@ const ALOKASI_STAGE: Record<string, string> = {
 /** Tugas perjalanan dinas dari modul perjadin (perjadin/antrean.ts di API). */
 const PERJADIN_STAGE: Record<string, string> = {
   DITOLAK: 'Ditolak',
-  DIAJUKAN: 'Menunggu Manager Unit',
-  MENUNGGU_KEUANGAN: 'Menunggu Manager Keuangan',
+  DIAJUKAN: 'Menunggu Manajer Unit',
+  MENUNGGU_KEUANGAN: 'Menunggu Manajer Keuangan',
   MENUNGGU_GM: 'Menunggu GM PMO',
   MENUNGGU_PENCAIRAN: 'Menunggu pencairan',
   BERJALAN: 'Belum SPJ',
@@ -63,7 +63,7 @@ export function ago(at: string) {
 }
 
 export const KIND_LABEL: Record<Task['kind'], string> = {
-  PENGAJUAN: 'Pengajuan Cost',
+  PENGAJUAN: 'Pengajuan Biaya',
   BLOCK_GRANT: 'Dana Block Grant',
   ALOKASI: 'Alokasi Dana',
   PERJADIN: 'Perjalanan Dinas',

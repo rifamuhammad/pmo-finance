@@ -1,9 +1,10 @@
+import type { Prisma } from '@prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { toNumber } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
-import { createOrGetBalancedJournal } from '../../shared/accounting-engine.js';
+import { createOrGetBalancedJournal, lockJournalPosting, requireOpenJournalMonth } from '../../shared/accounting-engine.js';
 import { AppError, requireAuth } from '../../middleware/auth.js';
 import { moduleAccess } from '../../shared/guards.js';
 
@@ -788,8 +789,19 @@ assetRouter.post('/depreciation-preview', async (req, res, next) => {
 /** FIN-58: penyusutan satu bulan, dipakai menu Aset dan tutup buku bulanan. */
 export async function runDepreciation(
   input: { periodYear: number; periodMonth: number; postJournal?: boolean; businessUnitId?: string },
-  actor?: { userId?: string; fullName?: string; roleCode?: string }
+  actor?: { userId?: string; fullName?: string; roleCode?: string },
+  tx?: Prisma.TransactionClient
 ) {
+  if (!tx) return prisma.$transaction((db) => calculateDepreciation(input, actor, db), { timeout: 30_000 });
+  return calculateDepreciation(input, actor, tx);
+}
+
+async function calculateDepreciation(
+  input: { periodYear: number; periodMonth: number; postJournal?: boolean; businessUnitId?: string },
+  actor: { userId?: string; fullName?: string; roleCode?: string } | undefined,
+  tx: Prisma.TransactionClient
+) {
+  await lockJournalPosting(tx);
   const { periodYear, periodMonth, postJournal = true, businessUnitId } = input;
 
   const where: Record<string, unknown> = { status: 'ACTIVE' };
@@ -797,7 +809,7 @@ export async function runDepreciation(
     where.businessUnitId = businessUnitId;
   }
 
-  const assets = await prisma.fixedAsset.findMany({
+  const assets = await tx.fixedAsset.findMany({
     where,
     include: { businessUnit: { select: { id: true, code: true, name: true } } },
   });
@@ -806,6 +818,8 @@ export async function runDepreciation(
   const depreciationDate = new Date(
     `${periodYear}-${String(periodMonth).padStart(2, '0')}-${String(lastDayOfMonth).padStart(2, '0')}`
   );
+
+  await requireOpenJournalMonth(tx, depreciationDate);
 
   let totalDepreciationAmount = 0;
   const depreciatedRecords: Array<{
@@ -853,7 +867,7 @@ export async function runDepreciation(
     totalDepreciationAmount += calc.depreciationThisMonth;
 
     // Upsert AssetDepreciation record
-    await prisma.assetDepreciation.upsert({
+    await tx.assetDepreciation.upsert({
       where: {
         assetId_periodYear_periodMonth: {
           assetId: a.id,
@@ -893,7 +907,7 @@ export async function runDepreciation(
     });
 
     // Update FixedAsset accumulated depreciation and book value
-    await prisma.fixedAsset.update({
+    await tx.fixedAsset.update({
       where: { id: a.id },
       data: {
         accumulatedDepreciation: calc.endingAccumulated,
@@ -916,11 +930,11 @@ export async function runDepreciation(
   let journalResult: any = null;
   if (postJournal && totalDepreciationAmount > 0) {
     const defaultBu =
-      (await prisma.businessUnit.findFirst({
+      (await tx.businessUnit.findFirst({
         where: { code: { in: ['KSU', 'BU-PUSAT', 'BU-CORP'] } },
         select: { id: true },
       })) ||
-      (await prisma.businessUnit.findFirst({ select: { id: true } }));
+      (await tx.businessUnit.findFirst({ select: { id: true } }));
 
     const targetBuId = defaultBu ? defaultBu.id : 'BU-DEFAULT';
     const amountStr = totalDepreciationAmount.toFixed(2);
@@ -954,10 +968,10 @@ export async function runDepreciation(
       createdById: actor?.userId || 'SYSTEM',
       createdByName: actor?.fullName || 'Asset Depreciation Engine',
       lines,
-    });
+    }, tx);
 
     // Update AssetDepreciation records with journalEntryId
-    await prisma.assetDepreciation.updateMany({
+    await tx.assetDepreciation.updateMany({
       where: {
         periodYear,
         periodMonth,
@@ -979,7 +993,7 @@ export async function runDepreciation(
     actorName: actor?.fullName || 'User',
     actorRole: actor?.roleCode || 'USER',
     summary: `Eksekusi depresiasi garis lurus periode ${periodMonth}/${periodYear}: ${depreciatedRecords.length} aset disusutkan (Total Rp ${totalDepreciationAmount.toLocaleString('id-ID')}), ${excludedByCutoff.length} aset ditunda karena cut-off tanggal 20.`,
-  });
+  }, tx as typeof prisma);
 
   return {
     data: {

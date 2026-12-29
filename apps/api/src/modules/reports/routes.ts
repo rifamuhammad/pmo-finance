@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -8,9 +9,22 @@ import {
   markAllNotificationsReadForUser,
   markNotificationReadForUser,
 } from '../../shared/notifications.js';
-import { AppError, requireAuth, requirePermission, requireRoles } from '../../middleware/auth.js';
+import { AppError, requireAuth, isSelfApprovalAllowed, requirePermission, requireRoles } from '../../middleware/auth.js';
 import { isUnitScoped, rateLimit } from '../../shared/guards.js';
 import { periodRange } from '../../shared/periodFilter.js';
+import {
+  centsToNumber,
+  classifyCashFlowJournal,
+  isCashAccount,
+  isCurrentAsset,
+  isCurrentLiability,
+  isRestrictedEquity,
+  isUnrestrictedEquity,
+  jakartaDayFormatter,
+  POSTED_JOURNAL_STATUSES,
+  reportableAccountsWhere,
+  type UnclassifiedCashJournal,
+} from '../../shared/accounting-scope.js';
 import { attachmentsRouter } from '../attachments/routes.js';
 import { isInternalUtInvoice } from '../revenue/receivables.js';
 import { queryQwenAiAssistant } from '../../shared/qwen.js';
@@ -939,7 +953,7 @@ reportsRouter.get('/financial', requirePermission('report:view'), async (req, re
     const { businessUnitId, fiscalPeriodId } = req.query;
     // FIN-58: jurnal yang dibalik (REVERSED) tetap dihitung karena jurnal pembaliknya juga dihitung.
     // Kalau hanya POSTED, pembatalan pembayaran justru mengurangi beban dua kali.
-    const entryWhere: Record<string, unknown> = { status: { in: ['POSTED', 'REVERSED'] } };
+    const entryWhere: Record<string, unknown> = { status: { in: POSTED_JOURNAL_STATUSES } };
     if (typeof businessUnitId === 'string' && businessUnitId) entryWhere.businessUnitId = businessUnitId;
     const range = await periodRange(fiscalPeriodId);
     // Laporan Aktivitas dan Arus Kas: mutasi di dalam periode.
@@ -949,8 +963,11 @@ reportsRouter.get('/financial', requirePermission('report:view'), async (req, re
     const periodStart = range?.start ?? null;
     const inPeriod = (d: Date) => !periodStart || d >= periodStart;
 
-    const [accounts, journalLines, budgets, payments, expenses] = await Promise.all([
-      prisma.chartOfAccount.findMany({ orderBy: { code: 'asc' } }),
+    const [accounts, journalLines, budgets] = await Promise.all([
+      prisma.chartOfAccount.findMany({
+        where: reportableAccountsWhere(cumulativeWhere),
+        orderBy: { code: 'asc' },
+      }),
       prisma.journalLine.findMany({
         where: { journalEntry: cumulativeWhere },
         include: { account: true, journalEntry: true },
@@ -962,8 +979,6 @@ reportsRouter.get('/financial', requirePermission('report:view'), async (req, re
         },
         include: { businessUnit: true, lines: { include: { costCenter: true } } },
       }),
-      prisma.payment.findMany({ where: { status: 'CONFIRMED' } }),
-      prisma.expense.findMany({ where: { status: { in: ['PAID', 'POSTED'] } } }),
     ]);
 
     const balances = accounts.map((acc) => {
@@ -1005,23 +1020,23 @@ reportsRouter.get('/financial', requirePermission('report:view'), async (req, re
     const liabilityAccounts = balances.filter((b) => b.type === 'LIABILITY');
     const equityAccounts = balances.filter((b) => b.type === 'EQUITY');
 
-    // ISAK 335 Asset Categories
-    const currentAssetAccounts = balances.filter((b) => b.type === 'ASSET' && b.code.startsWith('11'));
-    const nonCurrentAssetAccounts = balances.filter((b) => b.type === 'ASSET' && !b.code.startsWith('11'));
+    // ISAK 335 Asset Categories (mencakup kode resmi 12-digit maupun akun historis)
+    const currentAssetAccounts = balances.filter((b) => b.type === 'ASSET' && isCurrentAsset(b.code));
+    const nonCurrentAssetAccounts = balances.filter((b) => b.type === 'ASSET' && !isCurrentAsset(b.code));
     const totalCurrentAssets = currentAssetAccounts.reduce((acc, a) => acc + a.balance, 0);
     const totalNonCurrentAssets = nonCurrentAssetAccounts.reduce((acc, a) => acc + a.balance, 0);
     const totalAssets = totalCurrentAssets + totalNonCurrentAssets;
 
     // ISAK 335 Liability Categories
-    const currentLiabilityAccounts = balances.filter((b) => b.type === 'LIABILITY' && b.code.startsWith('21'));
-    const longTermLiabilityAccounts = balances.filter((b) => b.type === 'LIABILITY' && !b.code.startsWith('21'));
+    const currentLiabilityAccounts = balances.filter((b) => b.type === 'LIABILITY' && isCurrentLiability(b.code));
+    const longTermLiabilityAccounts = balances.filter((b) => b.type === 'LIABILITY' && !isCurrentLiability(b.code));
     const totalCurrentLiabilities = currentLiabilityAccounts.reduce((acc, a) => acc + a.balance, 0);
     const totalLongTermLiabilities = longTermLiabilityAccounts.reduce((acc, a) => acc + a.balance, 0);
     const totalLiabilities = totalCurrentLiabilities + totalLongTermLiabilities;
 
     // ISAK 335 Net Assets (Aset Neto Tanpa Pembatasan vs Dengan Pembatasan)
-    const unrestrictedAccounts = balances.filter((b) => b.code.startsWith('31'));
-    const restrictedAccounts = balances.filter((b) => b.code.startsWith('32'));
+    const unrestrictedAccounts = balances.filter((b) => isUnrestrictedEquity(b));
+    const restrictedAccounts = balances.filter((b) => b.type === 'EQUITY' && isRestrictedEquity(b.code));
     // Belum ada jurnal penutup, jadi surplus atau defisit sebelum periode ini ikut menjadi saldo awal aset neto tanpa pembatasan.
     let priorSurplusCents = 0n;
     for (const l of journalLines) {
@@ -1045,96 +1060,110 @@ reportsRouter.get('/financial', requirePermission('report:view'), async (req, re
     const totalLiabilitiesAndEquity = totalLiabilitiesAndNetAssets;
     const isBalanced = Math.abs(totalAssets - totalLiabilitiesAndNetAssets) < 1;
 
-    const cashInFromCustomers = payments.reduce((acc, p) => acc + Number(p.netAmount), 0);
-    const cashOutForExpenses = expenses.reduce((acc, e) => acc + Number(e.totalAmount), 0);
-
     // -------------------------------------------------------------
-    // ISAK 335 DIRECT METHOD CASH FLOW STATEMENT
+    // ISAK 335 DIRECT METHOD CASH FLOW STATEMENT (Journal-Based)
+    // Saldo awal dihitung langsung dari jurnal kas/bank sebelum periode;
+    // perubahan kas aktual dibandingkan terhadap mutasi yang terklasifikasi.
     // -------------------------------------------------------------
-    const isCashAccount = (code: string) =>
-      code.startsWith('1101') || code === '110501010100' || code === '1-1110' || code === '1-1120';
+    let beginningCashCents = 0n;
+    let endingCashCents = 0n;
+    for (const l of journalLines) {
+      if (!isCashAccount(l.accountCode)) continue;
+      const netLine = toCents(l.debit) - toCents(l.credit);
+      endingCashCents += netLine;
+      if (periodStart && l.journalEntry.entryDate < periodStart) {
+        beginningCashCents += netLine;
+      }
+    }
+    const actualCashChangeCents = endingCashCents - beginningCashCents;
 
     const journalEntriesForCashFlow = await prisma.journalEntry.findMany({
       where: entryWhere,
       include: { lines: { include: { account: true } } },
-      orderBy: { entryDate: 'asc' },
+      orderBy: [{ entryDate: 'asc' }, { journalNumber: 'asc' }],
     });
 
-    let operatingInflowsFromCustomers = 0;
-    let operatingInflowsOther = 0;
-    let operatingOutflowsToSuppliers = 0;
-    let operatingOutflowsToEmployees = 0;
-    let operatingOutflowsToPettyCash = 0;
-    let operatingOutflowsTaxesAndOther = 0;
+    let operatingInflowsFromCustomersCents = 0n;
+    let operatingInflowsOtherCents = 0n;
+    let operatingOutflowsToSuppliersCents = 0n;
+    let operatingOutflowsToEmployeesCents = 0n;
+    let operatingOutflowsToPettyCashCents = 0n;
+    let operatingOutflowsTaxesAndOtherCents = 0n;
 
-    let investingInflowsDisposals = 0;
-    let investingOutflowsCapEx = 0;
+    let investingInflowsDisposalsCents = 0n;
+    let investingOutflowsCapExCents = 0n;
 
-    let financingInflowsContributions = 0;
-    let financingOutflowsWithdrawals = 0;
+    let financingInflowsContributionsCents = 0n;
+    let financingOutflowsWithdrawalsCents = 0n;
+
+    const unclassifiedJournals: UnclassifiedCashJournal[] = [];
 
     for (const jrn of journalEntriesForCashFlow) {
-      const isAllCash = jrn.lines.every((l) => isCashAccount(l.accountCode));
-      if (isAllCash) continue;
-
-      const cashLines = jrn.lines.filter((l) => isCashAccount(l.accountCode));
-      const nonCashLines = jrn.lines.filter((l) => !isCashAccount(l.accountCode));
-      if (cashLines.length === 0 || nonCashLines.length === 0) continue;
-
-      const totalCashDebit = cashLines.reduce((acc, l) => acc + Number(l.debit), 0);
-      const totalCashCredit = cashLines.reduce((acc, l) => acc + Number(l.credit), 0);
-
-      if (totalCashDebit > totalCashCredit) {
-        const netInflow = totalCashDebit - totalCashCredit;
-        const hasCode = (prefix: string) => nonCashLines.some((l) => l.accountCode.startsWith(prefix));
-
-        if (hasCode('4') || hasCode('1103') || hasCode('2103')) {
-          operatingInflowsFromCustomers += netInflow;
-        } else if (hasCode('12')) {
-          investingInflowsDisposals += netInflow;
-        } else if (hasCode('3')) {
-          financingInflowsContributions += netInflow;
-        } else {
-          operatingInflowsOther += netInflow;
-        }
-      } else if (totalCashCredit > totalCashDebit) {
-        const netOutflow = totalCashCredit - totalCashDebit;
-        const hasCode = (prefix: string) =>
-          nonCashLines.some((l) => l.accountCode.startsWith(prefix) || l.accountCode === prefix);
-
-        if (hasCode('5201')) {
-          operatingOutflowsToEmployees += netOutflow;
-        } else if (hasCode('110501010100')) {
-          operatingOutflowsToPettyCash += netOutflow;
-        } else if (hasCode('2101') || hasCode('5203') || hasCode('5202') || hasCode('5209') || hasCode('5-1400')) {
-          operatingOutflowsToSuppliers += netOutflow;
-        } else if (hasCode('12')) {
-          investingOutflowsCapEx += netOutflow;
-        } else if (hasCode('3')) {
-          financingOutflowsWithdrawals += netOutflow;
-        } else {
-          operatingOutflowsTaxesAndOther += netOutflow;
-        }
+      const classified = classifyCashFlowJournal(jrn);
+      if (!classified) continue;
+      const absCents = classified.netCashCents >= 0n ? classified.netCashCents : -classified.netCashCents;
+      switch (classified.bucket) {
+        case 'operating_in_customers':
+          operatingInflowsFromCustomersCents += absCents;
+          break;
+        case 'operating_in_other':
+          operatingInflowsOtherCents += absCents;
+          break;
+        case 'investing_in_disposals':
+          investingInflowsDisposalsCents += absCents;
+          break;
+        case 'financing_in_contributions':
+          financingInflowsContributionsCents += absCents;
+          break;
+        case 'operating_out_employees':
+          operatingOutflowsToEmployeesCents += absCents;
+          break;
+        case 'operating_out_petty_cash':
+          operatingOutflowsToPettyCashCents += absCents;
+          break;
+        case 'operating_out_suppliers':
+          operatingOutflowsToSuppliersCents += absCents;
+          break;
+        case 'operating_out_taxes_other':
+          operatingOutflowsTaxesAndOtherCents += absCents;
+          break;
+        case 'investing_out_capex':
+          investingOutflowsCapExCents += absCents;
+          break;
+        case 'financing_out_withdrawals':
+          financingOutflowsWithdrawalsCents += absCents;
+          break;
+        case 'UNCLASSIFIED':
+          unclassifiedJournals.push({
+            journalNumber: jrn.journalNumber,
+            entryDate: jakartaDayFormatter.format(jrn.entryDate),
+            description: jrn.description,
+            netCashChange: centsToNumber(classified.netCashCents),
+            counterpartAccounts: classified.counterpartAccounts,
+          });
+          break;
       }
     }
 
-    const totalOperatingInflows = operatingInflowsFromCustomers + operatingInflowsOther;
-    const totalOperatingOutflows =
-      operatingOutflowsToSuppliers +
-      operatingOutflowsToEmployees +
-      operatingOutflowsToPettyCash +
-      operatingOutflowsTaxesAndOther;
-    const netOperatingCashFlow = totalOperatingInflows - totalOperatingOutflows;
+    const totalOperatingInflowsCents = operatingInflowsFromCustomersCents + operatingInflowsOtherCents;
+    const totalOperatingOutflowsCents =
+      operatingOutflowsToSuppliersCents +
+      operatingOutflowsToEmployeesCents +
+      operatingOutflowsToPettyCashCents +
+      operatingOutflowsTaxesAndOtherCents;
+    const netOperatingCashFlowCents = totalOperatingInflowsCents - totalOperatingOutflowsCents;
 
-    const totalInvestingInflows = investingInflowsDisposals;
-    const totalInvestingOutflows = investingOutflowsCapEx;
-    const netInvestingCashFlow = totalInvestingInflows - totalInvestingOutflows;
+    const totalInvestingInflowsCents = investingInflowsDisposalsCents;
+    const totalInvestingOutflowsCents = investingOutflowsCapExCents;
+    const netInvestingCashFlowCents = totalInvestingInflowsCents - totalInvestingOutflowsCents;
 
-    const totalFinancingInflows = financingInflowsContributions;
-    const totalFinancingOutflows = financingOutflowsWithdrawals;
-    const netFinancingCashFlow = totalFinancingInflows - totalFinancingOutflows;
+    const totalFinancingInflowsCents = financingInflowsContributionsCents;
+    const totalFinancingOutflowsCents = financingOutflowsWithdrawalsCents;
+    const netFinancingCashFlowCents = totalFinancingInflowsCents - totalFinancingOutflowsCents;
 
-    const netCashIncreaseDecrease = netOperatingCashFlow + netInvestingCashFlow + netFinancingCashFlow;
+    const classifiedCashChangeCents = netOperatingCashFlowCents + netInvestingCashFlowCents + netFinancingCashFlowCents;
+    const unclassifiedCashChangeCents = actualCashChangeCents - classifiedCashChangeCents;
+    const isCashFlowReconciled = unclassifiedCashChangeCents === 0n && unclassifiedJournals.length === 0;
 
     const cashAndBankAccounts = balances
       .filter((b) => isCashAccount(b.code))
@@ -1143,54 +1172,62 @@ reportsRouter.get('/financial', requirePermission('report:view'), async (req, re
         name: b.name,
         balance: b.balance,
       }));
-    const endingCashBalance = cashAndBankAccounts.reduce((acc, a) => acc + a.balance, 0);
-    const beginningCashBalance = endingCashBalance - netCashIncreaseDecrease;
+    const beginningCashBalance = centsToNumber(beginningCashCents);
+    const endingCashBalance = centsToNumber(endingCashCents);
+    const actualCashChange = centsToNumber(actualCashChangeCents);
+    const classifiedCashChange = centsToNumber(classifiedCashChangeCents);
+    const unclassifiedCashChange = centsToNumber(unclassifiedCashChangeCents);
 
     const directCashFlowStatement = {
       standard: 'ISAK_335',
       operatingActivities: {
         inflows: {
-          fromCustomers: operatingInflowsFromCustomers,
-          otherOperating: operatingInflowsOther,
-          totalInflows: totalOperatingInflows,
+          fromCustomers: centsToNumber(operatingInflowsFromCustomersCents),
+          otherOperating: centsToNumber(operatingInflowsOtherCents),
+          totalInflows: centsToNumber(totalOperatingInflowsCents),
         },
         outflows: {
-          toSuppliers: operatingOutflowsToSuppliers,
-          toEmployees: operatingOutflowsToEmployees,
-          pettyCashDisbursements: operatingOutflowsToPettyCash,
-          taxesAndOther: operatingOutflowsTaxesAndOther,
-          totalOutflows: totalOperatingOutflows,
+          toSuppliers: centsToNumber(operatingOutflowsToSuppliersCents),
+          toEmployees: centsToNumber(operatingOutflowsToEmployeesCents),
+          pettyCashDisbursements: centsToNumber(operatingOutflowsToPettyCashCents),
+          taxesAndOther: centsToNumber(operatingOutflowsTaxesAndOtherCents),
+          totalOutflows: centsToNumber(totalOperatingOutflowsCents),
         },
-        netOperatingCashFlow,
+        netOperatingCashFlow: centsToNumber(netOperatingCashFlowCents),
       },
       investingActivities: {
         inflows: {
-          assetDisposals: totalInvestingInflows,
-          totalInflows: totalInvestingInflows,
+          assetDisposals: centsToNumber(totalInvestingInflowsCents),
+          totalInflows: centsToNumber(totalInvestingInflowsCents),
         },
         outflows: {
-          capitalExpenditures: totalInvestingOutflows,
-          totalOutflows: totalInvestingOutflows,
+          capitalExpenditures: centsToNumber(totalInvestingOutflowsCents),
+          totalOutflows: centsToNumber(totalInvestingOutflowsCents),
         },
-        netInvestingCashFlow,
+        netInvestingCashFlow: centsToNumber(netInvestingCashFlowCents),
       },
       financingActivities: {
         inflows: {
-          capitalContributions: totalFinancingInflows,
-          totalInflows: totalFinancingInflows,
+          capitalContributions: centsToNumber(totalFinancingInflowsCents),
+          totalInflows: centsToNumber(totalFinancingInflowsCents),
         },
         outflows: {
-          capitalWithdrawals: totalFinancingOutflows,
-          totalOutflows: totalFinancingOutflows,
+          capitalWithdrawals: centsToNumber(totalFinancingOutflowsCents),
+          totalOutflows: centsToNumber(totalFinancingOutflowsCents),
         },
-        netFinancingCashFlow,
+        netFinancingCashFlow: centsToNumber(netFinancingCashFlowCents),
       },
       reconciliation: {
-        netCashIncreaseDecrease,
+        netCashIncreaseDecrease: classifiedCashChange,
+        actualCashChange,
+        classifiedCashChange,
+        unclassifiedCashChange,
+        unclassifiedCount: unclassifiedJournals.length,
+        unclassifiedJournals,
         beginningCashBalance,
         endingCashBalance,
         cashAndBankAccounts,
-        isReconciled: Math.abs(endingCashBalance - (beginningCashBalance + netCashIncreaseDecrease)) < 1,
+        isReconciled: isCashFlowReconciled,
       },
     };
 
@@ -1373,7 +1410,7 @@ reportsRouter.get('/approvals', async (req, res, next) => {
     const { status, module, scope } = req.query;
     const user = req.user!;
     const where: Record<string, unknown> = {};
-    const isDevOrTest = process.env.NODE_ENV !== 'production' || process.env.ALLOW_SELF_APPROVAL === 'true';
+    const selfApprovalAllowed = isSelfApprovalAllowed();
 
     if (typeof status === 'string' && status) where.status = status;
     if (typeof module === 'string' && module) where.module = module;
@@ -1397,14 +1434,14 @@ reportsRouter.get('/approvals', async (req, res, next) => {
     } else if (user.roleCode === 'FINANCE_MANAGER') {
       if (scope === 'assigned') {
         where.requiredRoleCode = 'FINANCE_MANAGER';
-        if (!isDevOrTest) {
+        if (!selfApprovalAllowed) {
           where.requestedById = { not: user.userId };
         }
       }
     } else if (user.roleCode === 'GM_PMO') {
       if (scope === 'assigned') {
         where.requiredRoleCode = { in: ['GM_PMO', 'FINANCE_MANAGER'] };
-        if (!isDevOrTest) {
+        if (!selfApprovalAllowed) {
           where.requestedById = { not: user.userId };
         }
       }
@@ -1424,7 +1461,7 @@ reportsRouter.get('/approvals', async (req, res, next) => {
       data: approvals.map((a) => {
         const isPending = a.status === 'PENDING';
         const isNotRequester = a.requestedById !== user.userId;
-        const allowSelf = isDevOrTest || user.roleCode === 'SUPER_ADMIN';
+        const allowSelf = selfApprovalAllowed;
         let canApprove = false;
 
         if (isPending && (isNotRequester || allowSelf)) {
@@ -2055,7 +2092,7 @@ reportsRouter.get('/sprint6-readiness', requirePermission('admin:view'), async (
       businessUnits,
       budgets,
       budgetLinesCount,
-      coaCount,
+      activeAccounts,
       auditLogsCount,
       auditLogsWithSnapshotsCount,
       postedJournals,
@@ -2071,7 +2108,7 @@ reportsRouter.get('/sprint6-readiness', requirePermission('admin:view'), async (
         include: { lines: true, businessUnit: true },
       }),
       prisma.budgetLine.count(),
-      prisma.chartOfAccount.count({ where: { isActive: true } }),
+      prisma.chartOfAccount.findMany({ where: { isActive: true }, select: { code: true } }),
       prisma.auditLog.count(),
       prisma.auditLog.count({
         where: {
@@ -2150,6 +2187,13 @@ reportsRouter.get('/sprint6-readiness', requirePermission('admin:view'), async (
     const overallGlBalanced =
       globalDiscrepancy < 1 && unitTrialBalances.every((u) => u.isBalanced);
 
+    // Verifikasi daftar akun PMO yang sama dengan seed, tanpa menghitung akun legacy.
+    const catalog: Array<{ code: string; isActive?: boolean }> = JSON.parse(
+      await readFile(new URL('../../../../../prisma/seeds/coa-pmo-official.json', import.meta.url), 'utf8')
+    );
+    const requiredCodes = catalog.filter(a => a.isActive !== false).map(a => a.code);
+    const activeCodes = new Set(activeAccounts.map(a => a.code));
+    const missingCodes = requiredCodes.filter(code => !activeCodes.has(code));
     const readinessChecklist = {
       forensicAuditTrail: {
         ticketKey: 'KOI-131',
@@ -2162,12 +2206,14 @@ reportsRouter.get('/sprint6-readiness', requirePermission('admin:view'), async (
       omnisearchAndAppLauncher: {
         ticketKey: 'KOI-132',
         code: 'PMO-181',
-        ready: coaCount >= 70,
+        ready: requiredCodes.length > 0 && missingCodes.length === 0,
+        requiredAccountCount: requiredCodes.length,
+        missingCodes,
         searchableDomainsCount: 8,
         appLauncherModulesCount: 14,
         indexedCounts: {
           budgets: budgets.length,
-          coaPertor310: coaCount,
+          coaPertor310: activeCodes.size,
           postedJournals: postedJournals.length,
           purchaseRequests: purchaseRequestsCount,
           purchaseOrders: purchaseOrdersCount,

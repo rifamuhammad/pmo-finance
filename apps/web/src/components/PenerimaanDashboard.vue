@@ -403,7 +403,7 @@ const actions = computed<Action[]>(() => {
         to: "/penerimaan/laporan?section=aging",
         tone: "amber",
       });
-    // Selisih Rekonsiliasi ditangani Bendahara dan Manager Unit; Manajer Keuangan tidak punya akses ke halamannya.
+    // Selisih Rekonsiliasi ditangani Bendahara dan Manajer Unit; Manajer Keuangan tidak punya akses ke halamannya.
     return out;
   }
   if (isGm.value) {

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import { Prisma } from '@prisma/client';
 import { app } from '../app.js';
@@ -396,4 +396,53 @@ describe('FIN-23 Rekonsiliasi Block Grant', () => {
     await prisma.notification.deleteMany({ where: { entityType: 'BankStatementImport', entityId: impC.id } });
     await prisma.auditLog.deleteMany({ where: { entityId: impC.id } });
   });
+  it('memposting jurnal per mutasi secara atomik jika aturan Block Grant dikonfigurasi', async () => {
+    const createdPeriods: string[] = [];
+    const id = await createBlockGrant('bendahara', '500000000.00', 'Tahap jurnal');
+    const journalCredit = '320101010100'; // Akun fixture, bukan keputusan COA operasional.
+    try {
+      await prisma.bankAccount.update({ where: { id: bankAccountId }, data: { glAccountCode: '110102010300' } });
+      await addLine('januari-jurnal', importId, bankAccountId, 'CREDIT', '200000000.00', '2096-01-31');
+      await addLine('februari-jurnal', importId, bankAccountId, 'CREDIT', '300000000.00', '2096-02-01');
+      expect((await request(app).post(`/api/v1/block-grants/${id}/reconcile`).set(as('bendahara'))
+        .send({ lineIds: [line['januari-jurnal'], line['februari-jurnal']] })).status).toBe(200);
+      expect((await request(app).post(`/api/v1/block-grants/${id}/request-approval`).set(as('bendahara'))).status).toBe(200);
+
+      for (const month of ['01', '02']) {
+        const closed = month === '02';
+        const period = await prisma.fiscalPeriod.create({ data: {
+          code: 'FP-2096-' + month,
+          name: 'Periode tes jurnal Block Grant ' + month,
+          startDate: new Date(`2096-${month}-01`),
+          endDate: new Date(`2096-${month}-${closed ? '29' : '31'}T23:59:59Z`),
+          status: closed ? 'CLOSED' : 'OPEN',
+          isClosed: closed,
+        } });
+        createdPeriods.push(period.id);
+      }
+      vi.stubEnv('BLOCK_GRANT_JOURNAL_CREDIT_COA', journalCredit);
+      vi.stubEnv('BLOCK_GRANT_JOURNAL_DATE_BASIS', 'STATEMENT_DATE');
+      const approve = () => request(app).post(`/api/v1/block-grants/${id}/approve`).set(as('gm'));
+      const blocked = await approve();
+      expect(blocked.body.error.code).toBe('FISCAL_PERIOD_CLOSED');
+      expect((await prisma.blockGrant.findUniqueOrThrow({ where: { id } })).status).toBe('MENUNGGU_APPROVAL_GM');
+      expect(await prisma.journalEntry.count({ where: { sourceId: id } })).toBe(0);
+
+      await prisma.fiscalPeriod.update({ where: { id: createdPeriods[1] }, data: { status: 'OPEN', isClosed: false } });
+      expect((await approve()).status).toBe(200);
+      expect((await approve()).status).toBe(409);
+      const posted = await prisma.journalEntry.findMany({ where: { sourceId: id, sourceType: 'BLOCK_GRANT_RECEIPT' }, include: { lines: true }, orderBy: { entryDate: 'asc' } });
+      expect(posted.map((journal) => journal.fiscalPeriodId)).toEqual(createdPeriods);
+      expect(posted.map((journal) => journal.totalDebit.toFixed(2))).toEqual(['200000000.00', '300000000.00']);
+      for (const journal of posted) {
+        expect(journal.lines.find((item) => item.accountCode === journalCredit)?.credit.toFixed(2)).toBe(journal.totalDebit.toFixed(2));
+        expect(journal.lines.find((item) => item.accountCode === '110102010300')?.debit.toFixed(2)).toBe(journal.totalDebit.toFixed(2));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await prisma.journalEntry.deleteMany({ where: { sourceId: id, sourceType: 'BLOCK_GRANT_RECEIPT' } });
+      await prisma.fiscalPeriod.deleteMany({ where: { id: { in: createdPeriods } } });
+    }
+  });
+
 });

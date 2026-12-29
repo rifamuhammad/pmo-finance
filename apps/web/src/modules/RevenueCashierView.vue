@@ -107,7 +107,7 @@ function openReviewModal(targetType: 'PAYMENT' | 'INVOICE', row: any) {
 
 const pageTitle = computed(() => {
   if (activeTab.value === 'invoices') return 'Daftar Invoice';
-  if (activeTab.value === 'kwitansi') return 'Daftar Kwitansi';
+  if (activeTab.value === 'kwitansi') return 'Daftar Kuitansi';
   return 'Buku Harian Pendapatan';
 });
 
@@ -116,9 +116,9 @@ const pageSubtitle = computed(() => {
     return 'Kelola tagihan klien, persetujuan, cetak Invoice KU-003, dan pelunasan piutang.';
   }
   if (activeTab.value === 'kwitansi') {
-    return 'Daftar Kwitansi resmi (Pelunasan KU-001 dan Uang Muka DP) siap cetak.';
+    return 'Daftar Kuitansi resmi (Pelunasan KU-001 dan Uang Muka DP) siap cetak.';
   }
-  return 'Catat seluruh uang masuk harian ke Bank Mandiri. Buat Kwitansi atau Invoice langsung dari transaksi bila diperlukan.';
+  return 'Pantau dana masuk dan status verifikasi, invoice, serta kuitansi setiap transaksi.';
 });
 
 function applyRouteQueryFilters() {
@@ -175,7 +175,7 @@ const agingData = ref<any>(null);
 // Print Modal
 const printOpen = ref(false);
 const printMode = ref<PrintDocMode>('INVOICE');
-// FIN-34 Verifikasi Pendapatan: Manager Unit verifikasi, Bendahara finalisasi.
+// FIN-34 Verifikasi Pendapatan: Manajer Unit verifikasi, Bendahara finalisasi.
 /** Nomor bukti yang gagal difinalisasi karena rekonsiliasi belum Cocok: alert menampilkan tautan ke menu rekon. */
 const reconLinkReceipt = ref('');
 watch(errorMsg, (v) => {
@@ -191,7 +191,7 @@ async function advanceDailyRevenue(row: any, action: 'verify' | 'finalize') {
     feedbackMsg.value =
       action === 'verify'
         ? `${row.receiptNumber} terverifikasi. Menunggu finalisasi Bendahara.`
-        : `${row.receiptNumber} Final. Kwitansi ${res.data.kwitansiNumber || ''} terbit di menu Kwitansi.`;
+        : `${row.receiptNumber} Final. Kuitansi ${res.data.kwitansiNumber || ''} terbit di menu Kuitansi.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     // FIN-32: tampilkan alasan rekonsiliasi belum Cocok, dengan tautan ke menu Rekonsiliasi Pendapatan.
@@ -251,7 +251,7 @@ function needsCustomerData(raw: any): boolean {
 function invoiceNeedsCustomerData(inv: any): boolean {
   return inv?.status !== 'VOID' && inv?.approvalStatus === 'PENDING_APPROVAL' && (inv?.customerDataPending === true || inv?.customer?.dataComplete === false);
 }
-/** Kwitansi dengan pelanggan baru yang datanya belum lengkap: belum diserahkan ke Bendahara. */
+/** Kuitansi dengan pelanggan baru yang datanya belum lengkap: belum diserahkan ke Bendahara. */
 function kwitansiNeedsCustomerData(raw: any): boolean {
   return raw?.status !== 'VOID' && raw?.approvalStatus === 'PENDING_APPROVAL' && Boolean(raw?.customerDataPending);
 }
@@ -485,12 +485,12 @@ async function openDailyFile(path: string) {
   }
 }
 
-/** Kwitansi pendapatan harian bisa dibuat begitu catatan Final, termasuk DP dan termin. */
+/** Kuitansi pendapatan harian bisa dibuat begitu catatan Final, termasuk DP dan termin. */
 function isSettledForReceipt(raw: any): boolean {
   if (!raw?.revenueType) return true;
   return raw.approvalStatus === 'APPROVED';
 }
-/** Pendapatan harian: jenis Kwitansi mengikuti tahap bayar (DP dan Termin = Uang Muka). Selain itu bebas dipilih. */
+/** Pendapatan harian: jenis Kuitansi mengikuti tahap bayar (DP dan Termin = Uang Muka). Selain itu bebas dipilih. */
 function lockedReceiptTypeFor(raw: any): 'KUITANSI' | 'KUITANSI_UM' | null {
   if (!raw?.revenueType) return null;
   return ['UANG_MUKA', 'TERMIN'].includes(raw.paymentStage) ? 'KUITANSI_UM' : 'KUITANSI';
@@ -944,7 +944,7 @@ const autoDocNumberHint = computed(() => {
     return { label: 'Nomor Invoice Resmi', sample: `Otomatis oleh sistem (cth: 001/INV/PMO-UT/${romawi}/${yr})` };
   }
   const kind = directForm.value.paymentStage === 'UANG_MUKA' ? 'KU-UM' : 'KU';
-  return { label: 'Nomor Bukti / Kwitansi', sample: `Otomatis oleh sistem (cth: 001/${kind}/PMO-UT/${romawi}/${yr})` };
+  return { label: 'Nomor Bukti / Kuitansi', sample: `Otomatis oleh sistem (cth: 001/${kind}/PMO-UT/${romawi}/${yr})` };
 });
 
 const mandiriBankAccount = computed(
@@ -1333,7 +1333,7 @@ const directAutoTaxSummary = computed(() => {
     : null;
   const payerSource = cust ? `Master Pelanggan (${cust.code})` : 'Tamu / Pembayar Umum';
   return {
-    docLabel: directForm.value.paymentStage === 'UANG_MUKA' ? 'Kwitansi Uang Muka (KU-UM)' : 'Kwitansi (KU-001)',
+    docLabel: directForm.value.paymentStage === 'UANG_MUKA' ? 'Kuitansi Uang Muka (KU-UM)' : 'Kuitansi (KU-001)',
     coaCode: directForm.value.revenueAccountCode || '-',
     bankLabel: directForm.value.method === 'CASH' ? 'Kas Tunai Loket' : 'Bank Mandiri (164-00-2022-999-5)',
     schemeLabel: getTaxSchemeShort(directForm.value.taxScheme),
@@ -1554,7 +1554,7 @@ function isWaitingInvoice(e: any): boolean {
 function isWaitingCustomer(e: any): boolean {
   return e.status !== 'VOID' && needsCustomerData(e.raw);
 }
-/** Menunggu Bendahara: pendapatan harian yang sudah diverifikasi, atau Kwitansi/TT lama yang diajukan. */
+/** Menunggu Bendahara: pendapatan harian yang sudah diverifikasi, atau Kuitansi/TT lama yang diajukan. */
 function isWaitingTreasurer(e: any): boolean {
   if (e.status === 'VOID') return false;
   if (e.approvalStatus === 'UNIT_VERIFIED') return true;
@@ -1803,8 +1803,8 @@ const paginatedBukuHarian = computed(() => {
   return visibleBukuHarian.value.slice(start, start + pageSize.value);
 });
 
-// Official Kwitansi Tab Dataset (ONLY KU-001 & KU-UM; excludes plain Buku Harian BH records)
-// Pendapatan harian Final punya Kwitansi dengan nomor sendiri (kwitansiNumber); nomor BH tetap di Buku Harian.
+// Official Kuitansi Tab Dataset (ONLY KU-001 & KU-UM; excludes plain Buku Harian BH records)
+// Pendapatan harian Final punya Kuitansi dengan nomor sendiri (kwitansiNumber); nomor BH tetap di Buku Harian.
 const officialKwitansiRows = computed(() =>
   cashInRows.value
     .filter((e: any) => e.receiptType === 'KUITANSI' || e.receiptType === 'KUITANSI_UM' || e.raw?.kwitansiNumber)
@@ -2288,7 +2288,7 @@ function openCreateInvoiceFromBukuHarian(bhRaw: any) {
 function openIssueReceiptModal(fromBhRaw?: any) {
   if (!fromBhRaw && unreceiptedBukuHarianOptions.value.length === 0) {
     if (isStaffUnit.value) {
-      errorMsg.value = 'Belum ada pendapatan yang Final. Kwitansi baru bisa dibuat setelah pendapatan difinalisasi Bendahara.';
+      errorMsg.value = 'Belum ada pendapatan yang Final. Kuitansi baru bisa dibuat setelah pendapatan difinalisasi Bendahara.';
       return;
     }
     openBukuHarianModal('KWITANSI');
@@ -2306,7 +2306,7 @@ function openIssueReceiptModal(fromBhRaw?: any) {
   issueReceiptModalOpen.value = true;
 }
 
-// Jenis Kwitansi pendapatan harian dikunci sesuai tahap bayar catatan yang dipilih.
+// Jenis Kuitansi pendapatan harian dikunci sesuai tahap bayar catatan yang dipilih.
 const issueReceiptForcedType = computed(() => {
   const raw = issueReceiptLockedRow.value || cashInRows.value.find((e: any) => e.raw?.id === issueReceiptSelectedId.value)?.raw;
   return lockedReceiptTypeFor(raw);
@@ -2323,7 +2323,7 @@ function switchIssueToNewKwitansi() {
 async function submitIssueReceiptFromBh() {
   issueReceiptError.value = '';
   if (!issueReceiptSelectedId.value) {
-    issueReceiptError.value = 'Silakan pilih transaksi Buku Harian yang akan diterbitkan Kwitansi.';
+    issueReceiptError.value = 'Silakan pilih transaksi Buku Harian yang akan diterbitkan Kuitansi.';
     return;
   }
   issueReceiptBusy.value = true;
@@ -2337,11 +2337,11 @@ async function submitIssueReceiptFromBh() {
     kwPage.value = 1;
     const isApproved = res.data?.approvalStatus === 'APPROVED';
     feedbackMsg.value = isApproved
-      ? `Kwitansi resmi ${res.data.receiptNumber} berhasil diterbitkan dari Buku Harian dan langsung siap dicetak.`
-      : `Kwitansi resmi ${res.data.receiptNumber} berhasil diterbitkan. Tombol Cetak aktif setelah disetujui Bendahara.`;
+      ? `Kuitansi resmi ${res.data.receiptNumber} berhasil diterbitkan dari Buku Harian dan langsung siap dicetak.`
+      : `Kuitansi resmi ${res.data.receiptNumber} berhasil diterbitkan. Tombol Cetak aktif setelah disetujui Bendahara.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
-    issueReceiptError.value = err.message || 'Gagal menerbitkan Kwitansi dari Buku Harian.';
+    issueReceiptError.value = err.message || 'Gagal menerbitkan Kuitansi dari Buku Harian.';
   } finally {
     issueReceiptBusy.value = false;
   }
@@ -2660,10 +2660,10 @@ async function submitDirectReceipt() {
       selectedMonth.value = savedMonth;
     }
     feedbackMsg.value = res.data?.customerDataPending
-      ? `${isPlainBh ? 'Catatan Buku Harian' : 'Kwitansi'} ${res.data.receiptNumber} tersimpan. Lengkapi data pelanggan dulu supaya diserahkan ke Bendahara.`
+      ? `${isPlainBh ? 'Catatan Buku Harian' : 'Kuitansi'} ${res.data.receiptNumber} tersimpan. Lengkapi data pelanggan dulu supaya diserahkan ke Bendahara.`
       : isPlainBh
         ? `Catatan Buku Harian ${res.data.receiptNumber} tersimpan & menunggu persetujuan Bendahara.`
-        : `Kwitansi ${res.data.receiptNumber} tersimpan & menunggu persetujuan Bendahara sebelum dicetak.`;
+        : `Kuitansi ${res.data.receiptNumber} tersimpan & menunggu persetujuan Bendahara sebelum dicetak.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     modalErrorMsg.value = err.message || 'Gagal mencatat penerimaan buku harian.';
@@ -2684,7 +2684,7 @@ function openImportCsvModal() {
   const u = businessUnits.value.find((x) => x.id === defaultUnitId);
   const defs = (u && UNIT_CATALOG_DEFAULTS[u.code]) || UNIT_CATALOG_DEFAULTS['BU-MICE'];
   csvForm.value = {
-    // FIN-30: Staff Unit selalu mengimpor ke unitnya sendiri (server memakai unit dari akun).
+    // FIN-30: Staf Unit selalu mengimpor ke unitnya sendiri (server memakai unit dari akun).
     businessUnitId: auth.user?.businessUnitId || defaultUnitId,
     defaultTaxScheme: defs.taxScheme,
     defaultRevenueAccountCode: defs.coa,
@@ -2726,7 +2726,7 @@ async function submitImportCsv() {
   errorMsg.value = '';
   feedbackMsg.value = '';
   try {
-    // FIN-30: unit diisi server dari akun Staff Unit. Setiap baris menjadi Draft, bukti dilengkapi sebelum dikirim.
+    // FIN-30: unit diisi server dari akun Staf Unit. Setiap baris menjadi Draft, bukti dilengkapi sebelum dikirim.
     const res = await apiFetch('/revenue/daily-revenues/import-csv', {
       method: 'POST',
       body: JSON.stringify({
@@ -2796,8 +2796,8 @@ async function submitPayment() {
       selectedMonth.value = savedMonth;
     }
     feedbackMsg.value = res.data?.payment?.customerDataPending
-      ? `Kwitansi pembayaran ${res.data.payment.receiptNumber} tersimpan. Lengkapi data pelanggan dulu supaya diserahkan ke Bendahara.`
-      : `Kwitansi pembayaran ${res.data.payment.receiptNumber} diajukan & menunggu persetujuan Bendahara sebelum dicetak.`;
+      ? `Kuitansi pembayaran ${res.data.payment.receiptNumber} tersimpan. Lengkapi data pelanggan dulu supaya diserahkan ke Bendahara.`
+      : `Kuitansi pembayaran ${res.data.payment.receiptNumber} diajukan & menunggu persetujuan Bendahara sebelum dicetak.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal mencatat pembayaran invoice.';
@@ -2919,7 +2919,7 @@ async function submitRejectDocument() {
     rejectModalOpen.value = false;
     feedbackMsg.value =
       rejectTargetType.value === 'DAILY'
-        ? `${docCode} dikembalikan ke Draft. Staff Unit sudah diberi tahu alasannya.`
+        ? `${docCode} dikembalikan ke Draft. Staf Unit sudah diberi tahu alasannya.`
         : `Permintaan revisi untuk ${docCode} telah dikirim ke PIC pembuat.`;
     await Promise.all([loadAll(), auth.refreshCounters()]);
   } catch (err: any) {
@@ -3409,9 +3409,9 @@ function formatStageLabel(stage?: string): string {
 
 function formatReceiptDocLabel(receiptType?: string): string {
   if (receiptType === 'TANDA_TERIMA') return 'Tanda Terima';
-  if (receiptType === 'KUITANSI_UM') return 'Kwitansi UM';
+  if (receiptType === 'KUITANSI_UM') return 'Kuitansi UM';
   if (receiptType === 'LANGSUNG') return 'Langsung';
-  return 'Kwitansi';
+  return 'Kuitansi';
 }
 
 function formatActivitySub(title?: string, rincian?: string): string {
@@ -3502,7 +3502,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           class="pill-btn-soft"
           @click="openImportCsvModal"
         >
-          Import CSV
+          Impor CSV
         </button>
         <button
           v-if="activeTab === 'buku_harian' && auth.hasPermission('revenue:create')"
@@ -3510,7 +3510,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           class="pill-btn-navy"
           @click="openDailyRevenueModal()"
         >
-          + Input Pendapatan Harian
+          + Catat Pendapatan
         </button>
         <button
           v-if="activeTab === 'invoices' && auth.hasPermission('revenue:create')"
@@ -3526,7 +3526,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           class="pill-btn-navy"
           @click="openIssueReceiptModal()"
         >
-          + Buat Kwitansi
+          + Buat Kuitansi
         </button>
       </div>
     </div>
@@ -3551,12 +3551,12 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           </span>
         </div>
         <strong class="kpi-value money">{{ formatRupiah(bukuHarianData?.summary?.totalReceived || 0) }}</strong>
-        <span class="kpi-foot">{{ bukuHarianData?.summary?.totalTransactions || 0 }} transaksi disetujui · Bank Mandiri</span>
+        <span class="kpi-foot">{{ bukuHarianData?.summary?.totalTransactions || 0 }} transaksi disetujui</span>
       </article>
 
       <article
         class="dropx-kpi-card"
-        :class="cashInCounts.pendingApproval > 0 ? 'kpi-grad-amber' : 'kpi-grad-emerald'"
+        :class="cashInCounts.pendingApproval > 0 ? 'kpi-grad-amber' : cashInCounts.approved ? 'kpi-grad-emerald' : 'kpi-grad-ocean'"
       >
         <div class="kpi-top-row">
           <span class="kpi-label">Persetujuan Buku Harian</span>
@@ -3567,12 +3567,12 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
         <strong class="kpi-value">
           {{ cashInCounts.pendingApproval > 0 ? `${cashInCounts.pendingApproval} Menunggu` : `${cashInCounts.approved} Disetujui` }}
         </strong>
-        <span class="kpi-foot">{{ cashInCounts.all }} catatan · {{ cashInCounts.kwitansi }} sudah ber-Kwitansi</span>
+        <span class="kpi-foot">{{ cashInCounts.all }} catatan · {{ cashInCounts.kwitansi }} sudah memiliki kuitansi</span>
       </article>
 
       <article
         class="dropx-kpi-card"
-        :class="(bukuHarianData?.summary?.unreconciledCount || 0) > 0 ? 'kpi-grad-ocean' : 'kpi-grad-emerald'"
+        :class="!bukuHarianData?.summary?.allScopeCount ? 'kpi-grad-ocean' : bukuHarianData.summary.unreconciledCount ? 'kpi-grad-amber' : 'kpi-grad-emerald'"
       >
         <div class="kpi-top-row">
           <span class="kpi-label">Status Rekonsiliasi Bank</span>
@@ -3580,14 +3580,20 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M12 10v11"/><path d="M18 10v11"/></svg>
           </span>
         </div>
-        <strong class="kpi-value">
-          {{ bukuHarianData?.summary?.reconciledCount || 0 }} / {{ bukuHarianData?.summary?.allScopeCount || 0 }} Cocok
-        </strong>
-        <span class="kpi-foot">
-          {{ (bukuHarianData?.summary?.unreconciledCount || 0) > 0
-            ? `${bukuHarianData.summary.unreconciledCount} transaksi belum cocok rekening koran`
-            : 'Semua transaksi sudah cocok Bank Mandiri' }}
-        </span>
+        <template v-if="bukuHarianData?.summary?.allScopeCount">
+          <strong class="kpi-value">
+            {{ bukuHarianData.summary.reconciledCount }} / {{ bukuHarianData.summary.allScopeCount }} Cocok
+          </strong>
+          <span class="kpi-foot">
+            {{ bukuHarianData.summary.unreconciledCount
+              ? `${bukuHarianData.summary.unreconciledCount} transaksi belum cocok`
+              : 'Semua transaksi yang disetujui sudah cocok' }}
+          </span>
+        </template>
+        <template v-else>
+          <strong class="kpi-value">—</strong>
+          <span class="kpi-foot">{{ bukuHarianData?.summary ? 'Belum ada transaksi yang disetujui' : 'Data belum tersedia' }}</span>
+        </template>
       </article>
     </section>
 
@@ -3641,18 +3647,18 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
     <section v-else-if="activeTab === 'kwitansi'" class="kpi-metric-row cols-3">
       <article class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row">
-          <span class="kpi-label">Total Nilai Kwitansi ({{ bukuHarianData?.period?.label || selectedMonth }})</span>
+          <span class="kpi-label">Total Nilai Kuitansi ({{ bukuHarianData?.period?.label || selectedMonth }})</span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>
           </span>
         </div>
         <strong class="kpi-value money">{{ formatRupiah(kwitansiStats.totalAmount) }}</strong>
-        <span class="kpi-foot">{{ kwitansiStats.approved }} kwitansi resmi siap cetak</span>
+        <span class="kpi-foot">{{ kwitansiStats.approved }} kuitansi resmi siap cetak</span>
       </article>
 
       <article class="dropx-kpi-card kpi-grad-ocean">
         <div class="kpi-top-row">
-          <span class="kpi-label">Kategori Kwitansi</span>
+          <span class="kpi-label">Kategori Kuitansi</span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="14" x2="13" y2="14"/></svg>
           </span>
@@ -3666,7 +3672,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
         :class="kwitansiStats.pending > 0 ? 'kpi-grad-amber' : 'kpi-grad-emerald'"
       >
         <div class="kpi-top-row">
-          <span class="kpi-label">Persetujuan Kwitansi</span>
+          <span class="kpi-label">Persetujuan Kuitansi</span>
           <span class="kpi-icon-box" aria-hidden="true">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
           </span>
@@ -3676,8 +3682,8 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
         </strong>
         <span class="kpi-foot">
           {{ unreceiptedBukuHarianOptions.length > 0
-            ? `${unreceiptedBukuHarianOptions.length} catatan Buku Harian belum ber-Kwitansi`
-            : 'Semua catatan Buku Harian sudah ber-Kwitansi' }}
+            ? `${unreceiptedBukuHarianOptions.length} catatan Buku Harian belum ber-Kuitansi`
+            : 'Semua catatan Buku Harian sudah memiliki kuitansi' }}
         </span>
       </article>
     </section>
@@ -3725,7 +3731,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             </button>
 
             <button type="button" class="pill-btn-soft" @click="exportMonthlyExcel">
-              Export Excel
+              Ekspor Excel
             </button>
           </div>
         </div>
@@ -3843,7 +3849,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           <tbody>
             <tr v-if="paginatedBukuHarian.length === 0">
               <td colspan="5" class="empty-cell">
-                {{ hasActiveBhFilters ? 'Tidak ada penerimaan yang cocok dengan filter saat ini.' : 'Belum ada uang masuk di Buku Harian pada periode ini. Klik "+ Input Buku Harian" untuk mulai mencatat.' }}
+                {{ hasActiveBhFilters ? 'Tidak ada penerimaan yang cocok dengan filter saat ini.' : (auth.hasPermission('revenue:create') ? 'Pilih Catat Pendapatan untuk menambahkan transaksi pertama.' : 'Belum ada penerimaan pada periode ini.') }}
               </td>
             </tr>
             <tr v-for="item in paginatedBukuHarian" :key="item.uid" :class="{ 'row-void': item.status === 'VOID' }">
@@ -4012,7 +4018,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                       v-if="(item.raw.invoiceCustomerId || item.raw.customerId) && auth.hasPermission('revenue:create')"
                       type="button"
                       class="mini-action-btn approve-ok"
-                      title="Lengkapi NPWP, PIC, kontak, dan alamat pelanggan Bisnis baru supaya kwitansi diserahkan ke Bendahara"
+                      title="Lengkapi NPWP, PIC, kontak, dan alamat pelanggan Bisnis baru agar kuitansi diserahkan ke Bendahara"
                       @click="openLengkapiPelanggan(item.raw, 'kwitansi')"
                     >
                       Lengkapi Data Pelanggan
@@ -4087,16 +4093,16 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                     </button>
                   </template>
 
-                  <!-- Generate Kwitansi / Invoice directly from plain Buku Harian entry, OR Cetak if already approved Kwitansi -->
+                  <!-- Generate Kuitansi / Invoice directly from plain Buku Harian entry, OR Cetak if already approved Kuitansi -->
                   <template v-if="item.receiptType === 'LANGSUNG' && item.status !== 'VOID' && item.approvalStatus !== 'DRAFT'">
                     <button
                       v-if="auth.hasPermission('payment:create') && !item.raw.kwitansiNumber && isSettledForReceipt(item.raw)"
                       type="button"
                       class="mini-action-btn soft"
-                      title="Terbitkan Kwitansi resmi (Pelunasan / DP) dari catatan Buku Harian ini"
+                      title="Terbitkan Kuitansi resmi (Pelunasan / DP) dari catatan Buku Harian ini"
                       @click="openIssueReceiptModal(item.raw)"
                     >
-                      + Kwitansi
+                      + Kuitansi
                     </button>
                     <button
                       v-if="!item.invoiceDocNo && !item.raw.revenueType && auth.hasPermission('revenue:create')"
@@ -4112,7 +4118,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                     v-else-if="item.approvalStatus === 'APPROVED' && item.status !== 'VOID'"
                     type="button"
                     class="mini-action-btn navy"
-                    title="Cetak Kwitansi resmi"
+                    title="Cetak Kuitansi resmi"
                     @click="openPrintReceipt(item.raw)"
                   >
                     Cetak
@@ -4493,7 +4499,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                 v-model="searchQuery"
                 type="search"
                 class="dropx-search-input"
-                placeholder="Cari no. kwitansi, pembayar, kegiatan..."
+                placeholder="Cari nomor kuitansi, pembayar, kegiatan..."
               />
             </div>
 
@@ -4504,7 +4510,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               </option>
             </select>
 
-            <select v-model="kwCategoryFilter" class="pill-select compact" aria-label="Filter Jenis Kwitansi">
+            <select v-model="kwCategoryFilter" class="pill-select compact" aria-label="Filter Jenis Kuitansi">
               <option value="">Semua Jenis</option>
               <option value="PELUNASAN">Pelunasan ({{ kwitansiStats.pelunasan }})</option>
               <option value="UANG_MUKA">DP ({{ kwitansiStats.dp }})</option>
@@ -4522,12 +4528,12 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               Reset
             </button>
             <button type="button" class="pill-btn-soft" @click="exportMonthlyExcel">
-              Export Excel
+              Ekspor Excel
             </button>
           </div>
         </div>
 
-        <div class="dropx-pill-row" role="group" aria-label="Filter Status Kwitansi">
+        <div class="dropx-pill-row" role="group" aria-label="Filter Status Kuitansi">
           <button
             type="button"
             class="dx-filter-tab"
@@ -4577,7 +4583,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
         <table class="clean-table">
           <thead>
             <tr>
-              <th>No. Kwitansi</th>
+              <th>No. Kuitansi</th>
               <th>Jenis</th>
               <th>Pembayar</th>
               <th class="col-num">Nominal</th>
@@ -4588,12 +4594,12 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           <tbody>
             <tr v-if="paginatedKwitansiRows.length === 0">
               <td colspan="6" class="empty-cell">
-                Belum ada Kwitansi resmi pada periode ini. Klik "+ Buat Kwitansi" untuk menerbitkan dari Buku Harian atau membuat baru.
+                Belum ada Kuitansi resmi pada periode ini. Klik "+ Buat Kuitansi" untuk menerbitkan dari Buku Harian atau membuat baru.
               </td>
             </tr>
             <tr v-for="item in paginatedKwitansiRows" :key="item.uid" :class="{ 'row-void': item.status === 'VOID' }">
               <td class="nowrap-cell">
-                <button type="button" class="doc-link-btn mono-code" title="Klik untuk melihat detail Kwitansi &amp; COA" @click="openReviewModal('PAYMENT', item.raw)">
+                <button type="button" class="doc-link-btn mono-code" title="Klik untuk melihat detail Kuitansi &amp; COA" @click="openReviewModal('PAYMENT', item.raw)">
                   {{ item.primaryDocNo }}
                 </button>
                 <div class="cell-sub">
@@ -4676,7 +4682,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                       v-if="(item.raw.invoiceCustomerId || item.raw.customerId) && auth.hasPermission('revenue:create')"
                       type="button"
                       class="mini-action-btn approve-ok"
-                      title="Lengkapi NPWP, PIC, kontak, dan alamat pelanggan Bisnis baru supaya kwitansi diserahkan ke Bendahara"
+                      title="Lengkapi NPWP, PIC, kontak, dan alamat pelanggan Bisnis baru agar kuitansi diserahkan ke Bendahara"
                       @click="openLengkapiPelanggan(item.raw, 'kwitansi')"
                     >
                       Lengkapi Data Pelanggan
@@ -4720,7 +4726,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
                     v-if="item.approvalStatus === 'APPROVED' && item.status !== 'VOID'"
                     type="button"
                     class="mini-action-btn navy"
-                    title="Cetak Kwitansi resmi"
+                    title="Cetak Kuitansi resmi"
                     @click="openPrintReceipt(item.raw)"
                   >
                     Cetak
@@ -4749,7 +4755,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
 
     <ModalDialog
       :open="entryModalOpen"
-      :title="entryMode === 'INVOICE' ? 'Buat Invoice Baru' : entryMode === 'KWITANSI' ? 'Buat Kwitansi Baru' : 'Input Buku Harian'"
+      :title="entryMode === 'INVOICE' ? 'Buat Invoice Baru' : entryMode === 'KWITANSI' ? 'Buat Kuitansi Baru' : 'Input Buku Harian'"
       maxWidth="980px"
       @close="entryModalOpen = false"
     >
@@ -5121,7 +5127,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
         <div class="form-req-legend">
           <span><span class="req-star">*</span> Wajib diisi</span>
           <span class="legend-dot">&middot;</span>
-          <span>Pajak, COA, dan Kwitansi diproses otomatis oleh sistem</span>
+          <span>Pajak, COA, dan Kuitansi diproses otomatis oleh sistem</span>
         </div>
 
         <!-- Baris 1: Unit Bisnis (Wajib) & Layanan Katalog (Wajib) -->
@@ -5205,7 +5211,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           </div>
         </div>
 
-        <!-- Baris 3: Nominal, Tanggal, Metode Bayar (+ Kategori Kwitansi inline pada mode Buat Kwitansi) -->
+        <!-- Baris 3: Nominal, Tanggal, Metode Bayar (+ Kategori Kuitansi inline pada mode Buat Kuitansi) -->
         <div :class="entryMode === 'KWITANSI' ? 'form-4col' : 'form-3col'">
           <div class="field">
             <label>
@@ -5227,7 +5233,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             </select>
           </div>
           <div v-if="entryMode === 'KWITANSI'" class="field">
-            <label>Kategori Kwitansi <span class="req-star">*</span></label>
+            <label>Kategori Kuitansi <span class="req-star">*</span></label>
             <select v-model="directForm.paymentStage" class="input" @change="handleDirectStageChange">
               <option value="PELUNASAN">Pelunasan</option>
               <option value="UANG_MUKA">Uang Muka (DP)</option>
@@ -5362,7 +5368,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           <div class="form-3col">
             <div class="field">
               <label>Alamat Pembayar <span class="opt-tag">Opsional</span></label>
-              <input v-model="directForm.payerAddress" type="text" class="input" placeholder="Alamat di Kwitansi & pajak" />
+              <input v-model="directForm.payerAddress" type="text" class="input" placeholder="Alamat di Kuitansi & pajak" />
             </div>
             <div class="field">
               <label>PIC Kegiatan <span class="opt-tag">Opsional</span></label>
@@ -5399,7 +5405,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
         <div class="modal-foot">
           <button type="button" class="pill-btn-soft" @click="entryModalOpen = false">Batal</button>
           <button type="submit" class="pill-btn-navy">
-            {{ entryMode === 'KWITANSI' ? 'Simpan & Buat Kwitansi' : 'Simpan Pendapatan' }}
+            {{ entryMode === 'KWITANSI' ? 'Simpan & Buat Kuitansi' : 'Simpan Pendapatan' }}
           </button>
         </div>
       </form>
@@ -5408,7 +5414,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
     <!-- ==================== MODAL 2: TERBITKAN KWITANSI RESMI (DARI BUKU HARIAN / INPUT BARU) ==================== -->
     <ModalDialog
       :open="issueReceiptModalOpen"
-      :title="issueReceiptLockedRow ? 'Terbitkan Kwitansi dari Buku Harian' : 'Buat Kwitansi Resmi'"
+      :title="issueReceiptLockedRow ? 'Terbitkan Kuitansi dari Buku Harian' : 'Buat Kuitansi Resmi'"
       maxWidth="620px"
       @close="issueReceiptModalOpen = false"
     >
@@ -5434,7 +5440,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
           </div>
         </div>
 
-        <!-- Case B: Triggered from "+ Buat Kwitansi" on Kwitansi tab -->
+        <!-- Case B: Triggered from "+ Buat Kuitansi" on Kuitansi tab -->
         <div v-else class="field">
           <label>Ambil dari Catatan Buku Harian <span class="req-star">*</span></label>
           <Select
@@ -5450,13 +5456,13 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             class="poital-pv-select"
           />
           <div v-else class="bh-empty-picker">
-            Semua catatan Buku Harian pada bulan ini sudah memiliki Kwitansi. Anda dapat langsung membuat Kwitansi baru.
+            Semua catatan Buku Harian pada bulan ini sudah memiliki Kuitansi. Anda dapat langsung membuat Kuitansi baru.
           </div>
         </div>
 
         <div class="field">
-          <label>Kategori Kwitansi <span class="req-star">*</span></label>
-          <div class="kw-cat-grid" role="radiogroup" aria-label="Pilih Kategori Kwitansi">
+          <label>Kategori Kuitansi <span class="req-star">*</span></label>
+          <div class="kw-cat-grid" role="radiogroup" aria-label="Pilih Kategori Kuitansi">
             <button
               type="button"
               class="kw-cat-card"
@@ -5487,7 +5493,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             class="pill-btn-outline"
             @click="switchIssueToNewKwitansi"
           >
-            + Input Kwitansi Baru
+            + Input Kuitansi Baru
           </button>
           <span v-else></span>
           <div style="display: flex; gap: 8px;">
@@ -5497,7 +5503,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
               class="pill-btn-navy"
               :disabled="issueReceiptBusy || !issueReceiptSelectedId"
             >
-              {{ issueReceiptBusy ? 'Menerbitkan...' : 'Terbitkan Kwitansi' }}
+              {{ issueReceiptBusy ? 'Menerbitkan...' : 'Terbitkan Kuitansi' }}
             </button>
           </div>
         </div>
@@ -5559,7 +5565,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             <strong>{{ selectedInvoiceForPay.docNumber }}</strong>
             <div class="cell-sub">
               {{ selectedInvoiceForPay.customer?.name }} · {{ selectedInvoiceForPay.activityTitle }} · Otomatis terbit
-              <strong>{{ paymentForm.receiptType === 'KUITANSI_UM' ? 'Kwitansi Uang Muka (KU-UM)' : 'Kwitansi (KU-001)' }}</strong>
+              <strong>{{ paymentForm.receiptType === 'KUITANSI_UM' ? 'Kuitansi Uang Muka (KU-UM)' : 'Kuitansi (KU-001)' }}</strong>
             </div>
           </div>
           <div class="col-num">
@@ -5587,7 +5593,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             </select>
           </div>
           <div class="field">
-            <label>Kategori Kwitansi <span class="req-star">*</span></label>
+            <label>Kategori Kuitansi <span class="req-star">*</span></label>
             <select v-model="paymentForm.receiptType" class="input">
               <option value="KUITANSI">Pelunasan (KU-001)</option>
               <option value="KUITANSI_UM">Uang Muka / DP (KU-UM)</option>
@@ -6023,14 +6029,14 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
     <!-- ==================== MODAL 11: MINTA REVISI / TOLAK DOKUMEN ==================== -->
     <ModalDialog
       :open="rejectModalOpen"
-      :title="rejectTargetType === 'INVOICE' ? 'Minta Revisi Invoice' : rejectTargetType === 'DAILY' ? 'Kembalikan ke Draft' : 'Minta Revisi Kwitansi'"
+      :title="rejectTargetType === 'INVOICE' ? 'Minta Revisi Invoice' : rejectTargetType === 'DAILY' ? 'Kembalikan ke Draft' : 'Minta Revisi Kuitansi'"
       maxWidth="480px"
       @close="rejectModalOpen = false"
     >
       <form v-if="rejectTargetRow" class="clean-form" @submit.prevent="submitRejectDocumentOnce" :class="{ 'form-busy': formBusy }">
         <p class="cell-sub">
           Dokumen <strong>{{ rejectTargetType === 'INVOICE' ? rejectTargetRow.docNumber : rejectTargetRow.receiptNumber }}</strong>
-          <template v-if="rejectTargetType === 'DAILY'">akan dikembalikan ke Staff Unit dengan status <strong>Draft</strong> untuk diperbaiki lalu dikirim ulang.</template>
+          <template v-if="rejectTargetType === 'DAILY'">akan dikembalikan ke Staf Unit dengan status <strong>Draft</strong> untuk diperbaiki lalu dikirim ulang.</template>
           <template v-else>akan dikembalikan ke PIC pembuat dengan status <strong>Perlu Revisi</strong> (tombol Cetak tetap terkunci &amp; belum masuk jurnal).</template>
         </p>
         <div class="field">
@@ -6118,7 +6124,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
     <!-- ==================== MODAL 14: TINJAU DETAIL DOKUMEN SEBELUM APPROVAL ==================== -->
     <ModalDialog
       :open="reviewModalOpen"
-      :title="reviewTargetType === 'INVOICE' ? 'Tinjau Detail Invoice' : reviewTargetRow?.revenueType ? 'Detail Buku Harian' : 'Tinjau Detail Kwitansi'"
+      :title="reviewTargetType === 'INVOICE' ? 'Tinjau Detail Invoice' : reviewTargetRow?.revenueType ? 'Detail Buku Harian' : 'Tinjau Detail Kuitansi'"
       maxWidth="640px"
       @close="reviewModalOpen = false"
     >

@@ -2,7 +2,7 @@
 /**
  * FIN-28 Riwayat dan Laporan Pengeluaran.
  * Ringkasan DRAUK tiap unit terhadap realisasi, dan riwayat pengajuan sampai pencatatan.
- * Manager Unit hanya melihat unitnya (dibatasi di server).
+ * Manajer Unit hanya melihat unitnya (dibatasi di server).
  */
 import { ref, computed, watch, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
@@ -43,11 +43,11 @@ interface History { rows: HistoryRow[]; totals: { count: number; amount: number;
 
 const STATUS: Record<string, { label: string; tone: string }> = {
   DRAFT: { label: 'Draft', tone: 'neutral' },
-  DIAJUKAN: { label: 'Menunggu Manager Unit', tone: 'warn' },
+  DIAJUKAN: { label: 'Menunggu Manajer Unit', tone: 'warn' },
   DIKEMBALIKAN: { label: 'Dikembalikan', tone: 'info' },
   DISETUJUI_UNIT: { label: 'Di Purchasing', tone: 'info' },
   MENUNGGU_CC: { label: 'Menunggu Cost Control', tone: 'warn' },
-  MENUNGGU_KEUANGAN: { label: 'Menunggu Manager Keuangan', tone: 'warn' },
+  MENUNGGU_KEUANGAN: { label: 'Menunggu Manajer Keuangan', tone: 'warn' },
   MENUNGGU_GM: { label: 'Menunggu GM PMO', tone: 'warn' },
   MENUNGGU_BENDAHARA: { label: 'Menunggu Bendahara', tone: 'warn' },
   SELESAI: { label: 'Selesai', tone: 'ok' },
@@ -264,7 +264,7 @@ onMounted(() => {
           </tbody>
         </table>
         <p class="hint-text">
-          Dipesan: pengajuan yang sudah disetujui Manager Unit dan sedang diproses. Komitmen: sudah disahkan GM PMO, menunggu dibayar Bendahara.
+          Dipesan: pengajuan yang sudah disetujui Manajer Unit dan sedang diproses. Komitmen: sudah disahkan GM PMO, menunggu dibayar Bendahara.
           Realisasi: sudah dibayar dan dicatat Bendahara.
         </p>
       </template>

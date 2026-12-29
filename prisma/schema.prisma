@@ -1253,12 +1253,27 @@ model BankAccount {
   deposits         CashDeposit[]
   statementImports BankStatementImport[]
   statementLines   BankStatementLine[]
+  statementBalances BankStatementBalance[]
   blockGrants      BlockGrant[]
   // FIN-27: pengajuan cost yang dibayar dari rekening ini.
   costRequestPayments CostRequest[]
   perjadinAdvances    Perjadin[]            @relation("PerjadinAdvanceBank")
   perjadinSettlements Perjadin[]            @relation("PerjadinSettleBank")
   taxRemittances      TaxRemittance[]
+}
+
+model BankStatementBalance {
+  bankAccountId  String
+  month          String
+  bankAccount    BankAccount @relation(fields: [bankAccountId], references: [id])
+  openingBalance Decimal     @db.Decimal(18, 2)
+  closingBalance Decimal     @db.Decimal(18, 2)
+  reference      String
+  noActivity     Boolean     @default(false)
+  recordedByName String
+  updatedAt      DateTime    @updatedAt
+
+  @@id([bankAccountId, month])
 }
 
 model BankStatementImport {
@@ -2169,4 +2184,34 @@ model PerjadinLog {
   createdAt  DateTime @default(now())
 
   @@index([perjadinId, createdAt])
+}
+
+/// Versi final paket LPJ bulanan PMO: menyimpan snapshot BKU, Buku Bank, Buku Pajak, dan lampiran saat disahkan.
+/// Jika bulan dibuka kembali untuk koreksi, versi lama tetap utuh (SUPERSEDED) dan koreksi terbit sebagai versi berikutnya.
+model LpjPackageVersion {
+  id                  String   @id @default(uuid())
+  month               String
+  version             Int
+  status              String   @default("FINAL")
+  periodStatusAtIssue String
+  snapshotHash        String
+  snapshot            Json
+  note                String?
+  approvedById        String
+  approvedByName      String
+  approvedAt          DateTime @default(now())
+
+  @@unique([month, version])
+  @@index([month, status])
+}
+
+model LpjCashInspection {
+  month          String   @id
+  inspectedOn    String
+  counts         Json
+  note           String
+  recordedById   String
+  recordedByName String
+  recordedAt     DateTime @updatedAt
+  revision       Int      @default(1)
 }

@@ -18,6 +18,7 @@
  * Pakai: npx tsx prisma/seeds/perjadin-demo.ts
  */
 import 'dotenv/config';
+import { requireDemoDatabase } from './require-demo-db.js';
 import type { AddressInfo } from 'node:net';
 import { app } from '../../apps/api/src/app.js';
 import { prisma } from '../../apps/api/src/shared/prisma.js';
@@ -258,6 +259,7 @@ const PAKAI_DANA = ['MENUNGGU_KEUANGAN', 'MENUNGGU_GM', 'MENUNGGU_PENCAIRAN', 'B
 const rupiah = (n: number) => `Rp${Math.round(n).toLocaleString('id-ID')}`;
 
 async function main() {
+  requireDemoDatabase();
   const sudah = await prisma.perjadin.count({ where: { keperluan: { endsWith: PENANDA } } });
   if (sudah > 0) throw new Berhenti(`Contoh perjalanan dinas sudah ada (${sudah} pengajuan). Tidak diisi ulang.`);
   if ((await prisma.sbmTarif.count()) === 0) throw new Berhenti('Tarif SBM belum diisi. Jalankan dulu: npx tsx prisma/seeds/sbm-perjadin-sync.ts');

@@ -2,7 +2,7 @@
 /**
  * FIN-36 Laporan Periodik dan Target vs Realisasi.
  * Data dari GET /revenue/reports/periodic. Hanya data Final. Nominal diterima sebagai string desimal.
- * Target tampil di bulanan, triwulan, tahunan untuk pemegang revenuetarget:view. Manager Unit hanya unitnya sendiri.
+ * Target tampil di bulanan, triwulan, tahunan untuk pemegang revenuetarget:view. Manajer Unit hanya unitnya sendiri.
  */
 import { ref, computed, onMounted, watch } from 'vue';
 import { apiFetch, downloadApiBlob } from '../services/api';

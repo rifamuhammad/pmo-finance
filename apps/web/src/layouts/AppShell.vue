@@ -113,25 +113,25 @@ const effectiveWorkspace = computed<'PENERIMAAN' | 'PENGELUARAN' | 'LAPORAN'>(()
   return 'PENGELUARAN';
 });
 
-const hasDualWorkspace = computed(() => auth.canAccessPenerimaan && auth.canAccessPengeluaran);
+const workspaces = computed(() => [
+  { code: 'PENERIMAAN', label: 'Penerimaan', home: '/dashboard', allowed: auth.canAccessPenerimaan },
+  { code: 'PENGELUARAN', label: 'Pengeluaran', home: '/pengeluaran/ringkasan', allowed: auth.canAccessPengeluaran },
+  { code: 'LAPORAN', label: 'Akuntansi', home: auth.accountingHome, allowed: auth.canAccessLaporan },
+] as const);
+const availableWorkspaces = computed(() => workspaces.value.filter(ws => ws.allowed));
 
-function switchWorkspace(ws: 'PENERIMAAN' | 'PENGELUARAN') {
-  if (!auth.setWorkspace(ws)) return;
-  mobileSidebarOpen.value = false;
-  if (ws === 'PENERIMAAN') {
-    if (
-      !route.path.startsWith('/dashboard') &&
-      !route.path.startsWith('/revenue') &&
-      !route.path.startsWith('/reconciliation') &&
-      !route.path.startsWith('/penerimaan') &&
-      !route.path.startsWith('/admin')
-    ) {
-      router.push('/revenue?tab=buku_harian');
-    }
-  } else {
-    if (route.path.startsWith('/revenue') || route.path.startsWith('/penerimaan') || route.path.startsWith('/dashboard')) {
-      router.push('/pengeluaran/ringkasan');
-    }
+async function switchWorkspace(event: Event) {
+  const field = event.target as HTMLSelectElement;
+  const target = availableWorkspaces.value.find(ws => ws.code === field.value);
+  if (!target || target.code === effectiveWorkspace.value) return;
+  const previous = effectiveWorkspace.value;
+  if (!auth.setWorkspace(target.code)) return;
+  try {
+    const failure = await router.push(target.home);
+    if (failure) auth.setWorkspace(previous);
+    else mobileSidebarOpen.value = false;
+  } finally {
+    field.value = effectiveWorkspace.value;
   }
 }
 
@@ -146,8 +146,12 @@ const sidebarSections = computed<SidebarSection[]>(() => {
   // FIN-48: modul Laporan Keuangan, hanya untuk melihat.
   if (effectiveWorkspace.value === 'LAPORAN') {
     return filterSectionsByPermission([
+      ...(auth.canViewConsolidatedBooks
+        ? [{ id: 'lap-home', title: 'RINGKASAN', items: [
+            { id: 'lap-ringkasan', label: 'Ringkasan', to: '/laporan/ringkasan', icon: 'dashboard' },
+          ] }]
+        : []),
       // FIN-58: modul Akuntansi. Pembukuan mengikuti siklus bulanan: jurnal otomatis, cek buku besar, tutup buku.
-      // Buku Pajak adalah buku pembantu. Realisasi Anggaran tidak di sini karena sudah ada di Pengeluaran (Riwayat dan Laporan).
       // Aset Tetap dan Penggajian dipindah ke Segera Hadir di halaman Pilih Modul.
       {
         id: 'lap-pembukuan',
@@ -155,26 +159,43 @@ const sidebarSections = computed<SidebarSection[]>(() => {
         items: [
           { id: 'lap-jurnal', label: 'Daftar Jurnal', to: '/laporan/jurnal', icon: 'journal', permission: 'accounting:view' },
           { id: 'lap-buku-besar', label: 'Buku Besar', to: '/laporan/buku-besar', icon: 'book', permission: 'accounting:view' },
+          { id: 'lap-siklus', label: 'Tutup Buku', to: '/laporan/siklus-akuntansi', icon: 'calendar-check', permission: 'accounting:view' },
+        ],
+      },
+      {
+        id: 'lap-kas-bank-pajak',
+        title: 'KAS, BANK & PAJAK',
+        items: [
+          ...(auth.canViewConsolidatedBooks && ['accounting:view', 'accounting:bank:view'].some((p) => auth.hasPermission(p))
+            ? [
+                { id: 'lap-bku', label: 'Buku Kas Umum', to: '/laporan/bku', icon: 'wallet' },
+                { id: 'lap-bank', label: 'Buku Bank', to: '/laporan/buku-bank', icon: 'building' },
+              ]
+            : []),
           // FIN-54
           ...(['report:view', 'accounting:view', 'procurement:finalize'].some((p) => auth.hasPermission(p))
             ? [{ id: 'lap-pajak', label: 'Buku Pajak', to: '/laporan/buku-pajak', icon: 'file-text' }]
             : []),
-          { id: 'lap-siklus', label: 'Tutup Buku', to: '/laporan/siklus-akuntansi', icon: 'calendar-check', permission: 'accounting:view' },
         ],
       },
       {
         id: 'lap-laporan',
         title: 'LAPORAN',
-        items: [{ id: 'lap-keuangan', label: 'Laporan Keuangan', to: '/laporan/keuangan', icon: 'bar-chart', permission: 'report:view' }],
+        items: [
+          { id: 'lap-keuangan', label: 'Laporan Keuangan', to: '/laporan/keuangan', icon: 'bar-chart', permission: 'report:view' },
+          ...(auth.canViewConsolidatedBooks
+            ? [{ id: 'lap-lpj', label: 'Paket LPJ Bulanan', to: '/laporan/lpj', icon: 'layers' }]
+            : []),
+        ],
       },
     ]);
   }
-  // Staf Unit: Ringkasan Pencatatan (FIN-73), menu Buku Harian, Invoice, Kwitansi, dan Master Pelanggan.
+  // Staf Unit: Ringkasan Pencatatan (FIN-73), menu Buku Harian, Invoice, Kuitansi, dan Master Pelanggan.
   if (effectiveWorkspace.value === 'PENERIMAAN' && auth.user?.roleCode === 'STAFF_UNIT') {
     return filterSectionsByPermission([
       {
         id: 'dashboard-sec',
-        title: 'DASHBOARD',
+        title: 'RINGKASAN',
         items: [{ id: 'dashboard', label: 'Ringkasan Pencatatan', to: '/dashboard', icon: 'dashboard' }],
       },
       {
@@ -183,7 +204,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
         items: [
           { id: 'rev-buku-harian', label: 'Buku Harian', to: '/revenue?tab=buku_harian', icon: 'journal', permission: 'revenue:view' },
           { id: 'rev-invoices', label: 'Invoice', to: '/revenue?tab=invoices', icon: 'file-text', permission: 'revenue:view' },
-          { id: 'rev-kwitansi', label: 'Kwitansi', to: '/revenue?tab=kwitansi', icon: 'receipt-sub', permission: 'revenue:view' },
+          { id: 'rev-kwitansi', label: 'Kuitansi', to: '/revenue?tab=kwitansi', icon: 'receipt-sub', permission: 'revenue:view' },
         ],
       },
       {
@@ -197,7 +218,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
     const sections: SidebarSection[] = [
       {
         id: 'dashboard-sec',
-        title: 'DASHBOARD',
+        title: 'RINGKASAN',
         items: [
           {
             id: 'dashboard',
@@ -233,7 +254,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
               },
               {
                 id: 'rev-kwitansi',
-                label: 'Kwitansi',
+                label: 'Kuitansi',
                 to: '/revenue?tab=kwitansi',
                 icon: 'receipt-sub',
                 permission: 'revenue:view',
@@ -449,7 +470,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
   const outSections: SidebarSection[] = [
     {
       id: 'dashboard-sec',
-      title: 'DASHBOARD',
+      title: 'RINGKASAN',
       items: [
         // FIN-55: ringkasan dan antrean mengikuti alur Pengeluaran baru, bukan dashboard dan inbox approval versi lama.
         {
@@ -492,12 +513,12 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           ],
         },
         {
-          // Satu alur pengajuan cost: diajukan unit, diproses Pengadaan, lalu dibayar Bendahara.
+          // Satu alur pengajuan biaya: diajukan unit, diproses Pengadaan, lalu dibayar Bendahara.
           id: 'out-belanja',
           label: 'Belanja',
           icon: 'bag',
           children: [
-            { id: 'out-pengajuan', label: 'Pengajuan Cost', to: '/pengeluaran/pengajuan', icon: 'file-plus', permission: 'costrequest:view' },
+            { id: 'out-pengajuan', label: 'Pengajuan Biaya', to: '/pengeluaran/pengajuan', icon: 'file-plus', permission: 'costrequest:view' },
             { id: 'out-pengadaan', label: 'Pengadaan', to: '/pengeluaran/pengadaan', icon: 'cart', permission: 'procurement:view' },
             { id: 'out-pencatatan', label: 'Pembayaran', to: '/pengeluaran/pencatatan', icon: 'wallet', permission: 'procurement:finalize' },
             // FIN-54: Buku Pajak pindah ke Pengeluaran selama modul Akuntansi ditunda.
@@ -506,11 +527,11 @@ const sidebarSections = computed<SidebarSection[]>(() => {
               : []),
           ],
         },
-        // Honorarium bulanan punya menu sendiri, terpisah dari Belanja (pengadaan ke vendor). Dipakai HRD, Manager Keuangan, GM, Bendahara, dan Pajak.
+        // Honorarium bulanan punya menu sendiri, terpisah dari Belanja (pengadaan ke vendor). Dipakai HRD, Manajer Keuangan, GM, Bendahara, dan Pajak.
         ...(['costrequest:view', 'procurement:view', 'procurement:approve', 'accounting:view', 'expense:view'].some((p) => auth.hasPermission(p))
           ? [{ id: 'out-honorarium', label: 'Honorarium', to: '/pengeluaran/honorarium', icon: 'users' }]
           : []),
-        // Perjalanan dinas: Staff Unit, Manager Unit, Manager Keuangan, GM PMO, dan Bendahara. Tarif dari SBM Peraturan Rektor UT 62/2026.
+        // Perjalanan dinas: Staf Unit, Manajer Unit, Manajer Keuangan, GM PMO, dan Bendahara. Tarif dari SBM Peraturan Rektor UT 62/2026.
         // Pengajuan sampai dicairkan, lalu SPJ. Cek SPJ Bendahara ada di halaman detail SPJ, bukan menu sendiri.
         ...(['costrequest:view', 'procurement:view'].some((p) => auth.hasPermission(p))
           ? [
@@ -553,7 +574,7 @@ const sidebarSections = computed<SidebarSection[]>(() => {
                   { id: 'out-master-karyawan', label: 'Karyawan', to: '/pengeluaran/master/karyawan', icon: 'users' },
                 ]
               : []),
-            // Aturan hitung honorarium dan tarif perjalanan dinas hanya diubah Manager Keuangan (dan Super Admin).
+            // Aturan hitung honorarium dan tarif perjalanan dinas hanya diubah Manajer Keuangan (dan Super Admin).
             ...(auth.hasPermission('procurement:approve') && auth.hasAnyRole('FINANCE_MANAGER', 'SUPER_ADMIN')
               ? [
                   { id: 'out-master-honorarium', label: 'Aturan Hitung Honorarium', to: '/pengeluaran/pengaturan/honorarium', icon: 'users' },
@@ -642,14 +663,17 @@ function navigateTo(to: string) {
 // Dynamic Breadcrumb rendered inside <main> above H1 (DropX 1:1 pattern!)
 const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   const domainLabel = { PENERIMAAN: 'Penerimaan', PENGELUARAN: 'Pengeluaran', LAPORAN: 'Akuntansi' }[effectiveWorkspace.value];
-  const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: effectiveWorkspace.value === 'LAPORAN' ? '/laporan/keuangan' : effectiveWorkspace.value === 'PENGELUARAN' ? '/pengeluaran/ringkasan' : '/dashboard' }];
+  const base: Array<{ label: string; to?: string }> = [{ label: domainLabel, to: effectiveWorkspace.value === 'LAPORAN' ? auth.accountingHome : effectiveWorkspace.value === 'PENGELUARAN' ? '/pengeluaran/ringkasan' : '/dashboard' }];
   // FIN-48
   const laporan: Record<string, [string, string]> = {
     '/laporan/jurnal': ['Pembukuan', 'Daftar Jurnal'],
     '/laporan/buku-besar': ['Pembukuan', 'Buku Besar'],
-    '/laporan/buku-pajak': ['Pembukuan', 'Buku Pajak'],
+    '/laporan/bku': ['Kas, Bank & Pajak', 'Buku Kas Umum'],
+    '/laporan/buku-bank': ['Kas, Bank & Pajak', 'Buku Bank'],
+    '/laporan/buku-pajak': ['Kas, Bank & Pajak', 'Buku Pajak'],
     '/laporan/siklus-akuntansi': ['Pembukuan', 'Tutup Buku'],
     '/laporan/keuangan': ['Laporan', 'Laporan Keuangan'],
+    '/laporan/lpj': ['Laporan', 'Paket LPJ Bulanan'],
     '/laporan/realisasi': ['Laporan', 'Realisasi Anggaran'],
   };
   if (laporan[route.path]) {
@@ -667,7 +691,7 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     const tab = String(route.query.tab || 'buku_harian');
     base.push({ label: 'Transaksi' });
     if (tab === 'invoices') base.push({ label: 'Invoice' });
-    else if (tab === 'kwitansi') base.push({ label: 'Kwitansi' });
+    else if (tab === 'kwitansi') base.push({ label: 'Kuitansi' });
     else base.push({ label: 'Buku Harian' });
     return base;
   }
@@ -676,7 +700,7 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     if (effectiveWorkspace.value !== 'PENERIMAAN') base.push({ label: 'Rekonsiliasi Bulanan' });
     return base;
   }
-  const belanja: Record<string, string> = { '/pengeluaran/pengajuan': 'Pengajuan Cost', '/pengeluaran/pengadaan': 'Pengadaan', '/pengeluaran/pencatatan': 'Pembayaran', '/pengeluaran/buku-pajak': 'Buku Pajak' };
+  const belanja: Record<string, string> = { '/pengeluaran/pengajuan': 'Pengajuan Biaya', '/pengeluaran/pengadaan': 'Pengadaan', '/pengeluaran/pencatatan': 'Pembayaran', '/pengeluaran/buku-pajak': 'Buku Pajak' };
   if (route.path === '/pengeluaran/honorarium') {
     base.push({ label: 'Honorarium' });
     return base;
@@ -801,7 +825,7 @@ const shortRoleName = computed(() => {
 
 const searchPlaceholder = computed(() =>
   effectiveWorkspace.value === 'PENERIMAAN'
-    ? 'Cari kwitansi, invoice, COA, klien...'
+    ? 'Cari kuitansi, invoice, akun, pelanggan...'
     : 'Cari modul, dokumen, transaksi...'
 );
 
@@ -985,7 +1009,7 @@ watch(
     if (p !== '/' && auth.activeWorkspace === 'GATEWAY') {
       auth.ensureValidWorkspace();
     }
-    if (p === '/revenue' || p.startsWith('/penerimaan')) {
+    if (p === '/dashboard' || p === '/revenue' || p.startsWith('/penerimaan')) {
       if (auth.canAccessPenerimaan) auth.setWorkspace('PENERIMAAN');
     }
     if (p.startsWith('/laporan') && auth.canAccessLaporan) auth.setWorkspace('LAPORAN');
@@ -1061,34 +1085,14 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <!-- Compact Workspace Switcher (Shown ONLY for dual-workspace roles; single-workspace roles go straight to menu) -->
-      <div v-if="!sidebarCollapsed && hasDualWorkspace && effectiveWorkspace !== 'LAPORAN'" class="sb-ws-zone">
-        <div
-          class="sb-ws-switcher"
-          role="tablist"
-          aria-label="Pilih Ruang Kerja Keuangan"
-        >
-          <button
-            type="button"
-            role="tab"
-            class="sb-ws-btn"
-            :class="{ active: effectiveWorkspace === 'PENERIMAAN' }"
-            :aria-selected="effectiveWorkspace === 'PENERIMAAN'"
-            @click="switchWorkspace('PENERIMAAN')"
-          >
-            Penerimaan
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="sb-ws-btn"
-            :class="{ active: effectiveWorkspace === 'PENGELUARAN' }"
-            :aria-selected="effectiveWorkspace === 'PENGELUARAN'"
-            @click="switchWorkspace('PENGELUARAN')"
-          >
-            Pengeluaran
-          </button>
-        </div>
+      <div v-if="!sidebarCollapsed && availableWorkspaces.length > 1" class="sb-ws-zone">
+        <label class="sb-ws-switcher">
+          <i aria-hidden="true" class="pi pi-th-large"></i>
+          <select :value="effectiveWorkspace" aria-label="Pilih modul keuangan" @change="switchWorkspace">
+            <option v-for="ws in availableWorkspaces" :key="ws.code" :value="ws.code">{{ ws.label }}</option>
+          </select>
+          <i aria-hidden="true" class="pi pi-angle-down"></i>
+        </label>
       </div>
 
       <!-- Scrollable Navigation Menu -->
@@ -1389,7 +1393,7 @@ onUnmounted(() => {
                     <div class="notif-meta-row">
                       <div class="notif-badges">
                         <span class="notif-badge" :class="`tone-${n.tone || 'neutral'}`">{{ n.badgeLabel || 'Info' }}</span>
-                        <span v-if="hasDualWorkspace && n.workspace && n.workspace !== 'SISTEM'" class="notif-ws-tag">
+                        <span v-if="availableWorkspaces.length > 1 && n.workspace && n.workspace !== 'SISTEM'" class="notif-ws-tag">
                           {{ n.workspace === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran' }}
                         </span>
                       </div>
@@ -1617,37 +1621,17 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.sb-ws-switcher {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px;
-  padding: 3px;
-  background: #f3f4f6;
-  border-radius: 8px;
+.sb-ws-switcher { position: relative; display: block; color: #135398; }
+.sb-ws-switcher i { position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.sb-ws-switcher i:first-child { left: 13px; font-size: 14px; }
+.sb-ws-switcher i:last-child { right: 12px; }
+.sb-ws-switcher select {
+  width: 100%; height: 42px; padding: 0 34px 0 37px;
+  border: 1px solid #ccdef2; border-radius: 10px; background: #f2f7fd;
+  color: #113e74; font: inherit; font-size: 14px; font-weight: 600;
+  cursor: pointer; appearance: none;
 }
-
-.sb-ws-btn {
-  border: none;
-  background: transparent;
-  color: #6b7280;
-  font-size: 12px;
-  font-weight: 500;
-  height: 28px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
-}
-
-.sb-ws-btn:hover:not(.active) {
-  color: #111827;
-}
-
-.sb-ws-btn.active {
-  background: #ffffff;
-  color: #034693;
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-}
+.sb-ws-switcher select:focus-visible { outline: 2px solid #155daa; outline-offset: 2px; }
 
 /* Scrollable Navigation Tree */
 .sb-nav {
@@ -2637,10 +2621,6 @@ onUnmounted(() => {
   }
   .sb-nav {
     padding-bottom: max(24px, env(safe-area-inset-bottom));
-  }
-  .sb-ws-btn {
-    min-height: 40px;
-    font-size: 13px;
   }
   .sb-item {
     min-height: 44px;

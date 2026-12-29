@@ -39,29 +39,29 @@ import { PESERTA_MAX, bacaPesertaLuar, buildTemplatePesertaLuar } from './pesert
 import { buildPerjadinExport, type ExportRow } from './exportExcel.js';
 
 /**
- * Perjalanan Dinas (perjadin). Alur disepakati 16 Des 2026 (drawio halaman 2), lalu 21 Des 2026 Manager Keuangan
- * disisipkan setelah Manager Unit dan sebelum GM PMO, sama dengan pola Honorarium dan Pengajuan Cost:
+ * Perjalanan Dinas (perjadin). Alur disepakati 16 Des 2026 (drawio halaman 2), lalu 21 Des 2026 Manajer Keuangan
+ * disisipkan setelah Manajer Unit dan sebelum GM PMO, sama dengan pola Honorarium dan Pengajuan Biaya:
  *
- *   Staff Unit ─► Manager Unit ─► Manager Keuangan ─► GM PMO ─► Bendahara ─► perjalanan ─► SPJ ─► Bendahara
+ *   Staff Unit ─► Manajer Unit ─► Manajer Keuangan ─► GM PMO ─► Bendahara ─► perjalanan ─► SPJ ─► Bendahara
  *   mengajukan    setujui/revisi  periksa/revisi      sahkan    cairkan      (pelaksana)   unggah  cek SPJ, catat
  *                 atau tolak      atau tolak          /revisi   uang muka                  bukti   realisasi dan jurnal
  *
  * - Tanpa Purchasing, Cost Control, dan 3 vendor pembanding.
  * - Staff hanya mengisi tujuan, tanggal, keperluan, peserta, pos DRAUK, dan cara bayar. Peserta dari luar UT boleh lewat Excel.
- * - Manager Unit memilih moda (dan bandara), kelas peserta luar PMO, lalu menyusun rincian biaya otomatis dari SBM
+ * - Manajer Unit memilih moda (dan bandara), kelas peserta luar PMO, lalu menyusun rincian biaya otomatis dari SBM
  *   Peraturan Rektor UT No. 62 Tahun 2026 (tarif.ts) saat menyetujui.
  * - Pengaju tidak melihat moda, rincian, dan total sebelum disahkan GM PMO (lihatBiaya). Penyetuju, Bendahara, dan SPI melihat semuanya.
- * - Manager Keuangan atau GM PMO boleh mengubah rincian langsung, tidak kembali ke staff. Setiap perubahan dicatat
+ * - Manajer Keuangan atau GM PMO boleh mengubah rincian langsung, tidak kembali ke staff. Setiap perubahan dicatat
  *   (nilai lama, nilai baru, alasan) di PerjadinLog. Tolak selalu kembali ke staff, bisa diperbaiki dan diajukan ulang.
- * - Dana: disetujui Manager Unit = dipesan, disahkan GM = komitmen, diselesaikan Bendahara = realisasi sesuai SPJ.
+ * - Dana: disetujui Manajer Unit = dipesan, disahkan GM = komitmen, diselesaikan Bendahara = realisasi sesuai SPJ.
  * - Rapat 22 Des 2026: nomor surat tugas diisi manual GM PMO saat mengesahkan atau menyusul (persuratan belum terintegrasi).
  *   Surat tugas dan rincian biaya dicetak di layar sebagai PDF berkop PMO UTama (web: suratTugasPdf.ts).
  * - 23 Des 2026: menu dipecah jadi Pengajuan (sampai dicairkan) dan SPJ (sesudahnya). Cek SPJ tetap langkah di halaman
  *   detail, bukan menu sendiri, dan tugasnya ikut Antrean Tugas (antrean.ts).
  *
  * Izin memakai permission pengajuan cost yang sudah ada (FIN-37 belum punya permission perjadin):
- *   costrequest:create/submit (Staff Unit), costrequest:approve (Manager Unit, unit sendiri),
- *   procurement:approve + role FINANCE_MANAGER (Manager Keuangan), procurement:approve + role GM_PMO (GM PMO),
+ *   costrequest:create/submit (Staff Unit), costrequest:approve (Manajer Unit, unit sendiri),
+ *   procurement:approve + role FINANCE_MANAGER (Manajer Keuangan), procurement:approve + role GM_PMO (GM PMO),
  *   procurement:finalize (Bendahara).
  */
 export const perjadinRouter = Router();
@@ -203,7 +203,7 @@ const requireView = (req: Express.Request, _res: unknown, next: (e?: unknown) =>
   next(VIEW_PERMISSIONS.some((p) => hasPermission(req.user!, p)) ? undefined : new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk membuka perjalanan dinas.'));
 /** Susun rincian hanya untuk penyetuju: tarif dan komponen biaya tidak ditampilkan ke pengaju. */
 const requirePenyusun = (req: Express.Request, _res: unknown, next: (e?: unknown) => void) =>
-  next(['costrequest:approve', 'procurement:approve'].some((p) => hasPermission(req.user!, p)) ? undefined : new AppError(403, 'FORBIDDEN', 'Rincian biaya disusun Manager Unit.'));
+  next(['costrequest:approve', 'procurement:approve'].some((p) => hasPermission(req.user!, p)) ? undefined : new AppError(403, 'FORBIDDEN', 'Rincian biaya disusun Manajer Unit.'));
 const requireBatal = (req: Express.Request, _res: unknown, next: (e?: unknown) => void) =>
   next(
     ['procurement:finalize', 'procurement:approve'].some((p) => hasPermission(req.user!, p))
@@ -428,7 +428,7 @@ async function posisiPaguPos(db: Db, pj: PjFull) {
   };
 }
 
-/** Dana yang masih bisa dipakai perjadin ini (pesanannya sendiri tidak dihitung). Dipakai layar susun rincian Manager Unit. */
+/** Dana yang masih bisa dipakai perjadin ini (pesanannya sendiri tidak dihitung). Dipakai layar susun rincian Manajer Unit. */
 async function danaTersedia(db: Db, pj: { id: string; budgetId: string; budgetLineId: string }) {
   const unit = await unitFunds(db, pj.budgetId, pj.id);
   const line = (await lineFunds(db, [pj.budgetLineId], pj.id)).get(pj.budgetLineId);
@@ -496,7 +496,7 @@ const bodySchema = z
     peserta: z.array(pesertaSchema).min(1, 'Tambahkan minimal satu peserta.').max(PESERTA_MAX, `Maksimal ${PESERTA_MAX} peserta dalam satu pengajuan.`),
   })
   .strict();
-/** Susun rincian (pratinjau untuk Manager Unit). Pegawai PMO (ada employeeId) selalu kelas IV, kelas peserta lain dikirim apa adanya. */
+/** Susun rincian (pratinjau untuk Manajer Unit). Pegawai PMO (ada employeeId) selalu kelas IV, kelas peserta lain dikirim apa adanya. */
 const rincianSchema = z
   .object({
     ...tujuanSchema,
@@ -519,7 +519,7 @@ async function cekTujuan(db: Db, input: z.infer<z.ZodObject<typeof tujuanSchema>
   return { jenis: input.jenis, provinsi: input.provinsi, kotaTujuan: input.kotaTujuan, berangkat, kembali };
 }
 
-/** Moda dan bandara dari Manager Unit. */
+/** Moda dan bandara dari Manajer Unit. */
 async function cekModa(db: Db, tujuan: Tujuan, input: { moda: Konteks['moda']; bandaraTujuan?: string | null }): Promise<Konteks> {
   if (tujuan.jenis === 'DALAM_KOTA' && !['DARAT', 'KENDARAAN_DINAS'].includes(input.moda)) {
     throw new AppError(400, 'MODA_DALAM_KOTA', 'Perjalanan dalam kota memakai transport darat atau kendaraan dinas.');
@@ -543,7 +543,7 @@ const karyawanAktif = (): Prisma.EmployeeWhereInput => ({
 /**
  * Pegawai PMO dibaca dari Master Karyawan: nama dan jabatan tidak bisa diisi sendiri, kelasnya selalu IV.
  * Pegawai UT di luar PMO: nama dan unit UT wajib. Dari luar UT: nama dan instansi wajib.
- * Keduanya bukan pegawai PMO: kelasnya sementara IV, dipilih Manager Unit saat menyusun rincian.
+ * Keduanya bukan pegawai PMO: kelasnya sementara IV, dipilih Manajer Unit saat menyusun rincian.
  */
 async function siapkanPeserta(db: Db, list: z.infer<typeof pesertaSchema>[], tujuan: Tujuan) {
   // Usulan transport hanya untuk dalam kota, dan tidak boleh di atas batas atas SBM kota tujuan.
@@ -553,7 +553,7 @@ async function siapkanPeserta(db: Db, list: z.infer<typeof pesertaSchema>[], tuj
   }
   const batas = adaUsulan ? await batasTransportDarat(db, tujuan.kotaTujuan, tujuan.berangkat) : null;
   if (adaUsulan && !batas) {
-    throw new AppError(400, 'USULAN_TANPA_BATAS', `${tujuan.kotaTujuan} belum punya batas atas transport di SBM. Kosongkan usulan, nilainya ditentukan Manager Unit.`);
+    throw new AppError(400, 'USULAN_TANPA_BATAS', `${tujuan.kotaTujuan} belum punya batas atas transport di SBM. Kosongkan usulan, nilainya ditentukan Manajer Unit.`);
   }
   const usulanOf = (p: z.infer<typeof pesertaSchema>, nama: string) => {
     if (!p.usulanTransport) return null;
@@ -609,7 +609,7 @@ async function resolveBody(db: Db, user: User, body: z.infer<typeof bodySchema>)
       keperluan: body.keperluan,
       output: body.output || null,
       caraBayar: body.caraBayar,
-      // Rincian disusun Manager Unit. Mengubah pengajuan mengosongkan rincian lama.
+      // Rincian disusun Manajer Unit. Mengubah pengajuan mengosongkan rincian lama.
       moda: null,
       bandaraTujuan: null,
       alasanLebihPlafon: null,
@@ -632,7 +632,7 @@ async function kabari(tx: Prisma.TransactionClient, pj: { id: string; docNumber:
   await tx.notification.updateMany({ where: { entityType: ENTITY_TYPE, entityId: pj.id, category: 'APPROVAL_REQUIRED', isRead: false }, data: { isRead: true } });
   // Klik notifikasi langsung membuka halaman detailnya, di menu Pengajuan atau SPJ.
   const base = { targetUrl: tautanPerjadin(pj.id, status, pj.advancePaidAt), entityType: ENTITY_TYPE, entityId: pj.id };
-  // Saat baru diajukan, rincian belum disusun Manager Unit: belum ada nominal.
+  // Saat baru diajukan, rincian belum disusun Manajer Unit: belum ada nominal.
   const amount = status === PJ.DIAJUKAN || Number(pj.totalAmount) <= 0 ? null : formatIdrCompact(Number(pj.totalAmount));
   const msg = compactParts([`Perjadin ke ${pj.kotaTujuan}`, amount, `Dari ${shortActorName(pj.createdByName)}`]);
   const toRole = (roleCode: string, title: string) => pushNotification(tx, { ...base, roleCode, category: 'APPROVAL_REQUIRED', title, message: msg, severity: 'INFO' });
@@ -647,7 +647,7 @@ async function kabari(tx: Prisma.TransactionClient, pj: { id: string; docNumber:
       return;
     }
     case PJ.MENUNGGU_KEUANGAN:
-      return void (await toRole('FINANCE_MANAGER', `Perjadin ${pj.docNumber} menunggu pemeriksaan Manager Keuangan`));
+      return void (await toRole('FINANCE_MANAGER', `Perjadin ${pj.docNumber} menunggu pemeriksaan Manajer Keuangan`));
     case PJ.MENUNGGU_GM:
       return void (await toRole('GM_PMO', `Perjadin ${pj.docNumber} menunggu pengesahan`));
     case PJ.MENUNGGU_PENCAIRAN:
@@ -656,7 +656,7 @@ async function kabari(tx: Prisma.TransactionClient, pj: { id: string; docNumber:
     case PJ.BERJALAN:
       return void (await toCreator(`Perjadin ${pj.docNumber} sudah dicairkan, silakan berangkat`, 'PAYMENT_DISBURSED'));
     case PJ.SPJ_MENUNGGU_KEUANGAN:
-      return void (await toRole('FINANCE_MANAGER', `Kelebihan SPJ ${pj.docNumber} menunggu persetujuan Manager Keuangan`));
+      return void (await toRole('FINANCE_MANAGER', `Kelebihan SPJ ${pj.docNumber} menunggu persetujuan Manajer Keuangan`));
     case PJ.SPJ_MENUNGGU_GM:
       return void (await toRole('GM_PMO', `Kelebihan SPJ ${pj.docNumber} menunggu pengesahan GM PMO`));
     case PJ.SPJ_DIAJUKAN:
@@ -809,7 +809,7 @@ perjadinRouter.post('/peserta-luar/baca', requirePermission('costrequest:create'
   }
 });
 
-/** Susun rincian biaya otomatis dari SBM (untuk Manager Unit). Hasilnya usulan yang masih bisa dihapus atau diturunkan. */
+/** Susun rincian biaya otomatis dari SBM (untuk Manajer Unit). Hasilnya usulan yang masih bisa dihapus atau diturunkan. */
 perjadinRouter.post('/rincian', requirePenyusun, async (req, res, next) => {
   try {
     const body = rincianSchema.parse(req.body);
@@ -839,8 +839,8 @@ perjadinRouter.get('/', requireView, async (req, res, next) => {
 
 const STATUS_LABEL_EXPORT: Record<string, string> = {
   DRAFT: 'Draft',
-  DIAJUKAN: 'Menunggu Manager Unit',
-  MENUNGGU_KEUANGAN: 'Menunggu Manager Keuangan',
+  DIAJUKAN: 'Menunggu Manajer Unit',
+  MENUNGGU_KEUANGAN: 'Menunggu Manajer Keuangan',
   MENUNGGU_GM: 'Menunggu GM PMO',
   MENUNGGU_PENCAIRAN: 'Menunggu Pencairan',
   BERJALAN: 'Berjalan',
@@ -924,7 +924,7 @@ perjadinRouter.get('/:id', requireView, async (req, res, next) => {
         : 0n;
     const [logs, problems, dana, bendahara, paguPos, coa, pendukungCount] = await Promise.all([
       prisma.perjadinLog.findMany({ where: { perjadinId: pj.id }, orderBy: { createdAt: 'asc' } }),
-      // Saat diajukan, rincian belum disusun: Manager Unit melihat dana tersedia (dana) untuk rincian yang disusunnya.
+      // Saat diajukan, rincian belum disusun: Manajer Unit melihat dana tersedia (dana) untuk rincian yang disusunnya.
       cekDana && pj.status !== PJ.DIAJUKAN
         ? masalahDana(prisma, pj)
         : tambahanSpj > 0n
@@ -998,7 +998,7 @@ perjadinRouter.put('/:id', requirePermission('costrequest:create'), async (req, 
     await prisma.$transaction(async (tx) => {
       const guarded = await tx.perjadin.updateMany({ where: { id: pj.id, status: { in: EDITABLE } }, data: r.data });
       if (guarded.count !== 1) throw new AppError(409, 'INVALID_STATE', 'Status perjalanan dinas sudah berubah. Muat ulang halaman.');
-      // Peserta ditulis ulang. Rincian lama ikut terhapus (cascade) dan disusun lagi oleh Manager Unit.
+      // Peserta ditulis ulang. Rincian lama ikut terhapus (cascade) dan disusun lagi oleh Manajer Unit.
       await tx.perjadinPeserta.deleteMany({ where: { perjadinId: pj.id } });
       await tulisPeserta(tx, pj.id, r.peserta);
       await catat(tx, user, req.requestId, pj, 'DIUBAH', 'Mengubah', { catatan: `Pengajuan diubah, ${r.peserta.length} peserta` });
@@ -1036,7 +1036,7 @@ perjadinRouter.delete('/:id', requirePermission('costrequest:create'), async (re
 });
 
 // -------------------------------------------------------------
-// Rute: ajukan, tarik, putuskan (Manager Unit dan GM PMO)
+// Rute: ajukan, tarik, putuskan (Manajer Unit dan GM PMO)
 // -------------------------------------------------------------
 const noteSchema = z.object({ note: z.string().trim().max(1000).optional() }).strict();
 
@@ -1048,11 +1048,11 @@ perjadinRouter.post('/:id/submit', requirePermission('costrequest:submit'), asyn
     if (pj.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat pengajuan yang bisa mengajukan.');
     if (!pj.peserta.length) throw new AppError(400, 'PESERTA_KOSONG', 'Tambahkan minimal satu peserta.');
     const ulang = pj.status === PJ.DITOLAK;
-    // Rincian dan dana dicek Manager Unit saat menyusun rincian. Staff hanya mengirim tujuan dan pesertanya.
+    // Rincian dan dana dicek Manajer Unit saat menyusun rincian. Staff hanya mengirim tujuan dan pesertanya.
     await prisma.$transaction(async (tx) => {
       await pindahStatus(tx, pj.id, EDITABLE, { status: PJ.DIAJUKAN, submittedAt: new Date() });
       await catat(tx, user, req.requestId, pj, ulang ? 'DIAJUKAN_ULANG' : 'DIAJUKAN', ulang ? 'Mengajukan ulang' : 'Mengajukan', {
-        catatan: `${ulang ? 'Diajukan ulang' : 'Diajukan'} ke Manager Unit`,
+        catatan: `${ulang ? 'Diajukan ulang' : 'Diajukan'} ke Manajer Unit`,
       });
       await kabari(tx, pj, PJ.DIAJUKAN, user);
     });
@@ -1088,7 +1088,7 @@ const revisiSchema = z
     alasan: z.string().trim().min(5, 'Tulis alasan revisi, minimal 5 karakter.').max(1000),
   })
   .strict();
-/** Rincian yang disusun Manager Unit saat menyetujui: moda, kelas peserta luar PMO, dan rincian biaya tiap peserta. */
+/** Rincian yang disusun Manajer Unit saat menyetujui: moda, kelas peserta luar PMO, dan rincian biaya tiap peserta. */
 const susunSchema = z
   .object({
     ...modaSchema,
@@ -1155,7 +1155,7 @@ const MODA_LABEL: Record<Konteks['moda'], string> = { PESAWAT: 'pesawat', KERETA
 const tujuanDari = (pj: PjFull): Tujuan => ({ jenis: pj.jenis as Konteks['jenis'], provinsi: pj.provinsi, kotaTujuan: pj.kotaTujuan, berangkat: pj.tanggalBerangkat, kembali: pj.tanggalKembali });
 
 /**
- * Manager Unit menyusun rincian: pilih moda (dan bandara), kelas peserta luar PMO, lalu rincian biaya dari SBM.
+ * Manajer Unit menyusun rincian: pilih moda (dan bandara), kelas peserta luar PMO, lalu rincian biaya dari SBM.
  * Rincian lama (kalau pengajuan pernah ditolak lalu diajukan ulang) diganti. Semua peserta wajib punya rincian.
  */
 async function susunOlehUnit(tx: Prisma.TransactionClient, pj: PjFull, rincian: z.infer<typeof susunSchema>, user: User, requestId: string | undefined) {
@@ -1213,11 +1213,11 @@ async function susunOlehUnit(tx: Prisma.TransactionClient, pj: PjFull, rincian: 
 }
 
 /**
- * Revisi rincian oleh Manager Keuangan atau GM PMO: ubah volume atau nilai, atau hapus rincian (tidak dikirim = dihapus).
+ * Revisi rincian oleh Manajer Keuangan atau GM PMO: ubah volume atau nilai, atau hapus rincian (tidak dikirim = dihapus).
  * Komponen baru tidak bisa ditambah di sini. Peserta yang semua rinciannya dihapus ikut dihapus.
  */
 async function terapkanRevisi(tx: Prisma.TransactionClient, pj: PjFull, revisi: z.infer<typeof revisiSchema>, user: User, requestId: string | undefined, tahap: string) {
-  if (!pj.moda || !pj.items.length) throw new AppError(409, 'RINCIAN_BELUM_DISUSUN', 'Rincian biaya belum disusun Manager Unit.');
+  if (!pj.moda || !pj.items.length) throw new AppError(409, 'RINCIAN_BELUM_DISUSUN', 'Rincian biaya belum disusun Manajer Unit.');
   const byId = new Map(pj.items.map((i) => [i.id, i]));
   for (const r of revisi.items) if (!byId.has(r.id)) throw new AppError(400, 'ITEM_TIDAK_ADA', 'Ada rincian yang bukan milik perjalanan dinas ini. Muat ulang halaman.');
   if (new Set(revisi.items.map((r) => r.id)).size !== revisi.items.length) throw new AppError(400, 'ITEM_GANDA', 'Rincian dikirim dua kali.');
@@ -1266,8 +1266,8 @@ async function terapkanRevisi(tx: Prisma.TransactionClient, pj: PjFull, revisi: 
 
 type Tahap = 'UNIT' | 'KEUANGAN' | 'GM';
 const TAHAP: Record<Tahap, { from: string; label: string; lanjut: string; setuju: string; catatan: string }> = {
-  UNIT: { from: PJ.DIAJUKAN, label: 'Manager Unit', lanjut: PJ.MENUNGGU_KEUANGAN, setuju: 'Menyetujui (Manager Unit)', catatan: 'Disetujui Manager Unit, dana dipesan' },
-  KEUANGAN: { from: PJ.MENUNGGU_KEUANGAN, label: 'Manager Keuangan', lanjut: PJ.MENUNGGU_GM, setuju: 'Menyetujui (Manager Keuangan)', catatan: 'Diperiksa dan disetujui Manager Keuangan' },
+  UNIT: { from: PJ.DIAJUKAN, label: 'Manajer Unit', lanjut: PJ.MENUNGGU_KEUANGAN, setuju: 'Menyetujui (Manajer Unit)', catatan: 'Disetujui Manajer Unit, dana dipesan' },
+  KEUANGAN: { from: PJ.MENUNGGU_KEUANGAN, label: 'Manajer Keuangan', lanjut: PJ.MENUNGGU_GM, setuju: 'Menyetujui (Manajer Keuangan)', catatan: 'Diperiksa dan disetujui Manajer Keuangan' },
   GM: { from: PJ.MENUNGGU_GM, label: 'GM PMO', lanjut: PJ.MENUNGGU_PENCAIRAN, setuju: 'Mengesahkan (GM PMO)', catatan: 'Disahkan GM PMO, dana jadi komitmen DRAUK' },
 };
 
@@ -1279,14 +1279,14 @@ async function putuskan(req: Request, tahap: Tahap) {
   if (first.status !== from) throw new AppError(409, 'INVALID_STATE', 'Perjalanan dinas ini tidak sedang menunggu keputusan Anda. Muat ulang halaman.');
   enforceSeparationOfDuties(first.createdById, user.userId);
   if (tahap === 'UNIT') enforceUnitScope(user, first.businessUnitId);
-  if (tahap === 'KEUANGAN' && !isFm(user)) throw new AppError(403, 'WRONG_STAGE_ROLE', 'Tahap ini dikerjakan Manager Keuangan.');
+  if (tahap === 'KEUANGAN' && !isFm(user)) throw new AppError(403, 'WRONG_STAGE_ROLE', 'Tahap ini dikerjakan Manajer Keuangan.');
   if (tahap === 'GM' && !isGm(user)) throw new AppError(403, 'WRONG_STAGE_ROLE', 'Tahap ini dikerjakan GM PMO.');
   const note = body.note?.trim() || null;
   if (body.keputusan === 'SETUJU' && tahap === 'UNIT') {
     if (!body.rincian) throw new AppError(400, 'RINCIAN_WAJIB', 'Susun rincian biaya dulu sebelum menyetujui.');
-    if (body.revisi) throw new AppError(400, 'REVISI_TIDAK_DIPAKAI', 'Manager Unit mengubah rincian lewat susun rincian.');
+    if (body.revisi) throw new AppError(400, 'REVISI_TIDAK_DIPAKAI', 'Manajer Unit mengubah rincian lewat susun rincian.');
   }
-  if (body.rincian && tahap !== 'UNIT') throw new AppError(400, 'RINCIAN_OLEH_UNIT', 'Rincian disusun Manager Unit. Pakai Ubah rincian.');
+  if (body.rincian && tahap !== 'UNIT') throw new AppError(400, 'RINCIAN_OLEH_UNIT', 'Rincian disusun Manajer Unit. Pakai Ubah rincian.');
   if (body.nomorSurat && tahap !== 'GM') throw new AppError(400, 'NOMOR_OLEH_GM', 'Nomor surat tugas diisi GM PMO.');
   // Nomor surat hanya disimpan saat disahkan. Kalau ditolak, nomornya diabaikan.
   const nomorSurat = tahap === 'GM' && body.keputusan === 'SETUJU' ? body.nomorSurat ?? null : null;
@@ -1308,7 +1308,7 @@ async function putuskan(req: Request, tahap: Tahap) {
     if (body.rincian) await susunOlehUnit(tx, pj, body.rincian, user, req.requestId);
     else if (body.revisi) await terapkanRevisi(tx, pj, body.revisi, user, req.requestId, tahap);
     const now = await tx.perjadin.findUniqueOrThrow({ where: { id: pj.id } });
-    if (!now.moda || toCents(now.totalAmount) <= 0n) throw new AppError(409, 'RINCIAN_BELUM_DISUSUN', 'Rincian biaya belum disusun Manager Unit.');
+    if (!now.moda || toCents(now.totalAmount) <= 0n) throw new AppError(409, 'RINCIAN_BELUM_DISUSUN', 'Rincian biaya belum disusun Manajer Unit.');
     const problems = await masalahDana(tx, now);
     if (problems.length) throw new AppError(409, 'PERJADIN_EXCEEDS_FUNDS', `Belum bisa disetujui. ${problems.join(' ')}`);
     if (tahap === 'UNIT') {
@@ -1525,7 +1525,7 @@ const spjSchema = z
   .object({
     /** Tidak lagi diisi dari layar sejak berkas laporan wajib diunggah (23 Des 2026). Tetap diterima untuk klien lama. */
     laporan: z.string().trim().max(3000).optional(),
-    /** Wajib diisi (>= 10 karakter) apabila realisasi SPJ melebihi rincian yang disahkan, untuk eskalasi ke Manager Keuangan & GM PMO. */
+    /** Wajib diisi (>= 10 karakter) apabila realisasi SPJ melebihi rincian yang disahkan, untuk eskalasi ke Manajer Keuangan & GM PMO. */
     alasanLebihRealisasi: z.string().trim().max(1000).optional(),
     items: z
       .array(
@@ -1545,7 +1545,7 @@ const spjSchema = z
 /**
  * Pelaksana mengirim SPJ: realisasi tiap rincian beserta nomor buktinya. Dokumen SPJ wajib sudah diunggah.
  * Jika realisasi melebihi rincian yang disetujui, pelaksana wajib mengisi alasanLebihRealisasi (>= 10 karakter);
- * sistem mengecek sisa pagu DRAUK untuk selisih tambahannya dan meneruskan ke eskalasi Manager Keuangan -> GM PMO -> Bendahara.
+ * sistem mengecek sisa pagu DRAUK untuk selisih tambahannya dan meneruskan ke eskalasi Manajer Keuangan -> GM PMO -> Bendahara.
  */
 perjadinRouter.post('/:id/spj', requirePermission('costrequest:submit'), async (req, res, next) => {
   try {
@@ -1579,7 +1579,7 @@ perjadinRouter.post('/:id/spj', requirePermission('costrequest:submit'), async (
       const alasanLebih = body.alasanLebihRealisasi?.trim() || '';
       if (lebihDisahkan) {
         if (alasanLebih.length < 10) {
-          throw new AppError(400, 'SPJ_ALASAN_LEBIH', 'Realisasi melebihi rincian yang disetujui. Tulis alasan kelebihan biaya (minimal 10 karakter) untuk diperiksa Manager Keuangan.');
+          throw new AppError(400, 'SPJ_ALASAN_LEBIH', 'Realisasi melebihi rincian yang disetujui. Tulis alasan kelebihan biaya (minimal 10 karakter) untuk diperiksa Manajer Keuangan.');
         }
         const tambahan = total > disahkan ? total - disahkan : 0n;
         const problems = await masalahDanaTambahan(tx, pj, tambahan);
@@ -1609,7 +1609,7 @@ perjadinRouter.post('/:id/spj', requirePermission('costrequest:submit'), async (
       if (lebihDisahkan) {
         const selisihLebih = total > disahkan ? total - disahkan : 0n;
         await catat(tx, user, req.requestId, pj, 'SPJ_DIKIRIM_LEBIH', 'Mengirim SPJ (melebihi rincian disetujui)', {
-          catatan: `SPJ dikirim dengan realisasi ${rp(total)}${selisihLebih > 0n ? ` (+${rp(selisihLebih)} di atas disetujui)` : ''}, menunggu persetujuan Manager Keuangan. Alasan: ${alasanLebih}`,
+          catatan: `SPJ dikirim dengan realisasi ${rp(total)}${selisihLebih > 0n ? ` (+${rp(selisihLebih)} di atas disetujui)` : ''}, menunggu persetujuan Manajer Keuangan. Alasan: ${alasanLebih}`,
         });
       } else {
         await catat(tx, user, req.requestId, pj, ulang ? 'SPJ_DIKIRIM_ULANG' : 'SPJ_DIKIRIM', ulang ? 'Mengirim ulang SPJ' : 'Mengirim SPJ', {
@@ -1637,10 +1637,10 @@ async function putuskanSpjLebih(req: Request, tahap: 'KEUANGAN' | 'GM') {
   const first = await loadOrThrow(prisma, req.params.id as string, user);
   const from = tahap === 'KEUANGAN' ? PJ.SPJ_MENUNGGU_KEUANGAN : PJ.SPJ_MENUNGGU_GM;
   const lanjut = tahap === 'KEUANGAN' ? PJ.SPJ_MENUNGGU_GM : PJ.SPJ_DIAJUKAN;
-  const label = tahap === 'KEUANGAN' ? 'Manager Keuangan' : 'GM PMO';
+  const label = tahap === 'KEUANGAN' ? 'Manajer Keuangan' : 'GM PMO';
   if (first.status !== from) throw new AppError(409, 'INVALID_STATE', 'Kelebihan biaya SPJ ini tidak sedang menunggu keputusan Anda. Muat ulang halaman.');
   enforceSeparationOfDuties(first.createdById, user.userId);
-  if (tahap === 'KEUANGAN' && !isFm(user)) throw new AppError(403, 'WRONG_STAGE_ROLE', 'Tahap ini dikerjakan Manager Keuangan.');
+  if (tahap === 'KEUANGAN' && !isFm(user)) throw new AppError(403, 'WRONG_STAGE_ROLE', 'Tahap ini dikerjakan Manajer Keuangan.');
   if (tahap === 'GM' && !isGm(user)) throw new AppError(403, 'WRONG_STAGE_ROLE', 'Tahap ini dikerjakan GM PMO.');
   const note = body.note?.trim() || null;
 
@@ -1666,7 +1666,7 @@ async function putuskanSpjLebih(req: Request, tahap: 'KEUANGAN' | 'GM') {
     await pindahStatus(tx, pj.id, [from], { status: lanjut });
     const ringkas =
       tahap === 'KEUANGAN'
-        ? `Kelebihan biaya SPJ disetujui Manager Keuangan (realisasi ${rp(realisasi)}), diteruskan ke GM PMO${note ? `. ${note}` : ''}`
+        ? `Kelebihan biaya SPJ disetujui Manajer Keuangan (realisasi ${rp(realisasi)}), diteruskan ke GM PMO${note ? `. ${note}` : ''}`
         : `Kelebihan biaya SPJ disahkan GM PMO (realisasi ${rp(realisasi)}), diteruskan ke Bendahara${note ? `. ${note}` : ''}`;
     await catat(tx, user, req.requestId, pj, `SPJ_LEBIH_DISETUJUI_${tahap}`, `Menyetujui kelebihan SPJ (${label})`, {
       catatan: ringkas,

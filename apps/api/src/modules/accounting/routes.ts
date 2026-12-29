@@ -6,12 +6,19 @@ import { toCents, fromCents } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
 import { createOrGetBalancedJournal, monthPeriodFor } from '../../shared/accounting-engine.js';
 import { AppError, requireAuth, requirePermission } from '../../middleware/auth.js';
-import { periodRange } from '../../shared/periodFilter.js';
+import { jakartaPeriodRange, periodRange } from '../../shared/periodFilter.js';
+import { compareJakartaJournalOrder, POSTED_JOURNAL_STATUSES, reportableAccountsWhere } from '../../shared/accounting-scope.js';
 import { receivableKindOf } from '../revenue/receivables.js';
+import { bankBookRouter } from './bankBook.js';
+import { cashBookRouter } from './cashBook.js';
+import { lpjPackageRouter } from './lpjPackage.js';
 
 export const accountingRouter = Router();
 
 accountingRouter.use(requireAuth);
+accountingRouter.use('/bank-book', bankBookRouter);
+accountingRouter.use('/cash-book', cashBookRouter);
+accountingRouter.use('/lpj', lpjPackageRouter);
 
 // 1. CHART OF ACCOUNTS (COA) & ACCOUNT MAPPINGS
 accountingRouter.get('/coa', requirePermission('accounting:view'), async (req, res, next) => {
@@ -168,8 +175,9 @@ async function defaultEntryDate(fiscalPeriodId?: string) {
   if (!fiscalPeriodId) return now;
   const p = await prisma.fiscalPeriod.findUnique({ where: { id: fiscalPeriodId } });
   if (!p) return now;
-  if (now < p.startDate) return new Date(p.startDate.getTime() + 5 * 3600 * 1000);
-  if (now > p.endDate) return new Date(p.endDate.getTime() - 12 * 3600 * 1000);
+  const { start, end } = jakartaPeriodRange(p);
+  if (now < start) return start;
+  if (now > end) return end;
   return now;
 }
 
@@ -262,7 +270,6 @@ accountingRouter.post('/journals/:id/reverse', requirePermission('accounting:pos
         {
           monthly: true,
           entryDate: reversalDate,
-          fiscalPeriodId: orig.fiscalPeriodId,
           businessUnitId: orig.businessUnitId,
           sourceType: 'JOURNAL_REVERSAL',
           sourceId: orig.id,
@@ -318,14 +325,15 @@ accountingRouter.post('/journals/:id/reverse', requirePermission('accounting:pos
 accountingRouter.get('/ledger', requirePermission('accounting:view'), async (req, res, next) => {
   try {
     const { accountCode, fiscalPeriodId, businessUnitId } = req.query;
-    const entryWhere: Record<string, unknown> = {
-      status: { in: ['POSTED', 'REVERSED'] },
+    const baseEntryWhere: Record<string, unknown> = {
+      status: { in: POSTED_JOURNAL_STATUSES },
     };
-    if (typeof businessUnitId === 'string' && businessUnitId) entryWhere.businessUnitId = businessUnitId;
+    if (typeof businessUnitId === 'string' && businessUnitId) baseEntryWhere.businessUnitId = businessUnitId;
     // Disaring per rentang tanggal periode (lihat periodRange). Saldo awal = mutasi sebelum tanggal mulai periode.
     const range = await periodRange(fiscalPeriodId);
-    const openingEntryWhere = range ? { ...entryWhere, entryDate: { lt: range.start } } : null;
-    if (range) entryWhere.entryDate = { gte: range.start, lte: range.end };
+    const openingEntryWhere = range ? { ...baseEntryWhere, entryDate: { lt: range.start } } : null;
+    const entryWhere = range ? { ...baseEntryWhere, entryDate: { gte: range.start, lte: range.end } } : baseEntryWhere;
+    const cumulativeEntryWhere = range ? { ...baseEntryWhere, entryDate: { lte: range.end } } : baseEntryWhere;
 
     const lineWhere: Record<string, unknown> = {
       journalEntry: entryWhere,
@@ -334,12 +342,7 @@ accountingRouter.get('/ledger', requirePermission('accounting:view'), async (req
 
     const [accounts, lines, openingSums] = await Promise.all([
       prisma.chartOfAccount.findMany({
-        where: {
-          // Akun nonaktif tetap ikut kalau masih punya jurnal, supaya saldonya tidak hilang dari Buku Besar.
-          OR: [{ isActive: true }, { journalLines: { some: {} } }],
-          code: { not: { contains: '-' } },
-          name: { not: { startsWith: '[LEGACY]' } },
-        },
+        where: reportableAccountsWhere(cumulativeEntryWhere),
         orderBy: { code: 'asc' },
       }),
       prisma.journalLine.findMany({
@@ -360,8 +363,17 @@ accountingRouter.get('/ledger', requirePermission('accounting:view'), async (req
     ]);
 
     // Group by account and calculate running balance
+    let endingDebitCents = 0n;
+    let endingCreditCents = 0n;
     const ledgerByAccount = accounts.map((acc) => {
-      const accLines = lines.filter((l) => l.accountCode === acc.code);
+      const accLines = lines
+        .filter((l) => l.accountCode === acc.code)
+        .sort((a, b) =>
+          compareJakartaJournalOrder(
+            { entryDate: a.journalEntry.entryDate, journalNumber: a.journalEntry.journalNumber, id: a.id },
+            { entryDate: b.journalEntry.entryDate, journalNumber: b.journalEntry.journalNumber, id: b.id }
+          )
+        );
       const open = openingSums.find((o) => o.accountCode === acc.code);
       const openD = toCents(open?._sum.debit ?? 0);
       const openC = toCents(open?._sum.credit ?? 0);
@@ -395,6 +407,10 @@ accountingRouter.get('/ledger', requirePermission('accounting:view'), async (req
         };
       });
 
+      const signedNetDebit = acc.normalBalance === 'DEBIT' ? runningCents : -runningCents;
+      if (signedNetDebit >= 0n) endingDebitCents += signedNetDebit;
+      else endingCreditCents += -signedNetDebit;
+
       return {
         accountCode: acc.code,
         accountName: acc.name,
@@ -423,6 +439,9 @@ accountingRouter.get('/ledger', requirePermission('accounting:view'), async (req
           totalDebit: Number(fromCents(trialDebitCents)),
           totalCredit: Number(fromCents(trialCreditCents)),
           isBalanced: trialDebitCents === trialCreditCents,
+          endingDebit: Number(fromCents(endingDebitCents)),
+          endingCredit: Number(fromCents(endingCreditCents)),
+          isEndingBalanced: endingDebitCents === endingCreditCents,
         },
         period: range ? { code: range.code, name: range.name, startDate: range.start, endDate: range.end } : null,
       },

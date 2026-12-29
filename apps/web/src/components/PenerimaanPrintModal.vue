@@ -404,7 +404,7 @@ function printDocument() {
         <!-- Official Keterangan Block: DP / Pelunasan / Sisa -->
         <div class="kuitansi-summary">
           <div class="ks-title">Keterangan:</div>
-          <!-- Kwitansi dari invoice: riwayat DP / Termin / Pelunasan sampai kwitansi ini, lalu sisa atau LUNAS. -->
+          <!-- Kuitansi dari invoice: riwayat DP / Termin / Pelunasan sampai kwitansi ini, lalu sisa atau LUNAS. -->
           <template v-if="paymentHistory.length">
             <div class="ks-row">
               <span>Total Tagihan Invoice</span>

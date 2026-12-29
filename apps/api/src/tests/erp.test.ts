@@ -2109,8 +2109,9 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
       // 4. Reopen/unlock period to leave test environment pristine
       await request(app)
         .post(`/api/v1/master/fiscal-periods/${targetPeriod.id}/reopen`)
-        .set('Authorization', `Bearer ${accountingToken}`)
-        .send({ reason: 'Selesai simulasi audit tutup buku Sprint 4' });
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({ reason: 'Selesai simulasi audit tutup buku Sprint 4' })
+        .expect(200);
     });
   });
 
@@ -3637,7 +3638,15 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
           ],
         });
       expect(impRes.status).toBe(201);
-      expect(impRes.body.data.matchedCount).toBe(1);
+      // FIN-32: rekening penerimaan dicocokkan terpisah setelah impor.
+      expect(impRes.body.data.matchedCount).toBe(0);
+      const matched = await request(app)
+        .post(`/api/v1/reconciliation/imports/${impRes.body.data.id}/auto-match-penerimaan`)
+        .set('Authorization', `Bearer ${bendaharaToken}`)
+        .expect(200);
+      expect(matched.body.data).toMatchObject({ newlyMatchedCount: 1, matchedCount: 1, unmatchedCount: 0 });
+      const line = await prisma.bankStatementLine.findFirstOrThrow({ where: { importId: impRes.body.data.id } });
+      expect(line.matchedEntityId).toBe(directReceiptId);
 
       // 3. Pembukuan (includeJournals=true) & Laporan Penerimaan (reconciledOnly=true) reflect reconciled payment + 4-unit breakdown
       const reconRecap = await request(app)

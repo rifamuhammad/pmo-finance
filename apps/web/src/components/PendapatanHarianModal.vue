@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /**
- * FIN-30 Input Pendapatan Harian oleh Staff Unit.
+ * FIN-30 Input Pendapatan Harian oleh Staf Unit.
  * Isian: jenis pendapatan, tanggal, nama pembayar, rincian, uraian kegiatan, sumber pembayaran (dropdown per baris
  * dengan nominal dan bukti bayar), dokumen pendukung (bisa lebih dari satu, nama diisi manual), dan catatan.
  * Bukti bayar wajib untuk setiap sumber, termasuk Tunai. Status Draft lalu Kirim.
  * Invoice tidak dipilih di sini: dilengkapi lewat tombol Lengkapi Invoice di tabel Buku Harian
  * (tautkan ke invoice yang sudah ada untuk DP/termin/pelunasan, atau buat invoice baru).
- * Unit tidak dipilih di sini: server mengisinya dari akun Staff Unit.
+ * Unit tidak dipilih di sini: server mengisinya dari akun Staf Unit.
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import ModalDialog from './ModalDialog.vue';

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import './report.css';
+import { useLedgerFilters } from './filters';
 /**
  * FIN-48: Buku Besar di modul Laporan Keuangan (hanya melihat).
  * Neraca Saldo per golongan akun, dan Buku Besar per akun dengan saldo awal, mutasi, dan saldo berjalan.
@@ -19,8 +21,7 @@ interface Period { id: string; code: string; name: string; status?: string; star
 const auth = useAuthStore();
 const units = ref<Unit[]>([]);
 const periods = ref<Period[]>([]);
-const unitId = ref('');
-const periodId = ref('');
+const { unitId, periodId, restore } = useLedgerFilters(units, periods);
 const accountCode = ref('');
 const showEmpty = ref(false);
 const tab = ref<'neraca' | 'buku'>('neraca');
@@ -48,11 +49,12 @@ async function loadMaster() {
   const res = await api.get<any>('/master/overview');
   units.value = res.data?.businessUnits ?? [];
   periods.value = res.data?.fiscalPeriods ?? [];
-  const year = new Date().getFullYear();
-  periodId.value = (periods.value.find((p) => p.code === `FY-${year}`) ?? periods.value[0])?.id ?? '';
+  restore();
 }
 
+let sequence = 0;
 async function load() {
+  const request = ++sequence;
   loading.value = true;
   errorMsg.value = '';
   try {
@@ -60,11 +62,14 @@ async function load() {
     if (unitId.value) q.set('businessUnitId', unitId.value);
     if (periodId.value) q.set('fiscalPeriodId', periodId.value);
     const res = await api.get<any>(`/accounting/ledger${q.toString() ? `?${q}` : ''}`);
+    if (request !== sequence) return;
     accounts.value = res.data?.accounts ?? [];
   } catch (err) {
+    if (request !== sequence) return;
+    accounts.value = [];
     errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal memuat buku besar.';
   } finally {
-    loading.value = false;
+    if (request === sequence) loading.value = false;
   }
 }
 
@@ -118,24 +123,27 @@ onMounted(async () => {
   } catch {
     // Tanpa filter, buku besar seluruh periode tetap bisa dimuat.
   }
-  await load();
+  if (!unitId.value && !periodId.value) await load();
 });
 </script>
 
 <template>
-  <div class="bb-page dx-fade-in">
-    <div class="bb-top">
-      <div>
-        <h1 class="bb-title">Buku Besar</h1>
-        <p class="bb-subtitle">Neraca saldo dan rincian mutasi setiap akun, dihitung otomatis dari Daftar Jurnal.</p>
+  <div class="bb-page report-view dx-fade-in">
+    <div class="report-heading">
+      <div class="report-intro">
+        <i class="pi pi-book" aria-hidden="true"></i>
+        <div>
+          <h1>Buku Besar</h1>
+          <p>Cek keseimbangan neraca saldo dan telusuri mutasi per akun.</p>
+        </div>
       </div>
       <div class="bb-actions">
-        <button type="button" class="pill-btn-soft" :disabled="loading || !trial.activeCount" @click="exportCsv">Unduh Excel</button>
+        <button type="button" class="pill-btn-soft" :disabled="loading || !trial.activeCount" @click="exportCsv">Unduh CSV</button>
         <button type="button" class="pill-btn-navy" :disabled="loading || !trial.activeCount" @click="exportPdf">Unduh PDF</button>
       </div>
     </div>
 
-    <StepHint :step="2" />
+    <StepHint />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
 
     <div v-if="loading && !accounts.length" class="kpi-metric-row" aria-hidden="true">
@@ -295,7 +303,7 @@ onMounted(async () => {
                 </tr>
                 <tr v-for="e in a.entries" :key="e.id">
                   <td class="date">{{ fmtDate(e.entryDate) }}</td>
-                  <td class="mono">{{ e.journalNumber }}</td>
+                  <td class="mono"><RouterLink :to="{ path: '/laporan/jurnal', query: { search: e.journalNumber } }">{{ e.journalNumber }}</RouterLink></td>
                   <td>{{ e.sourceDocNumber ?? sourceLabel(e.sourceType) }}</td>
                   <td>{{ e.businessUnitCode ? $unit(e.businessUnitCode) : '-' }}</td>
                   <td class="desc">{{ e.description }}</td>
@@ -324,10 +332,6 @@ onMounted(async () => {
 <style scoped src="../../assets/dropx-kit.css"></style>
 <style scoped>
 .bb-page { width: 100%; max-width: 1440px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; padding-bottom: 28px; }
-.bb-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
-.bb-top > div:first-child { flex: 1; min-width: 240px; }
-.bb-title { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; color: #111827; letter-spacing: -0.025em; }
-.bb-subtitle { margin: 2px 0 0; font-size: 14px; color: #6b7280; line-height: 1.45; max-width: 720px; }
 .bb-actions { display: flex; gap: 8px; align-items: center; }
 .kpi-grad-rose { background: linear-gradient(135deg, #f43f5e 0%, #e11d48 100%); }
 .kpi-value small { font-size: 13px; font-weight: 500; opacity: 0.8; }

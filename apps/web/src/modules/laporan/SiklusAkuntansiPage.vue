@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import './report.css';
+import { useLedgerFilters, useBookMonth } from './filters';
 /**
  * FIN-58: Siklus akuntansi bulanan dengan kaidah UT.
- * Tutup Buku Bulanan: daftar cek otomatis, Manager Keuangan menutup bulan dengan satu klik (penyusutan dicatat otomatis),
+ * Tutup Buku Bulanan: daftar cek otomatis, Manajer Keuangan menutup bulan dengan satu klik (penyusutan dicatat otomatis),
  * jurnal koreksi untuk salah catat, dan buka kembali dengan alasan.
  * Neraca Lajur: neraca saldo, penyesuaian, neraca saldo disesuaikan, Laporan Aktivitas, Posisi Keuangan.
  */
@@ -64,7 +66,8 @@ const periods = ref<Period[]>([]);
 
 // ------------------------------------------------------------ Tutup buku
 const thisYear = new Date().getFullYear();
-const year = ref(thisYear);
+const bookMonth = useBookMonth();
+const year = ref(Number(bookMonth.value.slice(0, 4)));
 const months = ref<Month[]>([]);
 const selectedId = ref('');
 const detail = ref<MonthDetail | null>(null);
@@ -86,34 +89,42 @@ const monthShort = (iso: string) => new Date(iso).toLocaleDateString('id-ID', { 
 const monthLong = (iso: string) => new Date(iso).toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const dt = (iso: string | null) => (iso ? new Date(iso).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : '');
 
+let monthRequest = 0;
 async function loadMonths() {
+  const request = ++monthRequest;
   loadingMonths.value = true;
   try {
     const res = await api.get<Month[]>(`/siklus/bulan?year=${year.value}`);
+    if (request !== monthRequest) return;
     months.value = res.data ?? [];
     if (!months.value.some((m) => m.id === selectedId.value)) {
-      // Pilih bulan pertama yang belum ditutup, atau bulan terakhir.
-      selectedId.value = (months.value.find((m) => m.status !== 'CLOSED') ?? months.value[months.value.length - 1])?.id ?? '';
+      // Utamakan periode dari laporan yang baru dibuka.
+      selectedId.value = (months.value.find(m => m.code === 'FP-' + bookMonth.value) ?? months.value.find((m) => m.status !== 'CLOSED') ?? months.value[months.value.length - 1])?.id ?? '';
     }
   } catch (err) {
     errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal memuat periode.';
   } finally {
-    loadingMonths.value = false;
+    if (request === monthRequest) loadingMonths.value = false;
   }
 }
 
+let detailRequest = 0;
 async function loadDetail() {
+  const request = ++detailRequest;
+  detail.value = null;
   if (!selectedId.value) {
-    detail.value = null;
+    loadingDetail.value = false;
     return;
   }
   loadingDetail.value = true;
   try {
-    detail.value = (await api.get<MonthDetail>(`/siklus/bulan/${selectedId.value}`)).data ?? null;
+    const result = (await api.get<MonthDetail>(`/siklus/bulan/${selectedId.value}`)).data ?? null;
+    if (request === detailRequest) detail.value = result;
   } catch (err) {
+    if (request !== detailRequest) return;
     errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal memuat bulan.';
   } finally {
-    loadingDetail.value = false;
+    if (request === detailRequest) loadingDetail.value = false;
   }
 }
 
@@ -187,8 +198,7 @@ async function submitAdjustment() {
 }
 
 // ------------------------------------------------------------ Neraca lajur
-const wsUnit = ref('');
-const wsPeriod = ref('');
+const { unitId: wsUnit, periodId: wsPeriod, restore } = useLedgerFilters(units, periods);
 const ws = ref<{ rows: WorksheetRow[]; totals: WorksheetTotals; surplus: number; balanced: Record<string, boolean>; period: { code: string; name: string } | null } | null>(null);
 const loadingWs = ref(false);
 const COLS = ['tbDebit', 'tbCredit', 'adjDebit', 'adjCredit', 'adjustedDebit', 'adjustedCredit', 'actDebit', 'actCredit', 'posDebit', 'posCredit'] as const;
@@ -241,8 +251,20 @@ watch(tab, (t) => {
   router.replace({ query: { ...route.query, tab: t === 'lajur' ? 'lajur' : undefined } });
   if (t === 'lajur' && !ws.value) loadWorksheet();
 });
-watch(year, loadMonths);
-watch(selectedId, loadDetail);
+watch(year, () => {
+  selectedId.value = '';
+  months.value = [];
+  loadMonths();
+});
+watch(selectedId, id => {
+  const selected = months.value.find(m => m.id === id);
+  if (selected && tab.value === 'tutup') {
+    bookMonth.value = selected.code.slice(3);
+    wsPeriod.value = selected.id;
+    ws.value = null;
+  }
+  loadDetail();
+});
 watch([wsUnit, wsPeriod], () => tab.value === 'lajur' && loadWorksheet());
 
 onMounted(async () => {
@@ -251,23 +273,24 @@ onMounted(async () => {
     units.value = res.data?.businessUnits ?? [];
     coa.value = res.data?.chartOfAccounts ?? [];
     periods.value = res.data?.fiscalPeriods ?? [];
-    const now = new Date();
-    wsPeriod.value = periods.value.find((p) => p.code === `FP-${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)?.id ?? '';
+    restore();
   } catch {
     // Data master hanya untuk filter dan form.
   }
   await loadMonths();
-  await loadDetail();
   if (tab.value === 'lajur') await loadWorksheet();
 });
 </script>
 
 <template>
-  <div class="sk-page dx-fade-in">
-    <div class="sk-top">
-      <div>
-        <h1 class="sk-title">Tutup Buku</h1>
-        <p class="sk-subtitle">Akhir bulan, sistem mengecek kelengkapan. Setelah semua syarat hijau, Manager Keuangan menutup bulan dengan satu klik. Penyusutan aset dicatat otomatis dan bulan yang ditutup tidak menerima jurnal baru.</p>
+  <div class="sk-page report-view dx-fade-in">
+    <div class="report-heading">
+      <div class="report-intro">
+        <i class="pi pi-calendar" aria-hidden="true"></i>
+        <div>
+          <h1>Tutup Buku</h1>
+          <p>Periksa syarat penutupan bulan sebelum Manajer Keuangan mengunci periode.</p>
+        </div>
       </div>
       <div class="sk-tabs" role="tablist" aria-label="Siklus akuntansi">
         <button type="button" role="tab" :aria-selected="tab === 'tutup'" :class="{ active: tab === 'tutup' }" @click="tab = 'tutup'">Tutup Buku Bulanan</button>
@@ -275,7 +298,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <StepHint :step="3" />
+    <StepHint />
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
     <AlertBanner v-if="okMsg" variant="success" title="Berhasil" :message="okMsg" @dismiss="okMsg = ''" />
 
@@ -285,7 +308,7 @@ onMounted(async () => {
         <div class="sk-row-head">
           <h2>Bulan Buku {{ year }}</h2>
           <select v-model.number="year" class="form-input sk-year" aria-label="Tahun buku">
-            <option v-for="y in [thisYear + 1, thisYear, thisYear - 1, thisYear - 2]" :key="y" :value="y">{{ y }}</option>
+            <option v-for="y in new Set([year, thisYear + 1, thisYear, thisYear - 1, thisYear - 2])" :key="y" :value="y">{{ y }}</option>
           </select>
         </div>
         <div v-if="loadingMonths" class="sk-months"><span v-for="i in 12" :key="i" class="dx-skel sk-month-skel"></span></div>
@@ -324,14 +347,15 @@ onMounted(async () => {
             <span v-if="detail.closeNote">Catatan: {{ detail.closeNote }}</span>
           </div>
           <div v-else-if="detail.status === 'LOCKED'" class="sk-state locked">
-            Bulan ini dikunci sejak data awal, jadi jurnal baru ditolak. Manager Keuangan tetap bisa menutupnya kalau daftar cek sudah hijau.
+            Bulan ini dikunci sejak data awal, jadi jurnal baru ditolak. Manajer Keuangan tetap bisa menutupnya kalau daftar cek sudah hijau.
           </div>
           <div v-else-if="detail.reopenReason" class="sk-state returned">Dibuka kembali: {{ detail.reopenReason }}</div>
           <div v-else class="sk-state open">Laporan keuangan bulan ini masih sementara sampai bulan ditutup.</div>
 
+          <strong class="progress-label">{{ progress }}% pemeriksaan selesai · {{ requiredLeft }} syarat wajib tersisa</strong>
           <div class="sk-progress" :aria-label="`Kelengkapan ${progress}%`"><span :style="{ width: `${progress}%` }"></span></div>
           <ol class="sk-checks">
-            <li v-for="c in detail.checks" :key="c.key" :class="c.ok ? 'ok' : c.required ? 'bad' : 'warn'">
+            <li v-for="c in [...detail.checks].sort((a,b) => Number(a.ok) - Number(b.ok))" :key="c.key" :class="c.ok ? 'ok' : c.required ? 'bad' : 'warn'">
               <span class="sk-icon" aria-hidden="true">
                 <svg v-if="c.ok" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 12l5 5 9-11" /></svg>
                 <svg v-else-if="c.required" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M6 6l12 12M18 6L6 18" /></svg>
@@ -360,7 +384,7 @@ onMounted(async () => {
               <span v-if="!detail.ready" class="sk-muted">{{ requiredLeft }} syarat wajib belum terpenuhi</span>
             </div>
           </div>
-          <p v-else-if="detail.status !== 'CLOSED'" class="sk-muted">Bulan ini ditutup oleh Manager Keuangan.</p>
+          <p v-else-if="detail.status !== 'CLOSED'" class="sk-muted">Bulan ini ditutup oleh Manajer Keuangan.</p>
 
           <div v-if="detail.can.reopen" class="sk-decide">
             <button v-if="!showReopen" type="button" class="pill-btn-soft" @click="showReopen = true">Buka kembali bulan ini</button>
@@ -379,7 +403,7 @@ onMounted(async () => {
           <div class="sk-row-head">
             <div>
               <h2>Penyesuaian dan Koreksi</h2>
-              <p class="sk-muted">Penyusutan dicatat otomatis saat tutup buku. Jurnal koreksi hanya untuk salah catat, dibuat Manager Keuangan.</p>
+              <p class="sk-muted">Penyusutan dicatat otomatis saat tutup buku. Jurnal koreksi hanya untuk salah catat, dibuat Manajer Keuangan.</p>
             </div>
             <div class="sk-actions">
               <button type="button" class="pill-btn-soft" @click="openWorksheetFor(detail)">Neraca lajur</button>
@@ -549,10 +573,6 @@ onMounted(async () => {
 <style scoped src="../../assets/dropx-kit.css"></style>
 <style scoped>
 .sk-page { width: 100%; max-width: 1440px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; padding-bottom: 28px; }
-.sk-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
-.sk-top > div:first-child { flex: 1; min-width: 260px; }
-.sk-title { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; color: #111827; letter-spacing: -0.025em; }
-.sk-subtitle { margin: 2px 0 0; font-size: 14px; color: #6b7280; line-height: 1.45; max-width: 760px; }
 .sk-tabs { display: inline-flex; gap: 4px; padding: 4px; background: #f3f4f6; border-radius: 10px; }
 .sk-tabs button { height: 32px; padding: 0 14px; border: none; border-radius: 7px; background: none; font-size: 13px; font-weight: 500; color: #4b5563; cursor: pointer; }
 .sk-tabs button.active { background: #fff; color: #034693; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
