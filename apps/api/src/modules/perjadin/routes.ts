@@ -34,7 +34,9 @@ import {
 } from './tarif.js';
 import { perjadinPengaturanRouter } from './pengaturan.js';
 import { registerAttachmentTarget } from '../attachments/registry.js';
+import { removeAttachments } from '../../shared/file-upload.js';
 import { PESERTA_MAX, bacaPesertaLuar, buildTemplatePesertaLuar } from './pesertaLuar.js';
+import { buildPerjadinExport, type ExportRow } from './exportExcel.js';
 
 /**
  * Perjalanan Dinas (perjadin). Alur disepakati 16 Des 2026 (drawio halaman 2), lalu 21 Des 2026 Manager Keuangan
@@ -52,6 +54,10 @@ import { PESERTA_MAX, bacaPesertaLuar, buildTemplatePesertaLuar } from './pesert
  * - Manager Keuangan atau GM PMO boleh mengubah rincian langsung, tidak kembali ke staff. Setiap perubahan dicatat
  *   (nilai lama, nilai baru, alasan) di PerjadinLog. Tolak selalu kembali ke staff, bisa diperbaiki dan diajukan ulang.
  * - Dana: disetujui Manager Unit = dipesan, disahkan GM = komitmen, diselesaikan Bendahara = realisasi sesuai SPJ.
+ * - Rapat 22 Des 2026: nomor surat tugas diisi manual GM PMO saat mengesahkan atau menyusul (persuratan belum terintegrasi).
+ *   Surat tugas dan rincian biaya dicetak di layar sebagai PDF berkop PMO UTama (web: suratTugasPdf.ts).
+ * - 23 Des 2026: menu dipecah jadi Pengajuan (sampai dicairkan) dan SPJ (sesudahnya). Cek SPJ tetap langkah di halaman
+ *   detail, bukan menu sendiri, dan tugasnya ikut Antrean Tugas (antrean.ts).
  *
  * Izin memakai permission pengajuan cost yang sudah ada (FIN-37 belum punya permission perjadin):
  *   costrequest:create/submit (Staff Unit), costrequest:approve (Manager Unit, unit sendiri),
@@ -70,15 +76,24 @@ export const PJ = {
   MENUNGGU_GM: 'MENUNGGU_GM',
   MENUNGGU_PENCAIRAN: 'MENUNGGU_PENCAIRAN',
   BERJALAN: 'BERJALAN',
+  SPJ_MENUNGGU_KEUANGAN: 'SPJ_MENUNGGU_KEUANGAN',
+  SPJ_MENUNGGU_GM: 'SPJ_MENUNGGU_GM',
   SPJ_DIAJUKAN: 'SPJ_DIAJUKAN',
   SPJ_DIKEMBALIKAN: 'SPJ_DIKEMBALIKAN',
   SELESAI: 'SELESAI',
   DITOLAK: 'DITOLAK',
+  DIBATALKAN: 'DIBATALKAN',
 } as const;
+/** Batas hari kerja/kalender pasca pulang sebelum SPJ ditandai lewat tenggat (aging uang muka). */
+export const BATAS_HARI_SPJ = 5;
 const EDITABLE: string[] = [PJ.DRAFT, PJ.DITOLAK];
 const SPJ_OPEN: string[] = [PJ.BERJALAN, PJ.SPJ_DIKEMBALIKAN];
-/** Sudah disahkan GM PMO: rincian dan total boleh dilihat pengaju. */
-const SUDAH_SAH: string[] = [PJ.MENUNGGU_PENCAIRAN, PJ.BERJALAN, PJ.SPJ_DIAJUKAN, PJ.SPJ_DIKEMBALIKAN, PJ.SELESAI];
+/** Sudah disahkan GM PMO dan masih aktif/selesai: komitmen atau realisasi tercatat di DRAUK. */
+const SUDAH_SAH: string[] = [PJ.MENUNGGU_PENCAIRAN, PJ.BERJALAN, PJ.SPJ_MENUNGGU_KEUANGAN, PJ.SPJ_MENUNGGU_GM, PJ.SPJ_DIAJUKAN, PJ.SPJ_DIKEMBALIKAN, PJ.SELESAI];
+/** Status sesudah pengesahan GM yang masih bisa dibatalkan (sebelum SPJ diselesaikan). */
+const STATUS_BATAL: string[] = [PJ.MENUNGGU_PENCAIRAN, PJ.BERJALAN, PJ.SPJ_MENUNGGU_KEUANGAN, PJ.SPJ_MENUNGGU_GM, PJ.SPJ_DIKEMBALIKAN, PJ.SPJ_DIAJUKAN];
+/** Nomor surat tugas boleh diisi atau diganti GM PMO setelah disahkan, sampai perjalanan selesai. */
+const NOMOR_TERBUKA: string[] = [PJ.MENUNGGU_PENCAIRAN, PJ.BERJALAN, PJ.SPJ_MENUNGGU_KEUANGAN, PJ.SPJ_MENUNGGU_GM, PJ.SPJ_DIAJUKAN, PJ.SPJ_DIKEMBALIKAN];
 /** Sedang di tangan penyetuju: dana unit dan pos dicek. */
 const TAHAP_SETUJU: string[] = [PJ.DIAJUKAN, PJ.MENUNGGU_KEUANGAN, PJ.MENUNGGU_GM];
 /** Yang selalu boleh melihat biaya: penyetuju, Bendahara, dan SPI. */
@@ -91,13 +106,21 @@ const STAGES: { key: string; statuses: string[] }[] = [
   { key: 'GM', statuses: [PJ.MENUNGGU_GM] },
   { key: 'PENCAIRAN', statuses: [PJ.MENUNGGU_PENCAIRAN] },
   { key: 'SPJ', statuses: [PJ.BERJALAN, PJ.SPJ_DIKEMBALIKAN] },
-  { key: 'CEK_SPJ', statuses: [PJ.SPJ_DIAJUKAN] },
+  { key: 'CEK_SPJ', statuses: [PJ.SPJ_MENUNGGU_KEUANGAN, PJ.SPJ_MENUNGGU_GM, PJ.SPJ_DIAJUKAN] },
 ];
 
 const ENTITY_TYPE = 'Perjadin';
 const MODULE = 'PERJADIN';
 
 const TARGET_URL = '/pengeluaran/perjadin';
+/** Sudah dicairkan: perjalanan pindah dari menu Pengajuan ke menu SPJ. */
+export const FASE_SPJ: string[] = [PJ.BERJALAN, PJ.SPJ_MENUNGGU_KEUANGAN, PJ.SPJ_MENUNGGU_GM, PJ.SPJ_DIAJUKAN, PJ.SPJ_DIKEMBALIKAN, PJ.SELESAI];
+/** Perjalanan berada di bawah menu SPJ: sudah masuk fase SPJ, atau dibatalkan setelah pencairan. */
+export const diFaseSpj = (pj: { status: string; advancePaidAt?: Date | string | null }) =>
+  FASE_SPJ.includes(pj.status) || (pj.status === PJ.DIBATALKAN && Boolean(pj.advancePaidAt));
+/** Halaman detail sesuai menunya (Pengajuan atau SPJ), untuk notifikasi dan Antrean Tugas. */
+export const tautanPerjadin = (id: string, status: string, advancePaidAt?: Date | string | null) =>
+  diFaseSpj({ status, advancePaidAt }) ? `${TARGET_URL}/spj/${id}` : `${TARGET_URL}/${id}`;
 /** Uang Muka Kegiatan di bagan akun resmi PMO (Pertor 310). Tetap di kode, tidak diatur dari layar. */
 export const AKUN_UANG_MUKA = '110501010100';
 const VIEW_PERMISSIONS = ['costrequest:view', 'procurement:view'];
@@ -107,22 +130,56 @@ type User = NonNullable<Express.Request['user']>;
 
 /**
  * Lampiran perjalanan dinas (notulen 22 Des 2026):
+ * - PENDUKUNG: pengaju melampirkan dokumen pendukung (undangan, TOR, surat permohonan) dari form pengajuan, masing-masing
+ *   dengan nama dokumen. Bisa diubah selama pengajuan masih draf atau ditolak, paling banyak MAKS_PENDUKUNG.
  * - BUKTI_TRANSFER: Bendahara mengunggah bukti transfer uang muka atau talangan ke rekening pelaksana, supaya staf bisa melihatnya.
- * - SPJ_DOC: pengaju mengunggah dokumen SPJ (tiket, kuitansi hotel, laporan) selama SPJ masih bisa diisi.
+ * - Dokumen SPJ (notulen 23 Des 2026 + bukti pengembalian kondisional):
+ *   SPJ_LAPORAN laporan perjalanan, SPJ_KUITANSI kuitansi uang muka (hanya kalau dibayar dengan uang muka, karena
+ *   talangan belum menerima uang saat SPJ), SPJ_RAMPUNG perhitungan rampung, SPJ_DOC bukti perjalanan (tiket,
+ *   boarding pass, invoice hotel), dan SPJ_PENGEMBALIAN bukti transfer pengembalian sisa uang muka (wajib hanya jika
+ *   UANG_MUKA dan realisasi < uang muka). Tanpa nama dokumen karena jenisnya sudah jadi judul baris. Diunggah pengaju
+ *   selama SPJ belum dikirim atau dikembalikan Bendahara, paling banyak MAKS_SPJ berkas per dokumen.
  * Semua yang boleh membuka perjalanan dinas boleh melihat lampirannya.
  */
-const STATUS_BUKTI_TRANSFER: string[] = [PJ.MENUNGGU_PENCAIRAN, PJ.BERJALAN, PJ.SPJ_DIAJUKAN, PJ.SPJ_DIKEMBALIKAN];
+export const MAKS_PENDUKUNG = 10;
+export const MAKS_SPJ = 20;
+/** Dokumen SPJ dan namanya di layar, urut seperti kartunya. */
+export const DOKUMEN_SPJ = {
+  SPJ_LAPORAN: 'Laporan perjalanan',
+  SPJ_KUITANSI: 'Kuitansi uang muka',
+  SPJ_RAMPUNG: 'Rampung',
+  SPJ_DOC: 'Bukti perjalanan',
+  SPJ_PENGEMBALIAN: 'Bukti pengembalian dana',
+} as const;
+type JenisSpj = keyof typeof DOKUMEN_SPJ;
+const JENIS_SPJ = Object.keys(DOKUMEN_SPJ) as JenisSpj[];
+/** Dokumen SPJ yang wajib diunggah sebelum SPJ dikirim. Bukti pengembalian hanya wajib kalau ada sisa uang muka (> 0). */
+export const dokumenSpjWajib = (caraBayar: string, perluPengembalian = false) =>
+  JENIS_SPJ.filter((j) => {
+    if (j === 'SPJ_KUITANSI') return caraBayar === 'UANG_MUKA';
+    if (j === 'SPJ_PENGEMBALIAN') return caraBayar === 'UANG_MUKA' && perluPengembalian;
+    return true;
+  });
+const STATUS_BUKTI_TRANSFER: string[] = [PJ.MENUNGGU_PENCAIRAN, PJ.BERJALAN, PJ.SPJ_MENUNGGU_KEUANGAN, PJ.SPJ_MENUNGGU_GM, PJ.SPJ_DIAJUKAN, PJ.SPJ_DIKEMBALIKAN];
 registerAttachmentTarget({
   module: MODULE,
   label: 'Perjalanan Dinas',
-  documentTypes: ['BUKTI_TRANSFER', 'SPJ_DOC'],
+  documentTypes: ['PENDUKUNG', 'BUKTI_TRANSFER', ...JENIS_SPJ],
   uploadPermission: VIEW_PERMISSIONS,
   viewPermission: VIEW_PERMISSIONS,
   loadOwner: async (id) =>
     z.string().uuid().safeParse(id).success ? prisma.perjadin.findUnique({ where: { id }, select: { businessUnitId: true, docNumber: true } }) : null,
-  canModify: async ({ documentType, entityId, user }) => {
-    const pj = await prisma.perjadin.findUnique({ where: { id: entityId }, select: { status: true, createdById: true } });
+  canModify: async ({ documentType, entityId, user, action }) => {
+    const pj = await prisma.perjadin.findUnique({ where: { id: entityId }, select: { status: true, createdById: true, caraBayar: true } });
     if (!pj) return 'Perjalanan dinas tidak ditemukan.';
+    if (documentType === 'PENDUKUNG') {
+      if (pj.createdById !== user.userId || !hasPermission(user, 'costrequest:create')) return 'Dokumen pendukung diunggah pengaju perjalanan dinas.';
+      if (!EDITABLE.includes(pj.status)) return 'Dokumen pendukung hanya bisa diubah selama pengajuan masih draf atau ditolak.';
+      if (action === 'upload' && (await prisma.fileAttachment.count({ where: { module: MODULE, entityId, documentType } })) >= MAKS_PENDUKUNG) {
+        return `Paling banyak ${MAKS_PENDUKUNG} dokumen pendukung.`;
+      }
+      return null;
+    }
     if (documentType === 'BUKTI_TRANSFER') {
       if (!hasPermission(user, 'procurement:finalize')) return 'Bukti transfer diunggah Bendahara.';
       if (!STATUS_BUKTI_TRANSFER.includes(pj.status)) return 'Bukti transfer hanya bisa diubah setelah disahkan GM PMO dan sebelum perjalanan selesai.';
@@ -130,6 +187,11 @@ registerAttachmentTarget({
     }
     if (pj.createdById !== user.userId || !hasPermission(user, 'costrequest:submit')) return 'Dokumen SPJ diunggah pengaju perjalanan dinas.';
     if (!SPJ_OPEN.includes(pj.status)) return 'Dokumen SPJ hanya bisa diubah saat SPJ belum dikirim atau dikembalikan Bendahara.';
+    if (action === 'upload' && documentType === 'SPJ_KUITANSI' && pj.caraBayar !== 'UANG_MUKA') return 'Kuitansi uang muka hanya untuk perjalanan dengan uang muka.';
+    if (action === 'upload' && documentType === 'SPJ_PENGEMBALIAN' && pj.caraBayar !== 'UANG_MUKA') return 'Bukti pengembalian dana hanya untuk perjalanan dengan uang muka.';
+    if (action === 'upload' && (await prisma.fileAttachment.count({ where: { module: MODULE, entityId, documentType } })) >= MAKS_SPJ) {
+      return `Paling banyak ${MAKS_SPJ} berkas ${DOKUMEN_SPJ[documentType as JenisSpj] ?? 'dokumen SPJ'}.`;
+    }
     return null;
   },
 });
@@ -142,8 +204,15 @@ const requireView = (req: Express.Request, _res: unknown, next: (e?: unknown) =>
 /** Susun rincian hanya untuk penyetuju: tarif dan komponen biaya tidak ditampilkan ke pengaju. */
 const requirePenyusun = (req: Express.Request, _res: unknown, next: (e?: unknown) => void) =>
   next(['costrequest:approve', 'procurement:approve'].some((p) => hasPermission(req.user!, p)) ? undefined : new AppError(403, 'FORBIDDEN', 'Rincian biaya disusun Manager Unit.'));
-const lihatBiaya = (pj: { status: string }, user: User) => SUDAH_SAH.includes(pj.status) || LIHAT_BIAYA_PERMISSIONS.some((p) => hasPermission(user, p));
-const todayJakarta = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+const requireBatal = (req: Express.Request, _res: unknown, next: (e?: unknown) => void) =>
+  next(
+    ['procurement:finalize', 'procurement:approve'].some((p) => hasPermission(req.user!, p))
+      ? undefined
+      : new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki izin untuk membatalkan perjalanan dinas.')
+  );
+export const lihatBiaya = (pj: { status: string }, user: User) =>
+  SUDAH_SAH.includes(pj.status) || pj.status === PJ.DIBATALKAN || LIHAT_BIAYA_PERMISSIONS.some((p) => hasPermission(user, p));
+export const todayJakarta = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
 
 // -------------------------------------------------------------
 // Muat dan serialisasi
@@ -151,9 +220,10 @@ const todayJakarta = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ja
 const bankSelect = { id: true, code: true, bankName: true, accountNumberMasked: true, accountHolder: true, glAccountCode: true } as const;
 const include = {
   businessUnit: { select: { id: true, code: true, name: true } },
-  budget: { select: { id: true, docNumber: true } },
+  budget: { select: { id: true, docNumber: true, fiscalPeriod: { select: { code: true } } } },
   budgetLine: { select: { id: true, description: true, accountCode: true, costCenterId: true } },
-  peserta: { orderBy: { urutan: 'asc' } },
+  // NIP pegawai PMO untuk surat tugas. NIK dan data gaji tidak ikut.
+  peserta: { orderBy: { urutan: 'asc' }, include: { employee: { select: { nip: true } } } },
   items: { orderBy: { urutan: 'asc' }, include: { sbmTarif: { select: { sumber: true } } } },
   advanceBankAccount: { select: bankSelect },
   settleBankAccount: { select: bankSelect },
@@ -168,7 +238,7 @@ async function loadOrThrow(db: Db, id: string, user: User) {
   return pj;
 }
 
-function actionsOf(pj: { status: string; createdById: string }, user: User) {
+export function actionsOf(pj: { status: string; createdById: string }, user: User) {
   const isCreator = pj.createdById === user.userId;
   const blockedAsCreator = isCreator && !isSelfApprovalAllowed();
   const can = (p: string) => hasPermission(user, p);
@@ -182,17 +252,46 @@ function actionsOf(pj: { status: string; createdById: string }, user: User) {
     canGmDecide: pj.status === PJ.MENUNGGU_GM && !blockedAsCreator && can('procurement:approve') && isGm(user),
     canCair: pj.status === PJ.MENUNGGU_PENCAIRAN && !blockedAsCreator && can('procurement:finalize'),
     canSpj: SPJ_OPEN.includes(pj.status) && isCreator && can('costrequest:submit'),
+    canSpjFmDecide: pj.status === PJ.SPJ_MENUNGGU_KEUANGAN && !blockedAsCreator && can('procurement:approve') && isFm(user),
+    canSpjGmDecide: pj.status === PJ.SPJ_MENUNGGU_GM && !blockedAsCreator && can('procurement:approve') && isGm(user),
     canSettle: pj.status === PJ.SPJ_DIAJUKAN && !blockedAsCreator && can('procurement:finalize'),
+    canNomorSurat: NOMOR_TERBUKA.includes(pj.status) && !blockedAsCreator && can('procurement:approve') && isGm(user),
+    /**
+     * Pembatalan setelah disahkan GM PMO:
+     * - Sebelum dicairkan (MENUNGGU_PENCAIRAN): Bendahara atau GM PMO (melepas komitmen DRAUK).
+     * - Setelah dicairkan / berjalan (BERJALAN, SPJ_MENUNGGU_KEUANGAN, SPJ_MENUNGGU_GM, SPJ_DIKEMBALIKAN, SPJ_DIAJUKAN):
+     *   Bendahara (untuk memverifikasi pengembalian uang muka 100% dan mencatat jurnal pembalik bila Uang Muka).
+     */
+    canCancel:
+      !blockedAsCreator &&
+      ((pj.status === PJ.MENUNGGU_PENCAIRAN && (can('procurement:finalize') || (can('procurement:approve') && isGm(user)))) ||
+        (([PJ.BERJALAN, PJ.SPJ_MENUNGGU_KEUANGAN, PJ.SPJ_MENUNGGU_GM, PJ.SPJ_DIKEMBALIKAN, PJ.SPJ_DIAJUKAN] as string[]).includes(pj.status) && can('procurement:finalize'))),
   };
+}
+
+function hariPascaKembaliOf(tanggalKembali: Date) {
+  const today = Date.parse(`${todayJakarta()}T00:00:00.000Z`);
+  const kembali = Date.parse(`${tanggalKembali.toISOString().slice(0, 10)}T00:00:00.000Z`);
+  return Math.round((today - kembali) / 86_400_000);
 }
 
 function serialize(pj: PjFull, user: User) {
   const { hari, malam } = lamaPerjalanan(pj.tanggalBerangkat, pj.tanggalKembali);
+  const hariPascaKembali = hariPascaKembaliOf(pj.tanggalKembali);
+  const terlambatSpj = SPJ_OPEN.includes(pj.status) && hariPascaKembali > BATAS_HARI_SPJ;
   const base = {
     ...pj,
     hari,
     malam,
+    hariPascaKembali,
+    terlambatSpj,
+    alasanLebihRealisasi: pj.spjReport,
     peserta: pj.peserta.map((p) => ({ ...p, kelasLabel: KELAS_LABEL[p.kelas as Kelas] ?? p.kelas })),
+    /** Tahun anggaran DRAUK, untuk surat tugas. Cara bacanya sama dengan /options. */
+    tahunAnggaran: Number(pj.budget.fiscalPeriod.code.replace(/\D/g, '')) || null,
+    cancelNote: pj.status === PJ.DIBATALKAN ? pj.rejectNote : null,
+    cancelledByName: pj.status === PJ.DIBATALKAN ? pj.rejectedByName : null,
+    cancelledAt: pj.status === PJ.DIBATALKAN ? pj.settledAt : null,
     stage: pj.status === PJ.SELESAI ? STAGES.length : STAGES.findIndex((s) => s.statuses.includes(pj.status)),
     actions: actionsOf(pj, user),
   };
@@ -295,6 +394,38 @@ async function masalahDana(db: Db, pj: { id: string; budgetId: string; budgetLin
   const line = (await lineFunds(db, [pj.budgetLineId], pj.id)).get(pj.budgetLineId);
   if (line && total > line.available) problems.push(`Sisa pagu pos ${rp(line.available > 0n ? line.available : 0n)}, diajukan ${rp(total)}.`);
   return problems;
+}
+
+/** Cek kecukupan dana tambahan saat realisasi SPJ melebihi total yang sudah dikomitmenkan di DRAUK. */
+async function masalahDanaTambahan(db: Db, pj: { id: string; budgetId: string; budgetLineId: string }, tambahan: bigint) {
+  if (tambahan <= 0n) return [];
+  const problems: string[] = [];
+  const unit = await unitFunds(db, pj.budgetId, pj.id);
+  if (tambahan > unit.available) problems.push(`Kelebihan realisasi ${rp(tambahan)} melebihi dana unit yang tersedia ${rp(unit.available > 0n ? unit.available : 0n)}.`);
+  const line = (await lineFunds(db, [pj.budgetLineId], pj.id)).get(pj.budgetLineId);
+  if (line && tambahan > line.available) problems.push(`Kelebihan realisasi ${rp(tambahan)} melebihi sisa pagu pos ${rp(line.available > 0n ? line.available : 0n)}.`);
+  return problems;
+}
+
+/** Ringkasan posisi pagu pos DRAUK untuk tabel kontrol pagu di dokumen SPP PMO UTama. */
+async function posisiPaguPos(db: Db, pj: PjFull) {
+  const line = (await lineFunds(db, [pj.budgetLineId], pj.id)).get(pj.budgetLineId);
+  if (!line) return null;
+  // Nilai SPP ini mengikuti total yang disahkan (atau realisasi akhir untuk talangan yang sudah selesai).
+  const sppIni = pj.status === PJ.SELESAI && pj.caraBayar === 'TALANGAN' ? toCents(pj.realizedAmount) : toCents(pj.totalAmount);
+  // Setelah disahkan GM, komitmen/realisasi perjadin ini sudah masuk di line.used; kurangi agar tidak dihitung ganda.
+  const sudahDiUsed = pj.status === PJ.SELESAI ? toCents(pj.realizedAmount) : SUDAH_SAH.includes(pj.status) ? toCents(pj.totalAmount) : 0n;
+  const terpakaiSebelumnyaRaw = line.used + line.reserved - sudahDiUsed;
+  const terpakaiSebelumnya = terpakaiSebelumnyaRaw > 0n ? terpakaiSebelumnyaRaw : 0n;
+  const totalSdIni = terpakaiSebelumnya + sppIni;
+  const sisaPagu = line.pagu - totalSdIni;
+  return {
+    pagu: money(line.pagu),
+    terpakaiSebelumnya: money(terpakaiSebelumnya),
+    sppIni: money(sppIni),
+    totalSdIni: money(totalSdIni),
+    sisaPagu: money(sisaPagu),
+  };
 }
 
 /** Dana yang masih bisa dipakai perjadin ini (pesanannya sendiri tidak dihitung). Dipakai layar susun rincian Manager Unit. */
@@ -497,9 +628,10 @@ async function tulisPeserta(tx: Prisma.TransactionClient, perjadinId: string, pe
 // Notifikasi
 // -------------------------------------------------------------
 type Cat = Parameters<typeof pushNotification>[1]['category'];
-async function kabari(tx: Prisma.TransactionClient, pj: { id: string; docNumber: string; kotaTujuan: string; totalAmount: Prisma.Decimal; createdById: string; createdByName: string; businessUnitId: string }, status: string, actor: User, note?: string | null) {
+async function kabari(tx: Prisma.TransactionClient, pj: { id: string; docNumber: string; kotaTujuan: string; totalAmount: Prisma.Decimal; createdById: string; createdByName: string; businessUnitId: string; advancePaidAt?: Date | null }, status: string, actor: User, note?: string | null) {
   await tx.notification.updateMany({ where: { entityType: ENTITY_TYPE, entityId: pj.id, category: 'APPROVAL_REQUIRED', isRead: false }, data: { isRead: true } });
-  const base = { targetUrl: TARGET_URL, entityType: ENTITY_TYPE, entityId: pj.id };
+  // Klik notifikasi langsung membuka halaman detailnya, di menu Pengajuan atau SPJ.
+  const base = { targetUrl: tautanPerjadin(pj.id, status, pj.advancePaidAt), entityType: ENTITY_TYPE, entityId: pj.id };
   // Saat baru diajukan, rincian belum disusun Manager Unit: belum ada nominal.
   const amount = status === PJ.DIAJUKAN || Number(pj.totalAmount) <= 0 ? null : formatIdrCompact(Number(pj.totalAmount));
   const msg = compactParts([`Perjadin ke ${pj.kotaTujuan}`, amount, `Dari ${shortActorName(pj.createdByName)}`]);
@@ -523,6 +655,10 @@ async function kabari(tx: Prisma.TransactionClient, pj: { id: string; docNumber:
       return void (await toCreator(`Perjadin ${pj.docNumber} disahkan GM PMO`, 'APPROVAL_APPROVED'));
     case PJ.BERJALAN:
       return void (await toCreator(`Perjadin ${pj.docNumber} sudah dicairkan, silakan berangkat`, 'PAYMENT_DISBURSED'));
+    case PJ.SPJ_MENUNGGU_KEUANGAN:
+      return void (await toRole('FINANCE_MANAGER', `Kelebihan SPJ ${pj.docNumber} menunggu persetujuan Manager Keuangan`));
+    case PJ.SPJ_MENUNGGU_GM:
+      return void (await toRole('GM_PMO', `Kelebihan SPJ ${pj.docNumber} menunggu pengesahan GM PMO`));
     case PJ.SPJ_DIAJUKAN:
       return void (await toRole('BENDAHARA', `SPJ ${pj.docNumber} menunggu dicek`));
     case PJ.SPJ_DIKEMBALIKAN:
@@ -531,6 +667,8 @@ async function kabari(tx: Prisma.TransactionClient, pj: { id: string; docNumber:
       return void (await toCreator(`Perjadin ${pj.docNumber} ditolak, silakan perbaiki`, 'REVISION_REQUIRED', 'WARNING'));
     case PJ.SELESAI:
       return void (await toCreator(`Perjadin ${pj.docNumber} sudah selesai dicatat`, 'APPROVAL_APPROVED'));
+    case PJ.DIBATALKAN:
+      return void (await toCreator(`Perjadin ${pj.docNumber} dibatalkan`, 'REVISION_REQUIRED', 'WARNING'));
   }
 }
 
@@ -699,6 +837,80 @@ perjadinRouter.get('/', requireView, async (req, res, next) => {
   }
 });
 
+const STATUS_LABEL_EXPORT: Record<string, string> = {
+  DRAFT: 'Draft',
+  DIAJUKAN: 'Menunggu Manager Unit',
+  MENUNGGU_KEUANGAN: 'Menunggu Manager Keuangan',
+  MENUNGGU_GM: 'Menunggu GM PMO',
+  MENUNGGU_PENCAIRAN: 'Menunggu Pencairan',
+  BERJALAN: 'Berjalan',
+  SPJ_MENUNGGU_KEUANGAN: 'Kelebihan SPJ · Menunggu Keuangan',
+  SPJ_MENUNGGU_GM: 'Kelebihan SPJ · Menunggu GM PMO',
+  SPJ_DIAJUKAN: 'SPJ Diajukan',
+  SPJ_DIKEMBALIKAN: 'SPJ Dikembalikan',
+  SELESAI: 'Selesai',
+  DITOLAK: 'Ditolak',
+  DIBATALKAN: 'Dibatalkan',
+};
+const MODA_EXPORT: Record<string, string> = { PESAWAT: 'Pesawat', KERETA: 'Kereta api', DARAT: 'Transport darat', KENDARAAN_DINAS: 'Kendaraan dinas' };
+
+/** Ekspor rekap Pengajuan / SPJ & aging uang muka ke Excel (.xlsx). Ditaruh sebelum /:id. */
+perjadinRouter.get('/export', requireView, async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const rawTab = typeof req.query.tab === 'string' ? req.query.tab.toLowerCase() : 'semua';
+    const tab: 'pengajuan' | 'spj' | 'semua' = rawTab === 'pengajuan' || rawTab === 'spj' ? rawTab : 'semua';
+    const where: Prisma.PerjadinWhereInput = {};
+    if (isUnitScoped(user)) where.businessUnitId = user.businessUnitId!;
+    const rows = await prisma.perjadin.findMany({ where, include, orderBy: [{ updatedAt: 'desc' }], take: 1000 });
+
+    const data: ExportRow[] = rows.map((pj) => {
+      const s = serialize(pj, user);
+      const adaRealisasi = pj.status === PJ.SELESAI || pj.items.some((i) => i.realisasi !== null);
+      const realVal = s.biayaTersembunyi ? null : pj.status === PJ.SELESAI ? Number(pj.realizedAmount) : adaRealisasi ? money(realisasiCents(pj)) : null;
+      const advVal = s.biayaTersembunyi ? 0 : Number(pj.advanceAmount);
+      return {
+        docNumber: pj.docNumber,
+        unitCode: pj.businessUnit.code,
+        unitName: pj.businessUnit.name,
+        status: pj.status,
+        statusLabel: STATUS_LABEL_EXPORT[pj.status] ?? pj.status,
+        kotaTujuan: pj.kotaTujuan,
+        provinsi: titleCase(pj.provinsi),
+        tanggalBerangkat: pj.tanggalBerangkat.toISOString().slice(0, 10),
+        tanggalKembali: pj.tanggalKembali.toISOString().slice(0, 10),
+        hari: s.hari,
+        moda: s.moda ? (MODA_EXPORT[s.moda] ?? s.moda) : '-',
+        pesertaTeks: pj.peserta.map((p) => p.nama).join(', '),
+        jumlahPeserta: pj.peserta.length,
+        drauk: pj.budget.docNumber,
+        posDrauk: pj.budgetLine.description,
+        caraBayar: pj.caraBayar as 'UANG_MUKA' | 'TALANGAN',
+        totalAmount: s.totalAmount,
+        advanceAmount: advVal,
+        realizedAmount: realVal,
+        selisih: realVal === null ? null : advVal - realVal,
+        hariPascaKembali: s.hariPascaKembali,
+        terlambatSpj: s.terlambatSpj,
+        nomorSurat: pj.nomorSurat ?? '',
+        advanceRef: pj.advanceRef ?? '',
+        settleRef: pj.settleRef ?? '',
+        createdByName: pj.createdByName,
+        keperluan: pj.keperluan,
+        diSpj: diFaseSpj(pj),
+      };
+    });
+
+    const buf = await buildPerjadinExport(data, tab);
+    const filename = tab === 'pengajuan' ? 'Rekap Pengajuan Perjadin.xlsx' : tab === 'spj' ? 'Rekap SPJ Perjadin.xlsx' : 'Rekap Perjadin PMO UTama.xlsx';
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buf);
+  } catch (err) {
+    next(err);
+  }
+});
+
 perjadinRouter.get('/:id', requireView, async (req, res, next) => {
   try {
     const user = req.user!;
@@ -706,14 +918,38 @@ perjadinRouter.get('/:id', requireView, async (req, res, next) => {
     const actions = actionsOf(pj, user);
     const lihat = lihatBiaya(pj, user);
     const cekDana = lihat && TAHAP_SETUJU.includes(pj.status);
-    const [logs, problems, dana, bendahara] = await Promise.all([
+    const tambahanSpj =
+      lihat && ([PJ.SPJ_MENUNGGU_KEUANGAN, PJ.SPJ_MENUNGGU_GM, PJ.SPJ_DIAJUKAN] as string[]).includes(pj.status)
+        ? realisasiCents(pj) - toCents(pj.totalAmount)
+        : 0n;
+    const [logs, problems, dana, bendahara, paguPos, coa, pendukungCount] = await Promise.all([
       prisma.perjadinLog.findMany({ where: { perjadinId: pj.id }, orderBy: { createdAt: 'asc' } }),
       // Saat diajukan, rincian belum disusun: Manager Unit melihat dana tersedia (dana) untuk rincian yang disusunnya.
-      cekDana && pj.status !== PJ.DIAJUKAN ? masalahDana(prisma, pj) : Promise.resolve([]),
+      cekDana && pj.status !== PJ.DIAJUKAN
+        ? masalahDana(prisma, pj)
+        : tambahanSpj > 0n
+          ? masalahDanaTambahan(prisma, pj, tambahanSpj)
+          : Promise.resolve([]),
       cekDana ? danaTersedia(prisma, pj) : Promise.resolve(null),
-      actions.canCair || actions.canSettle ? dataBendahara(prisma, pj) : Promise.resolve(null),
+      actions.canCair || actions.canSettle || (actions.canCancel && toCents(pj.advanceAmount) > 0n) ? dataBendahara(prisma, pj) : Promise.resolve(null),
+      lihat ? posisiPaguPos(prisma, pj) : Promise.resolve(null),
+      lihat ? prisma.chartOfAccount.findUnique({ where: { code: pj.budgetLine.accountCode }, select: { name: true } }) : Promise.resolve(null),
+      prisma.fileAttachment.count({ where: { module: MODULE, entityId: pj.id, documentType: 'PENDUKUNG' } }),
     ]);
-    res.json({ success: true, data: { ...serialize(pj, user), logs: logsUntuk(logs, pj, user), fundProblems: problems, dana, bendahara }, meta: { requestId: req.requestId } });
+    res.json({
+      success: true,
+      data: {
+        ...serialize(pj, user),
+        logs: logsUntuk(logs, pj, user),
+        fundProblems: problems,
+        dana,
+        bendahara,
+        paguPos,
+        coaName: coa?.name ?? null,
+        adaPendukung: pendukungCount > 0,
+      },
+      meta: { requestId: req.requestId },
+    });
   } catch (err) {
     next(err);
   }
@@ -779,6 +1015,7 @@ perjadinRouter.delete('/:id', requirePermission('costrequest:create'), async (re
     const pj = await loadOrThrow(prisma, req.params.id, user);
     if (pj.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'Hanya pembuat pengajuan yang bisa menghapusnya.');
     if (!EDITABLE.includes(pj.status)) throw new AppError(409, 'INVALID_STATE', 'Hanya draft atau pengajuan yang ditolak yang bisa dihapus.');
+    const lampiran = await prisma.fileAttachment.findMany({ where: { module: MODULE, entityId: pj.id }, select: { displayName: true } });
     await prisma.$transaction(async (tx) => {
       const del = await tx.perjadin.deleteMany({ where: { id: pj.id, status: { in: EDITABLE } } });
       if (del.count !== 1) throw new AppError(409, 'INVALID_STATE', 'Status perjalanan dinas sudah berubah. Muat ulang halaman.');
@@ -787,8 +1024,11 @@ perjadinRouter.delete('/:id', requirePermission('costrequest:create'), async (re
         status: pj.status,
         totalAmount: Number(pj.totalAmount),
         peserta: pj.peserta.map((p) => p.nama),
+        dokumenPendukung: lampiran.map((l) => l.displayName),
       });
     });
+    // Dokumen pendukung draf ikut dihapus beserta filenya, setelah perjalanan dinasnya benar-benar terhapus.
+    if (lampiran.length) await removeAttachments('attachments', { module: MODULE, entityId: pj.id });
     res.json({ success: true, data: { id: pj.id }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
@@ -871,14 +1111,45 @@ const susunSchema = z
     alasanLebihPlafon: z.string().trim().max(1000).optional(),
   })
   .strict();
+/**
+ * Nomor surat tugas dari persuratan, diketik manual. Karakter dan panjang dibatasi supaya aman dicetak di PDF:
+ * nomor UT umumnya 25 sampai 35 karakter, dan 50 karakter masih muat satu baris di bawah judul surat.
+ */
+const nomorSuratField = z
+  .string()
+  .trim()
+  .min(3, 'Nomor surat minimal 3 karakter.')
+  .max(50, 'Nomor surat maksimal 50 karakter.')
+  .regex(/^[A-Za-z0-9 ./\-_():#]+$/, 'Nomor surat hanya boleh huruf, angka, spasi, dan tanda / . - _ ( ) : #.')
+  .transform((s) => s.replace(/\s+/g, ' '));
+
 const decideSchema = z
   .object({
     keputusan: z.enum(['SETUJU', 'TOLAK']),
     note: z.string().trim().max(1000).optional(),
     revisi: revisiSchema.optional(),
     rincian: susunSchema.optional(),
+    /** Hanya GM PMO saat mengesahkan. Boleh menyusul lewat PUT /:id/nomor-surat. */
+    nomorSurat: nomorSuratField.optional(),
   })
   .strict();
+
+/** Kunci transaksi untuk semua penulisan nomor surat. Boleh diambil berulang dalam satu transaksi. */
+const kunciNomorSurat = (tx: Prisma.TransactionClient) => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('perjadin-nomor-surat'))`;
+
+/**
+ * Satu nomor surat tugas hanya untuk satu perjalanan (huruf besar kecil dianggap sama). Kunci transaksi dulu supaya
+ * dua pengisian bersamaan tidak lolos dengan nomor yang sama. Index unik sengaja tidak dipakai: db push tim akan minta
+ * konfirmasi hapus data.
+ */
+async function cekNomorSurat(tx: Prisma.TransactionClient, nomor: string, id: string) {
+  await kunciNomorSurat(tx);
+  // Prisma menerjemahkan mode insensitive menjadi ILIKE, dan di sana "_" berarti satu karakter apa saja. Jadi hasilnya
+  // hanya calon, lalu dicocokkan persis di sini. "%" dan "\" tidak lolos aturan nomor, jadi tidak ada nomor kembar yang terlewat.
+  const calon = await tx.perjadin.findMany({ where: { nomorSurat: { equals: nomor, mode: 'insensitive' }, NOT: { id } }, select: { docNumber: true, nomorSurat: true } });
+  const lain = calon.find((c) => c.nomorSurat?.toLowerCase() === nomor.toLowerCase());
+  if (lain) throw new AppError(409, 'NOMOR_SURAT_DIPAKAI', `Nomor surat ${nomor} sudah dipakai ${lain.docNumber}.`);
+}
 
 const MODA_LABEL: Record<Konteks['moda'], string> = { PESAWAT: 'pesawat', KERETA: 'kereta api', DARAT: 'transport darat', KENDARAAN_DINAS: 'kendaraan dinas' };
 const tujuanDari = (pj: PjFull): Tujuan => ({ jenis: pj.jenis as Konteks['jenis'], provinsi: pj.provinsi, kotaTujuan: pj.kotaTujuan, berangkat: pj.tanggalBerangkat, kembali: pj.tanggalKembali });
@@ -1016,6 +1287,9 @@ async function putuskan(req: Request, tahap: Tahap) {
     if (body.revisi) throw new AppError(400, 'REVISI_TIDAK_DIPAKAI', 'Manager Unit mengubah rincian lewat susun rincian.');
   }
   if (body.rincian && tahap !== 'UNIT') throw new AppError(400, 'RINCIAN_OLEH_UNIT', 'Rincian disusun Manager Unit. Pakai Ubah rincian.');
+  if (body.nomorSurat && tahap !== 'GM') throw new AppError(400, 'NOMOR_OLEH_GM', 'Nomor surat tugas diisi GM PMO.');
+  // Nomor surat hanya disimpan saat disahkan. Kalau ditolak, nomornya diabaikan.
+  const nomorSurat = tahap === 'GM' && body.keputusan === 'SETUJU' ? body.nomorSurat ?? null : null;
 
   await prisma.$transaction(async (tx) => {
     // Kunci DRAUK supaya dua persetujuan bersamaan tidak melewati dana unit.
@@ -1042,12 +1316,13 @@ async function putuskan(req: Request, tahap: Tahap) {
     } else if (tahap === 'KEUANGAN') {
       await pindahStatus(tx, pj.id, [from], { status: lanjut, fmApprovedByName: user.fullName, fmApprovedAt: new Date() });
     } else {
-      await pindahStatus(tx, pj.id, [from], { status: lanjut, gmApprovedByName: user.fullName, gmApprovedAt: new Date() });
+      if (nomorSurat) await cekNomorSurat(tx, nomorSurat, pj.id);
+      await pindahStatus(tx, pj.id, [from], { status: lanjut, gmApprovedByName: user.fullName, gmApprovedAt: new Date(), ...(nomorSurat ? { nomorSurat } : {}) });
       await geserDana(tx, now, toCents(now.totalAmount));
     }
     // Total tidak ditulis di catatan: riwayat ikut tampil ke pengaju sebelum disahkan.
     await catat(tx, user, req.requestId, pj, `DISETUJUI_${tahap}`, TAHAP[tahap].setuju, {
-      catatan: `${TAHAP[tahap].catatan}${note ? `. ${note}` : ''}`,
+      catatan: `${TAHAP[tahap].catatan}${nomorSurat ? `. Nomor surat tugas ${nomorSurat}` : ''}${note ? `. ${note}` : ''}`,
       perubahan: { total: money(toCents(now.totalAmount)) },
     });
     await kabari(tx, now, lanjut, user);
@@ -1077,6 +1352,39 @@ perjadinRouter.post('/:id/putuskan-gm', requirePermission('procurement:approve')
   try {
     const pj = await putuskan(req, 'GM');
     res.json({ success: true, data: serialize(pj, req.user!), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const nomorSuratSchema = z.object({ nomorSurat: nomorSuratField }).strict();
+
+/** GM PMO mengisi atau mengganti nomor surat tugas setelah disahkan, sampai perjalanan selesai. Tercatat di riwayat dan audit. */
+perjadinRouter.put('/:id/nomor-surat', requirePermission('procurement:approve'), async (req, res, next) => {
+  try {
+    const user = req.user!;
+    if (!isGm(user)) throw new AppError(403, 'WRONG_STAGE_ROLE', 'Nomor surat tugas diisi GM PMO.');
+    const { nomorSurat } = nomorSuratSchema.parse(req.body ?? {});
+    const first = await loadOrThrow(prisma, req.params.id as string, user);
+    // Pengaju tidak boleh memberi nomor surat tugasnya sendiri, sama seperti saat mengesahkan.
+    enforceSeparationOfDuties(first.createdById, user.userId);
+    await prisma.$transaction(async (tx) => {
+      // Kunci dulu baru baca, supaya dua pengisian bersamaan tercatat berurutan dengan nomor sebelumnya yang benar.
+      await kunciNomorSurat(tx);
+      const pj = await loadOrThrow(tx, first.id, user);
+      if (!NOMOR_TERBUKA.includes(pj.status)) throw new AppError(409, 'INVALID_STATE', 'Nomor surat hanya bisa diisi setelah disahkan GM PMO dan sebelum perjalanan selesai.');
+      if (pj.nomorSurat === nomorSurat) return;
+      await cekNomorSurat(tx, nomorSurat, pj.id);
+      await pindahStatus(tx, pj.id, NOMOR_TERBUKA, { nomorSurat });
+      await catat(tx, user, req.requestId, pj, 'NOMOR_SURAT', pj.nomorSurat ? 'Mengganti nomor surat tugas' : 'Mengisi nomor surat tugas', {
+        catatan: pj.nomorSurat ? `Nomor surat tugas ${pj.nomorSurat} diganti ${nomorSurat}` : `Nomor surat tugas ${nomorSurat}`,
+        perubahan: { nomorSebelum: pj.nomorSurat, nomorSesudah: nomorSurat },
+      });
+    });
+    // Data dan riwayat sama dengan GET /:id, supaya layar tidak perlu memuat ulang.
+    const pj = await loadOrThrow(prisma, first.id, user);
+    const logs = await prisma.perjadinLog.findMany({ where: { perjadinId: pj.id }, orderBy: { createdAt: 'asc' } });
+    res.json({ success: true, data: { ...serialize(pj, user), logs: logsUntuk(logs, pj, user) }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
@@ -1115,6 +1423,11 @@ async function dataBendahara(db: Db, pj: PjFull) {
     const perluBank = realisasi !== advance;
     if (perluBank && !accounts.length) problems.push('Belum ada rekening penerima block grant untuk DRAUK ini.');
     const miss = await akunHilang(db, [pj.budgetLine.accountCode, ...(advance > 0n ? [AKUN_UANG_MUKA] : []), ...(perluBank ? accounts.map((a) => a.glAccountCode) : [])]);
+    if (miss.length) problems.push(`Kode akun ${miss.join(', ')} belum ada di bagan akun. Minta Akuntansi menambahkannya dulu.`);
+  }
+  if (([PJ.BERJALAN, PJ.SPJ_MENUNGGU_KEUANGAN, PJ.SPJ_MENUNGGU_GM, PJ.SPJ_DIKEMBALIKAN] as string[]).includes(pj.status) && advance > 0n) {
+    if (!accounts.length) problems.push('Belum ada rekening penerima block grant untuk DRAUK ini.');
+    const miss = await akunHilang(db, [AKUN_UANG_MUKA, ...accounts.map((a) => a.glAccountCode)]);
     if (miss.length) problems.push(`Kode akun ${miss.join(', ')} belum ada di bagan akun. Minta Akuntansi menambahkannya dulu.`);
   }
   return {
@@ -1210,7 +1523,10 @@ perjadinRouter.post('/:id/cair', requirePermission('procurement:finalize'), asyn
 
 const spjSchema = z
   .object({
-    laporan: z.string().trim().min(20, 'Tulis laporan hasil perjalanan, minimal 20 karakter.').max(3000),
+    /** Tidak lagi diisi dari layar sejak berkas laporan wajib diunggah (23 Des 2026). Tetap diterima untuk klien lama. */
+    laporan: z.string().trim().max(3000).optional(),
+    /** Wajib diisi (>= 10 karakter) apabila realisasi SPJ melebihi rincian yang disahkan, untuk eskalasi ke Manager Keuangan & GM PMO. */
+    alasanLebihRealisasi: z.string().trim().max(1000).optional(),
     items: z
       .array(
         z
@@ -1226,7 +1542,11 @@ const spjSchema = z
   })
   .strict();
 
-/** Pelaksana mengirim SPJ: laporan hasil perjalanan dan realisasi tiap rincian beserta nomor buktinya. */
+/**
+ * Pelaksana mengirim SPJ: realisasi tiap rincian beserta nomor buktinya. Dokumen SPJ wajib sudah diunggah.
+ * Jika realisasi melebihi rincian yang disetujui, pelaksana wajib mengisi alasanLebihRealisasi (>= 10 karakter);
+ * sistem mengecek sisa pagu DRAUK untuk selisih tambahannya dan meneruskan ke eskalasi Manager Keuangan -> GM PMO -> Bendahara.
+ */
 perjadinRouter.post('/:id/spj', requirePermission('costrequest:submit'), async (req, res, next) => {
   try {
     const user = req.user!;
@@ -1234,28 +1554,142 @@ perjadinRouter.post('/:id/spj', requirePermission('costrequest:submit'), async (
     const first = await loadOrThrow(prisma, req.params.id, user);
     if (first.createdById !== user.userId) throw new AppError(403, 'NOT_OWNER', 'SPJ dikirim oleh pembuat pengajuan.');
     await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Budget" WHERE id = ${first.budgetId} FOR UPDATE`;
       const pj = await loadOrThrow(tx, first.id, user);
       if (!SPJ_OPEN.includes(pj.status)) throw new AppError(409, 'INVALID_STATE', 'SPJ belum bisa atau sudah dikirim. Muat ulang halaman.');
       const sent = new Map(body.items.map((i) => [i.id, i]));
       if (sent.size !== pj.items.length || pj.items.some((i) => !sent.has(i.id))) {
         throw new AppError(400, 'SPJ_TIDAK_LENGKAP', 'Isi realisasi untuk semua rincian biaya. Muat ulang halaman kalau rinciannya berubah.');
       }
+
+      let adaItemLebih = false;
+      let total = 0n;
       for (const i of pj.items) {
         const s = sent.get(i.id)!;
         const real = toCents(s.realisasi);
-        if (real > toCents(i.total)) throw new AppError(400, 'SPJ_MELEBIHI', `${i.uraian}: realisasi ${rp(real)} melebihi yang disetujui ${rp(toCents(i.total))}.`);
+        total += real;
+        if (real > toCents(i.total)) adaItemLebih = true;
         if (i.sifat === 'AT_COST' && real > 0n && (s.buktiRef ?? '').length < 3) {
           throw new AppError(400, 'SPJ_BUKTI', `${i.uraian}: isi nomor bukti (e-ticket, invoice hotel, atau kuitansi).`);
         }
-        await tx.perjadinItem.update({ where: { id: i.id }, data: { realisasi: fromCents(real), buktiRef: s.buktiRef || null } });
       }
+
+      const disahkan = toCents(pj.totalAmount);
+      const lebihDisahkan = adaItemLebih || total > disahkan;
+      const alasanLebih = body.alasanLebihRealisasi?.trim() || '';
+      if (lebihDisahkan) {
+        if (alasanLebih.length < 10) {
+          throw new AppError(400, 'SPJ_ALASAN_LEBIH', 'Realisasi melebihi rincian yang disetujui. Tulis alasan kelebihan biaya (minimal 10 karakter) untuk diperiksa Manager Keuangan.');
+        }
+        const tambahan = total > disahkan ? total - disahkan : 0n;
+        const problems = await masalahDanaTambahan(tx, pj, tambahan);
+        if (problems.length) throw new AppError(409, 'PERJADIN_EXCEEDS_FUNDS', `Kelebihan biaya SPJ belum bisa diajukan. ${problems.join(' ')}`);
+      }
+
       const ulang = pj.status === PJ.SPJ_DIKEMBALIKAN;
-      await pindahStatus(tx, pj.id, SPJ_OPEN, { status: PJ.SPJ_DIAJUKAN, spjReport: body.laporan, spjSubmittedAt: new Date() });
-      const total = body.items.reduce((s, i) => s + toCents(i.realisasi), 0n);
-      await catat(tx, user, req.requestId, pj, ulang ? 'SPJ_DIKIRIM_ULANG' : 'SPJ_DIKIRIM', ulang ? 'Mengirim ulang SPJ' : 'Mengirim SPJ', { catatan: `SPJ dikirim, realisasi ${rp(total)}` });
-      await kabari(tx, pj, PJ.SPJ_DIAJUKAN, user);
+      const perluPengembalian = pj.caraBayar === 'UANG_MUKA' && toCents(pj.advanceAmount) > total;
+      const wajib = dokumenSpjWajib(pj.caraBayar, perluPengembalian);
+      const ada = await tx.fileAttachment.groupBy({ by: ['documentType'], where: { module: MODULE, entityId: pj.id, documentType: { in: wajib } } });
+      const kurang = wajib.filter((j) => !ada.some((a) => a.documentType === j));
+      if (kurang.length) throw new AppError(400, 'SPJ_DOKUMEN', `Unggah dulu: ${kurang.map((j) => DOKUMEN_SPJ[j]).join(', ')}.`);
+
+      for (const i of pj.items) {
+        const s = sent.get(i.id)!;
+        await tx.perjadinItem.update({ where: { id: i.id }, data: { realisasi: fromCents(toCents(s.realisasi)), buktiRef: s.buktiRef || null } });
+      }
+
+      const nextStatus = lebihDisahkan ? PJ.SPJ_MENUNGGU_KEUANGAN : PJ.SPJ_DIAJUKAN;
+      await pindahStatus(tx, pj.id, SPJ_OPEN, {
+        status: nextStatus,
+        spjReport: lebihDisahkan ? alasanLebih : (body.laporan ?? null),
+        spjSubmittedAt: new Date(),
+        spjReturnNote: null,
+      });
+
+      if (lebihDisahkan) {
+        const selisihLebih = total > disahkan ? total - disahkan : 0n;
+        await catat(tx, user, req.requestId, pj, 'SPJ_DIKIRIM_LEBIH', 'Mengirim SPJ (melebihi rincian disetujui)', {
+          catatan: `SPJ dikirim dengan realisasi ${rp(total)}${selisihLebih > 0n ? ` (+${rp(selisihLebih)} di atas disetujui)` : ''}, menunggu persetujuan Manager Keuangan. Alasan: ${alasanLebih}`,
+        });
+      } else {
+        await catat(tx, user, req.requestId, pj, ulang ? 'SPJ_DIKIRIM_ULANG' : 'SPJ_DIKIRIM', ulang ? 'Mengirim ulang SPJ' : 'Mengirim SPJ', {
+          catatan: `SPJ dikirim, realisasi ${rp(total)}`,
+        });
+      }
+      await kabari(tx, pj, nextStatus, user);
     });
     res.json({ success: true, data: serialize(await loadOrThrow(prisma, first.id, user), user), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const spjLebihDecideSchema = z
+  .object({
+    keputusan: z.enum(['SETUJU', 'TOLAK']),
+    note: z.string().trim().max(1000).optional(),
+  })
+  .strict();
+
+async function putuskanSpjLebih(req: Request, tahap: 'KEUANGAN' | 'GM') {
+  const user = req.user!;
+  const body = spjLebihDecideSchema.parse(req.body ?? {});
+  const first = await loadOrThrow(prisma, req.params.id as string, user);
+  const from = tahap === 'KEUANGAN' ? PJ.SPJ_MENUNGGU_KEUANGAN : PJ.SPJ_MENUNGGU_GM;
+  const lanjut = tahap === 'KEUANGAN' ? PJ.SPJ_MENUNGGU_GM : PJ.SPJ_DIAJUKAN;
+  const label = tahap === 'KEUANGAN' ? 'Manager Keuangan' : 'GM PMO';
+  if (first.status !== from) throw new AppError(409, 'INVALID_STATE', 'Kelebihan biaya SPJ ini tidak sedang menunggu keputusan Anda. Muat ulang halaman.');
+  enforceSeparationOfDuties(first.createdById, user.userId);
+  if (tahap === 'KEUANGAN' && !isFm(user)) throw new AppError(403, 'WRONG_STAGE_ROLE', 'Tahap ini dikerjakan Manager Keuangan.');
+  if (tahap === 'GM' && !isGm(user)) throw new AppError(403, 'WRONG_STAGE_ROLE', 'Tahap ini dikerjakan GM PMO.');
+  const note = body.note?.trim() || null;
+
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Budget" WHERE id = ${first.budgetId} FOR UPDATE`;
+    const pj = await loadOrThrow(tx, first.id, user);
+    if (pj.status !== from) throw new AppError(409, 'INVALID_STATE', 'Status SPJ sudah berubah. Muat ulang halaman.');
+
+    if (body.keputusan === 'TOLAK') {
+      if (!note || note.length < 5) throw new AppError(400, 'NOTE_REQUIRED', 'Tulis alasan penolakan / hal yang perlu diperbaiki, minimal 5 karakter.');
+      await pindahStatus(tx, pj.id, [from], { status: PJ.SPJ_DIKEMBALIKAN, spjReturnNote: note });
+      await catat(tx, user, req.requestId, pj, `SPJ_LEBIH_DITOLAK_${tahap}`, `Menolak kelebihan SPJ (${label})`, { catatan: note });
+      await kabari(tx, pj, PJ.SPJ_DIKEMBALIKAN, user, note);
+      return;
+    }
+
+    const realisasi = realisasiCents(pj);
+    const disahkan = toCents(pj.totalAmount);
+    const tambahan = realisasi > disahkan ? realisasi - disahkan : 0n;
+    const problems = await masalahDanaTambahan(tx, pj, tambahan);
+    if (problems.length) throw new AppError(409, 'PERJADIN_EXCEEDS_FUNDS', `Belum bisa disetujui. ${problems.join(' ')}`);
+
+    await pindahStatus(tx, pj.id, [from], { status: lanjut });
+    const ringkas =
+      tahap === 'KEUANGAN'
+        ? `Kelebihan biaya SPJ disetujui Manager Keuangan (realisasi ${rp(realisasi)}), diteruskan ke GM PMO${note ? `. ${note}` : ''}`
+        : `Kelebihan biaya SPJ disahkan GM PMO (realisasi ${rp(realisasi)}), diteruskan ke Bendahara${note ? `. ${note}` : ''}`;
+    await catat(tx, user, req.requestId, pj, `SPJ_LEBIH_DISETUJUI_${tahap}`, `Menyetujui kelebihan SPJ (${label})`, {
+      catatan: ringkas,
+      perubahan: { realisasi: money(realisasi), tambahan: money(tambahan) },
+    });
+    await kabari(tx, pj, lanjut, user);
+  });
+  return loadOrThrow(prisma, first.id, user);
+}
+
+perjadinRouter.post('/:id/putuskan-spj-keuangan', requirePermission('procurement:approve'), async (req, res, next) => {
+  try {
+    const pj = await putuskanSpjLebih(req, 'KEUANGAN');
+    res.json({ success: true, data: serialize(pj, req.user!), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+perjadinRouter.post('/:id/putuskan-spj-gm', requirePermission('procurement:approve'), async (req, res, next) => {
+  try {
+    const pj = await putuskanSpjLebih(req, 'GM');
+    res.json({ success: true, data: serialize(pj, req.user!), meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }
@@ -1299,6 +1733,11 @@ perjadinRouter.post('/:id/selesaikan', requirePermission('procurement:finalize')
       const pj = await loadOrThrow(tx, first.id, user);
       if (pj.status !== PJ.SPJ_DIAJUKAN) throw new AppError(409, 'INVALID_STATE', 'SPJ ini tidak sedang menunggu dicek. Muat ulang halaman.');
       const realisasi = realisasiCents(pj);
+      const disahkan = toCents(pj.totalAmount);
+      if (realisasi > disahkan) {
+        const problems = await masalahDanaTambahan(tx, pj, realisasi - disahkan);
+        if (problems.length) throw new AppError(409, 'PERJADIN_EXCEEDS_FUNDS', `SPJ belum bisa diselesaikan. ${problems.join(' ')}`);
+      }
       const advance = toCents(pj.advanceAmount);
       const selisih = advance - realisasi;
       let account: Awaited<ReturnType<typeof rekeningLayak>>[number] | undefined;
@@ -1359,6 +1798,122 @@ perjadinRouter.post('/:id/selesaikan', requirePermission('procurement:finalize')
         catatan: `SPJ diterima. Realisasi ${rp(realisasi)}, ${ket}${journalNumber ? `, jurnal ${journalNumber}` : ''}`,
       });
       await kabari(tx, pj, PJ.SELESAI, user);
+    });
+    res.json({ success: true, data: serialize(await loadOrThrow(prisma, first.id, user), user), meta: { requestId: req.requestId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const batalSchema = z
+  .object({
+    alasan: z.string().trim().min(5, 'Tulis alasan pembatalan, minimal 5 karakter.').max(1000),
+    bankAccountId: z.string().uuid('Pilih rekening penerima pengembalian.').optional(),
+    tanggal: tanggalBayar.optional(),
+    ref: z.string().trim().min(3, 'Nomor bukti minimal 3 karakter.').max(60).optional(),
+  })
+  .strict();
+
+/**
+ * Pembatalan perjalanan dinas setelah disahkan GM PMO (sebelum selesai).
+ * - Komitmen DRAUK sebesar totalAmount dilepas penuh (committedAmount & totalCommitted berkurang, actualAmount tidak berubah).
+ * - Jika uang muka sudah dicairkan (advanceAmount > 0), wajib memilih rekening penerima, tanggal, dan nomor bukti transfer
+ *   pengembalian 100%, lalu sistem mencatat jurnal pembalik (debit bank, kredit Uang Muka Kegiatan).
+ */
+perjadinRouter.post('/:id/batalkan', requireBatal, async (req, res, next) => {
+  try {
+    const user = req.user!;
+    const body = batalSchema.parse(req.body ?? {});
+    const first = await loadOrThrow(prisma, req.params.id, user);
+    enforceSeparationOfDuties(first.createdById, user.userId);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Budget" WHERE id = ${first.budgetId} FOR UPDATE`;
+      const pj = await loadOrThrow(tx, first.id, user);
+      if (!STATUS_BATAL.includes(pj.status)) {
+        throw new AppError(409, 'INVALID_STATE', 'Perjalanan dinas pada status ini tidak bisa dibatalkan. Muat ulang halaman.');
+      }
+      if (!actionsOf(pj, user).canCancel) {
+        throw new AppError(
+          403,
+          'FORBIDDEN',
+          pj.status === PJ.MENUNGGU_PENCAIRAN
+            ? 'Pembatalan sebelum pencairan dilakukan oleh GM PMO atau Bendahara.'
+            : 'Pembatalan setelah pencairan dilakukan oleh Bendahara.'
+        );
+      }
+
+      const total = toCents(pj.totalAmount);
+      const advance = toCents(pj.advanceAmount);
+      let account: Awaited<ReturnType<typeof rekeningLayak>>[number] | undefined;
+      let at: Date | null = null;
+      let journalId: string | null = null;
+      let journalNumber: string | null = null;
+
+      if (advance > 0n) {
+        if (!body.bankAccountId || !body.tanggal || !body.ref) {
+          throw new AppError(400, 'DATA_PEMBATALAN', 'Pilih rekening penerima, tanggal, dan nomor bukti transfer pengembalian uang muka.');
+        }
+        account = (await rekeningLayak(tx, pj.budgetId)).find((a) => a.id === body.bankAccountId);
+        if (!account) throw new AppError(400, 'BANK_ACCOUNT_NOT_ALLOWED', 'Rekening harus rekening aktif yang menerima block grant untuk DRAUK ini.');
+        const miss = await akunHilang(tx, [AKUN_UANG_MUKA, account.glAccountCode]);
+        if (miss.length) throw new AppError(409, 'COA_NOT_FOUND', `Kode akun ${miss.join(', ')} belum ada di bagan akun. Minta Akuntansi menambahkannya dulu.`);
+        at = new Date(`${body.tanggal}T00:00:00.000Z`);
+        const period = await periodeBuka(tx, at, body.tanggal);
+        const journal = await createOrGetBalancedJournal(
+          {
+            monthly: true,
+            entryDate: at,
+            fiscalPeriodId: period.id,
+            businessUnitId: pj.businessUnitId,
+            sourceType: 'PERJADIN_CANCEL',
+            sourceId: pj.id,
+            sourceDocNumber: pj.docNumber,
+            idempotencyKey: `PERJADIN_CANCEL_${pj.id}`,
+            description: `Pembatalan perjadin ${pj.docNumber} ke ${pj.kotaTujuan} (pengembalian uang muka, bukti ${body.ref})`,
+            createdById: user.userId,
+            createdByName: user.fullName,
+            lines: [
+              { accountCode: account.glAccountCode, description: `Pengembalian uang muka batal ke ${account.bankName} ${account.accountNumberMasked}`, debit: fromCents(advance), credit: '0' },
+              { accountCode: AKUN_UANG_MUKA, costCenterId: pj.budgetLine.costCenterId, description: `Pembalikan uang muka perjadin batal ${pj.docNumber}`, debit: '0', credit: fromCents(advance) },
+            ],
+          },
+          tx
+        );
+        journalId = journal.id;
+        journalNumber = journal.journalNumber;
+      }
+
+      // Lepas komitmen DRAUK penuh, realisasi tetap 0.
+      await geserDana(tx, pj, -total, 0n);
+      await pindahStatus(tx, pj.id, STATUS_BATAL, {
+        status: PJ.DIBATALKAN,
+        realizedAmount: '0',
+        rejectNote: body.alasan,
+        rejectedByName: user.fullName,
+        settledAt: at ?? new Date(),
+        settleRef: advance > 0n ? (body.ref ?? null) : null,
+        settledByName: user.fullName,
+        settleBankAccountId: account?.id ?? null,
+        settleJournalId: journalId,
+        spjReturnNote: null,
+      });
+
+      const rincianBatal =
+        advance > 0n && account
+          ? `Uang muka ${rp(advance)} dikembalikan ke ${account.bankName} ${account.accountNumberMasked} (bukti ${body.ref}, jurnal ${journalNumber}), komitmen DRAUK ${rp(total)} dilepas`
+          : `Komitmen DRAUK ${rp(total)} dilepas`;
+      await catat(tx, user, req.requestId, pj, 'DIBATALKAN', 'Membatalkan perjalanan dinas', {
+        catatan: `${body.alasan}. ${rincianBatal}`,
+        perubahan: {
+          alasan: body.alasan,
+          komitmenDilepas: money(total),
+          uangMukaDikembalikan: money(advance),
+          ref: advance > 0n ? (body.ref ?? null) : null,
+          journalNumber,
+        },
+      });
+      await kabari(tx, pj, PJ.DIBATALKAN, user, body.alasan);
     });
     res.json({ success: true, data: serialize(await loadOrThrow(prisma, first.id, user), user), meta: { requestId: req.requestId } });
   } catch (err) {

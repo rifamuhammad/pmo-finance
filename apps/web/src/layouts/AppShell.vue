@@ -80,6 +80,7 @@ function getActiveGroupForPath(p: string): string | null {
   if (p.startsWith('/pengeluaran/pengaturan')) return 'out-master';
   if (p.startsWith('/budgets')) return 'budgets';
   if (/^\/pengeluaran\/(pengajuan|pengadaan|pencatatan|buku-pajak)/.test(p)) return 'out-belanja';
+  if (p === '/pengeluaran/perjadin' || p.startsWith('/pengeluaran/perjadin/')) return 'out-perjadin';
   if (p.startsWith('/pengeluaran/block-grant')) return 'out-recon';
   if (p.startsWith('/reconciliation') && auth.activeWorkspace === 'PENGELUARAN') return 'out-recon';
   return null;
@@ -502,9 +503,20 @@ const sidebarSections = computed<SidebarSection[]>(() => {
         ...(['costrequest:view', 'procurement:view', 'procurement:approve', 'accounting:view', 'expense:view'].some((p) => auth.hasPermission(p))
           ? [{ id: 'out-honorarium', label: 'Honorarium', to: '/pengeluaran/honorarium', icon: 'users' }]
           : []),
-        // Perjalanan dinas: Staff Unit, Manager Unit, GM PMO, dan Bendahara. Tarif dari SBM Peraturan Rektor UT 62/2026.
+        // Perjalanan dinas: Staff Unit, Manager Unit, Manager Keuangan, GM PMO, dan Bendahara. Tarif dari SBM Peraturan Rektor UT 62/2026.
+        // Pengajuan sampai dicairkan, lalu SPJ. Cek SPJ Bendahara ada di halaman detail SPJ, bukan menu sendiri.
         ...(['costrequest:view', 'procurement:view'].some((p) => auth.hasPermission(p))
-          ? [{ id: 'out-perjadin', label: 'Perjalanan Dinas', to: '/pengeluaran/perjadin', icon: 'plane' }]
+          ? [
+              {
+                id: 'out-perjadin',
+                label: 'Perjalanan Dinas',
+                icon: 'plane',
+                children: [
+                  { id: 'out-perjadin-pengajuan', label: 'Pengajuan', to: '/pengeluaran/perjadin', icon: 'file-plus' },
+                  { id: 'out-perjadin-spj', label: 'SPJ', to: '/pengeluaran/perjadin/spj', icon: 'file-text' },
+                ],
+              },
+            ]
           : []),
         {
           id: 'out-laporan',
@@ -589,6 +601,11 @@ function filterSectionsByPermission(sections: SidebarSection[]): SidebarSection[
 
 function isLinkActive(to: string): boolean {
   const [targetPath, queryStr] = to.split('?');
+  // Perjalanan dinas: halaman /spj dan detail SPJ menyalakan menu SPJ; pengajuan baru, detail, dan ubah menyalakan Pengajuan.
+  if (targetPath === '/pengeluaran/perjadin/spj') return route.path === targetPath || route.path.startsWith('/pengeluaran/perjadin/spj/');
+  if (targetPath === '/pengeluaran/perjadin') {
+    return route.path === targetPath || (route.path.startsWith('/pengeluaran/perjadin/') && !isLinkActive('/pengeluaran/perjadin/spj'));
+  }
   if (route.path !== targetPath) return false;
   if (!queryStr) return true;
   const params = new URLSearchParams(queryStr);
@@ -657,8 +674,14 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
     base.push({ label: 'Honorarium' });
     return base;
   }
-  if (route.path === '/pengeluaran/perjadin') {
+  if (route.path === '/pengeluaran/perjadin' || route.path.startsWith('/pengeluaran/perjadin/')) {
+    // Pengeluaran > Perjalanan Dinas > Pengajuan atau SPJ > halaman di bawahnya.
+    const spj = isLinkActive('/pengeluaran/perjadin/spj');
+    const daftar = spj ? '/pengeluaran/perjadin/spj' : '/pengeluaran/perjadin';
     base.push({ label: 'Perjalanan Dinas' });
+    const sub = route.name === 'pengeluaran-perjadin-baru' ? 'Pengajuan Baru' : route.name === 'pengeluaran-perjadin-ubah' ? 'Ubah Pengajuan' : route.path === daftar ? '' : 'Detail';
+    base.push(sub ? { label: spj ? 'SPJ' : 'Pengajuan', to: daftar } : { label: spj ? 'SPJ' : 'Pengajuan' });
+    if (sub) base.push({ label: sub });
     return base;
   }
   if (belanja[route.path]) {
