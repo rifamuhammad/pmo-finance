@@ -1,3 +1,4 @@
+import { currentHonorariumAccess } from '../honorarium/access.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -417,7 +418,7 @@ masterRouter.put('/settings', requireRoles('SUPER_ADMIN', 'GM_PMO', 'FINANCE_MAN
   }
 });
 
-masterRouter.get('/users', requirePermission('admin:view'), async (req, res, next) => {
+masterRouter.get('/users', requireRoles('SUPER_ADMIN'), async (req, res, next) => {
   try {
     const users = await prisma.user.findMany({
       include: { role: true, businessUnit: true },
@@ -613,7 +614,7 @@ masterRouter.put('/users/:id/reset-password', requirePermission('admin:manage'),
 // MASTER DATA ROLES & MENU AUTHORIZATION (RBAC)
 // ==========================================
 
-masterRouter.get('/roles', requirePermission('admin:view'), async (req, res, next) => {
+masterRouter.get('/roles', requireRoles('SUPER_ADMIN'), async (req, res, next) => {
   try {
     const roles = await prisma.role.findMany({
       include: {
@@ -781,7 +782,7 @@ masterRouter.delete('/roles/:id', requirePermission('admin:manage'), async (req,
 });
 
 // Master Menu & Permission Registry for Authorization Matrix UI
-masterRouter.get('/menus-permissions', requirePermission('admin:view'), async (req, res) => {
+masterRouter.get('/menus-permissions', requireRoles('SUPER_ADMIN'), async (req, res) => {
   const menusRegistry = [
     {
       id: 'dashboard',
@@ -922,6 +923,7 @@ masterRouter.get('/omnisearch', async (req, res, next) => {
     }
 
     // FIN-55: semua role unit, termasuk Staf Unit.
+    const honorAccess = await currentHonorariumAccess(req.user!);
     const unitScoped = !!req.user && isUnitScoped(req.user);
     const unitScopeFilter = unitScoped ? { businessUnitId: req.user!.businessUnitId! } : {};
 
@@ -1041,12 +1043,13 @@ masterRouter.get('/omnisearch', async (req, res, next) => {
           orderBy: { updatedAt: 'desc' },
         })
         .catch(() => []),
-      prisma.employee
+      !honorAccess.employees ? [] : prisma.employee
         .findMany({
+          select: { id: true, fullName: true, position: true, department: true, employmentStatus: true },
           where: {
+            ...unitScopeFilter,
             OR: [
               { fullName: { contains: q, mode: 'insensitive' } },
-              { nik: { contains: q, mode: 'insensitive' } },
               { position: { contains: q, mode: 'insensitive' } },
               { department: { contains: q, mode: 'insensitive' } },
             ],
@@ -1186,13 +1189,13 @@ masterRouter.get('/omnisearch', async (req, res, next) => {
         entityId: e.id,
         entityType: 'EMPLOYEE',
         scopeGroup: 'HRIS',
-        category: 'SDM & Payroll',
+        category: 'Karyawan PMO',
         icon: 'pi pi-user',
         title: e.fullName,
-        subtitle: `NIK: ${e.nik} • ${e.position} • Divisi: ${e.department}`,
+        subtitle: `${e.position} • Divisi: ${e.department}`,
         badge: e.employmentStatus || 'AKTIF',
         badgeColor: 'cyan',
-        route: `/hris?q=${encodeURIComponent(e.fullName)}`,
+        route: `/pengeluaran/master/karyawan?q=${encodeURIComponent(e.fullName)}`,
       });
     }
 
@@ -1240,7 +1243,8 @@ masterRouter.get('/app-launcher', async (req, res, next) => {
       return userPerms.includes('*') || userPerms.includes(perm);
     };
 
-    const [pendingApprovalsCount, activeBudgetsCount, totalCoaCount, totalAssetsCount] = await Promise.all([
+    const [honorAccess, pendingApprovalsCount, activeBudgetsCount, totalCoaCount, totalAssetsCount] = await Promise.all([
+      currentHonorariumAccess(req.user!),
       prisma.approvalRequest.count({ where: { status: 'PENDING' } }).catch(() => 0),
       prisma.budget.count({ where: { status: { in: ['APPROVED', 'REVISED'] } } }).catch(() => 0),
       prisma.chartOfAccount.count({ where: { isActive: true, code: { not: { contains: '-' } } } }).catch(() => 70),
@@ -1258,9 +1262,9 @@ masterRouter.get('/app-launcher', async (req, res, next) => {
       { id: 'accounting', title: 'Akuntansi & Buku Besar', category: 'Akuntansi', route: '/accounting', icon: 'accounting', permission: 'accounting:view', locked: !hasPerm('accounting:view'), badge: `${totalCoaCount} COA` },
       { id: 'petty-cash', title: 'Uang Persediaan & SPJ', category: 'Perbendaharaan', route: '/petty-cash', icon: 'petty-cash', permission: 'procurement:view', locked: !hasPerm('procurement:view'), badge: 'GUP / TUP' },
       { id: 'assets', title: 'Inventaris & Aset PMO', category: 'Logistik', route: '/assets', icon: 'assets', permission: 'accounting:view', locked: !hasPerm('accounting:view'), badge: `${totalAssetsCount} Item` },
-      { id: 'hris', title: 'SDM & Payroll PMO', category: 'Kepegawaian', route: '/hris', icon: 'hris', permission: 'admin:view', locked: !hasPerm('admin:view'), badge: 'HRIS' },
+      ...(honorAccess.view ? [{ id: 'honorarium', title: 'Honorarium KSU', category: 'Pengeluaran', route: '/pengeluaran/honorarium', icon: 'hris', locked: false }] : []),
       { id: 'reports', title: 'Laporan Keuangan ISAK 335', category: 'Laporan', route: '/reports', icon: 'reports', permission: 'report:view', locked: !hasPerm('report:view') },
-      { id: 'admin', title: 'Pengaturan & Audit Forensik', category: 'Tata Kelola', route: '/admin', icon: 'admin', permission: 'audit:view', locked: !hasPerm('audit:view') },
+      { id: 'admin', title: 'Manajemen Akses', category: 'Tata Kelola', route: '/admin', icon: 'admin', permission: 'admin:manage', locked: req.user!.roleCode !== 'SUPER_ADMIN' },
       { id: 'ai-assistant', title: 'AI Financial Assistant', category: 'Peralatan Cerdas', action: 'ai', icon: 'ai', locked: false, badge: 'Copilot' },
     ];
 

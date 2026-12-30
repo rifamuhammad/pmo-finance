@@ -13,7 +13,7 @@ import { api, ApiClientError } from '../../services/api';
 import AlertBanner from '../../components/AlertBanner.vue';
 import BlockGrantReconciliationPanel from './BlockGrantReconciliationPanel.vue';
 import type { QueueItem } from './BlockGrantReconciliationPanel.vue';
-import { formatRupiah, formatDate } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact, formatDate } from '../../utils/format';
 
 type BankAccount = { id: string; code: string; bankName: string; accountNumberMasked: string; domain?: string };
 type AllocGrant = {
@@ -204,7 +204,7 @@ onMounted(() => {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h18M5 10v8M9 10v8M15 10v8M19 10v8M3 20h18M12 3l9 5H3z" /></svg>
           </span>
         </div>
-        <strong class="kpi-value">{{ formatRupiah(approvedTotal) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(approvedTotal)">{{ formatRupiahCompact(approvedTotal) }}</strong>
         <span class="kpi-foot">
           {{ approved.length }} block grant<template v-if="inProcess.length"> · <strong>{{ formatRupiah(inProcessTotal) }}</strong> masih diproses</template>
         </span>
@@ -218,7 +218,7 @@ onMounted(() => {
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6M12 8l-6 5M12 8l6 5M4 13h4v8H4zM10 13h4v8h-4zM16 13h4v8h-4z" /></svg>
             </span>
           </div>
-          <strong class="kpi-value">{{ formatRupiah(allocatedTotal) }}</strong>
+          <strong class="kpi-value" :title="formatRupiah(allocatedTotal)">{{ formatRupiahCompact(allocatedTotal) }}</strong>
           <div class="kpi-bar" aria-hidden="true"><span :style="{ width: `${allocatedPct}%` }"></span></div>
           <span class="kpi-foot">{{ allocatedPct }}% dari dana yang dikonfirmasi</span>
         </article>
@@ -230,7 +230,7 @@ onMounted(() => {
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
             </span>
           </div>
-          <strong class="kpi-value">{{ formatRupiah(readyTotal) }}</strong>
+          <strong class="kpi-value" :title="formatRupiah(readyTotal)">{{ formatRupiahCompact(readyTotal) }}</strong>
           <span class="kpi-foot">{{ readyCount ? `${readyCount} block grant masih punya ruang pagu` : 'Tidak ada yang menunggu dibagi' }}</span>
         </article>
 
@@ -241,7 +241,7 @@ onMounted(() => {
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /></svg>
             </span>
           </div>
-          <strong class="kpi-value">{{ formatRupiah(stuckTotal) }}</strong>
+          <strong class="kpi-value" :title="formatRupiah(stuckTotal)">{{ formatRupiahCompact(stuckTotal) }}</strong>
           <span class="kpi-foot">{{ stuckTotal > 0 ? 'Pagu semua unit sudah penuh. Bisa dibagi setelah DRAUK direvisi.' : 'Semua dana masih muat di pagu unit' }}</span>
         </article>
       </template>

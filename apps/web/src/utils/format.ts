@@ -11,6 +11,22 @@ export function formatRupiah(value: number | string | null | undefined): string 
 
 export const formatIdr = formatRupiah;
 
+/**
+ * Rupiah ringkas untuk kartu KPI, ringkasan, dan grafik: Rp 1,2 M, Rp 82 jt, Rp 950 rb, Rp 0.
+ * Detail transaksi, tabel, dan dokumen tetap memakai formatRupiah (angka penuh).
+ */
+export function formatRupiahCompact(value: number | string | null | undefined): string {
+  const num = typeof value === 'string' ? Number(value) : value ?? 0;
+  if (!Number.isFinite(num)) return 'Rp 0';
+  if (!num) return 'Rp 0';
+  const abs = Math.abs(num);
+  const sign = num < 0 ? '-' : '';
+  if (abs >= 1e9) return `${sign}Rp ${(abs / 1e9).toLocaleString('id-ID', { maximumFractionDigits: 2 })} M`;
+  if (abs >= 1e6) return `${sign}Rp ${(abs / 1e6).toLocaleString('id-ID', { maximumFractionDigits: 1 })} jt`;
+  if (abs >= 1e3) return `${sign}Rp ${(abs / 1e3).toLocaleString('id-ID', { maximumFractionDigits: 0 })} rb`;
+  return formatRupiah(num);
+}
+
 export function formatDate(value: string | Date | null | undefined): string {
   if (!value) return '-';
   const d = typeof value === 'string' ? new Date(value) : value;

@@ -1,3 +1,4 @@
+import { styleReportHeader } from '../../shared/reportTable.js';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import ExcelJS from 'exceljs';
@@ -455,8 +456,7 @@ async function buildLpjWorkbook(
 
   sum.addRow(['Ringkasan Buku Kas Umum (BKU PMO)']).font = { bold: true };
   const bkuHead = sum.addRow(['Cakupan', 'Saldo Awal', 'Masuk', 'Keluar', 'Transfer Internal', 'Saldo Akhir']);
-  bkuHead.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  bkuHead.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
+  styleReportHeader(bkuHead);
   sum.addRow([
     'Gabungan kas dan bank',
     excelAmount(snapshot.cashBook.opening),
@@ -485,8 +485,7 @@ async function buildLpjWorkbook(
 
   sum.addRow(['Ringkasan Buku Bank per Rekening']).font = { bold: true };
   const bbHead = sum.addRow(['Rekening', 'Status Rekonsiliasi', 'Saldo Awal', 'Debit', 'Kredit', 'Saldo Akhir']);
-  bbHead.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  bbHead.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
+  styleReportHeader(bbHead);
   for (const bb of snapshot.bankBooks) {
     sum.addRow([
       `${bb.account.name} ${bb.account.number}`,
@@ -501,8 +500,7 @@ async function buildLpjWorkbook(
 
   sum.addRow(['Ringkasan Buku Pajak Bulanan']).font = { bold: true };
   const taxHead = sum.addRow(['Jenis Pajak', 'COA', 'Saldo Awal', 'Potong / Pungut', 'Setor / Kurang', 'Saldo Akhir']);
-  taxHead.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  taxHead.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
+  styleReportHeader(taxHead);
   for (const a of snapshot.taxBook.accounts) {
     sum.addRow([
       a.taxLabel,
@@ -532,8 +530,7 @@ async function buildLpjWorkbook(
   bku.addRow(['Buku Kas Umum PMO', snapshot.cashBook.scopeLabel, snapshot.month, meta.label]).font = { bold: true };
   bku.addRow([]);
   const bkuCols = bku.addRow(['Tanggal', 'Uraian', 'Kas / rekening', 'Dokumen', 'Jurnal', 'Masuk', 'Keluar', 'Transfer internal', 'Saldo']);
-  bkuCols.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  bkuCols.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
+  styleReportHeader(bkuCols);
   bku.views = [{ state: 'frozen', ySplit: bkuCols.number }];
   bku.addRow([null, 'Saldo awal', null, null, null, null, null, null, excelAmount(snapshot.cashBook.opening)]);
   for (const r of snapshot.cashBook.rows) {
@@ -572,8 +569,7 @@ async function buildLpjWorkbook(
     ws.addRow(['Status rekonsiliasi', bb.reconciliation.status]);
     ws.addRow([]);
     const h = ws.addRow(['Tanggal', 'Uraian', 'Referensi', 'Jurnal', 'Debit', 'Kredit', 'Saldo']);
-    h.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    h.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
+    styleReportHeader(h);
     ws.views = [{ state: 'frozen', ySplit: h.number }];
     ws.addRow([null, 'Saldo awal', null, null, null, null, excelAmount(bb.openingBalance)]);
     for (const e of bb.entries) {
@@ -591,8 +587,7 @@ async function buildLpjWorkbook(
   tax.addRow(['Buku Pajak Bulanan', snapshot.month, meta.label]).font = { bold: true };
   tax.addRow([]);
   const th = tax.addRow(['Tanggal', 'Jenis Pajak', 'COA', 'Masa', 'Uraian', 'Referensi', 'Jurnal', 'Potong / Pungut', 'Setor / Kurang', 'Saldo']);
-  th.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  th.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
+  styleReportHeader(th);
   tax.views = [{ state: 'frozen', ySplit: th.number }];
   tax.addRow([null, null, null, null, 'Saldo awal', null, null, null, null, excelAmount(snapshot.taxBook.openingBalance)]);
   for (const e of snapshot.taxBook.entries) {
@@ -668,8 +663,7 @@ async function buildLpjWorkbook(
   attWs.addRow(['Daftar Lampiran Periode', snapshot.month, meta.label]).font = { bold: true };
   attWs.addRow([]);
   const ah = attWs.addRow(['Tanggal Unggah', 'Nama Dokumen', 'Modul', 'Jenis Dokumen', 'Diunggah Oleh', 'Ukuran (KB)', 'Jurnal sumber']);
-  ah.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  ah.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
+  styleReportHeader(ah);
   if (!snapshot.attachments.length) {
     attWs.addRow([null, 'Tidak ada lampiran dokumen tercatat pada periode ini.']);
   } else {

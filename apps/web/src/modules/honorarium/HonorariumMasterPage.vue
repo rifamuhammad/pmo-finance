@@ -5,7 +5,8 @@
  * Banyak karyawan sekaligus lewat Impor Excel: template berisi data sekarang, NIP sebagai kunci.
  * Server tetap memeriksa. Aturan hitung (pajak, BPJS) ada di halaman Pengaturan.
  */
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { api, ApiClientError, downloadApiBlob } from '../../services/api';
 import { formatRupiah, formatDate } from '../../utils/format';
 import ModalDialog from '../../components/ModalDialog.vue';
@@ -66,7 +67,9 @@ const canManage = ref(false);
 const lihatGaji = ref(false);
 const units = ref<Unit[]>([]);
 const akun = ref<Akun[]>([]);
+const route = useRoute();
 const search = ref('');
+watch(() => route.query.q, (q) => { search.value = typeof q === 'string' ? q : ''; }, { immediate: true });
 const filtered = computed(() => {
   const q = search.value.trim().toLowerCase();
   return rows.value.filter((e) => !q || [e.fullName, e.absenName ?? '', e.nip, e.position, e.businessUnit?.code ?? ''].some((v) => v.toLowerCase().includes(q)));
@@ -343,8 +346,8 @@ async function simpanImpor() {
   <div class="pgd-page">
     <section class="overview-header">
       <div>
-        <h1 class="page-title">Karyawan</h1>
-        <p class="page-subtitle">Data karyawan untuk honorarium dan perjalanan dinas.</p>
+        <h1 class="page-title">Karyawan PMO</h1>
+        <p class="page-subtitle">Data karyawan untuk honorarium KSU dan perjalanan dinas. Unit karyawan mengikuti tempat penugasan.</p>
       </div>
       <div class="header-actions">
         <button type="button" class="ghost-btn" :disabled="loading" @click="load"><i class="pi pi-refresh" :class="{ 'pi-spin': loading }"></i> Muat Ulang</button>

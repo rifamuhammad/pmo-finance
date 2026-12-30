@@ -115,6 +115,10 @@ describe('Honorarium', () => {
       ['hrd', roles.hrd.code, pusatId],
       ['hrdGanda', roles.hrdGanda.code, pusatId],
       ['staffLain', roles.staffLain.code, otherUnitId],
+      ['stafKsu', 'STAFF_UNIT', pusatId],
+      ['stafIts', 'STAFF_UNIT', otherUnitId],
+      ['managerIts', 'UNIT_MANAGER', otherUnitId],
+      ['purchasing', 'PROCUREMENT', null],
       ['nobody', roles.nobody.code, null],
       ['fm', 'FINANCE_MANAGER', null],
       ['gm', 'GM_PMO', null],
@@ -253,6 +257,28 @@ describe('Honorarium', () => {
     expect((await request(app).get(url()).set(as('auditor'))).status).toBe(200);
   });
 
+  it('membatasi seluruh jalur honorarium dan menu sesuai penugasan KSU', async () => {
+    for (const actor of ['stafIts', 'managerIts', 'purchasing']) {
+      const me = await request(app).get('/api/v1/auth/me').set(as(actor));
+      expect(me.body.data.user.honorariumAccess).toEqual({ view: false, employees: false, manage: false });
+      const launcher = await request(app).get('/api/v1/master/app-launcher').set(as(actor));
+      expect(launcher.body.data.modules.some((m: { id: string }) => m.id === 'honorarium')).toBe(false);
+      for (const path of ['', '/karyawan', '/parameter', '/opsi']) {
+        expect((await request(app).get(url(path)).set(as(actor))).status).toBe(403);
+      }
+      for (const path of ['/pratinjau', '/karyawan/nama-absen']) {
+        expect((await request(app).post(url(path)).set(as(actor)).send({})).status).toBe(403);
+      }
+    }
+    for (const [actor, employees, manage] of [['stafKsu', true, false], ['bendahara', true, false], ['fm', true, true], ['gm', false, false], ['auditor', false, false]] as const) {
+      const me = await request(app).get('/api/v1/auth/me').set(as(actor));
+      expect(me.body.data.user.honorariumAccess).toEqual({ view: true, employees, manage });
+      expect((await request(app).get(url('/karyawan')).set(as(actor))).status).toBe(employees ? 200 : 403);
+    }
+    const list = await request(app).get(url()).set(as('stafKsu'));
+    expect(list.body.meta).toMatchObject({ canCreate: true, lihatNominal: false });
+  });
+
   it('Master Karyawan hanya diubah Manager Keuangan, HRD tidak melihat gaji', async () => {
     const body = { nip: `NIP-${tag}-ANG`, fullName: names.a, businessUnitId: pusatId, position: 'Staf IT', joinDate: '2080-01-01', gaji: '6000000', honorGroup: 'KARYAWAN', ikutBpjs: true, noKontrak: 'SK/PMO/TES/001', kontrakMulai: '2080-01-01', kontrakAkhir: '2099-12-31' };
     expect((await request(app).post(url('/karyawan')).set(as('hrd')).send(body)).status).toBe(403);
@@ -268,10 +294,18 @@ describe('Honorarium', () => {
     employeeIds.push(res.body.data.id);
     expect(res.body.data).toMatchObject({ noKontrak: 'SK/PMO/TES/001', kontrakAkhir: '2099-12-31' });
     expect((await request(app).post(url('/karyawan')).set(as('fm')).send(body)).status).toBe(409);
-    // Staff unit lain hanya melihat karyawan unitnya.
+    // Staf unit bisnis tidak membuka master KSU.
     const list = await request(app).get(url('/karyawan')).set(as('staffLain'));
-    expect(list.status).toBe(200);
-    expect(list.body.data.rows.some((e: { id: string }) => e.id === res.body.data.id)).toBe(false);
+    expect(list.status).toBe(403);
+    for (const actor of ['stafIts', 'stafKsu']) {
+      const search = await request(app).get('/api/v1/master/omnisearch').query({ q: names.a, scope: 'HRIS' }).set(as(actor));
+      expect(search.status).toBe(200);
+      expect(search.body.data).toHaveLength(actor === 'stafKsu' ? 1 : 0);
+      if (actor === 'stafKsu') {
+        expect(search.body.data[0].route).toContain('/pengeluaran/master/karyawan?q=');
+        expect(search.body.data[0].subtitle).not.toContain('NIK');
+      }
+    }
     // HRD melihat data kepegawaian tanpa gaji; Manager Keuangan melihat gajinya.
     const hrd = await request(app).get(url('/karyawan')).set(as('hrd'));
     const ang = hrd.body.data.rows.find((e: { id: string }) => e.id === res.body.data.id);
@@ -380,7 +414,7 @@ describe('Honorarium', () => {
   it('unit lain tidak bisa membuka, tahap yang salah ditolak', async () => {
     expect((await request(app).get(url(`/${hId}`)).set(as('staffLain'))).status).toBe(403);
     const list = await request(app).get(url()).set(as('staffLain'));
-    expect(list.body.data.some((h: { id: string }) => h.id === hId)).toBe(false);
+    expect(list.status).toBe(403);
     expect((await request(app).post(url(`/${hId}/verifikasi`)).set(as('fm')).send({ keputusan: 'SETUJUI' })).status).toBe(409);
     expect((await request(app).post(url(`/${hId}/usulkan`)).set(as('bendahara')).send({ pembebanan: pembebanan() })).status).toBe(409);
     expect((await request(app).post(url(`/${hId}/ajukan`)).set(as('staffLain')).send({})).status).toBe(403);

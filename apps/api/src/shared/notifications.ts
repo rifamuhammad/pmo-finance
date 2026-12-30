@@ -1,7 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 
 export type NotificationTone = 'action' | 'warning' | 'success' | 'danger' | 'neutral';
-export type NotificationWorkspace = 'PENERIMAAN' | 'PENGELUARAN' | 'SISTEM';
+export type NotificationWorkspace = 'PENERIMAAN' | 'PENGELUARAN' | 'AKUNTANSI' | 'SISTEM';
 
 export interface NotificationUserContext {
   userId: string;
@@ -172,16 +172,33 @@ export async function resolveEntityNotifications(
 function inferWorkspace(n: { targetUrl: string; entityType: string; category: string }): NotificationWorkspace {
   const url = String(n.targetUrl || '');
   if (url.startsWith('/revenue') || url.startsWith('/penerimaan')) return 'PENERIMAAN';
-  if (['Payment', 'CustomerInvoice', 'CashierSession'].includes(n.entityType)) return 'PENERIMAAN';
+  if (['Payment', 'CustomerInvoice', 'CashierSession', 'RevenueDiscrepancy'].includes(n.entityType)) return 'PENERIMAAN';
   if (
+    url.startsWith('/laporan') ||
+    url.startsWith('/accounting') ||
+    ['FiscalPeriod', 'JournalEntry', 'LpjPackageVersion'].includes(n.entityType)
+  ) {
+    return 'AKUNTANSI';
+  }
+  if (
+    url.startsWith('/pengeluaran') ||
     url.startsWith('/budgets') ||
     url.startsWith('/procurement') ||
     url.startsWith('/petty-cash') ||
     url.startsWith('/approvals') ||
-    url.startsWith('/accounting') ||
     url.startsWith('/assets') ||
     url.startsWith('/hris') ||
-    ['Budget', 'PurchaseRequest', 'Expense', 'PettyCashSubmission', 'BlockGrant'].includes(n.entityType)
+    [
+      'Budget',
+      'PurchaseRequest',
+      'Expense',
+      'PettyCashSubmission',
+      'BlockGrant',
+      'CostRequest',
+      'Honorarium',
+      'Perjadin',
+      'TaxRemittance',
+    ].includes(n.entityType)
   ) {
     return 'PENGELUARAN';
   }
@@ -358,7 +375,7 @@ export async function getUserNotifications(
   const rawList = await prisma.notification.findMany({
     where: audienceWhere,
     orderBy: { createdAt: 'desc' },
-    take: 80,
+    take: 100,
     include: {
       reads: {
         where: { userId: user.userId },
@@ -367,22 +384,62 @@ export async function getUserNotifications(
     },
   });
 
-  // Collapse duplicate role-broadcast pending/reminder cards for the exact same entity (newest wins)
+  // Pair daily-revenue Payment notifications with their linked CustomerInvoice so one transaction does not stack 2 identical cards.
+  const paymentEntityIds = [
+    ...new Set(rawList.filter((r) => r.entityType === 'Payment' && r.entityId).map((r) => r.entityId)),
+  ];
+  const pairedInvoiceKeys = new Set<string>();
+  if (paymentEntityIds.length > 0) {
+    const linkedPayments = await prisma.payment.findMany({
+      where: { id: { in: paymentEntityIds }, customerInvoiceId: { not: null } },
+      select: { id: true, customerInvoiceId: true },
+    });
+    const invoiceByPaymentId = new Map<string, string>();
+    for (const lp of linkedPayments) {
+      if (lp.customerInvoiceId) invoiceByPaymentId.set(lp.id, lp.customerInvoiceId);
+    }
+    for (const row of rawList) {
+      if (row.entityType !== 'Payment') continue;
+      const invId = invoiceByPaymentId.get(row.entityId);
+      if (!invId) continue;
+      pairedInvoiceKeys.add(`${invId}:${row.roleCode || ''}:${row.userId || ''}:${row.category}:${Boolean(row.isRead)}`);
+    }
+  }
+
+  // Collapse duplicate role-broadcast pending/reminder cards (newest wins) AND collapse already-resolved multi-stage history to max 1 row per entity.
   const seenRoleEntity = new Set<string>();
+  const seenEntity = new Set<string>();
   const formatted: FormattedNotification[] = [];
 
   for (const row of rawList) {
+    if (
+      row.entityType === 'CustomerInvoice' &&
+      pairedInvoiceKeys.has(`${row.entityId}:${row.roleCode || ''}:${row.userId || ''}:${row.category}:${Boolean(row.isRead)}`)
+    ) {
+      continue;
+    }
+
     const isGloballyResolved = Boolean(row.isRead);
     const isRead = Boolean(isGloballyResolved || (row.reads && row.reads.length > 0));
     const parsed = cleanLegacyTitleAndMessage(row);
+    const entityKey = row.entityType && row.entityId ? `${row.entityType}:${row.entityId}` : '';
 
-    const isRoleActionCard = row.userId === null && parsed.needsAction && Boolean(row.entityType && row.entityId);
+    // Skip older resolved history rows when a newer active or resolved card already exists for the exact same document.
+    if (isGloballyResolved && entityKey && seenEntity.has(entityKey)) {
+      continue;
+    }
+
+    const isRoleActionCard = row.userId === null && parsed.needsAction && Boolean(entityKey);
     if (isRoleActionCard) {
-      const dedupeKey = `${row.entityType}:${row.entityId}:${row.roleCode || 'ALL'}`;
+      const dedupeKey = `${entityKey}:${row.roleCode || 'ALL'}`;
       if (seenRoleEntity.has(dedupeKey)) {
         continue;
       }
       seenRoleEntity.add(dedupeKey);
+    }
+
+    if (entityKey) {
+      seenEntity.add(entityKey);
     }
 
     // If a role-broadcast approval/reminder item was already resolved (approved/rejected/voided -> row.isRead === true),

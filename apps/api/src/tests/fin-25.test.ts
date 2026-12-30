@@ -67,13 +67,14 @@ describe('FIN-25 Pengajuan Cost', () => {
       ['staffB', roles.staff.code, 1],
       ['manager', roles.manager.code, 0],
       ['managerB', roles.manager.code, 1],
+      ['unitStaff', 'STAFF_UNIT', 0],
       ['um', 'UNIT_MANAGER', 0],
     ];
     for (const [k, role, u] of people) {
       await prisma.user.create({
         data: { email: email(k), fullName: `Tes ${k} FIN-25`, passwordHash: hashPassword(password), roleCode: role, businessUnitId: units[u].id, isDemoData: false },
       });
-      if (k !== 'um') token[k] = await login(email(k));
+      token[k] = await login(email(k));
     }
 
     periodId = (
@@ -172,6 +173,25 @@ describe('FIN-25 Pengajuan Cost', () => {
     await prisma.role.deleteMany({ where: { code: { in: Object.values(roles).map((r) => r.code) } } });
   });
 
+  it('ringkasan staf dan manajer memakai pagu serta dana belanja yang sama, hanya untuk unitnya', async () => {
+    for (const actor of ['unitStaff', 'um', 'staff']) {
+      const summary = await request(app).get('/api/v1/pengeluaran/ringkasan').query({ year: fiscalYear }).set(as(actor));
+      expect(summary.status).toBe(200);
+      const { drauk, blockGrant } = summary.body.data;
+      expect(blockGrant).toBeNull();
+      expect(drauk.units.map((u: { budgetId: string }) => u.budgetId)).toEqual([budgetId]);
+      expect(drauk.totals).toMatchObject({ pagu: 1300000, received: 800000, availableFunds: 800000 });
+      const opts = await request(app).get('/api/v1/cost-requests/options').set(as(actor));
+      const selected = opts.body.data.drauks.find((d: { budgetId: string }) => d.budgetId === budgetId);
+      expect(selected.pagu).toBe(drauk.totals.pagu);
+      expect(selected.funds.available).toBe(drauk.totals.availableFunds);
+      const home = await request(app).get('/api/v1/pengeluaran/ringkasan').set(as(actor));
+      expect(opts.body.data.defaultYear).toBe(home.body.data.year);
+    }
+    const other = await request(app).get('/api/v1/pengeluaran/ringkasan').query({ year: fiscalYear }).set(as('staffB'));
+    expect(other.body.data.drauk.totals).toMatchObject({ pagu: 500000, received: 0, availableFunds: 0 });
+  });
+
   it('1. Staff unit lain tidak bisa mengajukan dari DRAUK unit ini', async () => {
     const res = await api.create('staffB', { budgetId, title: 'Pengajuan lintas unit', items: [item('L1', 1, 1000)] });
     expect(res.status).toBe(403);
@@ -242,6 +262,8 @@ describe('FIN-25 Pengajuan Cost', () => {
     expect(d.funds.released).toBe(800000);
     expect(d.funds.reserved).toBe(340000);
     expect(d.funds.available).toBe(460000);
+    const summary = await request(app).get('/api/v1/pengeluaran/ringkasan').query({ year: fiscalYear }).set(as('unitStaff'));
+    expect(summary.body.data.drauk.totals).toMatchObject({ pagu: 1300000, reserved: 340000, availableFunds: 460000 });
     expect(d.lines.find((l: any) => l.id === line.L2).available).toBe(200000);
   });
 
@@ -352,6 +374,8 @@ describe('FIN-25 Pengajuan Cost', () => {
       expect(d.funds.reserved).toBe(0);
       expect(d.funds.used).toBe(340000);
       expect(d.funds.available).toBe(460000);
+      const summary = await request(app).get('/api/v1/pengeluaran/ringkasan').query({ year: fiscalYear }).set(as('unitStaff'));
+      expect(summary.body.data.drauk.totals).toMatchObject({ pagu: 1300000, reserved: 0, committed: 340000, availableFunds: 460000 });
     });
 
     it('16. Bendahara mengembalikan ke Purchasing: komitmen dilepas lagi', async () => {

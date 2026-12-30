@@ -5,6 +5,7 @@ const props = defineProps<{
   open: boolean;
   title: string;
   maxWidth?: string;
+  preview?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -48,7 +49,7 @@ onUnmounted(() => {
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="modal-backdrop" @click.self="emit('close')">
+    <div v-if="open" class="modal-backdrop" :class="{ 'preview-mode': preview }" @click.self="emit('close')">
       <div class="modal-dialog" :style="maxWidth ? { maxWidth } : undefined" role="dialog" aria-modal="true" :aria-label="title">
         <div class="modal-header">
           <h2 class="modal-title">{{ title }}</h2>
@@ -77,8 +78,8 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   z-index: 99999;
-  background: rgba(15, 23, 42, 0.6);
-  backdrop-filter: blur(8px);
+  background: rgba(14, 33, 55, 0.4);
+  backdrop-filter: blur(4px);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -91,9 +92,9 @@ onUnmounted(() => {
 .modal-dialog {
   width: 100%;
   max-width: 680px;
-  max-height: calc(100vh - clamp(48px, 10vh, 100px));
+  max-height: calc(100dvh - clamp(48px, 10vh, 100px));
   background: var(--bg-surface);
-  border-radius: 20px;
+  border-radius: 16px;
   border: 1px solid var(--border-subtle);
   box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.35), 0 0 1px 1px rgba(0, 0, 0, 0.05);
   display: flex;
@@ -113,11 +114,11 @@ onUnmounted(() => {
 }
 
 .modal-title {
-  font-size: 1.2rem;
-  font-weight: 700;
+  font-size: 19px;
+  font-weight: 620;
   color: var(--text-primary);
   margin: 0;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.03em;
 }
 
 .modal-close-btn {
@@ -156,4 +157,17 @@ onUnmounted(() => {
   from { opacity: 0; transform: translateY(12px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
+@media (max-width:600px) {
+  .modal-backdrop { padding:12px 8px; }
+  .modal-dialog { max-height:calc(100dvh - 24px); }
+  .modal-header { padding:10px 12px 10px 16px; }
+  .modal-title { font-size:17px; }
+  .modal-body { padding:16px; }
+  .modal-close-btn { width:44px; height:44px; }
+}
+.preview-mode { padding: 8px; }
+.preview-mode .modal-dialog { min-width: 0; height: calc(100dvh - 16px); max-height: none; }
+.preview-mode .modal-header { padding: 8px 14px; }
+.preview-mode .modal-title { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-mode .modal-body { display: flex; flex-direction: column; min-height: 0; padding: 10px; gap: 8px; }
 </style>

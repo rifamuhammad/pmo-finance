@@ -1,3 +1,4 @@
+import { styleReportHeader } from '../../shared/reportTable.js';
 import ExcelJS from 'exceljs';
 
 export interface ExportRow {
@@ -32,18 +33,16 @@ export interface ExportRow {
 }
 
 const RUPIAH = '#,##0';
-const HEADER_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8EEF7' } };
-const TOTAL_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+const TOTAL_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE3EEFB' } };
 const LATE_FONT: Partial<ExcelJS.Font> = { color: { argb: 'FFB91C1C' }, bold: true };
 const BORDER_THIN: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: 'FFE5E7EB' } },
-  bottom: { style: 'thin', color: { argb: 'FFE5E7EB' } },
+  top: { style: 'thin', color: { argb: 'FFCCDDED' } },
+  bottom: { style: 'thin', color: { argb: 'FFCCDDED' } },
 };
 
 function styleHeader(ws: ExcelJS.Worksheet) {
   const row = ws.getRow(1);
-  row.font = { bold: true, color: { argb: 'FF0B2144' } };
-  row.fill = HEADER_FILL;
+  styleReportHeader(row);
   row.alignment = { vertical: 'middle' };
   row.height = 24;
   ws.views = [{ state: 'frozen', ySplit: 1 }];

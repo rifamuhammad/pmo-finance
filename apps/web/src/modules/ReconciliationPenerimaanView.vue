@@ -3,7 +3,7 @@ import { ref, computed, watch, onMounted } from "vue";
 import { useAuthStore } from "../stores/auth";
 import { useRoute, useRouter } from "vue-router";
 import { apiFetch, downloadApiBlob } from "../services/api";
-import { formatRupiah, formatDate, formatDateTime } from "../utils/format";
+import { formatRupiah, formatRupiahCompact, formatDate, formatDateTime } from "../utils/format";
 import StateBanner from "../components/StateBanner.vue";
 import ModalDialog from "../components/ModalDialog.vue";
 import AlertBanner from "../components/AlertBanner.vue";
@@ -1181,8 +1181,8 @@ onMounted(loadReconciliation);
             </svg>
           </span>
         </div>
-        <div class="kpi-value money">
-          {{ formatRupiah(mutasiStats.totalCredit) }}
+        <div class="kpi-value money" :title="formatRupiah(mutasiStats.totalCredit)">
+          {{ formatRupiahCompact(mutasiStats.totalCredit) }}
         </div>
         <span class="kpi-foot">
           {{
@@ -1267,8 +1267,8 @@ onMounted(loadReconciliation);
             </svg>
           </span>
         </div>
-        <div class="kpi-value money">
-          {{ formatRupiah(accountSummary.bookBalance) }}
+        <div class="kpi-value money" :title="formatRupiah(accountSummary.bookBalance)">
+          {{ formatRupiahCompact(accountSummary.bookBalance) }}
         </div>
         <span class="kpi-foot">
           {{
@@ -1299,8 +1299,8 @@ onMounted(loadReconciliation);
             </svg>
           </span>
         </div>
-        <div class="kpi-value money">
-          {{ formatRupiah(accountSummary.bankBalance) }}
+        <div class="kpi-value money" :title="formatRupiah(accountSummary.bankBalance)">
+          {{ formatRupiahCompact(accountSummary.bankBalance) }}
         </div>
         <span class="kpi-foot">
           {{
@@ -1337,8 +1337,8 @@ onMounted(loadReconciliation);
             </svg>
           </span>
         </div>
-        <div class="kpi-value money">
-          {{ formatRupiah(Math.abs(accountSummary.difference)) }}
+        <div class="kpi-value money" :title="formatRupiah(Math.abs(accountSummary.difference))">
+          {{ formatRupiahCompact(Math.abs(accountSummary.difference)) }}
         </div>
         <span class="kpi-foot">{{ differenceExplanation }}</span>
       </div>

@@ -1,3 +1,5 @@
+import { reportTable, sectionBand } from '../../utils/pmoTable';
+import { applyLetterhead, LETTER_HEADER_END, LETTER_TOP } from '../../utils/pmoPdfLayout';
 /**
  * Surat tugas dan rincian biaya perjalanan dinas sebagai PDF A4 tegak.
  * Rapat 22 Des 2026: berkop PMO UTama, format mengikuti contoh surat tugas UT (huruf Times, hitam, tabel bergaris).
@@ -38,7 +40,7 @@ const KANAN = KIRI + LEBAR;
 const TENGAH = KIRI + LEBAR / 2;
 /** Isi berhenti di sini, di bawahnya kaki surat. */
 const BATAS_BAWAH = 272;
-const ATAS_LANJUTAN = 20;
+const ATAS_LANJUTAN = LETTER_TOP;
 const X_TTD = 118;
 const PT = 0.3528;
 const LH = 1.25;
@@ -49,8 +51,7 @@ const RUANG_TTD = 24;
 const HITAM: [number, number, number] = [0, 0, 0];
 const GARIS = 0.25;
 const MARGIN = { left: KIRI, right: HAL_W - KANAN, top: ATAS_LANJUTAN, bottom: HAL_H - BATAS_BAWAH };
-/** Sel tabel seperti contoh surat tugas UT: huruf 9 pt, garis hitam, tanpa warna latar, isi di tengah tinggi baris. */
-const SEL = { font: 'times', fontSize: 9, textColor: HITAM, lineColor: HITAM, lineWidth: GARIS, cellPadding: 1.4, valign: 'middle', overflow: 'linebreak', fillColor: false } as const;
+const SEL = { font: 'times', fontSize: 9, textColor: '#193553', lineColor: '#B8CDE4', lineWidth: GARIS, cellPadding: 1.4, valign: 'middle', overflow: 'linebreak' } as const;
 
 type OpsiTabel = Parameters<typeof autoTable>[1];
 
@@ -128,22 +129,6 @@ function huruf(doc: jsPDF, size: number, style: 'normal' | 'bold' = 'normal') {
   doc.setFont('times', style);
   doc.setFontSize(size);
   doc.setTextColor(...HITAM);
-}
-
-/** Kop di atas halaman pertama tiap dokumen. Mengembalikan posisi bawah garis kop. */
-function kop(doc: jsPDF, g: GambarSurat) {
-  const p = doc.getImageProperties(g.kop);
-  const h = (LEBAR * p.height) / p.width;
-  doc.addImage(g.kop, 'PNG', KIRI, 10, LEBAR, h, 'kop-pmo-utama', 'FAST');
-  return 10 + h;
-}
-
-/** Garis kaki resmi PMO UTama di semua halaman (bersih tanpa teks tambahan di atasnya). */
-function kaki(doc: jsPDF, g: GambarSurat) {
-  const p = doc.getImageProperties(g.footer);
-  const h = (LEBAR * p.height) / p.width;
-  const y = HAL_H - 12 - h;
-  doc.addImage(g.footer, 'PNG', KIRI, y, LEBAR, h, 'footer-pmo-utama', 'FAST');
 }
 
 /**
@@ -239,8 +224,9 @@ function tabel(doc: jsPDF, opts: OpsiTabel) {
     margin: MARGIN,
     rowPageBreak: 'avoid',
     styles: SEL,
-    headStyles: { ...SEL, fontStyle: 'bold', halign: 'center' },
-    footStyles: { ...SEL, fontStyle: 'bold' },
+    ...reportTable,
+    headStyles: { ...reportTable.headStyles, halign: 'center' },
+    footStyles: sectionBand,
     ...opts,
   });
   return akhirTabel(doc);
@@ -259,11 +245,11 @@ function ukurTabel(opts: OpsiTabel): number {
 // -------------------------------------------------------------
 // 1. Surat tugas
 // -------------------------------------------------------------
-function suratTugas(doc: jsPDF, d: SuratTugasData, g: GambarSurat) {
+function suratTugas(doc: jsPDF, d: SuratTugasData) {
   const isi = isiSuratTugas(d);
   const k = KOLOM_SURAT_TUGAS;
   const lh = tinggiBaris(12);
-  let y = judulSurat(doc, isi.judul, isi.nomor, kop(doc, g) + 11) + 11;
+  let y = judulSurat(doc, isi.judul, isi.nomor, LETTER_HEADER_END + 11) + 11;
   y = paragraf(doc, isi.pembuka, y);
 
   // Lebar kolom dihitung supaya NIP 18 digit, "Perjalanan", dan tanggal seperti "12 September" tidak terpotong di tengah kata.
@@ -309,10 +295,10 @@ function suratTugas(doc: jsPDF, d: SuratTugasData, g: GambarSurat) {
 // -------------------------------------------------------------
 // 2. Rincian biaya (lampiran surat tugas), tanda terima, dan perhitungan rampung (sisa uang muka)
 // -------------------------------------------------------------
-function rincian(doc: jsPDF, d: SuratTugasData, g: GambarSurat) {
+function rincian(doc: jsPDF, d: SuratTugasData) {
   const isi = isiRincian(d);
   const lh = tinggiBaris(12);
-  let y = judulSurat(doc, isi.judul, isi.nomor, kop(doc, g) + 11) + 11;
+  let y = judulSurat(doc, isi.judul, isi.nomor, LETTER_HEADER_END + 11) + 11;
   y = paragraf(doc, isi.pembuka, y);
 
   // Uraian dibuat lebar supaya uraian biaya biasa (sekitar 82 mm) cukup satu baris. Angka sampai ratusan juta
@@ -327,7 +313,7 @@ function rincian(doc: jsPDF, d: SuratTugasData, g: GambarSurat) {
   };
   type Kelompok = (typeof isi.kelompok)[number];
   const barisKelompok = (k: Kelompok) => {
-    const body: RowInput[] = [[{ content: k.judul, colSpan: 6, styles: { fontStyle: 'bold' } }]];
+    const body: RowInput[] = [[{ content: k.judul, colSpan: 6, styles: sectionBand }]];
     for (const b of k.baris) {
       body.push([
         { content: b.no, styles: { halign: 'center' } },
@@ -340,9 +326,9 @@ function rincian(doc: jsPDF, d: SuratTugasData, g: GambarSurat) {
     }
     if (k.subtotal !== null) {
       const jumlah: CellInput[] = [
-        { content: isi.labelSubtotal, colSpan: 4, styles: { halign: 'right', fontStyle: 'bold' } },
-        { content: k.subtotal, styles: { halign: 'right', fontStyle: 'bold' } },
-        '',
+        { content: isi.labelSubtotal, colSpan: 4, styles: { ...sectionBand, halign: 'right' } },
+        { content: k.subtotal, styles: { ...sectionBand, halign: 'right' } },
+        { content: '', styles: sectionBand },
       ];
       body.push(jumlah);
     }
@@ -392,13 +378,13 @@ function rincian(doc: jsPDF, d: SuratTugasData, g: GambarSurat) {
 // -------------------------------------------------------------
 // 3. Surat Permintaan Pembayaran (SPP) + SPTB (2 halaman berkop PMO UTama)
 // -------------------------------------------------------------
-function sppDanSptb(doc: jsPDF, d: SuratTugasData, g: GambarSurat) {
+function sppDanSptb(doc: jsPDF, d: SuratTugasData) {
   const { spp, sptb } = isiSpp(d);
   const lh10 = tinggiBaris(10.5);
   const lh12 = tinggiBaris(12);
 
   // --- Halaman 1: SPP ---
-  let y = judulSurat(doc, spp.judul, spp.nomor, kop(doc, g) + 9) + 7;
+  let y = judulSurat(doc, spp.judul, spp.nomor, LETTER_HEADER_END + 9) + 7;
   huruf(doc, 10.5);
   for (const b of spp.kepada) {
     doc.text(b, KIRI, y);
@@ -487,7 +473,7 @@ function sppDanSptb(doc: jsPDF, d: SuratTugasData, g: GambarSurat) {
 
   // --- Halaman 2: SPTB ---
   doc.addPage();
-  y = judulSurat(doc, sptb.judul, sptb.nomor, kop(doc, g) + 10) + 9;
+  y = judulSurat(doc, sptb.judul, sptb.nomor, LETTER_HEADER_END + 10) + 9;
   huruf(doc, 11);
   const lh11 = tinggiBaris(11);
   for (const [label, nilai] of sptb.meta) {
@@ -531,13 +517,10 @@ export function susunSuratTugas(d: SuratTugasData, g: GambarSurat, bagian: Bagia
   doc.setProperties({ title: namaBerkas(data.docNumber, urut), subject: 'Dokumen resmi perjalanan dinas PMO UTama', author: 'PMO UTama', creator: 'Sistem Keuangan PMO UTama' });
   urut.forEach((b, i) => {
     if (i > 0) doc.addPage();
-    if (b === 'SURAT_TUGAS') suratTugas(doc, data, g);
-    else if (b === 'SPP') sppDanSptb(doc, data, g);
-    else rincian(doc, data, g);
+    if (b === 'SURAT_TUGAS') suratTugas(doc, data);
+    else if (b === 'SPP') sppDanSptb(doc, data);
+    else rincian(doc, data);
   });
-  for (let i = 1; i <= doc.getNumberOfPages(); i++) {
-    doc.setPage(i);
-    kaki(doc, g);
-  }
+  applyLetterhead(doc, g);
   return doc;
 }

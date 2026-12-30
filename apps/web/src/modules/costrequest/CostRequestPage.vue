@@ -67,6 +67,7 @@ interface DraukOption {
   budgetId: string;
   docNumber: string;
   fiscalYear: number;
+  pagu: number;
   funds: Funds;
   lines: { id: string; description: string; subActivity: string | null; pagu: number; available: number }[];
 }
@@ -119,6 +120,7 @@ const COST_TYPES = [
 ];
 
 const auth = useAuthStore();
+const route = useRoute();
 const canCreate = computed(() => auth.hasPermission('costrequest:create'));
 const isApprover = computed(() => auth.hasPermission('costrequest:approve'));
 
@@ -260,7 +262,7 @@ async function removeRequest() {
 const formOpen = ref(false);
 const formError = ref('');
 const editingId = ref<string | null>(null);
-const options = ref<{ units: { id: string; code: string; name: string }[]; businessUnitId: string | null; drauks: DraukOption[] }>({
+const options = ref<{ units: { id: string; code: string; name: string }[]; businessUnitId: string | null; defaultYear?: number; drauks: DraukOption[] }>({
   units: [],
   businessUnitId: null,
   drauks: [],
@@ -271,11 +273,13 @@ const special = ref({ enabled: false, reason: '', sources: {} as Record<string, 
 
 const emptyItem = (): Item => ({ budgetLineId: '', name: '', costType: 'VARIABLE', quantity: 1, unit: '', unitPrice: 0, note: '' });
 const drauk = computed(() => options.value.drauks.find((d) => d.budgetId === form.value.budgetId) ?? null);
-/**
- * DRAUK tidak dipilih pengaju. Tiap unit punya satu DRAUK per tahun anggaran, jadi DRAUK diambil dari tahun
- * tanggal dibutuhkan (atau tahun berjalan kalau tanggal belum diisi). Keputusan Syah, 17 Des 2026.
- */
-const draukYear = computed(() => (form.value.neededDate ? Number(form.value.neededDate.slice(0, 4)) : new Date().getFullYear()));
+// Sebelum tanggal diisi, tampilkan tahun yang dibuka di ringkasan atau tahun aktif unit.
+const activeYears = computed(() => [...new Set(options.value.drauks.map((d) => d.fiscalYear))]);
+const draukYear = computed(() => {
+  if (form.value.neededDate) return Number(form.value.neededDate.slice(0, 4));
+  const requested = Number(route.query.year);
+  return activeYears.value.includes(requested) ? requested : options.value.defaultYear ?? new Date().getFullYear();
+});
 function pickDrauk() {
   const match = options.value.drauks.find((d) => d.fiscalYear === draukYear.value);
   const next = match?.budgetId ?? '';
@@ -319,7 +323,7 @@ const shiftsCovered = computed(() => {
   return [...need].every(([src, amt]) => amt <= (lineById(src)?.available ?? 0));
 });
 const lineOver = computed(() => (shiftsCovered.value ? [] : overLines.value.map((o) => o.description)));
-const overBudget = computed(() => availableAfter.value < 0 || lineOver.value.length > 0);
+const overBudget = computed(() => !!drauk.value && (availableAfter.value < 0 || lineOver.value.length > 0));
 /** Semua item Fixed Cost: dari Manajer Unit langsung ke Bendahara, sama dengan isFixedCost di API (flow.ts). */
 const formFixed = computed(() => form.value.items.length > 0 && form.value.items.every((i) => i.costType === 'FIXED'));
 
@@ -416,7 +420,6 @@ async function saveForm(submit: boolean) {
 }
 
 // FIN-55: tautan dari Antrean Tugas membuka detail pengajuan langsung (?buka=<id>).
-const route = useRoute();
 // Antrean Tugas membuka halaman ini dengan ?buka=<id>: baris dokumennya ditandai di daftar.
 const { sorotId, tandai, tampilkan } = useSorot();
 const tampilkanSorot = () =>
@@ -436,10 +439,13 @@ onMounted(async () => {
     <div class="pg-top">
       <div>
         <h1 class="pg-title">Pengajuan Biaya</h1>
-        <p class="pg-subtitle">
-          Unit mengajukan kebutuhan biaya dari pos DRAUK. Setelah disetujui Manajer Unit, pengajuan diproses Purchasing, diperiksa Cost Control,
-          disetujui Manajer Keuangan, disahkan GM PMO, lalu dibeli dan dicatat Bendahara. Pengajuan yang semua itemnya Fixed Cost langsung ke Bendahara setelah disetujui Manajer Unit.
-        </p>
+        <p class="pg-subtitle">Ajukan biaya dari pos DRAUK dan pantau prosesnya sampai dibayar.</p>
+        <details class="approval-help">
+          <summary>Alur persetujuan</summary>
+          <p>Setelah Manajer Unit menyetujui, Purchasing memproses pengajuan dan Cost Control memeriksanya.
+            Manajer Keuangan memberi persetujuan, GM PMO mengesahkan, lalu Bendahara mencatat pembayaran.</p>
+          <p>Jika semua item berupa biaya tetap (Fixed Cost), pengajuan langsung ke Bendahara setelah Manajer Unit menyetujui.</p>
+        </details>
       </div>
       <button v-if="canCreate" type="button" class="pill-btn-navy" @click="openForm()">+ Buat Pengajuan</button>
     </div>
@@ -499,6 +505,7 @@ onMounted(async () => {
           :key="f.key"
           type="button"
           class="filter-pill"
+          :aria-pressed="statusFilter === f.key"
           :class="{ active: statusFilter === f.key }"
           @click="statusFilter = f.key"
         >
@@ -703,8 +710,20 @@ onMounted(async () => {
               </div>
             </div>
           </div>
-          <p v-if="form.businessUnitId && !drauk" class="note-box info">
-            Unit ini belum punya DRAUK tahun {{ draukYear }}. Minta Bendahara mengimpor DRAUK unit di menu Anggaran.
+          <p v-if="form.businessUnitId && !drauk" class="note-box info" role="status">
+            Belum ada DRAUK aktif untuk tahun {{ draukYear }}.
+            <template v-if="activeYears.length">Tahun yang tersedia untuk unit ini adalah {{ activeYears.join(', ') }}. Periksa tanggal kebutuhan.</template>
+            <template v-else>Hubungi Bendahara untuk memeriksa anggaran unit.</template>
+          </p>
+          <div v-else-if="drauk" class="funds-row" aria-live="polite">
+            <div><span class="cell-sub">Pagu DRAUK {{ draukYear }}</span><strong>{{ formatRupiah(drauk.pagu) }}</strong></div>
+            <div><span class="cell-sub">Dana diterima</span><strong>{{ formatRupiah(drauk.funds.released) }}</strong></div>
+            <div><span class="cell-sub">Terpakai</span><strong>{{ formatRupiah(drauk.funds.used) }}</strong></div>
+            <div><span class="cell-sub">Dipesan</span><strong>{{ formatRupiah(drauk.funds.reserved) }}</strong></div>
+            <div><span class="cell-sub">Dana tersedia</span><strong>{{ formatRupiah(drauk.funds.available) }}</strong></div>
+          </div>
+          <p v-if="drauk && !drauk.funds.released" class="note-box info">
+            Pagu sudah tercatat, tetapi belum ada alokasi yang diterima unit. Periksa alokasi bersama Manajer Unit dan Bendahara.
           </p>
         </section>
 
@@ -796,7 +815,6 @@ onMounted(async () => {
         </section>
 
         <div v-if="drauk" class="funds-row" :class="{ over: overBudget }">
-          <div><span class="cell-sub">Dana unit tersedia</span><strong>{{ formatRupiah(drauk.funds.available) }}</strong></div>
           <div v-if="usedByLine.size"><span class="cell-sub">Sisa pagu kegiatan</span><strong>{{ formatRupiah(chosenLinesAvailable) }}</strong></div>
           <div><span class="cell-sub">Total pengajuan</span><strong>{{ formatRupiah(formTotal) }}</strong></div>
           <div><span class="cell-sub">Sisa dana unit setelah ini</span><strong>{{ formatRupiah(availableAfter) }}</strong></div>
@@ -809,7 +827,7 @@ onMounted(async () => {
 
         <div class="modal-footer">
           <button type="button" class="pill-btn-soft" :disabled="busy" @click="formOpen = false">Batal</button>
-          <button type="button" class="pill-btn-soft" :disabled="busy || !drauk" @click="saveForm(false)">Simpan Draft</button>
+          <button type="button" class="pill-btn-soft" :disabled="busy || !drauk || !form.neededDate" @click="saveForm(false)">Simpan Draft</button>
           <button type="submit" class="pill-btn-navy" :disabled="busy || !drauk || formTotal <= 0">
             {{ busy ? 'Menyimpan...' : 'Simpan dan Ajukan' }}
           </button>
@@ -826,7 +844,7 @@ onMounted(async () => {
 .pg-top > div:first-child { flex: 1; min-width: 240px; }
 .pg-title { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; color: #111827; letter-spacing: -0.025em; }
 .pg-subtitle { margin: 2px 0 0; font-size: 14px; color: #6b7280; line-height: 1.45; max-width: 700px; }
-.pg-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
+.pg-card { min-width:0; overflow-x:auto; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
 .pg-empty { padding: 28px; text-align: center; font-size: 13.5px; color: #6b7280; }
 
 .filter-pills { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -940,4 +958,23 @@ onMounted(async () => {
   .pg-grid.cols-3, .pg-grid.cols-2, .item-grid { grid-template-columns: 1fr; }
   .stage-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .c-1, .c-2, .c-4, .c-6 { grid-column: auto; }
-}</style>
+}
+.approval-help { margin-top:6px; font-size:13px; color:#52667c; max-width:66ch }
+.approval-help summary { cursor:pointer; font-weight:550; color:#184d83; width:fit-content }
+.approval-help p { margin:8px 0; line-height:1.55 }
+@media (max-width:860px), (min-width:1025px) and (max-width:1170px) {
+  .pg-card { padding:16px 14px }
+  .pg-card .dx-list-head { flex-wrap:wrap; gap:6px }
+  .pg-card .filter-pills { display:flex; overflow-x:auto; flex-wrap:nowrap; padding:3px; gap:6px }
+  .pg-card .filter-pill { flex:none; height:39px }
+  .pg-card .clean-table,.pg-card tbody { display:block }
+  .pg-card thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+  .pg-card .clickable { display:grid; grid-template-columns:1fr auto; align-items:center; gap:9px; border-top:1px solid #dce3e9; padding:16px 0 }
+  .pg-card .clickable td { border:0; padding:0; min-width:0; overflow-wrap:anywhere; grid-column:1/-1 }
+  .pg-card .clickable td:nth-child(2) { color:#51657c; font-size:12px }
+  .pg-card .clickable .col-num { text-align:left; font-weight:600; font-size:16px }
+  .pg-card .clickable td:nth-child(5) { grid-column:1 }
+  .pg-card .clickable td.col-act { grid-column:2 }
+  .pg-card .tag { white-space:normal; line-height:1.4; height:auto; padding:5px 8px }
+}
+</style>

@@ -1,10 +1,11 @@
 /* Shared interactive workspace. Keep print templates and bank artwork independent. */
 @media screen {
   #main-content:not(.no-pad) {
-    --finance-ink: #122f50;
+    --finance-ink: #142f4b;
     --finance-muted: #51657c;
-    --finance-line: #d9e3ee;
+    --finance-line: #dce3e9;
     --finance-action: #104f94;
+    --finance-feature: linear-gradient(100deg, #153b61 35%, #153b614d), #153b61 url('./engraving.svg') right -72px center / auto 108% no-repeat;
     font-variant-numeric: tabular-nums;
   }
 
@@ -16,10 +17,9 @@
     justify-content: space-between;
     gap: 14px;
     min-width: 0;
-    padding: 18px 20px;
-    border: 1px solid #d4e3f3;
-    border-radius: 16px;
-    background: linear-gradient(108deg, #f8fbff 0%, #edf5ff 75%, #e2efff);
+    padding: 0 0 4px;
+    border: none;
+    background: transparent;
   }
   #main-content :is(.rev-top-bar, .recon-top-bar, .overview-header, .rp-top, .at-top,
     .bg-top-bar, .pg-top, .lp-head, .rekon-head, .master-top-bar) > :first-child {
@@ -30,10 +30,10 @@
     .lp-title,.overview-header h1,.rekon-head h1,.master-top-bar h1,.sl-page h1) {
     margin: 0;
     color: var(--finance-ink);
-    font-size: clamp(20px, 1.65vw, 25px);
+    font-size: clamp(23px, 2vw, 30px);
     line-height: 1.24;
     letter-spacing: -.035em;
-    font-weight: 680;
+    font-weight: 640;
   }
   #main-content :is(.recon-subtitle,.rev-subtitle,.rp-subtitle,.bg-subtitle,
     .overview-header .page-subtitle,.lp-subtitle,.pg-subtitle,.at-subtitle,.rekon-head p) {
@@ -70,22 +70,22 @@
     --metric-text: var(--finance-ink);
     --metric-label: var(--finance-muted);
     min-width: 0;
-    min-height: 126px;
+    min-height: 132px;
     height: auto;
     padding: 16px 18px;
     background: white;
     color: var(--metric-text);
     border: 1px solid var(--finance-line);
-    border-radius: 14px;
+    border-radius: 13px;
     box-shadow: 0 2px 4px #17355505;
   }
   #main-content .kpi-metric-row .kpi-grad-navy {
-    --metric: #f3f8ff;
+    --metric: #ffdc78;
     --tint: #ffffff17;
     --metric-text: white;
     --metric-label: #daeaff;
-    background: linear-gradient(115deg,#102d50,#124b84);
-    border-color: #153e69;
+    background: var(--finance-feature);
+    border-color: #153b61;
   }
   #main-content .kpi-metric-row .kpi-grad-emerald { --metric: #08735b; --tint: #def6ef; }
   #main-content .kpi-metric-row .kpi-grad-amber { --metric: #985300; --tint: #fff1d8; }
@@ -102,8 +102,9 @@
     border-radius: 9px;
   }
   #main-content .dropx-kpi-card .kpi-value {
+    font-size:clamp(19px,1.65vw,26px);
     color: var(--metric-text);
-    font-weight: 680;
+    font-weight: 640;
     overflow-wrap: anywhere;
     white-space: normal;
     line-height: 1.3;
@@ -111,15 +112,66 @@
   }
   #main-content .dropx-kpi-card .kpi-foot { color: var(--metric-label); font-size: 12px; line-height: 1.45; }
   #main-content .dropx-kpi-card .kpi-foot strong { color: var(--metric-text); }
+  #main-content :is(.pd-title,.sd-title) h1 { color:var(--finance-ink); font-weight:640; font-size:clamp(23px,2vw,30px); letter-spacing:-.035em; line-height:1.25 }
+  #main-content .dx-progress-fill.tone-ok { background:#318378 }
+  #main-content .dx-progress-note { color:#56677b }
   #main-content .empty-recon-inner > i { color: var(--finance-action); font-size: 25px; padding: 14px; background: #edf5ff; border-radius: 16px; }
   #main-content .empty-recon-inner p { overflow-wrap: anywhere; }
   #main-content :is(.table-wrap,.rp-table-wrap,.dx-table-wrap) { max-width: 100%; overflow-x: auto; }
   #main-content :is(.table-wrap,.rp-table-wrap,.dx-table-wrap) thead th {
     background-color: #f4f7fb; color: #435970; font-size: 12px; font-weight: 600;
   }
+  #main-content :is(.kpi-metric-row, .pd .kpis, .sd-kpis) {
+    display:grid;
+    gap:14px;
+    grid-template-columns:repeat(auto-fit,minmax(min(214px,100%),1fr));
+  }
+  /* Keep four metrics in pairs, even at the breakpoint where the sidebar appears. */
+  @media (max-width:950px), (min-width:1025px) and (max-width:1220px) {
+    #main-content :is(.kpi-metric-row, .pd .kpis, .sd-kpis):has(> :nth-child(4):last-child) {
+      grid-template-columns:repeat(2,minmax(0,1fr));
+    }
+  }
+  #main-content :is(.pd .kpis,.sd-kpis) .kpi {
+    border:1px solid var(--finance-line); border-radius:13px; background:white;
+    color:var(--finance-ink); box-shadow:0 2px 4px #17355505;
+    min-width:0; display:flex; flex-direction:column; gap:6px;
+    padding:18px; position:relative; overflow-wrap:anywhere;
+  }
+  #main-content :is(.pd .kpis,.sd-kpis) .kpi.grad-navy {
+    background:var(--finance-feature); color:white; border-color:#153b61;
+  }
+  #main-content :is(.pd .kpis,.sd-kpis) .k-ico {
+    position:absolute; top:14px; right:14px; width:30px; height:30px;
+    display:grid; place-items:center; border-radius:9px; color:#295581; background:#ecf3fa;
+  }
+  #main-content .kpi.grad-navy .k-ico { color:#ffdc78; background:#ffffff16 }
+  #main-content .kpi.grad-red .k-ico { color:#a64043; background:#fff2f1 }
+  #main-content .kpi.grad-amber .k-ico { color:#90561e; background:#fff5e3 }
+  #main-content .kpi.grad-green .k-ico { color:#157162; background:#e6f6f1 }
+  #main-content :is(.pd,.sd) .k-lbl { padding-right:30px; min-height:23px; font-size:13px; font-weight:540 }
+  #main-content :is(.pd,.sd) .kpi strong { font-size:24px; font-weight:640; letter-spacing:-.035em }
+  #main-content :is(.pd,.sd) .k-sub { font-size:12px; line-height:1.45; color:var(--finance-muted) }
+  #main-content :is(.pd,.sd) .grad-navy .k-sub { color:#e1ebf5 }
+
+  #main-content :is(.dx-card,.poital-card,.rp-card,.pd .card,.sd-panel,.report-view .tasks) {
+    border:1px solid var(--finance-line); border-radius:14px; box-shadow:0 2px 4px #17355505;
+  }
+  #main-content :is(.dx-card-title,.pd .card h2,.rp-card-head h2,.sd-panel-head h2) {
+    color:var(--finance-ink); font-weight:620; font-size:16px; letter-spacing:-.025em;
+  }
+  #main-content :is(.dx-table,.clean-table,.rp-table,.erp-table,.sd-table,.report-view table) thead th {
+    background:#f1f4f7; color:#46596d; font-size:12px; font-weight:580;
+  }
+  #main-content :is(.dx-table,.clean-table,.rp-table,.erp-table,.sd-table) tbody tr:hover > td { background-color:#f4f8fb; }
+  #main-content :is(.rp-table,.clean-table,.dx-table) tbody td { border-color:#e9edf1; }
+  #main-content :is(input[type=month],.rp-year,.pill-month-input) {
+    border:1px solid #d4dde6; color:var(--finance-ink); font-size:13px;
+    background-color:white; min-height:39px; border-radius:9px; max-width:100%;
+  }
   @media (max-width: 700px) {
     #main-content :is(.rev-top-bar,.recon-top-bar,.overview-header,.rp-top,.at-top,.bg-top-bar,
-      .pg-top,.lp-head,.rekon-head,.master-top-bar) { padding: 15px; gap: 12px; }
+      .pg-top,.lp-head,.rekon-head,.master-top-bar) { padding: 0 0 2px; gap: 12px; }
     #main-content :is(.rev-top-actions,.recon-top-actions,.bg-top-actions,.overview-header .header-actions,
       .master-top-actions,.empty-recon-actions) {
       display: grid;
@@ -132,6 +184,25 @@
       min-width: 0; width: 100%; justify-content: center; min-height: 42px; white-space: normal; height: auto;
     }
     #main-content .kpi-metric-row .dropx-kpi-card { padding: 13px 15px; min-height: 108px; }
+    #main-content :is(.kpi-metric-row, .pd .kpis, .sd-kpis) { gap:10px }
+    #main-content :is(.kpi-metric-row, .pd .kpis, .sd-kpis):has(> :nth-child(3):last-child) {
+      grid-template-columns:repeat(2,minmax(0,1fr));
+    }
+    #main-content .kpi-metric-row:has(> :nth-child(3):last-child) > :first-child { grid-column:1 / -1 }
+    #main-content .dropx-kpi-card .kpi-top-row { gap:4px; min-height:20px }
+    #main-content .dropx-kpi-card .kpi-value { font-size:clamp(16px, 4.4vw, 20px); margin-top:2px; }
+    #main-content :is(.pd .kpis,.sd-kpis) .kpi { padding:14px }
+    #main-content :is(.pd,.sd) .k-lbl { padding:0; min-height:auto }
+    #main-content :is(.pd,.sd) .kpi strong { font-size:20px }
+    #main-content :is(.kpi-metric-row .kpi-icon-box,.pd .kpis .k-ico,.sd .sd-kpis .k-ico) { display:none }
     #main-content .empty-recon-card { padding: 26px 14px; }
+  }
+  @media (max-width:459px) {
+    #main-content .kpi-metric-row .dropx-kpi-card { padding:12px; gap:4px }
+    #main-content .kpi-metric-row :is(.kpi-label,.kpi-foot) { font-size:11.75px; margin:0 }
+  }
+  @media (max-width:374px) {
+    #main-content .kpi-metric-row:has(> :nth-child(n+2):last-child) { grid-template-columns:1fr }
+    #main-content .kpi-metric-row .dropx-kpi-card { min-height:0 }
   }
 }

@@ -1,0 +1,8 @@
+@media screen { .pmo-print-copy { display:none !important; } }
+@page { size:A4 portrait; margin:0; }
+@media print {
+  html, body { margin:0 !important; padding:0 !important; height:auto !important; overflow:visible !important; background:white !important; }
+  body > :not(.pmo-print-copy) { display:none !important; }
+  .pmo-print-copy { print-color-adjust:exact; -webkit-print-color-adjust:exact; }
+  .pmo-print-copy .pmo-sheet + .pmo-sheet { break-before:page; }
+}

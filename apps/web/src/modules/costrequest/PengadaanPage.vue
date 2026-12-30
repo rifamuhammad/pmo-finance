@@ -10,7 +10,7 @@ import { useSorot } from '../../composables/useSorot';
 import { ref, computed, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
-import { formatRupiah, formatDateTime } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact, formatDateTime } from '../../utils/format';
 import Drawer from 'primevue/drawer';
 import AlertBanner from '../../components/AlertBanner.vue';
 import SimilarRequestsNote from './SimilarRequestsNote.vue';
@@ -430,7 +430,7 @@ onMounted(async () => {
           <span class="kpi-label">Menunggu Purchasing</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-shopping-cart"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.purchasing.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.purchasing.amount)">{{ formatRupiahCompact(kpi.purchasing.amount) }}</div>
         <span class="kpi-foot">{{ kpi.purchasing.count }} pengajuan</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
@@ -438,7 +438,7 @@ onMounted(async () => {
           <span class="kpi-label">Dalam Persetujuan</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-verified"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.approval.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.approval.amount)">{{ formatRupiahCompact(kpi.approval.amount) }}</div>
         <span class="kpi-foot">{{ kpi.approval.count }} di Cost Control, Keuangan, GM</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-amber">
@@ -446,7 +446,7 @@ onMounted(async () => {
           <span class="kpi-label">Disahkan, Menunggu Bendahara</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-lock"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.bendahara.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.bendahara.amount)">{{ formatRupiahCompact(kpi.bendahara.amount) }}</div>
         <span class="kpi-foot">{{ kpi.bendahara.count }} jadi komitmen DRAUK</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-emerald">
@@ -454,7 +454,7 @@ onMounted(async () => {
           <span class="kpi-label">Selesai Dibeli</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-check-circle"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.done.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.done.amount)">{{ formatRupiahCompact(kpi.done.amount) }}</div>
         <span class="kpi-foot">{{ kpi.done.count }} pengajuan</span>
       </article>
     </section>

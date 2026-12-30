@@ -9,7 +9,7 @@ import { useLedgerFilters } from './filters';
 import { ref, computed, onMounted, watch } from 'vue';
 import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
-import { formatRupiah } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact } from '../../utils/format';
 import AlertBanner from '../../components/AlertBanner.vue';
 import StepHint from './StepHint.vue';
 import { buildStatements, formatAccounting, type Statement } from './statements';
@@ -104,7 +104,7 @@ function slug(s: string) {
   return s.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
-function exportPdf(all: boolean) {
+async function exportPdf(all: boolean) {
   if (!statements.value.length) return;
   exporting.value = true;
   try {
@@ -112,7 +112,7 @@ function exportPdf(all: boolean) {
     const period = periods.value.find((p) => p.id === periodId.value)?.code ?? 'Semua-Periode';
     const unit = unitId.value ? units.value.find((u) => u.id === unitId.value)?.code ?? 'Unit' : 'Konsolidasi';
     const name = all ? 'Laporan-Keuangan' : slug(list[0].title);
-    downloadStatementsPdf(list, { unitLabel: unitLabel.value, periodLabel: periodLabel.value, printedBy: auth.user?.fullName ?? 'Pengguna', draft: isDraft.value }, `${name}-${slug(unit)}-${slug(period)}.pdf`);
+    await downloadStatementsPdf(list, { unitLabel: unitLabel.value, periodLabel: periodLabel.value, printedBy: auth.user?.fullName ?? 'Pengguna', draft: isDraft.value }, `${name}-${slug(unit)}-${slug(period)}.pdf`);
   } catch {
     errorMsg.value = 'Gagal membuat PDF. Coba lagi.';
   } finally {
@@ -165,7 +165,7 @@ onMounted(async () => {
           <span class="kpi-label">Jumlah Aset</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></span>
         </div>
-        <strong class="kpi-value">{{ formatRupiah(kpi.assets) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(kpi.assets)">{{ formatRupiahCompact(kpi.assets) }}</strong>
         <span class="kpi-foot">Kas dan bank {{ formatRupiah(kpi.cash) }}</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-amber">
@@ -173,7 +173,7 @@ onMounted(async () => {
           <span class="kpi-label">Jumlah Liabilitas</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></span>
         </div>
-        <strong class="kpi-value">{{ formatRupiah(kpi.liabilities) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(kpi.liabilities)">{{ formatRupiahCompact(kpi.liabilities) }}</strong>
         <span class="kpi-foot">Termasuk utang pajak dan vendor</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-emerald">
@@ -181,7 +181,7 @@ onMounted(async () => {
           <span class="kpi-label">Aset Neto</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M18 10v11"/></svg></span>
         </div>
-        <strong class="kpi-value">{{ formatRupiah(kpi.netAssets) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(kpi.netAssets)">{{ formatRupiahCompact(kpi.netAssets) }}</strong>
         <span class="kpi-foot">{{ kpi.balanced ? 'Neraca seimbang' : 'Neraca belum seimbang' }}</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
@@ -189,7 +189,7 @@ onMounted(async () => {
           <span class="kpi-label">Surplus (Defisit)</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg></span>
         </div>
-        <strong class="kpi-value">{{ formatRupiah(kpi.surplus) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(kpi.surplus)">{{ formatRupiahCompact(kpi.surplus) }}</strong>
         <span class="kpi-foot">Pendapatan {{ formatRupiah(kpi.revenue) }} · Beban {{ formatRupiah(kpi.expense) }}</span>
       </article>
     </section>

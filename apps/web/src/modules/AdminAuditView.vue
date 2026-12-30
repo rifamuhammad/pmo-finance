@@ -763,20 +763,22 @@
         <div class="form-grid">
           <div class="form-field">
             <label class="form-label" for="edit-usr-role">Peran (Role)</label>
-            <select id="edit-usr-role" v-model="editUserForm.roleCode" class="select" required>
+            <select id="edit-usr-role" v-model="editUserForm.roleCode" @change="editUserForm.businessUnitId = ''" class="select" required>
               <option v-for="r in roles" :key="r.code" :value="r.code">{{ $unit(r) }}</option>
             </select>
           </div>
           <div class="form-field">
-            <label class="form-label" for="edit-usr-unit">Cakupan Unit Bisnis</label>
-            <select id="edit-usr-unit" v-model="editUserForm.businessUnitId" class="select">
-              <option value="">Semua Unit (Pusat / Konsolidasi)</option>
+            <label class="form-label" for="edit-usr-unit">Unit penugasan</label>
+            <select id="edit-usr-unit" :disabled="!['STAFF_UNIT', 'UNIT_MANAGER'].includes(editUserForm.roleCode)" :required="['STAFF_UNIT', 'UNIT_MANAGER'].includes(editUserForm.roleCode)" v-model="editUserForm.businessUnitId" class="select">
+              <option value="">{{ ['STAFF_UNIT', 'UNIT_MANAGER'].includes(editUserForm.roleCode) ? 'Pilih unit penugasan' : 'Pusat / Konsolidasi' }}</option>
               <option
                 v-for="u in masterUnits.filter((x) => x.isActive !== false || x.id === editUserForm.businessUnitId)"
                 :key="u.id"
                 :value="u.id"
               >{{ $unit(u) }}{{ u.isActive === false ? ' (nonaktif)' : '' }}</option>
             </select>
+            <small v-if="editUserForm.roleCode === 'STAFF_UNIT'">Pilih KSU untuk sekretariat yang menyiapkan rekap honorarium. Staf unit bisnis tidak memiliki akses honorarium.</small>
+            <small v-else-if="editUserForm.roleCode === 'BENDAHARA'">Bendahara mengelola usulan dan pembayaran KSU dengan akses pusat.</small>
           </div>
         </div>
 
@@ -879,16 +881,18 @@
         <div class="form-grid">
           <div class="form-field">
             <label class="form-label" for="usr-role">Peran (Role)</label>
-            <select id="usr-role" v-model="userForm.roleCode" class="select" required>
+            <select id="usr-role" v-model="userForm.roleCode" @change="userForm.businessUnitId = ''" class="select" required>
               <option v-for="r in roles" :key="r.code" :value="r.code">{{ $unit(r) }}</option>
             </select>
           </div>
           <div class="form-field">
-            <label class="form-label" for="usr-unit">Cakupan Unit Bisnis</label>
-            <select id="usr-unit" v-model="userForm.businessUnitId" class="select">
-              <option value="">Semua Unit (Pusat / Konsolidasi)</option>
+            <label class="form-label" for="usr-unit">Unit penugasan</label>
+            <select id="usr-unit" :disabled="!['STAFF_UNIT', 'UNIT_MANAGER'].includes(userForm.roleCode)" :required="['STAFF_UNIT', 'UNIT_MANAGER'].includes(userForm.roleCode)" v-model="userForm.businessUnitId" class="select">
+              <option value="">{{ ['STAFF_UNIT', 'UNIT_MANAGER'].includes(userForm.roleCode) ? 'Pilih unit penugasan' : 'Pusat / Konsolidasi' }}</option>
               <option v-for="u in activeMasterUnits" :key="u.id" :value="u.id">{{ $unit(u) }}</option>
             </select>
+            <small v-if="userForm.roleCode === 'STAFF_UNIT'">Pilih KSU untuk sekretariat yang menyiapkan rekap honorarium. Staf unit bisnis tidak memiliki akses honorarium.</small>
+            <small v-else-if="userForm.roleCode === 'BENDAHARA'">Bendahara mengelola usulan dan pembayaran KSU dengan akses pusat.</small>
           </div>
         </div>
         <div class="form-field">
@@ -1396,7 +1400,7 @@ async function submitEditUser() {
     await api.put(`/master/users/${editUserForm.value.id}`, {
       fullName: editUserForm.value.fullName,
       roleCode: editUserForm.value.roleCode,
-      businessUnitId: editUserForm.value.businessUnitId || null,
+      businessUnitId: ['STAFF_UNIT', 'UNIT_MANAGER'].includes(editUserForm.value.roleCode) ? editUserForm.value.businessUnitId || null : null,
       isActive: editUserForm.value.isActive,
     });
     feedbackMsg.value = `Akun pengguna ${editUserForm.value.fullName} berhasil diperbarui.`;
@@ -1505,7 +1509,7 @@ async function submitCreateUser() {
   try {
     const res = await api.post<any>('/master/users', {
       ...userForm.value,
-      businessUnitId: userForm.value.businessUnitId || null,
+      businessUnitId: ['STAFF_UNIT', 'UNIT_MANAGER'].includes(userForm.value.roleCode) ? userForm.value.businessUnitId || null : null,
     });
     feedbackMsg.value = `Pengguna ${res.data.fullName} (${res.data.roleCode}) berhasil ditambahkan.`;
     showUserModal.value = false;

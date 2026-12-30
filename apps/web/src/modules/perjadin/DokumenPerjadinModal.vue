@@ -6,9 +6,8 @@
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import ModalDialog from '../../components/ModalDialog.vue';
-import kopUrl from '../../assets/kop-pmo-utama.png';
-import footerUrl from '../../assets/footer-pmo-utama.png';
-import { namaBerkas, type BagianSurat, type GambarSurat, type SuratTugasData } from './suratTugasIsi';
+import { loadLetterhead } from '../../utils/pmoLetterhead';
+import { namaBerkas, type BagianSurat, type SuratTugasData } from './suratTugasIsi';
 
 const props = withDefaults(
   defineProps<{
@@ -49,22 +48,8 @@ const aktif = computed(() => TAB.value.find((t) => t.key === pilihan.value) ?? T
 const bagian = computed<BagianSurat[]>(() => [pilihan.value]);
 const berkas = computed(() => (props.data ? namaBerkas(props.data.docNumber, bagian.value) : ''));
 
-// Gambar kop dan kaki cukup diambil sekali.
-let gambar: Promise<GambarSurat> | null = null;
-async function ambil(url: string) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Gambar ${url} tidak bisa dimuat.`);
-  return new Uint8Array(await res.arrayBuffer());
-}
-function gambarSurat() {
-  gambar ??= Promise.all([ambil(kopUrl), ambil(footerUrl)]).then(([kop, footer]) => ({ kop, footer }));
-  // Kalau gagal (misalnya jaringan putus), percobaan berikutnya mengambil ulang.
-  gambar.catch(() => (gambar = null));
-  return gambar;
-}
-
 async function buatPdf(d: SuratTugasData, b: BagianSurat[]) {
-  const [{ susunSuratTugas }, g] = await Promise.all([import('./suratTugasPdf'), gambarSurat()]);
+  const [{ susunSuratTugas }, g] = await Promise.all([import('./suratTugasPdf'), loadLetterhead()]);
   return susunSuratTugas(d, g, b).output('blob');
 }
 
@@ -147,7 +132,7 @@ async function unduh() {
 </script>
 
 <template>
-  <ModalDialog :open="open" title="Dokumen Perjalanan Dinas" maxWidth="1040px" @close="emit('close')">
+  <ModalDialog :open="open" title="Dokumen Perjalanan Dinas" maxWidth="1040px" preview @close="emit('close')">
     <div v-if="data" class="dok-modal">
       <p class="dok-sub">
         <strong>{{ data.docNumber }}</strong> · {{ data.kotaTujuan }} · Nomor surat {{ data.nomorSurat || 'belum diisi, ditulis tangan' }}
@@ -169,7 +154,7 @@ async function unduh() {
       </div>
 
       <div class="dok-preview">
-        <iframe v-if="pdfUrl" :key="pdfUrl" :src="pdfUrl" :title="`Pratinjau ${berkas}`" class="dok-frame"></iframe>
+        <iframe v-if="pdfUrl" :key="pdfUrl" :src="pdfUrl + '#view=Fit&pagemode=none'" :title="`Pratinjau ${berkas}`" class="dok-frame"></iframe>
         <div v-if="memuat" class="dok-state" :class="{ overlay: pdfUrl }"><i class="pi pi-spin pi-spinner"></i> Menyiapkan pratinjau...</div>
         <div v-else-if="!pdfUrl" class="dok-state"><i class="pi pi-file"></i> Pratinjau belum tersedia.</div>
       </div>
@@ -192,7 +177,7 @@ async function unduh() {
 </template>
 
 <style scoped>
-.dok-modal { display: flex; flex-direction: column; gap: 14px; }
+.dok-modal { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 8px; }
 .dok-sub { margin: 0; font-size: 13px; color: #475569; }
 .dok-sub strong { color: #034693; font-weight: 600; }
 .range-pills { display: inline-flex; flex-wrap: wrap; gap: 2px; align-self: flex-start; padding: 3px; border-radius: 8px; background: #f3f4f6; border: 1px solid #e5e7eb; }
@@ -200,14 +185,12 @@ async function unduh() {
 .range-btn .pi { font-size: 0.72rem; }
 .range-btn:hover { color: #111827; }
 .range-btn.active { background: #0b2144; color: #fff; }
-.dok-preview { position: relative; height: min(64vh, 760px); min-height: 360px; border: 1px solid #e2e8f0; border-radius: 12px; background: #f1f5f9; overflow: hidden; }
+.dok-preview { position: relative; flex: 1; min-height: 0; border: 1px solid #e2e8f0; border-radius: 12px; background: #f1f5f9; overflow: hidden; }
 .dok-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
 .dok-state { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 13px; color: #64748b; }
 .dok-state.overlay { background: rgba(241, 245, 249, 0.75); }
 .dok-error { margin: -4px 0 0; }
 .field-error { font-size: 0.74rem; line-height: 1.35; color: #dc2626; }
-/* Isi popup punya padding bawah 24px: footer ditarik ke tepi bawah supaya isian tidak kelihatan di bawahnya. */
-.modal-foot { position: sticky; bottom: -24px; z-index: 2; margin-bottom: -24px; padding-bottom: 24px; background: #fff; border-top: 1px solid #e2e8f0; padding-top: 12px; }
 .dok-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .dok-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
 .foot-note { display: inline-flex; align-items: center; gap: 6px; max-width: 440px; font-size: 0.76rem; color: #64748b; }
@@ -220,7 +203,7 @@ a.btn-drawer-action { text-decoration: none; }
 .btn-drawer-ghost:hover:not(:disabled) { background: #fff; border-color: #cbd5e1; }
 .btn-drawer-action:disabled { opacity: 0.5; cursor: not-allowed; }
 @media (max-width: 768px) {
-  .dok-preview { height: 60vh; }
+  .dok-foot .foot-note { display: none; }
   .dok-actions { margin-left: 0; }
 }
 </style>

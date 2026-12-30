@@ -2,7 +2,7 @@
 import { ref, computed, watch, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 import { apiFetch, downloadApiBlob } from '../services/api';
-import { formatRupiah } from '../utils/format';
+import { formatRupiah, formatRupiahCompact } from '../utils/format';
 import StatusBadge from '../components/StatusBadge.vue';
 import StateBanner from '../components/StateBanner.vue';
 import AlertBanner from '../components/AlertBanner.vue';
@@ -271,7 +271,7 @@ onMounted(() => {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
           </span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(recapData?.summary?.totalReceived || 0) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(recapData?.summary?.totalReceived || 0)">{{ formatRupiahCompact(recapData?.summary?.totalReceived || 0) }}</strong>
         <span class="kpi-foot">{{ recapData?.summary?.totalTransactions || 0 }} transaksi masuk Bank Mandiri</span>
       </article>
 
@@ -282,7 +282,7 @@ onMounted(() => {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
           </span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(recapData?.summary?.totalNetClean || 0) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(recapData?.summary?.totalNetClean || 0)">{{ formatRupiahCompact(recapData?.summary?.totalNetClean || 0) }}</strong>
         <span class="kpi-foot">Neto setelah pajak UT &amp; lebih bayar</span>
       </article>
 
@@ -293,7 +293,7 @@ onMounted(() => {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
           </span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(agingData?.buckets?.totalOutstanding || 0) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(agingData?.buckets?.totalOutstanding || 0)">{{ formatRupiahCompact(agingData?.buckets?.totalOutstanding || 0) }}</strong>
         <span class="kpi-foot">{{ agingData?.buckets?.openCount || 0 }} faktur belum lunas</span>
       </article>
 
@@ -449,7 +449,7 @@ onMounted(() => {
           @click="toggleAgingBucket('')"
         >
           <span class="aging-kpi-label">{{ agingKind === 'INTERNAL_UT' ? 'Total Piutang Internal' : 'Total Piutang Terbuka' }}</span>
-          <strong class="aging-kpi-value money">{{ formatRupiah(agingData?.buckets?.totalOutstanding || 0) }}</strong>
+          <strong class="aging-kpi-value money" :title="formatRupiah(agingData?.buckets?.totalOutstanding || 0)">{{ formatRupiahCompact(agingData?.buckets?.totalOutstanding || 0) }}</strong>
           <span class="aging-kpi-meta">{{ agingData?.buckets?.openCount || 0 }} faktur per {{ agingData?.asOfDate || '-' }}</span>
           <span v-if="agingKind === 'SEMUA' && agingData?.buckets?.countInternal" class="aging-kpi-meta">
             Eksternal {{ formatRupiah(agingData.buckets.totalEksternal) }} · Internal UT {{ formatRupiah(agingData.buckets.totalInternal) }}
@@ -463,7 +463,7 @@ onMounted(() => {
           @click="toggleAgingBucket('current')"
         >
           <span class="aging-kpi-label">0 - 30 Hari</span>
-          <strong class="aging-kpi-value money">{{ formatRupiah(agingData?.buckets?.current || 0) }}</strong>
+          <strong class="aging-kpi-value money" :title="formatRupiah(agingData?.buckets?.current || 0)">{{ formatRupiahCompact(agingData?.buckets?.current || 0) }}</strong>
           <span class="aging-kpi-meta">Lancar / baru jatuh tempo</span>
         </button>
 
@@ -474,7 +474,7 @@ onMounted(() => {
           @click="toggleAgingBucket('days31to60')"
         >
           <span class="aging-kpi-label">31 - 60 Hari</span>
-          <strong class="aging-kpi-value money">{{ formatRupiah(agingData?.buckets?.days31to60 || 0) }}</strong>
+          <strong class="aging-kpi-value money" :title="formatRupiah(agingData?.buckets?.days31to60 || 0)">{{ formatRupiahCompact(agingData?.buckets?.days31to60 || 0) }}</strong>
           <span class="aging-kpi-meta">Perlu penagihan ulang</span>
         </button>
 
@@ -485,7 +485,7 @@ onMounted(() => {
           @click="toggleAgingBucket('days61to90')"
         >
           <span class="aging-kpi-label">61 - 90 Hari</span>
-          <strong class="aging-kpi-value money">{{ formatRupiah(agingData?.buckets?.days61to90 || 0) }}</strong>
+          <strong class="aging-kpi-value money" :title="formatRupiah(agingData?.buckets?.days61to90 || 0)">{{ formatRupiahCompact(agingData?.buckets?.days61to90 || 0) }}</strong>
           <span class="aging-kpi-meta">Tunggakan menengah</span>
         </button>
 
@@ -496,7 +496,7 @@ onMounted(() => {
           @click="toggleAgingBucket('over90')"
         >
           <span class="aging-kpi-label">&gt; 90 Hari</span>
-          <strong class="aging-kpi-value money">{{ formatRupiah(agingData?.buckets?.over90 || 0) }}</strong>
+          <strong class="aging-kpi-value money" :title="formatRupiah(agingData?.buckets?.over90 || 0)">{{ formatRupiahCompact(agingData?.buckets?.over90 || 0) }}</strong>
           <span class="aging-kpi-meta">Prioritas eskalasi</span>
         </button>
       </section>

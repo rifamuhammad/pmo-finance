@@ -25,17 +25,17 @@ Dipakai Staf Unit, Manager Unit, Purchasing, Cost Control, Manager Keuangan, GM 
 - **Pengajuan Cost**: Unit mengajukan biaya dari pos DRAUK-nya. Biaya rutin (fixed cost) langsung disetujui Manager Unit lalu dibayar Bendahara. Pengajuan lain melewati Cost Control, Manager Keuangan, dan GM PMO.
 - **Pengadaan**: Purchasing membandingkan penawaran vendor, menerbitkan PO, dan mencatat penerimaan barang.
 - **Pembayaran**: Bendahara membayar dan mencatat pengeluaran beserta pajaknya. Pajak terkumpul di Buku Pajak.
-- **Honorarium**: Honor bulanan karyawan dihitung dari rekap absen mesin dengan aturan hitung yang bisa diatur, termasuk PPh 21 dan BPJS. Satu pengajuan per bulan untuk semua unit. HRD menyiapkan rekap absen dan bukti izin atau sakit tanpa melihat nominal gaji. Bendahara memilih pos DRAUK dan mengusulkan gaji. Manager Keuangan memverifikasi dan mengesahkan dalam satu langkah. GM PMO memberi ACC atau mengembalikan ke Bendahara untuk dikoreksi. Setelah itu Bendahara membayar dan Pajak mencatat bukti potong PPh 21. Master Karyawan bisa diisi sekaligus lewat Impor Excel: template berisi data sekarang, karyawan dikenali dari NIP, dan hasilnya diperiksa dulu sebelum disimpan.
+- **Honorarium KSU**: Honor bulanan karyawan dihitung dari rekap absen mesin dengan aturan hitung yang bisa diatur, termasuk PPh 21 dan BPJS. Satu pengajuan per bulan untuk semua unit dibebankan ke DRAUK KSU. Staf Sekretariat KSU menyiapkan rekap absen dan bukti izin atau sakit tanpa melihat nominal gaji. Bendahara memilih pos DRAUK dan mengusulkan gaji. Manager Keuangan memverifikasi dan mengesahkan dalam satu langkah. GM PMO memberi ACC atau mengembalikan ke Bendahara untuk dikoreksi. Setelah itu Bendahara membayar dan Pajak mencatat bukti potong PPh 21. Master Karyawan bisa diisi sekaligus lewat Impor Excel: template berisi data sekarang, karyawan dikenali dari NIP, dan hasilnya diperiksa dulu sebelum disimpan.
 - **Perjalanan Dinas**: Staf Unit mengisi tujuan dan peserta. Manager Unit memilih moda dan kelas, lalu menyusun rincian biaya dari SBM Peraturan Rektor UT No. 62 Tahun 2026. Pengajuan diperiksa Manager Keuangan, disahkan GM PMO, lalu dicairkan Bendahara. Sepulang perjalanan, pelaksana mengirim SPJ dan Bendahara menyelesaikannya.
 - **Rekonsiliasi Bank**: Dana Block Grant dicocokkan dengan mutasi masuk rekening BTN. Setiap akhir bulan semua mutasi dicocokkan, lalu bulan dikunci.
 - **Antrean Tugas**: Daftar pekerjaan yang menunggu tindakan setiap role.
 - **Riwayat dan Laporan**: Riwayat pengajuan dan pengeluaran, bisa diekspor.
 
-### Akuntansi (ditunda)
+### Akuntansi
 
-Daftar Jurnal, Buku Besar, Tutup Buku, dan Laporan Keuangan sudah ada di kode, tetapi untuk sementara tampil sebagai Coming Soon di halaman Pilih Modul (FIN-58). Jurnal tetap terbentuk otomatis dari transaksi Pendapatan dan Pengeluaran.
+Daftar Jurnal, Buku Besar, Tutup Buku, Paket LPJ Bulanan dan Laporan Keuangan tersedia sesuai izin pengguna. Jurnal tetap terbentuk otomatis dari transaksi Pendapatan dan Pengeluaran.
 
-## Unit bisnis
+## Unit bisnis dan sekretariat
 
 | Kode | Unit |
 | :--- | :--- |
@@ -44,6 +44,12 @@ Daftar Jurnal, Buku Besar, Tutup Buku, dan Laporan Keuangan sudah ada di kode, t
 | `BU-ITS` | Divisi IT Solution |
 | `BU-TCI` | Divisi TCI (Training, Certification and Innovation) |
 | `KSU` | Keuangan Sekretariat Umum |
+
+## Penugasan Honorarium KSU
+
+KSU adalah pusat administrasi, terpisah dari MICE, Klinik, ITS dan TCI. Di Manajemen Akses, pilih Staf Unit dan penugasan KSU untuk sekretariat. Manajer KSU hanya meninjau rekap tanpa nominal. Staf dan manajer unit bisnis serta Purchasing tidak mengakses Honorarium maupun master karyawan. Penugasan karyawan tetap mengikuti unit asalnya.
+
+Bendahara memakai peran pusat untuk usulan dan pembayaran. Manajer Keuangan memverifikasi dan mengatur master serta aturan hitung. GM mengesahkan, Pajak mencatat bukti, Akuntansi dan Auditor meninjau dokumen. Super Admin mempertahankan akses administratif. Master Karyawan PMO hanya tampil untuk sekretariat dan manajer KSU, Bendahara, Manajer Keuangan serta Super Admin.
 
 ## Role
 

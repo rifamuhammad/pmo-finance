@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, fromCents, toNumber } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
-import { pushNotification, formatIdrCompact, compactParts, shortActorName } from '../../shared/notifications.js';
+import { pushNotification, resolveEntityNotifications, formatIdrCompact, compactParts, shortActorName } from '../../shared/notifications.js';
 import { AppError, requirePermission } from '../../middleware/auth.js';
 import { STATUS as BG_STATUS } from '../blockgrant/shared.js';
 import { draukForYear } from './drauk.js';
@@ -340,6 +340,11 @@ blockGrantAllocationRouter.post('/', requirePermission('allocation:create'), asy
         results.push({ unitId: p.u.d.businessUnitId, unitCode: p.u.d.businessUnit.code, budgetId: p.u.d.id, amountCents: p.amountCents, changed: true });
       }
 
+      await tx.notification.updateMany({
+        where: { entityType: 'BlockGrant', entityId: bg.id, roleCode: 'BENDAHARA', category: 'REVISION_REQUIRED', isRead: false },
+        data: { isRead: true },
+      });
+
       for (const r of results) {
         if (r.amountCents === 0n) continue;
         const managers = await tx.user.findMany({
@@ -419,10 +424,7 @@ for (const kind of ['accept', 'return'] as const) {
           },
           tx as any
         );
-        await tx.notification.updateMany({
-          where: { entityType: 'Budget', entityId: alloc.budgetId, userId: user.userId, category: 'APPROVAL_REQUIRED', isRead: false },
-          data: { isRead: true },
-        });
+        await resolveEntityNotifications(tx, 'Budget', alloc.budgetId);
         if (kind === 'return') {
           await pushNotification(tx, {
             roleCode: 'BENDAHARA',

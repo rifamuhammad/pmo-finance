@@ -1,3 +1,4 @@
+import { styleReportHeader } from '../../shared/reportTable.js';
 import { Router, type Request } from 'express';
 import ExcelJS from 'exceljs';
 import type { Prisma } from '@prisma/client';
@@ -161,12 +162,7 @@ expenseReportRouter.get('/export', requirePermission('expense:export'), async (r
     wb.creator = 'PMO Finance';
     const rupiah = '#,##0';
     const head = (ws: ExcelJS.Worksheet) => {
-      ws.getRow(1).font = { bold: true };
-      ws.getRow(1).fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FFE8EEF7' },
-      };
+      styleReportHeader(ws.getRow(1));
       ws.views = [{ state: 'frozen', ySplit: 1 }];
     };
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import PmoPaper from './PmoPaper.vue';
 import ModalDialog from './ModalDialog.vue';
 import { apiFetch } from '../services/api';
 import { formatRupiah, formatDate } from '../utils/format';
@@ -178,49 +179,45 @@ const approvalTimestampLabel = computed(() => {
   }
 });
 
+const paper = ref<InstanceType<typeof PmoPaper>>();
 function printDocument() {
   if (!isApprovedToPrint.value) return;
-  window.print();
+  void paper.value?.print();
 }
 </script>
 
 <template>
-  <ModalDialog :open="open" :title="modalTitle" maxWidth="860px" @close="emit('close')">
+  <ModalDialog :open="open" :title="modalTitle" maxWidth="980px" preview @close="emit('close')">
     <div v-if="data" class="print-sheet-shell">
-      <div class="print-toolbar no-print">
-        <span class="print-hint">Pejabat penandatangan dan rekening tujuan otomatis ditarik dari Master Data</span>
-        <div class="print-actions">
-          <input
-            v-if="mode === 'SURAT_PAJAK'"
-            v-model="signConfig.suratNomor"
-            type="text"
-            class="se-input"
-            :placeholder="`No. Surat (cth: 732/${signConfig.letterPrefix || 'UN31.PMO/KU'}/2026)`"
-          />
-          <button type="button" class="btn-soft" @click="emit('close')">Tutup</button>
-          <button
-            type="button"
-            class="btn-navy"
-            :disabled="!isApprovedToPrint"
-            :title="isApprovedToPrint ? 'Cetak atau Simpan PDF' : 'Dokumen belum disetujui Bendahara'"
-            @click="printDocument"
-          >
-            {{ isApprovedToPrint ? 'Cetak / Simpan PDF' : 'Terkunci (Belum Disetujui)' }}
-          </button>
-        </div>
-      </div>
-
       <div v-if="!isApprovedToPrint" class="approval-lock-banner no-print">
         <strong>Cetak Terkunci:</strong> Dokumen ini belum mendapat persetujuan (Approval) dari Bendahara sehingga tidak dapat dicetak atau diterbitkan resmi.
       </div>
 
+      <PmoPaper ref="paper" :key="mode">
+        <template #actions>
+          <div class="print-actions">
+            <input
+              v-if="mode === 'SURAT_PAJAK'"
+              v-model="signConfig.suratNomor"
+              type="text"
+              class="se-input"
+              aria-label="Nomor surat"
+              :placeholder="`No. Surat (cth: 732/${signConfig.letterPrefix || 'UN31.PMO/KU'}/2026)`"
+            />
+            <button
+              type="button"
+              class="btn-navy"
+              :disabled="!isApprovedToPrint"
+              :title="isApprovedToPrint ? 'Cetak atau Simpan PDF' : 'Dokumen belum disetujui Bendahara'"
+              @click="printDocument"
+            >
+              {{ isApprovedToPrint ? 'Cetak / Simpan PDF' : 'Terkunci (Belum Disetujui)' }}
+            </button>
+          </div>
+        </template>
       <!-- ==================== 1. INVOICE KU-003 ==================== -->
       <article v-if="mode === 'INVOICE'" class="paper-doc">
         <div class="paper-kop">
-          <div>
-            <div class="kop-org">PMO UTAMA · UNIVERSITAS TERBUKA</div>
-            <div class="kop-sub">Jl. Cabe Raya, Pondok Cabe, Pamulang, Tangerang Selatan 15437</div>
-          </div>
           <span class="kop-code">KU-003</span>
         </div>
 
@@ -369,10 +366,6 @@ function printDocument() {
       <!-- ==================== 2. KUITANSI KU-001 (PELUNASAN & UANG MUKA) ==================== -->
       <article v-else-if="mode === 'KUITANSI'" class="paper-doc">
         <div class="paper-kop">
-          <div>
-            <div class="kop-org">PMO UTAMA · UNIVERSITAS TERBUKA</div>
-            <div class="kop-sub">Jl. Cabe Raya, Pondok Cabe, Pamulang, Tangerang Selatan 15437</div>
-          </div>
           <span class="kop-code">KU-001</span>
         </div>
 
@@ -486,10 +479,7 @@ function printDocument() {
       <!-- ==================== 3. TANDA TERIMA KU-002 (2 BLOK TANDA TANGAN) ==================== -->
       <article v-else-if="mode === 'TANDA_TERIMA'" class="paper-doc">
         <div class="paper-kop">
-          <div>
-            <div class="kop-org">PMO UTAMA · UNIVERSITAS TERBUKA</div>
-            <div class="kop-sub">Tanda Terima Penerimaan Kamar Wisma &amp; Layanan Internal Satker UT</div>
-          </div>
+          <div class="kop-sub">Tanda Terima Penerimaan Kamar Wisma &amp; Layanan Internal Satker UT</div>
           <span class="kop-code">KU-002</span>
         </div>
 
@@ -549,10 +539,7 @@ function printDocument() {
       <!-- ==================== 4. SURAT PENARIKAN DANA PAJAK BULANAN ==================== -->
       <article v-else-if="mode === 'SURAT_PAJAK'" class="paper-doc">
         <div class="paper-kop">
-          <div>
-            <div class="kop-org">PMO UTAMA · UNIVERSITAS TERBUKA</div>
-            <div class="kop-sub">Permohonan Penarikan Dana Pajak {{ data.bankFilterLabel || 'Penerimaan Bulanan' }}</div>
-          </div>
+          <div class="kop-sub">Permohonan Penarikan Dana Pajak {{ data.bankFilterLabel || 'Penerimaan Bulanan' }}</div>
           <span class="kop-code">PAJAK PTNBH</span>
         </div>
 
@@ -652,24 +639,16 @@ function printDocument() {
           </div>
         </div>
       </article>
+      </PmoPaper>
     </div>
   </ModalDialog>
 </template>
 
 <style scoped>
-.print-sheet-shell { display: flex; flex-direction: column; gap: 14px; }
-.print-toolbar {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-  padding: 10px 14px; border-radius: 12px; background: #f8fafc;
-}
-.print-hint { font-size: 0.78rem; color: #64748b; }
-.print-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.btn-soft {
-  border: none; border-radius: 9999px; padding: 7px 14px; background: #e2e8f0; color: #0f172a;
-  font-size: 0.78rem; font-weight: 600; cursor: pointer;
-}
+.print-sheet-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.print-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .btn-navy {
-  border: none; border-radius: 9999px; padding: 7px 16px; background: #0b2144; color: #ffffff;
+  border: none; border-radius: 9999px; padding: 8px 16px; background: #0b2144; color: #ffffff;
   font-size: 0.78rem; font-weight: 600; cursor: pointer;
 }
 
@@ -684,22 +663,16 @@ function printDocument() {
   color: #0f172a; font-size: 0.78rem;
 }
 
-.paper-doc {
-  background: #ffffff; color: #0f172a; border: 1px solid #e2e8f0; border-radius: 14px;
-  padding: 26px 28px; font-size: 0.84rem; line-height: 1.5;
-}
-.paper-kop {
-  display: flex; justify-content: space-between; align-items: flex-start;
-  padding-bottom: 12px; border-bottom: 2px solid #0b2144;
-}
-.kop-org { font-size: 1.02rem; font-weight: 800; color: #0b2144; letter-spacing: 0.02em; }
+.paper-doc { font-size: 0.84rem; line-height: 1.5; }
+.paper-kop { display: flex; align-items: center; gap: 12px; }
+.paper-kop .kop-code { margin-left: auto; flex-shrink: 0; }
 .kop-sub { font-size: 0.74rem; color: #64748b; margin-top: 2px; }
 .kop-code {
   font-size: 0.72rem; font-weight: 700; padding: 3px 10px; border-radius: 9999px;
   background: #eff6ff; color: #034693;
 }
 .doc-head-center { text-align: center; margin: 16px 0 14px; }
-.doc-head-center h2 { margin: 0; font-size: 1.18rem; font-weight: 800; letter-spacing: 0.08em; color: #0b2144; }
+.doc-head-center h2 { margin: 0; font-size: 1.18rem; font-weight: 800; letter-spacing: 0.08em; color: #164989; }
 .doc-title-line2 { display: block; margin-top: 2px; }
 .doc-num {
   font-family: var(--font-sans);
@@ -718,39 +691,40 @@ function printDocument() {
 
 .meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 12px; }
 .meta-row { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; font-size: 0.8rem; }
-.meta-row span:first-child { color: #64748b; flex-shrink: 0; }
+.meta-row span:first-child { color: #445c76; flex-shrink: 0; }
 
 .activity-box {
-  padding: 8px 12px; border-radius: 10px; background: #f8fafc; margin-bottom: 12px; font-size: 0.82rem;
+  padding: 8px 12px; border-radius: 10px; background: #f2f7fd; margin-bottom: 12px; font-size: 0.82rem;
 }
 
 .doc-table { width: 100%; border-collapse: collapse; margin: 10px 0 14px; }
 .doc-table th {
-  text-align: left; font-size: 0.73rem; font-weight: 700; color: #ffffff; background: #0b2144; padding: 8px 10px;
+  text-align: left; font-size: 0.73rem; font-weight: 700; color: #ffffff; background: #164989; padding: 8px 10px;
 }
-.doc-table td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 0.79rem; }
+.doc-table tbody tr:nth-child(even):where(:not(.row-current, .total-line)) td { background: #f2f7fd; }
+.doc-table td { color: #193553; padding: 8px 10px; border-bottom: 1px solid #ccdded; font-size: 0.79rem; }
 .doc-table .num { text-align: right; white-space: nowrap; }
-.doc-table .total-line td { background: #eff6ff; border-top: 2px solid #0b2144; }
+.doc-table .total-line td { background: #e3eefb; border-top: 2px solid #ffd326; }
 
 .tax-calc-box {
   margin-left: auto; margin-top: 12px; max-width: 400px; display: flex; flex-direction: column; gap: 4px;
-  padding: 12px 14px; border-radius: 12px; background: #f8fafc;
+  padding: 12px 14px; border-radius: 12px; background: #f2f7fd;
 }
 .calc-row { display: flex; justify-content: space-between; gap: 12px; font-size: 0.8rem; }
 .calc-row.grand {
-  margin-top: 6px; padding-top: 8px; border-top: 1.5px solid #0b2144; font-size: 0.92rem; color: #0b2144;
+  margin-top: 6px; padding-top: 8px; border-top: 2px solid #ffd326; font-size: 0.92rem; color: #164989;
 }
-.calc-row.muted { color: #64748b; font-size: 0.76rem; }
+.calc-row.muted { color: #445c76; font-size: 0.76rem; }
 
 .schedule-box { margin-top: 12px; }
 .schedule-box .doc-table { margin: 6px 0 8px; }
-.doc-table tr.row-current td { background: #eff6ff; font-weight: 700; }
-.doc-stage { margin-top: 4px; font-size: 0.86rem; font-weight: 700; letter-spacing: 0.04em; color: #034693; text-transform: uppercase; }
+.doc-table tr.row-current td { background: #e3eefb; font-weight: 700; }
+.doc-stage { margin-top: 4px; font-size: 0.86rem; font-weight: 700; letter-spacing: 0.04em; color: #164989; text-transform: uppercase; }
 .terbilang-box {
-  margin-top: 12px; padding: 8px 12px; border-radius: 10px; background: #eff6ff; color: #034693; font-size: 0.82rem;
+  margin-top: 12px; padding: 8px 12px; border-radius: 10px; background: #e3eefb; color: #164989; font-size: 0.82rem;
 }
 .notes-box {
-  margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: #f8fafc; font-size: 0.78rem; color: #334155;
+  margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: #f2f7fd; font-size: 0.78rem; color: #334155;
 }
 .notes-box p { margin: 4px 0 0; }
 .letter-points { margin-top: 12px; font-size: 0.81rem; color: #1e293b; }
@@ -760,35 +734,35 @@ function printDocument() {
 
 .kuitansi-rows { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
 .k-row { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 8px; font-size: 0.84rem; }
-.k-sub { font-size: 0.76rem; color: #64748b; margin-top: 2px; padding-left: 10px; }
+.k-sub { font-size: 0.76rem; color: #445c76; margin-top: 2px; padding-left: 10px; }
 
 .kuitansi-summary {
-  margin: 14px 0; padding: 12px 14px; border-radius: 12px; background: #f8fafc;
+  margin: 14px 0; padding: 12px 14px; border-radius: 12px; background: #f2f7fd;
   display: flex; flex-direction: column; gap: 5px;
 }
-.doc-ref { margin-top: 2px; font-size: 0.72rem; color: #64748b; }
+.doc-ref { margin-top: 2px; font-size: 0.72rem; color: #445c76; }
 .ks-title { font-size: 0.76rem; font-weight: 700; color: #475569; margin-bottom: 2px; }
 .ks-row { display: flex; justify-content: space-between; font-size: 0.82rem; }
 .ks-row.warn { color: #b45309; }
 .ks-row > span:first-child { display: flex; flex-direction: column; }
-.ks-doc { font-size: 0.68rem; color: #94a3b8; font-family: 'Geist Mono', ui-monospace, monospace; }
+.ks-doc { font-size: 0.68rem; color: #506985; font-family: 'Geist Mono', ui-monospace, monospace; }
 .ks-current { color: #0f172a; }
-.ks-total { margin-top: 4px; padding-top: 6px; border-top: 1px dashed #cbd5e1; font-weight: 600; }
+.ks-total { margin-top: 4px; padding-top: 6px; border-top: 2px solid #ffd326; color: #123d73; font-weight: 700; }
 .ks-lunas { padding: 1px 10px; border: 1.5px solid #047857; border-radius: 4px; color: #047857; letter-spacing: 0.12em; font-size: 0.8rem; }
 
 .letter-body { margin: 12px 0; font-size: 0.83rem; }
 
 .bank-sign-grid {
   display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 20px;
-  margin-top: 20px; padding-top: 14px; border-top: 1px solid #e2e8f0;
+  margin-top: 20px; padding-top: 14px; border-top: 1px solid #ccdded;
 }
 .tt-sign-grid {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px;
-  margin-top: 22px; padding-top: 14px; border-top: 1px solid #e2e8f0;
+  margin-top: 22px; padding-top: 14px; border-top: 1px solid #ccdded;
 }
 .tt-foot-note { margin-top: 14px; font-size: 0.76rem; color: #475569; font-style: italic; }
 .bank-box { font-size: 0.78rem; display: flex; flex-direction: column; gap: 3px; }
-.box-title { font-weight: 700; color: #0b2144; margin-bottom: 2px; }
+.box-title { font-weight: 700; color: #164989; margin-bottom: 2px; }
 .box-title.section-title { margin: 12px 0 6px; }
 .sign-box { text-align: center; font-size: 0.8rem; }
 .sign-space { height: 54px; }
@@ -806,12 +780,5 @@ function printDocument() {
 .e-approval-stamp span { font-size: 0.72rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; }
 .e-approval-stamp small { font-size: 0.68rem; color: #15803d; }
 
-@media (max-width: 680px) {
-  .meta-grid, .bank-sign-grid, .tt-sign-grid { grid-template-columns: 1fr; }
-  .k-row { grid-template-columns: 1fr; gap: 2px; }
-}
-@media print {
-  .no-print { display: none !important; }
-  .paper-doc { border: none; padding: 0; }
-}
+.print-actions .se-input { min-width: 0; width: min(210px, 75vw); }
 </style>

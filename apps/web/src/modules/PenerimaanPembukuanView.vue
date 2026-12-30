@@ -3,7 +3,7 @@ import { ref, computed, watch, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { apiFetch, downloadApiBlob } from '../services/api';
-import { formatRupiah, formatDate } from '../utils/format';
+import { formatRupiah, formatRupiahCompact, formatDate } from '../utils/format';
 import StateBanner from '../components/StateBanner.vue';
 import ModalDialog from '../components/ModalDialog.vue';
 import AlertBanner from '../components/AlertBanner.vue';
@@ -329,7 +329,7 @@ onMounted(() => {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
           </span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(recapData?.summary?.totalReceived || 0) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(recapData?.summary?.totalReceived || 0)">{{ formatRupiahCompact(recapData?.summary?.totalReceived || 0) }}</strong>
         <span class="kpi-foot">
           {{ reconciledOnly ? 'Khusus terekonsiliasi Bank Mandiri' : `${recapData?.summary?.totalTransactions || 0} transaksi tercatat` }}
         </span>
@@ -342,7 +342,7 @@ onMounted(() => {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
           </span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(recapData?.summary?.totalNetClean || 0) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(recapData?.summary?.totalNetClean || 0)">{{ formatRupiahCompact(recapData?.summary?.totalNetClean || 0) }}</strong>
         <span class="kpi-foot">Setelah pajak UT &amp; pengembalian</span>
       </article>
 
@@ -353,7 +353,7 @@ onMounted(() => {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/></svg>
           </span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(recapData?.summary?.totalTaxWithdrawal || 0) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(recapData?.summary?.totalTaxWithdrawal || 0)">{{ formatRupiahCompact(recapData?.summary?.totalTaxWithdrawal || 0) }}</strong>
         <span class="kpi-foot">PPN 12% · PPh 4(2) · PB1 10%</span>
       </article>
 
@@ -364,7 +364,7 @@ onMounted(() => {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
           </span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(recapData?.summary?.totalOverpaymentRefund || 0) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(recapData?.summary?.totalOverpaymentRefund || 0)">{{ formatRupiahCompact(recapData?.summary?.totalOverpaymentRefund || 0) }}</strong>
         <span class="kpi-foot">
           {{ recapData?.withdrawal?.excludedCount || 0 }} transaksi potong sendiri / tampungan
         </span>

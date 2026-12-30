@@ -2994,18 +2994,27 @@ describe('ERP Keuangan & Operasional PMO UTama - Comprehensive Integration Suite
     });
 
     it('retrieves role-aware App Launcher catalog (/master/app-launcher) with RBAC lock states and live module badges', async () => {
-      // 1. GM PMO has full unlocked access across all modules
+      // 1. Super Admin has full unlocked access across all modules including Manajemen Akses
+      const adminRes = await request(app)
+        .get('/api/v1/master/app-launcher')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(adminRes.status).toBe(200);
+      expect(adminRes.body.success).toBe(true);
+      expect(Array.isArray(adminRes.body.data.modules)).toBe(true);
+      expect(adminRes.body.data.summary.totalModules).toBeGreaterThanOrEqual(14);
+      expect(adminRes.body.data.summary.lockedCount).toBe(0);
+
+      // 2. GM PMO has unlocked operational modules while Manajemen Akses (/admin) stays Super Admin only
       const gmRes = await request(app)
         .get('/api/v1/master/app-launcher')
         .set('Authorization', `Bearer ${gmToken}`);
 
       expect(gmRes.status).toBe(200);
-      expect(gmRes.body.success).toBe(true);
-      expect(Array.isArray(gmRes.body.data.modules)).toBe(true);
-      expect(gmRes.body.data.summary.totalModules).toBeGreaterThanOrEqual(14);
-      expect(gmRes.body.data.summary.lockedCount).toBe(0);
+      expect(gmRes.body.data.summary.lockedCount).toBe(1);
+      expect(gmRes.body.data.modules.find((m: any) => m.id === 'admin')?.locked).toBe(true);
 
-      // 2. Cashier role has locked administrative/HRIS modules
+      // 3. Cashier role has locked administrative/HRIS modules
       const cashierRes = await request(app)
         .get('/api/v1/master/app-launcher')
         .set('Authorization', `Bearer ${cashierToken}`);

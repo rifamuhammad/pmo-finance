@@ -10,7 +10,7 @@ import { ref, computed, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
 import { useSorot } from '../../composables/useSorot';
 import { api, ApiClientError } from '../../services/api';
-import { formatRupiah, formatDate } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact, formatDate } from '../../utils/format';
 import Drawer from 'primevue/drawer';
 import ModalDialog from '../../components/ModalDialog.vue';
 import StateBanner from '../../components/StateBanner.vue';
@@ -317,7 +317,7 @@ defineExpose({ reload: load });
           <span class="kpi-label">Dana Diterima Unit</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-check-circle"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(unitKpi.accepted) }}</div>
+        <div class="kpi-value" :title="formatRupiah(unitKpi.accepted)">{{ formatRupiahCompact(unitKpi.accepted) }}</div>
         <span class="kpi-foot">{{ unitKpi.acceptedCount }} alokasi sudah diterima, bisa dipakai untuk pengajuan</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-amber">
@@ -325,7 +325,7 @@ defineExpose({ reload: load });
           <span class="kpi-label">Perlu Dicek</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-user-edit"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(unitKpi.check) }}</div>
+        <div class="kpi-value" :title="formatRupiah(unitKpi.check)">{{ formatRupiahCompact(unitKpi.check) }}</div>
         <span class="kpi-foot">{{ unitKpi.checkCount }} alokasi menunggu Anda terima atau kembalikan</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
@@ -333,7 +333,7 @@ defineExpose({ reload: load });
           <span class="kpi-label">Dikembalikan ke Bendahara</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-replay"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(unitKpi.returned) }}</div>
+        <div class="kpi-value" :title="formatRupiah(unitKpi.returned)">{{ formatRupiahCompact(unitKpi.returned) }}</div>
         <span class="kpi-foot">{{ unitKpi.returnedCount }} alokasi menunggu dibagi ulang Bendahara</span>
       </article>
     </section>
@@ -343,7 +343,7 @@ defineExpose({ reload: load });
           <span class="kpi-label">Dana Block Grant</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-building-columns"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.total) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.total)">{{ formatRupiahCompact(kpi.total) }}</div>
         <span class="kpi-foot">{{ sources.length }} block grant dikonfirmasi GM PMO</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-emerald">
@@ -351,7 +351,7 @@ defineExpose({ reload: load });
           <span class="kpi-label">Sudah Dibagi ke Unit</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-share-alt"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.allocated) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.allocated)">{{ formatRupiahCompact(kpi.allocated) }}</div>
         <span class="kpi-foot">{{ pctOf(kpi.allocated, kpi.total) }}% dari dana block grant</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-amber">
@@ -359,7 +359,7 @@ defineExpose({ reload: load });
           <span class="kpi-label">Belum Dibagi</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-hourglass"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.remaining) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.remaining)">{{ formatRupiahCompact(kpi.remaining) }}</div>
         <span class="kpi-foot">{{ kpi.todo }} block grant perlu dibagi</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
@@ -367,7 +367,7 @@ defineExpose({ reload: load });
           <span class="kpi-label">Menunggu Dicek Unit</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-user-edit"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.waiting) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.waiting)">{{ formatRupiahCompact(kpi.waiting) }}</div>
         <span class="kpi-foot">{{ kpi.waitingCount }} alokasi belum diterima Manajer Unit</span>
       </article>
     </section>

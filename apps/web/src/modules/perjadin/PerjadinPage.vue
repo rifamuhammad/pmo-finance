@@ -13,7 +13,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useSorot } from '../../composables/useSorot';
 import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError, downloadApiBlob } from '../../services/api';
-import { formatRupiah, formatDate, formatDateTime } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact, formatDate, formatDateTime } from '../../utils/format';
 import ModalDialog from '../../components/ModalDialog.vue';
 import AlertBanner from '../../components/AlertBanner.vue';
 import StateBanner from '../../components/StateBanner.vue';
@@ -291,6 +291,13 @@ async function bukaDokumen(p: Perjadin, tab: BagianSurat = 'SURAT_TUGAS') {
 }
 
 const loading = ref(true);
+const listError = ref('');
+const formLoadError = ref('');
+function loadMessage(err: unknown, fallback: string) {
+  if (!(err instanceof ApiClientError)) return fallback;
+  const message = err.status >= 500 ? 'Server gagal memuat data. Silakan coba lagi.' : err.message;
+  return err.requestId ? `${message} ID permintaan ${err.requestId}` : message;
+}
 const errorMsg = ref('');
 const notice = ref('');
 const rows = ref<Perjadin[]>([]);
@@ -396,12 +403,13 @@ const sama = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLow
 
 async function load() {
   loading.value = true;
+  listError.value = '';
   errorMsg.value = '';
   try {
     const res = await api.get<Perjadin[]>('/perjadin');
     rows.value = res.data ?? [];
   } catch (err) {
-    errorMsg.value = errMsg(err, 'Gagal memuat perjalanan dinas.');
+    listError.value = loadMessage(err, 'Periksa koneksi lalu coba lagi.');
   } finally {
     loading.value = false;
   }
@@ -653,6 +661,8 @@ function pilihPosAwal() {
 }
 
 async function openForm(existing?: Perjadin) {
+  formOpen.value = false;
+  formLoadError.value = '';
   formError.value = '';
   uploadInfo.value = '';
   resetErrs();
@@ -679,14 +689,22 @@ async function openForm(existing?: Perjadin) {
   form.value = f;
   try {
     await loadOptions(f.businessUnitId);
+    if (!options.value) throw new Error('Data pendukung tidak tersedia.');
     if (!existing) {
       const me = options.value?.pegawaiSaya ?? '';
       form.value.peserta = [{ key: kunci(), kategori: 'PMO', employeeId: me, nama: '', instansi: '', jabatan: '', usulanTransport: 0 }];
     }
     formOpen.value = true;
   } catch (err) {
-    errorMsg.value = errMsg(err, 'Gagal memuat data pendukung.');
+    formLoadError.value = loadMessage(err, 'Gagal memuat data pendukung.');
   }
+}
+async function retryForm() {
+  if (route.name === RUTE.baru) return openForm();
+  formLoadError.value = '';
+  const existing = await ambilDetail(ruteId.value);
+  if (existing?.actions.canEdit) return openForm(existing);
+  formLoadError.value = existing ? 'Pengajuan ini sudah tidak dapat diubah.' : detailGagal.value;
 }
 /** Batal: kembali ke detail kalau sedang mengubah (atau draf sudah sempat tersimpan), selain itu ke daftar. */
 function closeForm() {
@@ -1566,6 +1584,7 @@ watch(
   () => [route.name, ruteId.value] as const,
   async ([nama, id], lama) => {
     const seq = ++ruteSeq;
+    formLoadError.value = '';
     if (nama === RUTE.baru) {
       if (!canCreate.value) return void router.replace({ name: RUTE.daftar });
       await openForm();
@@ -1601,7 +1620,7 @@ watch(
 const bukaAwal = typeof route.query.buka === 'string' ? route.query.buka : '';
 onMounted(async () => {
   await load();
-  if (!bukaAwal || (mode.value !== 'daftar' && mode.value !== 'spj')) return;
+  if (listError.value || !bukaAwal || (mode.value !== 'daftar' && mode.value !== 'spj')) return;
   await tampilkanSorotan(mode.value === 'spj' ? dSpj : dPengajuan);
   // Langsung ke halaman detailnya. Kembali ke daftar, barisnya tetap ditandai.
   const r = rows.value.find((x) => x.id === bukaAwal);
@@ -1611,32 +1630,37 @@ onMounted(async () => {
 
 <template>
   <div class="pgd-page">
-    <!-- ============================== Daftar Pengajuan (menu Pengajuan) ============================== -->
-    <template v-if="mode === 'daftar'">
-    <section class="overview-header">
-      <div>
-        <h1 class="page-title">Pengajuan Perjalanan Dinas</h1>
-        <p class="page-subtitle">Pantau pengajuan hingga pencairan oleh Bendahara. Lanjutkan pelaporan di menu SPJ.</p>
-      </div>
-      <div class="header-actions">
-        <button type="button" class="ghost-btn" :disabled="exportBusy || loading" @click="eksporExcel('pengajuan')">
-          <i class="pi" :class="exportBusy ? 'pi-spin pi-spinner' : 'pi-file-excel'"></i>
-          Ekspor Excel
-        </button>
-        <button type="button" class="ghost-btn" :disabled="loading" @click="load">
-          <i class="pi pi-refresh" :class="{ 'pi-spin': loading }"></i>
-          Muat Ulang
-        </button>
-        <button v-if="canCreate" type="button" class="primary-btn" @click="bukaPengajuanBaru">
-          <i class="pi pi-plus"></i>
-          Buat Pengajuan
-        </button>
-      </div>
-    </section>
+    <template v-if="mode === 'daftar' || mode === 'spj'">
+      <section class="overview-header">
+        <div>
+          <h1 class="page-title">{{ mode === 'spj' ? 'SPJ' : 'Pengajuan' }} Perjalanan Dinas</h1>
+          <p v-if="mode === 'spj'" class="page-subtitle">Pelaksana mengirim SPJ setelah pulang. Bendahara memeriksa dan menyelesaikannya.</p>
+          <p v-else class="page-subtitle">Pantau pengajuan hingga pencairan oleh Bendahara. Lanjutkan pelaporan di menu SPJ.</p>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="ghost-btn" :disabled="exportBusy || loading || !!listError" @click="eksporExcel(mode === 'spj' ? 'spj' : 'pengajuan')">
+            <i class="pi" :class="exportBusy ? 'pi-spin pi-spinner' : 'pi-file-excel'"></i>
+            Ekspor Excel
+          </button>
+          <button v-if="!listError" type="button" class="ghost-btn" :disabled="loading" @click="load">
+            <i class="pi pi-refresh" :class="{ 'pi-spin': loading }"></i>
+            Muat Ulang
+          </button>
+          <button v-if="mode === 'daftar' && canCreate" type="button" class="primary-btn" @click="bukaPengajuanBaru">
+            <i class="pi pi-plus"></i>
+            Buat Pengajuan
+          </button>
+        </div>
+      </section>
 
-    <AlertBanner v-if="notice" variant="success" title="Berhasil" :message="notice" @dismiss="notice = ''" />
-    <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
+      <AlertBanner v-if="notice" variant="success" title="Berhasil" :message="notice" @dismiss="notice = ''" />
+      <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
+      <StateBanner v-if="loading" state="loading" title="Memuat perjalanan dinas" message="Mengambil daftar dan ringkasan…" />
+      <StateBanner v-else-if="listError" state="error" :title="mode === 'spj' ? 'SPJ gagal dimuat' : 'Daftar pengajuan gagal dimuat'"
+        :message="listError" action-label="Coba lagi" @action="load" />
+    </template>
 
+    <template v-if="mode === 'daftar' && !loading && !listError">
     <section class="kpi-metric-row" aria-label="Ringkasan perjalanan dinas">
       <article class="dropx-kpi-card kpi-grad-amber">
         <div class="kpi-top-row">
@@ -1656,7 +1680,7 @@ onMounted(async () => {
           <span class="kpi-foot">Total tampil setelah disahkan GM PMO</span>
         </template>
         <template v-else>
-          <div class="kpi-value">{{ formatRupiah(kpi.setuju.amount) }}</div>
+          <div class="kpi-value" :title="formatRupiah(kpi.setuju.amount)">{{ formatRupiahCompact(kpi.setuju.amount) }}</div>
           <span class="kpi-foot">{{ kpi.setuju.count }} perjalanan menunggu persetujuan</span>
         </template>
       </article>
@@ -1665,7 +1689,7 @@ onMounted(async () => {
           <span class="kpi-label">Menunggu Pencairan</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-wallet"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.cair.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.cair.amount)">{{ formatRupiahCompact(kpi.cair.amount) }}</div>
         <span class="kpi-foot">{{ kpi.cair.count }} perjalanan sudah disahkan</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
@@ -1697,9 +1721,8 @@ onMounted(async () => {
         </button>
       </div>
 
-      <StateBanner v-if="loading" state="loading" title="Memuat Perjalanan Dinas" message="Mengambil daftar perjalanan dinas..." />
       <StateBanner
-        v-else-if="filtered.length === 0"
+        v-if="filtered.length === 0"
         state="empty"
         :title="rowsPengajuan.length === 0 ? 'Belum Ada Pengajuan' : 'Tidak Ada yang Cocok'"
         :message="rowsPengajuan.length === 0 ? (canCreate ? 'Pilih Buat Pengajuan untuk memulai perjalanan dinas.' : 'Pengajuan yang sudah dicairkan tersedia di menu SPJ.') : 'Coba pilih filter lain atau ubah kata kunci.'"
@@ -1760,28 +1783,7 @@ onMounted(async () => {
     </article>
     </template>
 
-    <!-- ============================== Daftar SPJ (menu SPJ): sesudah dicairkan ============================== -->
-    <template v-if="mode === 'spj'">
-    <section class="overview-header">
-      <div>
-        <h1 class="page-title">SPJ Perjalanan Dinas</h1>
-        <p class="page-subtitle">Pelaksana kirim SPJ setelah pulang, lalu Bendahara mengecek dan menyelesaikan.</p>
-      </div>
-      <div class="header-actions">
-        <button type="button" class="ghost-btn" :disabled="exportBusy || loading" @click="eksporExcel('spj')">
-          <i class="pi" :class="exportBusy ? 'pi-spin pi-spinner' : 'pi-file-excel'"></i>
-          Ekspor Excel
-        </button>
-        <button type="button" class="ghost-btn" :disabled="loading" @click="load">
-          <i class="pi pi-refresh" :class="{ 'pi-spin': loading }"></i>
-          Muat Ulang
-        </button>
-      </div>
-    </section>
-
-    <AlertBanner v-if="notice" variant="success" title="Berhasil" :message="notice" @dismiss="notice = ''" />
-    <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
-
+    <template v-if="mode === 'spj' && !loading && !listError">
     <section class="kpi-metric-row" aria-label="Ringkasan SPJ perjalanan dinas">
       <article class="dropx-kpi-card kpi-grad-amber">
         <div class="kpi-top-row">
@@ -1815,7 +1817,7 @@ onMounted(async () => {
           <span class="kpi-label">Selesai</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-check-circle"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpiSpj.done.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpiSpj.done.amount)">{{ formatRupiahCompact(kpiSpj.done.amount) }}</div>
         <span class="kpi-foot">Realisasi {{ kpiSpj.done.count }} perjalanan</span>
       </article>
     </section>
@@ -1839,9 +1841,8 @@ onMounted(async () => {
         </button>
       </div>
 
-      <StateBanner v-if="loading" state="loading" title="Memuat SPJ" message="Mengambil daftar SPJ perjalanan dinas..." />
       <StateBanner
-        v-else-if="spjFiltered.length === 0"
+        v-if="spjFiltered.length === 0"
         state="empty"
         :title="rowsSpj.length === 0 ? 'Belum Ada SPJ' : 'Tidak Ada yang Cocok'"
         :message="rowsSpj.length === 0 ? 'Perjalanan masuk ke sini setelah dicairkan Bendahara.' : 'Coba pilih filter lain atau ubah kata kunci.'"
@@ -1926,8 +1927,9 @@ onMounted(async () => {
         <button type="button" class="crumb-back" :disabled="formBusy" @click="closeForm"><i class="pi pi-arrow-left"></i> {{ editingId ? 'Kembali ke detail' : 'Daftar Pengajuan' }}</button>
         <h1 class="page-title">{{ route.name === RUTE.ubah ? 'Ubah Pengajuan' : 'Pengajuan Perjalanan Dinas' }}</h1>
       </div>
-      <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
-      <div v-if="!formOpen || !options" class="pjd-memuat"><i class="pi pi-spin pi-spinner"></i> Memuat...</div>
+      <StateBanner v-if="formLoadError" state="error" title="Formulir gagal dimuat" :message="formLoadError"
+        action-label="Coba lagi" @action="retryForm" />
+      <div v-else-if="!formOpen || !options" class="pjd-memuat"><i class="pi pi-spin pi-spinner"></i> Memuat...</div>
       <div v-else class="pf-layout">
         <div class="pf-main">
           <!-- Tujuan dan tanggal -->
@@ -2877,11 +2879,25 @@ onMounted(async () => {
 .ghost-btn { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; font-size: 13.5px; font-weight: 500; color: #111827; cursor: pointer; box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05); }
 .ghost-btn:hover:not(:disabled) { background: #f9fafb; }
 .primary-btn { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border-radius: 10px; border: none; background: #1e3a8a; color: #fff; font-weight: 600; font-size: 13px; cursor: pointer; }
-.primary-btn:hover { background: #1e40af; }
+.primary-btn:hover { background: #093b74; }
+.header-actions .primary-btn { background: var(--finance-action); }
+.header-actions .primary-btn:hover { background: #093b74; }
+.header-actions .ghost-btn:disabled { opacity: .6; cursor: default; }
 
 .dropx-kpi-card { min-width: 0; }
 .kpi-value { overflow-wrap: anywhere; }
 
+.poital-card :deep(.state-empty) {
+  justify-content: center;
+  background: #f8fafc;
+  border: 0;
+  box-shadow: none;
+  border-radius: 10px;
+  padding: 26px 16px;
+  margin: 0;
+}
+.poital-card :deep(.state-empty .state-content) { flex: 0 1 auto; }
+.poital-card :deep(.state-empty .state-icon-wrap) { color: #496884; }
 .poital-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 20px; box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05); min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .card-header-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .card-title-wrap { display: flex; align-items: center; gap: 10px; }
@@ -3103,7 +3119,13 @@ onMounted(async () => {
 }
 @media (max-width: 768px) {
   .kpi-metric-row { grid-template-columns: 1fr; gap: 12px; }
-  .search-wrap { flex-basis: 100%; }
+  .search-wrap { flex-basis: 100%; min-width: 0; }
+  .poital-card { padding: 14px; }
+  .range-pills { max-width: 100%; overflow-x: auto; flex-wrap: nowrap; }
+  .range-btn { flex: none; height: 36px; }
+  .pgd-page :deep(.state-box) { margin: 0; padding: 16px; gap: 10px; overflow-wrap: anywhere; }
+  .header-actions button { justify-content: center; }
+  .header-actions .primary-btn:nth-child(3) { grid-column: 1/-1; }
   .form-grid, .form-grid.three, .form-grid.four, .info-grid, .compare-bar { grid-template-columns: 1fr; }
   .peserta-row.pmo, .kelas-row { grid-template-columns: 1fr; }
   .span-2 { grid-column: auto; }

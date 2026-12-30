@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useAuthStore } from "../stores/auth";
 import { apiFetch } from "../services/api";
-import { formatRupiah } from "../utils/format";
+import { formatRupiah, formatRupiahCompact } from "../utils/format";
 import StateBanner from "./StateBanner.vue";
 import DxIcon from "./DxIcon.vue";
 import { unitLook, achievementTone } from "../utils/revenueUnits";
@@ -62,15 +62,6 @@ const subtitle = computed(() => {
 });
 
 const num = (v: unknown) => Number(v ?? 0) || 0;
-function short(v: unknown): string {
-  const n = num(v);
-  const abs = Math.abs(n);
-  if (abs >= 1e9)
-    return `Rp ${(n / 1e9).toLocaleString("id-ID", { maximumFractionDigits: 2 })} M`;
-  if (abs >= 1e6)
-    return `Rp ${(n / 1e6).toLocaleString("id-ID", { maximumFractionDigits: 1 })} jt`;
-  return formatRupiah(n);
-}
 const pctText = (p: number | null | undefined) =>
   p == null ? "–" : `${Math.round(p)}%`;
 function pctTone(p: number | null | undefined) {
@@ -399,7 +390,7 @@ const actions = computed<Action[]>(() => {
       out.push({
         count: recv.value.dueSoonCount,
         title: "Jatuh tempo 7 hari lagi",
-        sub: short(recv.value.dueSoon),
+        sub: formatRupiahCompact(recv.value.dueSoon),
         to: "/penerimaan/laporan?section=aging",
         tone: "amber",
       });
@@ -481,7 +472,6 @@ const showActions = computed(
     <!-- 0. Judul + filter -->
     <section class="pd-head">
       <div class="pd-title">
-        <span class="pd-crumb">Penerimaan · Dashboard</span>
         <h1>{{ title }}</h1>
         <p>{{ subtitle }}</p>
       </div>
@@ -566,19 +556,19 @@ const showActions = computed(
         <div class="kpi grad-navy">
           <span class="k-ico"><DxIcon name="wallet" /></span>
           <span class="k-lbl">Piutang Terbuka</span>
-          <strong>{{ short(recv.total) }}</strong>
+          <strong :title="formatRupiah(recv.total)">{{ formatRupiahCompact(recv.total) }}</strong>
           <span class="k-sub"
             >{{ recv.count }} invoice · {{ recv.customerCount }} pelanggan</span
           >
           <span v-if="Number(recv.totalInternal) > 0" class="k-sub"
-            >Eksternal {{ short(recv.totalEksternal) }} · Internal UT
-            {{ short(recv.totalInternal) }}</span
+            >Eksternal {{ formatRupiahCompact(recv.totalEksternal) }} · Internal UT
+            {{ formatRupiahCompact(recv.totalInternal) }}</span
           >
         </div>
         <div class="kpi grad-red">
           <span class="k-ico"><DxIcon name="alert" /></span>
           <span class="k-lbl">Lewat Jatuh Tempo</span>
-          <strong>{{ short(recv.overdue) }}</strong>
+          <strong :title="formatRupiah(recv.overdue)">{{ formatRupiahCompact(recv.overdue) }}</strong>
           <span class="k-sub"
             >{{ recv.overdueCount }} invoice ·
             {{ recv.overdueNeverReminded }} belum diingatkan</span
@@ -587,13 +577,13 @@ const showActions = computed(
         <div class="kpi grad-green">
           <span class="k-ico"><DxIcon name="check" /></span>
           <span class="k-lbl">Tertagih {{ d.range.label }}</span>
-          <strong>{{ short(recv.collected) }}</strong>
+          <strong :title="formatRupiah(recv.collected)">{{ formatRupiahCompact(recv.collected) }}</strong>
           <span class="k-sub">Pelunasan invoice yang sudah Final</span>
         </div>
         <div class="kpi grad-amber">
           <span class="k-ico"><DxIcon name="clock" /></span>
           <span class="k-lbl">Jatuh Tempo 7 Hari</span>
-          <strong>{{ short(recv.dueSoon) }}</strong>
+          <strong :title="formatRupiah(recv.dueSoon)">{{ formatRupiahCompact(recv.dueSoon) }}</strong>
           <span class="k-sub"
             >{{ recv.dueSoonCount }} invoice perlu disiapkan</span
           >
@@ -606,7 +596,7 @@ const showActions = computed(
             >Realisasi{{ d.showTarget ? " vs Target" : "" }} ·
             {{ d.range.label }}</span
           >
-          <strong>{{ short(totals.total) }}</strong>
+          <strong :title="formatRupiah(totals.total)">{{ formatRupiahCompact(totals.total) }}</strong>
           <template v-if="d.showTarget && targetTotal > 0">
             <div class="bar-track light">
               <div
@@ -615,8 +605,8 @@ const showActions = computed(
               ></div>
             </div>
             <span class="k-sub"
-              >{{ pctText(achievement) }} dari {{ short(targetTotal) }} · sisa
-              {{ short(remaining) }}</span
+              >{{ pctText(achievement) }} dari {{ formatRupiahCompact(targetTotal) }} · sisa
+              {{ formatRupiahCompact(remaining) }}</span
             >
           </template>
           <span v-else-if="d.showTarget" class="k-sub"
@@ -627,7 +617,7 @@ const showActions = computed(
         <div class="kpi grad-amber">
           <span class="k-ico"><DxIcon name="clock" /></span>
           <span class="k-lbl">Dalam Proses</span>
-          <strong>{{ short(d.inProcess.amount) }}</strong>
+          <strong :title="formatRupiah(d.inProcess.amount)">{{ formatRupiahCompact(d.inProcess.amount) }}</strong>
           <span class="k-sub">{{ d.inProcess.count }} catatan belum Final</span>
           <span class="k-sub"
             >{{ d.inProcess.waitInvoice }} belum ada invoice ·
@@ -637,12 +627,12 @@ const showActions = computed(
         <div class="kpi grad-sky">
           <span class="k-ico"><DxIcon name="file" /></span>
           <span class="k-lbl">Piutang{{ unitScoped ? " Unit" : "" }}</span>
-          <strong>{{ short(recv.total) }}</strong>
+          <strong :title="formatRupiah(recv.total)">{{ formatRupiahCompact(recv.total) }}</strong>
           <span class="k-sub">{{ recv.count }} invoice belum lunas</span>
           <span v-if="Number(recv.totalInternal) > 0" class="k-sub"
-            >termasuk Internal UT {{ short(recv.totalInternal) }}</span
+            >termasuk Internal UT {{ formatRupiahCompact(recv.totalInternal) }}</span
           >
-          <span class="k-sub">{{ short(recv.overdue) }} lewat jatuh tempo</span>
+          <span class="k-sub">{{ formatRupiahCompact(recv.overdue) }} lewat jatuh tempo</span>
         </div>
         <div class="kpi plain">
           <span class="k-ico"><DxIcon name="list" /></span>
@@ -681,7 +671,7 @@ const showActions = computed(
                 v-for="a in aging"
                 :key="a.bucket"
                 :style="{ width: a.pct + '%', background: a.color }"
-                :title="`${a.label}: ${short(a.amount)}`"
+                :title="`${a.label}: ${formatRupiah(a.amount)}`"
               ></span>
             </div>
             <div class="aging-grid five">
@@ -689,10 +679,10 @@ const showActions = computed(
                 v-for="a in aging"
                 :key="a.bucket"
                 class="aging"
-                :style="{ background: a.bg }"
+                :style="a.count ? { background: a.bg } : undefined"
               >
-                <span :style="{ color: a.fg }">{{ a.label }}</span>
-                <strong>{{ short(a.amount) }}</strong>
+                <span :style="a.count ? { color: a.fg } : undefined">{{ a.label }}</span>
+                <strong :title="formatRupiah(a.amount)">{{ formatRupiahCompact(a.amount) }}</strong>
                 <small>{{ a.count }} invoice</small>
               </div>
             </div>
@@ -710,7 +700,7 @@ const showActions = computed(
                   :style="{ width: u.pct + '%' }"
                 ></div>
               </div>
-              <span class="hb-val">{{ short(u.amount) }}</span>
+              <span class="hb-val" :title="formatRupiah(u.amount)">{{ formatRupiahCompact(u.amount) }}</span>
             </div>
           </div>
         </section>
@@ -781,7 +771,7 @@ const showActions = computed(
                 <tbody>
                   <tr v-if="!collectList.length">
                     <td colspan="7" class="empty">
-                      Tidak ada invoice di filter ini.
+                      <i class="pi pi-inbox" aria-hidden="true"></i> Tidak ada invoice untuk filter ini.
                     </td>
                   </tr>
                   <tr v-for="r in collectList" :key="r.id">
@@ -861,7 +851,7 @@ const showActions = computed(
             </div>
             <div class="card side">
               <h2>Realisasi {{ d.range.label }}</h2>
-              <strong class="big-num">{{ short(totals.total) }}</strong>
+              <strong class="big-num" :title="formatRupiah(totals.total)">{{ formatRupiahCompact(totals.total) }}</strong>
               <template v-if="d.showTarget && targetTotal > 0">
                 <div class="bar-track">
                   <div
@@ -871,7 +861,7 @@ const showActions = computed(
                 </div>
                 <small class="muted"
                   >{{ pctText(achievement) }} dari target
-                  {{ short(targetTotal) }}</small
+                  {{ formatRupiahCompact(targetTotal) }}</small
                 >
               </template>
               <router-link to="/penerimaan/laporan/periodik" class="link"
@@ -884,7 +874,7 @@ const showActions = computed(
 
       <!-- 2. Grafik + 6. Perlu tindakan: kolom sejajar dengan 4 kartu di atas. -->
       <section v-if="!isFinanceManager || unitScoped" class="row kpi-aligned">
-        <div class="card grow">
+        <div class="card grow monthly-card">
           <div class="card-head">
             <div>
               <h2>
@@ -1057,20 +1047,20 @@ const showActions = computed(
                 >
               </div>
               <div class="tgt-real">
-                {{ short(c.total) }}
-                <small v-if="d.showTarget">/ {{ short(c.target) }}</small>
+                {{ formatRupiahCompact(c.total) }}
+                <small v-if="d.showTarget">/ {{ formatRupiahCompact(c.target) }}</small>
               </div>
               <div class="tgt-mix">
-                <span><i class="ek"></i>Eks {{ short(c.eksternal) }}</span>
-                <span><i class="iu"></i>Int UT {{ short(c.internalUt) }}</span>
+                <span><i class="ek"></i>Eks {{ formatRupiahCompact(c.eksternal) }}</span>
+                <span><i class="iu"></i>Int UT {{ formatRupiahCompact(c.internalUt) }}</span>
                 <span v-if="num(c.receivable) > 0" class="recv"
-                  >Piutang {{ short(c.receivable) }}</span
+                  >Piutang {{ formatRupiahCompact(c.receivable) }}</span
                 >
               </div>
               <div v-if="d.showTarget" class="tgt-foot">
                 <span class="tgt-chip" :class="c.tone">{{ c.status }}</span>
                 <small v-if="c.gap > 0" class="muted"
-                  >kurang {{ short(c.gap) }}</small
+                  >kurang {{ formatRupiahCompact(c.gap) }}</small
                 >
               </div>
             </div>
@@ -1109,8 +1099,8 @@ const showActions = computed(
                   >{{ a.name }}
                 </div>
                 <div class="tgt-acc-val">
-                  <strong>{{ short(a.realization) }}</strong>
-                  <small class="muted">/ {{ short(a.target) }}</small>
+                  <strong>{{ formatRupiahCompact(a.realization) }}</strong>
+                  <small class="muted">/ {{ formatRupiahCompact(a.target) }}</small>
                   <span :class="'txt-' + pctTone(a.achievement)">{{
                     pctText(a.achievement)
                   }}</span>
@@ -1141,8 +1131,8 @@ const showActions = computed(
                     ></div>
                   </div>
                   <span class="tgt-svc-val"
-                    >{{ short(s.realization) }}
-                    <small class="muted">/ {{ short(s.target) }}</small
+                    >{{ formatRupiahCompact(s.realization) }}
+                    <small class="muted">/ {{ formatRupiahCompact(s.target) }}</small
                     ><small v-if="s.count" class="muted">
                       · {{ s.count }} trx</small
                     ></span
@@ -1158,7 +1148,7 @@ const showActions = computed(
                     {{ a.unmappedCount }} trx</span
                   >
                   <span></span>
-                  <span class="tgt-svc-val">{{ short(a.unmapped) }}</span>
+                  <span class="tgt-svc-val">{{ formatRupiahCompact(a.unmapped) }}</span>
                 </li>
               </ul>
             </div>
@@ -1211,7 +1201,7 @@ const showActions = computed(
                       >
                     </td>
                     <td class="r">{{ r.count }}</td>
-                    <td class="r strong">{{ short(r.amount) }}</td>
+                    <td class="r strong">{{ formatRupiah(r.amount) }}</td>
                     <td>
                       <div class="bar-track">
                         <div
@@ -1290,10 +1280,10 @@ const showActions = computed(
                 v-for="a in aging"
                 :key="a.bucket"
                 class="aging"
-                :style="{ background: a.bg }"
+                :style="a.count ? { background: a.bg } : undefined"
               >
-                <span :style="{ color: a.fg }">{{ a.label }}</span>
-                <strong>{{ short(a.amount) }}</strong>
+                <span :style="a.count ? { color: a.fg } : undefined">{{ a.label }}</span>
+                <strong :title="formatRupiah(a.amount)">{{ formatRupiahCompact(a.amount) }}</strong>
               </div>
             </div>
             <template v-if="!unitScoped && recv.topCustomers?.length">
@@ -1307,7 +1297,7 @@ const showActions = computed(
                   >{{ c.name }}
                   <small class="muted">{{ $unit(c.unitCode) }}</small></span
                 >
-                <strong>{{ short(c.amount) }}</strong>
+                <strong :title="formatRupiah(c.amount)">{{ formatRupiahCompact(c.amount) }}</strong>
               </div>
             </template>
           </div>
@@ -1338,10 +1328,6 @@ const showActions = computed(
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-.pd-crumb {
-  font-size: 12.5px;
-  color: #6b7280;
 }
 .pd-title h1 {
   margin: 0;
@@ -1407,89 +1393,6 @@ const showActions = computed(
   color: #374151;
 }
 
-.kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-  gap: 16px;
-}
-.kpi {
-  position: relative;
-  overflow: hidden;
-  border-radius: 12px;
-  padding: 18px 20px;
-  color: #fff;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  box-shadow: 0 4px 14px -4px rgba(17, 24, 39, 0.16);
-}
-.kpi:not(.plain)::before {
-  content: "";
-  position: absolute;
-  width: 124px;
-  height: 124px;
-  right: -28px;
-  top: -28px;
-  border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.12);
-  pointer-events: none;
-}
-.kpi > * {
-  position: relative;
-  z-index: 1;
-}
-.k-ico {
-  position: absolute !important;
-  top: 16px;
-  right: 16px;
-  width: 38px;
-  height: 38px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.18);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.kpi.plain .k-ico {
-  background: rgba(3, 70, 147, 0.1);
-  color: #034693;
-}
-.kpi .k-lbl {
-  padding-right: 46px;
-}
-.kpi strong {
-  font-size: 24px;
-  letter-spacing: -0.02em;
-}
-.k-lbl {
-  font-size: 12.5px;
-  opacity: 0.92;
-}
-.k-sub {
-  font-size: 12px;
-  opacity: 0.9;
-}
-.grad-navy {
-  background: linear-gradient(135deg, #0b2144 0%, #034693 100%);
-}
-.grad-amber {
-  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
-}
-.grad-sky {
-  background: linear-gradient(135deg, #38bdf8 0%, #0284c7 100%);
-}
-.grad-red {
-  background: linear-gradient(135deg, #f87171 0%, #dc2626 100%);
-}
-.grad-green {
-  background: linear-gradient(135deg, #34d399 0%, #059669 100%);
-}
-.kpi.plain {
-  background: #fff;
-  border: 1px solid #e5e7eb;
-  color: #111827;
-}
 .muted {
   color: #6b7280;
   opacity: 1;
@@ -1606,14 +1509,19 @@ const showActions = computed(
 }
 .empty {
   font-size: 13px;
-  color: #9ca3af;
+  color: #607286;
   text-align: center;
   padding: 12px;
 }
 
+.monthly-card { container-type: inline-size; }
+.chart, .chart-lbl {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: clamp(2px, 1.4cqi, 10px);
+}
 .chart {
-  display: flex;
-  gap: 10px;
   height: 200px;
   align-items: flex-end;
   padding: 8px 4px 0;
@@ -1644,16 +1552,17 @@ const showActions = computed(
   height: 2px;
   background: #f59e0b;
 }
-.chart-lbl {
-  display: flex;
-  gap: 10px;
-  padding: 0 4px;
-}
+.chart-lbl { padding: 5px 4px 0; }
 .chart-lbl span {
-  flex: 1;
+  justify-self: center;
   text-align: center;
   font-size: 11.5px;
   color: #6b7280;
+}
+
+@container (max-width: 360px) {
+  .chart-lbl { padding-block: 10px 5px; }
+  .chart-lbl span { transform: rotate(-52deg); font-size: 11px; }
 }
 
 .act {
@@ -2206,7 +2115,7 @@ a.act:hover {
   background: #f3f4f6;
 }
 .stack-bar.big {
-  height: 18px;
+  height: 9px;
 }
 .legend {
   display: flex;
@@ -2227,9 +2136,19 @@ a.act:hover {
   gap: 8px;
 }
 .aging-grid.five {
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  grid-template-columns: repeat(5,minmax(0,1fr));
+}
+@container pd (max-width: 650px) {
+  .aging-grid.five { grid-template-columns:1fr }
+  .aging-grid.five .aging { display:grid; grid-template-columns:1.2fr 1fr 1fr; align-items:center }
+  .aging-grid.five .aging :is(strong,small) { text-align:right }
+}
+.aging-grid.five .aging {
+  min-width:0; overflow-wrap:anywhere;
 }
 .aging {
+  background:#f4f6f8;
+  color:#45596e;
   padding: 10px 12px;
   border-radius: 10px;
   display: flex;

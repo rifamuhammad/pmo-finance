@@ -985,10 +985,19 @@ async function onSubmit() {
 .ph-btn.navy:hover:not(:disabled) { background: #023470; }
 .ph-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 
+.ph-pair { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); gap: 12px; align-items: start; }
 @media (max-width: 720px) {
-  .ph-grid { grid-template-columns: 1fr; }
+  .ph-grid,.ph-manual-payer { grid-template-columns:minmax(0,1fr) }
+  .ph-field,.ph-card { min-width:0 }
+  .ph-card-title,.ph-label-row { flex-wrap:wrap }
+  .ph-card-hint { flex-basis:100% }
+  .ph-type,.ph-stage { width:100%; gap:4px; flex-wrap:wrap }
+  .ph-type-btn { flex:1; justify-content:center; height:38px; padding:0 6px; white-space:nowrap }
+  .ph-add-right { margin:0; min-height:36px }
+  .ph-stage-toast { inset:12px 12px auto }
+
   .ph-span-2 { grid-column: auto; }
-  .ph-pair { grid-template-columns: 1fr; }
+  .ph-pair { grid-template-columns: minmax(0,1fr); }
   .ph-src { grid-template-columns: 38px 1fr; }
   .ph-src > .ph-amount, .ph-src > .ph-proof { grid-column: 1 / -1; }
 }
@@ -996,7 +1005,6 @@ async function onSubmit() {
 .ph-svc-warn { font-size: 0.74rem; color: #b45309; margin-top: 2px; }
 .ph-adhoc-tag { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #fef3c7; color: #92400e; font-size: 0.68rem; font-weight: 700; vertical-align: middle; }
 .ph-adhoc-coa { margin-top: 6px; }
-.ph-pair { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); gap: 12px; align-items: start; }
 .ph-pv-select { width: 100%; min-width: 0; min-height: 44px; display: flex; align-items: center; border-radius: var(--radius-md) !important; border: 1px solid var(--border-subtle) !important; background: var(--bg-surface) !important; font-size: 0.9rem; box-shadow: none !important; }
 .ph-pv-select.p-focus { border-color: var(--focus-ring) !important; box-shadow: 0 0 0 3px rgba(3, 70, 147, 0.14) !important; }
 :deep(.ph-pv-select .p-select-label) { padding: 0 4px 0 14px; font-size: 0.9rem; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

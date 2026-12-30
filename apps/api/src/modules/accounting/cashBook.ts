@@ -1,3 +1,4 @@
+import { styleReportHeader } from '../../shared/reportTable.js';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import ExcelJS from 'exceljs';
@@ -187,8 +188,7 @@ cashBookRouter.get('/export', async (req, res, next) => {
     for (const notice of report.notices) sheet.addRow([notice.status, notice.account, notice.detail || 'Lihat Buku Bank']);
     sheet.addRow([]);
     const header = sheet.addRow(['Tanggal', 'Uraian', 'Kas / rekening', 'Dokumen', 'Jurnal', 'Masuk', 'Keluar', 'Transfer internal', 'Saldo']);
-    header.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    header.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
+    styleReportHeader(header);
     sheet.views = [{ state: 'frozen', ySplit: header.number }];
     sheet.addRow([null, 'Saldo awal', null, null, null, null, null, null, excelAmount(report.opening)]);
     for (const row of report.rows) sheet.addRow([

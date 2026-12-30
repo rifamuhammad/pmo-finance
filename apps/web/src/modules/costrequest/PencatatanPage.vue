@@ -10,7 +10,7 @@ import { useRoute } from 'vue-router';
 import { useSorot } from '../../composables/useSorot';
 import { ref, computed, onMounted } from 'vue';
 import { api, ApiClientError } from '../../services/api';
-import { formatRupiah, formatDateTime, formatDate } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact, formatDateTime, formatDate } from '../../utils/format';
 import Drawer from 'primevue/drawer';
 import AlertBanner from '../../components/AlertBanner.vue';
 import StateBanner from '../../components/StateBanner.vue';
@@ -340,7 +340,7 @@ onMounted(async () => {
           <span class="kpi-label">Siap Dibayar</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-wallet"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.todo.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.todo.amount)">{{ formatRupiahCompact(kpi.todo.amount) }}</div>
         <span class="kpi-foot">{{ kpi.todo.count }} pengadaan disahkan GM</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-emerald">
@@ -348,7 +348,7 @@ onMounted(async () => {
           <span class="kpi-label">Dibayar Bulan Ini</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-calendar"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.month.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.month.amount)">{{ formatRupiahCompact(kpi.month.amount) }}</div>
         <span class="kpi-foot">{{ kpi.month.count }} pembayaran</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
@@ -356,7 +356,7 @@ onMounted(async () => {
           <span class="kpi-label">Total Sudah Dibayar</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-check-circle"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.paid.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.paid.amount)">{{ formatRupiahCompact(kpi.paid.amount) }}</div>
         <span class="kpi-foot">{{ kpi.paid.count }} pengadaan selesai</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-amber">
@@ -364,7 +364,7 @@ onMounted(async () => {
           <span class="kpi-label">Perlu Dicatat Ulang</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-replay"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.voided.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.voided.amount)">{{ formatRupiahCompact(kpi.voided.amount) }}</div>
         <span class="kpi-foot">{{ kpi.voided.count }} pembayaran dibatalkan</span>
       </article>
     </section>

@@ -1,3 +1,6 @@
+import { reportTable } from '../../utils/pmoTable';
+import { applyLetterhead, LETTER_TOP, LETTER_BOTTOM } from '../../utils/pmoPdfLayout';
+import { loadLetterhead } from '../../utils/pmoLetterhead';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { LpjSnapshot, LpjVersionSummary } from './PaketLpjPage.vue';
@@ -17,28 +20,30 @@ export function grantRows(data: LpjSnapshot) {
   ]);
 }
 
-export function createLpjPdf(data: LpjSnapshot, version?: LpjVersionSummary) {
+export async function createLpjPdf(data: LpjSnapshot, version?: LpjVersionSummary) {
   const pdf = new jsPDF({ format: 'a4', compress: true });
   const period = new Date(data.month + '-01T00:00:00Z').toLocaleDateString('id-ID', {
     timeZone: 'UTC', month: 'long', year: 'numeric',
   });
   const status = version ? (version.status === 'FINAL' ? 'Final' : 'Arsip') + ' v' + version.version : 'Draf';
   const titles: string[] = [];
-  let y = 35;
+  let y = 65;
   function section(title: string) {
     if (titles.length) pdf.addPage();
     titles[pdf.getNumberOfPages() - 1] = title;
-    y = 35;
+    y = 65;
   }
 
   function table(head: string[], rows: string[][], numericFrom = head.length, widths: number[] = []) {
     autoTable(pdf, {
-      startY: y, margin: { left: 14, right: 14, top: 35, bottom: 19 },
-      head: [head], body: rows, theme: 'striped', rowPageBreak: 'avoid',
+      startY: y, margin: { left: 14, right: 14, top: 65, bottom: LETTER_BOTTOM },
+      head: [head], body: rows, theme: 'plain', rowPageBreak: 'avoid',
       styles: { fontSize: 8, cellPadding: 2.1, textColor: [27, 48, 72], overflow: 'linebreak' },
-      headStyles: { fillColor: [19, 58, 99], textColor: 255 },
-      alternateRowStyles: { fillColor: [241, 246, 251] },
+      ...reportTable,
       didParseCell(cell) {
+        if (cell.section === 'body' && rows[cell.row.index]?.[1] === 'Total dan saldo akhir') {
+          Object.assign(cell.cell.styles, reportTable.footStyles);
+        }
         if (cell.column.index >= numericFrom) cell.cell.styles.halign = 'right';
         if (widths[cell.column.index]) cell.cell.styles.cellWidth = widths[cell.column.index];
       },
@@ -76,7 +81,7 @@ export function createLpjPdf(data: LpjSnapshot, version?: LpjVersionSummary) {
     ['Pengesahan', version ? version.approvedByName + ' · ' + new Date(version.approvedAt).toLocaleString('id-ID', {timeZone:'Asia/Jakarta'}) + ' WIB' : 'Belum disahkan'],
     ...(version?.note ? [['Catatan', version.note]] : []),
   ], 2, [48]);
-  if (y > 231) { pdf.addPage(); y = 35; }
+  if (y > 231) { pdf.addPage(); y = 65; }
   pdf.setFont('helvetica', 'normal').setFontSize(10).setTextColor(28, 48, 70);
   for (const [x, role] of [[55, 'Bendahara'], [155, 'Manajer Keuangan']] as const) {
     pdf.text(role, x, y + 6, { align: 'center' });
@@ -144,13 +149,14 @@ export function createLpjPdf(data: LpjSnapshot, version?: LpjVersionSummary) {
     pdf.setPage(page);
     title = titles[page - 1] ?? title;
     pdf.setTextColor(19, 58, 99).setFont('helvetica', 'bold').setFontSize(12);
-    pdf.text('PMO UTama', 14, 14);
-    pdf.setFontSize(10).text(period + '  /  ' + status, 196, 14, { align: 'right' });
-    pdf.setDrawColor(190, 207, 225).line(14, 18, 196, 18);
-    pdf.setFontSize(14).text(title, 14, 28, { maxWidth: 182 });
+    pdf.text('LPJ Bulanan', 14, LETTER_TOP + 2);
+    pdf.setFontSize(10).text(period + '  /  ' + status, 196, LETTER_TOP + 2, { align: 'right' });
+    pdf.setDrawColor(190, 207, 225).line(14, 52, 196, 52);
+    pdf.setFontSize(14).text(title, 14, 60, { maxWidth: 182 });
     pdf.setFontSize(8).setFont('helvetica', 'normal');
-    pdf.text('LPJ PMO · Nominal dalam rupiah', 14, 287);
-    pdf.text(page + ' / ' + pdf.getNumberOfPages(), 196, 287, { align: 'right' });
+    pdf.text('LPJ PMO · Nominal dalam rupiah', 14, 281);
+    pdf.text(page + ' / ' + pdf.getNumberOfPages(), 196, 281, { align: 'right' });
   }
+  applyLetterhead(pdf, await loadLetterhead());
   return pdf;
 }

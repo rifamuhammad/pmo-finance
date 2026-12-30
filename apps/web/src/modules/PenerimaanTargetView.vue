@@ -9,10 +9,10 @@
 import { ref, computed, onMounted, watch } from 'vue';
 import { apiFetch, downloadApiBlob } from '../services/api';
 import { useAuthStore } from '../stores/auth';
-import { formatRupiah } from '../utils/format';
+import { formatRupiah, formatRupiahCompact } from '../utils/format';
 import TargetCoaTree, { type TreeUnit } from '../components/TargetCoaTree.vue';
 import DxIcon from '../components/DxIcon.vue';
-import { unitLook, shortRupiah, QUARTERS } from '../utils/revenueUnits';
+import { unitLook, QUARTERS } from '../utils/revenueUnits';
 import { unitName } from '../utils/unitName';
 
 interface MonthTarget { month: number; total: number; locked: boolean }
@@ -249,12 +249,12 @@ onMounted(load);
       <section class="kpi-metric-row dx-stagger" aria-label="Ringkasan target">
         <article class="dropx-kpi-card kpi-grad-navy">
           <div class="kpi-top-row"><span class="kpi-label">Target Setahun {{ data.year }}</span><span class="kpi-icon-box"><DxIcon name="target" /></span></div>
-          <strong class="kpi-value">{{ shortRupiah(data.totals.total) }}</strong>
+          <strong class="kpi-value" :title="formatRupiah(data.totals.total)">{{ formatRupiahCompact(data.totals.total) }}</strong>
           <span class="kpi-foot">{{ money(data.totals.total) }}</span>
         </article>
         <article class="dropx-kpi-card kpi-grad-ocean">
           <div class="kpi-top-row"><span class="kpi-label">Target {{ QUARTERS[quarter - 1].label }}</span><span class="kpi-icon-box"><DxIcon name="calendar" /></span></div>
-          <strong class="kpi-value">{{ shortRupiah(grandQuarter) }}</strong>
+          <strong class="kpi-value" :title="formatRupiah(grandQuarter)">{{ formatRupiahCompact(grandQuarter) }}</strong>
           <span class="kpi-foot">{{ qMonths.map((m) => MONTHS[m - 1]).join(', ') }} {{ data.year }}</span>
         </article>
         <article class="dropx-kpi-card kpi-grad-emerald">
@@ -301,12 +301,12 @@ onMounted(load);
                   </div>
                 </td>
                 <td class="tg-num">
-                  <strong>{{ shortRupiah(u.total) }}</strong>
+                  <strong :title="formatRupiah(u.total)">{{ formatRupiahCompact(u.total) }}</strong>
                 </td>
-                <td v-for="m in qMonths" :key="m" class="tg-num" :class="{ 'tg-locked': u.months[m - 1].locked }" :title="u.months[m - 1].locked ? 'Terkunci' : ''">
-                  <DxIcon v-if="u.months[m - 1].locked" name="lock" :size="11" class="tg-lock-ico" />{{ shortRupiah(u.months[m - 1].total) }}
+                <td v-for="m in qMonths" :key="m" class="tg-num" :class="{ 'tg-locked': u.months[m - 1].locked }" :title="(u.months[m - 1].locked ? 'Terkunci · ' : '') + formatRupiah(u.months[m - 1].total)">
+                  <DxIcon v-if="u.months[m - 1].locked" name="lock" :size="11" class="tg-lock-ico" />{{ formatRupiahCompact(u.months[m - 1].total) }}
                 </td>
-                <td class="tg-num"><strong>{{ shortRupiah(quarterTotal(u)) }}</strong></td>
+                <td class="tg-num"><strong :title="formatRupiah(quarterTotal(u))">{{ formatRupiahCompact(quarterTotal(u)) }}</strong></td>
                 <td class="tg-up">
                   <template v-if="detailByUnit.get(u.id)?.lastUpload">
                     {{ fmtDate(detailByUnit.get(u.id)!.lastUpload!.at) }}
@@ -319,9 +319,9 @@ onMounted(load);
             <tfoot>
               <tr>
                 <th>Total</th>
-                <th class="tg-num">{{ shortRupiah(data.totals.total) }}</th>
-                <th v-for="m in qMonths" :key="m" class="tg-num">{{ shortRupiah(monthCol(m)) }}</th>
-                <th class="tg-num">{{ shortRupiah(grandQuarter) }}</th>
+                <th class="tg-num" :title="formatRupiah(data.totals.total)">{{ formatRupiahCompact(data.totals.total) }}</th>
+                <th v-for="m in qMonths" :key="m" class="tg-num" :title="formatRupiah(monthCol(m))">{{ formatRupiahCompact(monthCol(m)) }}</th>
+                <th class="tg-num" :title="formatRupiah(grandQuarter)">{{ formatRupiahCompact(grandQuarter) }}</th>
                 <th></th>
               </tr>
             </tfoot>

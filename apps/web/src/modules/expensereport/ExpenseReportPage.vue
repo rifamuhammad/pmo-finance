@@ -7,7 +7,7 @@
 import { ref, computed, watch, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError, downloadApiBlob } from '../../services/api';
-import { formatRupiah, formatDate } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact, formatDate } from '../../utils/format';
 import AlertBanner from '../../components/AlertBanner.vue';
 
 interface Line { id: string; description: string; pagu: number; reserved: number; committed: number; actual: number; remaining: number; actualPct: number }
@@ -160,7 +160,7 @@ onMounted(() => {
           <span class="kpi-label">Pagu DRAUK {{ summary.fiscalYear }}</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg></span>
         </div>
-        <strong class="kpi-value">{{ formatRupiah(summary.totals.pagu) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(summary.totals.pagu)">{{ formatRupiahCompact(summary.totals.pagu) }}</strong>
         <span class="kpi-foot">Sisa pagu {{ formatRupiah(summary.totals.remainingPagu) }}</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-emerald">
@@ -168,7 +168,7 @@ onMounted(() => {
           <span class="kpi-label">Dana Diterima Unit</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M18 10v11"/></svg></span>
         </div>
-        <strong class="kpi-value">{{ formatRupiah(summary.totals.received) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(summary.totals.received)">{{ formatRupiahCompact(summary.totals.received) }}</strong>
         <span class="kpi-foot">Dana block grant yang sudah dibagi ke unit</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-amber">
@@ -176,7 +176,7 @@ onMounted(() => {
           <span class="kpi-label">Komitmen dan Dipesan</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
         </div>
-        <strong class="kpi-value">{{ formatRupiah(summary.totals.committed + summary.totals.reserved) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(summary.totals.committed + summary.totals.reserved)">{{ formatRupiahCompact(summary.totals.committed + summary.totals.reserved) }}</strong>
         <span class="kpi-foot">Pengajuan yang masih berjalan</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
@@ -184,7 +184,7 @@ onMounted(() => {
           <span class="kpi-label">Realisasi</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 6L9 17l-5-5"/></svg></span>
         </div>
-        <strong class="kpi-value">{{ formatRupiah(summary.totals.actual) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(summary.totals.actual)">{{ formatRupiahCompact(summary.totals.actual) }}</strong>
         <span class="kpi-foot"><strong>{{ summary.totals.actualPct.toLocaleString('id-ID') }}%</strong> dari pagu</span>
       </article>
     </section>

@@ -9,7 +9,7 @@ import { ref, computed, watch, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
-import { formatRupiah } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact } from '../../utils/format';
 import AlertBanner from '../../components/AlertBanner.vue';
 import BlockGrantAllocationPanel from '../blockgrant/BlockGrantAllocationPanel.vue';
 import DraukImportDialog from './DraukImportDialog.vue';
@@ -212,7 +212,7 @@ onMounted(async () => {
           Dana block grant yang dibagi Bendahara untuk unit Anda. Cek nominalnya, lalu terima supaya bisa dipakai untuk pengajuan, atau kembalikan kalau tidak sesuai.
         </p>
         <p v-else class="rev-subtitle">
-          Pagu tiap unit mengikuti DRAUK yang diimpor Bendahara. Di sini terlihat dana yang sudah diterima unit, yang terpakai, dan sisanya.
+          Bandingkan pagu tahunan, dana yang diterima, dan penggunaannya per unit.
         </p>
       </div>
       <div v-if="!isAlokasi" class="rev-top-actions">
@@ -272,7 +272,7 @@ onMounted(async () => {
           <span class="kpi-label">Pagu DRAUK {{ summary.fiscalYear }}</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg></span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(summary.totals.pagu) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(summary.totals.pagu)">{{ formatRupiahCompact(summary.totals.pagu) }}</strong>
         <span class="kpi-foot">{{ summary.units.length }} unit bisnis</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-emerald">
@@ -280,7 +280,7 @@ onMounted(async () => {
           <span class="kpi-label">Dana Block Grant Diterima</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M18 10v11"/></svg></span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(summary.totals.received) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(summary.totals.received)">{{ formatRupiahCompact(summary.totals.received) }}</strong>
         <span class="kpi-foot">
           {{ summary.totals.receivedUnchecked ? `${formatRupiah(summary.totals.receivedUnchecked)} menunggu dicek unit` : 'Semua dana sudah dicek unit' }}
         </span>
@@ -290,7 +290,7 @@ onMounted(async () => {
           <span class="kpi-label">Terpakai</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg></span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(summary.totals.committed + summary.totals.actual) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(summary.totals.committed + summary.totals.actual)">{{ formatRupiahCompact(summary.totals.committed + summary.totals.actual) }}</strong>
         <span class="kpi-foot">{{ formatRupiah(summary.totals.reserved) }} masih dipesan pengajuan</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
@@ -298,7 +298,7 @@ onMounted(async () => {
           <span class="kpi-label">Dana Unit Tersedia</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="6" width="20" height="14" rx="2"/><path d="M16 13h2"/><path d="M2 10h20"/></svg></span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(summary.totals.availableFunds) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(summary.totals.availableFunds)">{{ formatRupiahCompact(summary.totals.availableFunds) }}</strong>
         <span class="kpi-foot">Bisa dipakai untuk pengajuan</span>
       </article>
     </section>

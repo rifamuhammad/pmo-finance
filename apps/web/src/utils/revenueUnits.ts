@@ -24,17 +24,6 @@ export const QUARTERS = [
   { q: 4, label: 'Tw IV', months: [10, 11, 12] },
 ];
 
-/** Rupiah ringkas: Rp 1,2 M, Rp 82 jt, Rp 950 rb. */
-export function shortRupiah(v: unknown): string {
-  const n = Number(v ?? 0) || 0;
-  const abs = Math.abs(n);
-  if (!n) return '-';
-  if (abs >= 1e9) return `Rp ${(n / 1e9).toLocaleString('id-ID', { maximumFractionDigits: 2 })} M`;
-  if (abs >= 1e6) return `Rp ${(n / 1e6).toLocaleString('id-ID', { maximumFractionDigits: 1 })} jt`;
-  if (abs >= 1e3) return `Rp ${(n / 1e3).toLocaleString('id-ID', { maximumFractionDigits: 0 })} rb`;
-  return `Rp ${n.toLocaleString('id-ID')}`;
-}
-
 /** Status capaian target. */
 export function achievementTone(p: number | null | undefined): { tone: 'ok' | 'info' | 'warn' | 'bad' | 'muted'; label: string } {
   if (p == null) return { tone: 'muted', label: 'Belum ada target' };

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
+import { useAuthStore } from '../stores/auth';
 import { apiFetch } from '../services/api';
 
 const props = defineProps<{
@@ -9,11 +10,11 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void;
-  (e: 'open-ai'): void;
   (e: 'open-launcher'): void;
 }>();
 
 const router = useRouter();
+const auth = useAuthStore();
 
 const searchQuery = ref('');
 const activeScope = ref<'ALL' | 'ASSET' | 'FINANCE' | 'COA' | 'HRIS' | 'MODULE'>('ALL');
@@ -49,7 +50,7 @@ const staticShortcuts: NavShortcut[] = [
     category: 'Navigasi',
     type: 'MODULE',
     icon: 'pi pi-th-large',
-    title: 'Menu Aplikasi ERP (Home Launchpad)',
+    title: 'Menu aplikasi ERP',
     subtitle: 'Tampilan utama grid modul bisnis PMO UTama',
     badge: 'Home',
     badgeColor: 'blue',
@@ -144,15 +145,14 @@ const staticShortcuts: NavShortcut[] = [
     route: '/reconciliation',
   },
   {
-    id: 'm-ai',
-    category: 'Asisten',
-    type: 'MODULE',
-    icon: 'pi pi-sparkles',
-    title: 'AI Financial Assistant Copilot',
-    subtitle: 'Tanya jawab analitik fiskal dengan Qwen ERP Copilot',
-    badge: 'Qwen AI',
-    badgeColor: 'purple',
-    action: 'ai',
+    id: 'm-honorarium', category: 'Pengeluaran', type: 'MODULE', icon: 'pi pi-users',
+    title: 'Honorarium KSU', subtitle: 'Rekap absen dan pengajuan honorarium bulanan',
+    badge: 'KSU', badgeColor: 'blue', route: '/pengeluaran/honorarium',
+  },
+  {
+    id: 'm-karyawan', category: 'Karyawan PMO', type: 'MODULE', icon: 'pi pi-users',
+    title: 'Karyawan PMO', subtitle: 'Master karyawan untuk honorarium dan perjalanan dinas',
+    badge: 'KSU', badgeColor: 'blue', route: '/pengeluaran/master/karyawan',
   },
   {
     id: 'm-admin',
@@ -213,6 +213,14 @@ watch(searchQuery, (newVal) => {
 });
 
 // Filter items based on activeScope & searchQuery
+const accessibleShortcuts = computed(() =>
+  staticShortcuts.filter((s) => {
+    if (s.id === 'm-honorarium') return auth.honorariumAccess.view;
+    if (s.id === 'm-karyawan') return auth.honorariumAccess.employees;
+    return s.id !== 'm-admin' || auth.hasAnyRole('SUPER_ADMIN');
+  })
+);
+
 const displayedItems = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
 
@@ -221,7 +229,7 @@ const displayedItems = computed(() => {
     let combined = [...liveResults.value];
 
     // Also match static shortcuts
-    const matchedShortcuts = staticShortcuts.filter((s) =>
+    const matchedShortcuts = accessibleShortcuts.value.filter((s) =>
       s.title.toLowerCase().includes(q) ||
       s.subtitle.toLowerCase().includes(q) ||
       s.category.toLowerCase().includes(q)
@@ -252,7 +260,7 @@ const displayedItems = computed(() => {
       );
     }
     if (activeScope.value === 'HRIS') {
-      return combined.filter((i) => i.scopeGroup === 'HRIS' || i.category?.includes('SDM') || i.id === 'm-hris');
+      return combined.filter((i) => i.scopeGroup === 'HRIS' || i.category?.includes('SDM') || i.id === 'm-karyawan');
     }
     if (activeScope.value === 'MODULE') {
       return combined.filter((i) => i.type === 'MODULE');
@@ -263,32 +271,30 @@ const displayedItems = computed(() => {
 
   // When empty query: show categorized quick shortcuts
   if (activeScope.value === 'ASSET') {
-    return staticShortcuts.filter((s) => s.id === 'm-assets');
+    return accessibleShortcuts.value.filter((s) => s.id === 'm-assets');
   }
   if (activeScope.value === 'FINANCE') {
-    return staticShortcuts.filter((s) =>
+    return accessibleShortcuts.value.filter((s) =>
       ['m-block-grant', 'm-procurement', 'm-expenses', 'm-revenue', 'm-reconciliation', 'm-accounting', 'm-budgets'].includes(s.id)
     );
   }
   if (activeScope.value === 'COA') {
-    return staticShortcuts.filter((s) => ['m-accounting', 'm-budgets'].includes(s.id));
+    return accessibleShortcuts.value.filter((s) => ['m-accounting', 'm-budgets'].includes(s.id));
   }
   if (activeScope.value === 'HRIS') {
-    return staticShortcuts.filter((s) => s.id === 'm-hris');
+    return accessibleShortcuts.value.filter((s) => s.id === 'm-karyawan');
   }
   if (activeScope.value === 'MODULE') {
-    return staticShortcuts;
+    return accessibleShortcuts.value;
   }
 
-  return staticShortcuts;
+  return accessibleShortcuts.value;
 });
 
 function handleSelect(item: any) {
   emit('close');
   searchQuery.value = '';
-  if (item.action === 'ai') {
-    emit('open-ai');
-  } else if (item.action === 'apps') {
+  if (item.action === 'apps') {
     emit('open-launcher');
   } else if (item.route) {
     router.push(item.route);
@@ -372,7 +378,7 @@ onUnmounted(() => {
           v-model="searchQuery"
           type="text"
           class="omni-input-field"
-          placeholder="Cari anggaran RKAP, 70 akun COA Pertor 310, jurnal GL, PR/PO, SPJ, aset, atau pegawai..."
+          placeholder="Cari fitur, dokumen, atau akun COA…"
         />
         <div v-if="isSearching" class="omni-spinner"></div>
         <button type="button" class="omni-esc-badge" title="Tutup (Esc)" @click="emit('close')">
@@ -418,14 +424,14 @@ onUnmounted(() => {
           <i class="pi pi-building"></i>
           <span>Aset &amp; Inventaris{{ searchQuery.trim().length >= 2 && scopeCounts.ASSET > 0 ? ` (${scopeCounts.ASSET})` : '' }}</span>
         </button>
-        <button
+        <button v-if="auth.honorariumAccess.employees"
           type="button"
           class="omni-scope-btn"
           :class="{ active: activeScope === 'HRIS' }"
           @click="activeScope = 'HRIS'"
         >
           <i class="pi pi-users"></i>
-          <span>SDM Pegawai{{ searchQuery.trim().length >= 2 && scopeCounts.HRIS > 0 ? ` (${scopeCounts.HRIS})` : '' }}</span>
+          <span>Karyawan PMO{{ searchQuery.trim().length >= 2 && scopeCounts.HRIS > 0 ? ` (${scopeCounts.HRIS})` : '' }}</span>
         </button>
         <button
           type="button"
@@ -504,9 +510,9 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   z-index: 1000;
-  background: rgba(10, 15, 29, 0.65);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(14, 33, 55, 0.4);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -525,7 +531,7 @@ onUnmounted(() => {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: 18px;
-  box-shadow: 
+  box-shadow:
     0 24px 60px -12px rgba(15, 23, 42, 0.35),
     0 0 0 1px rgba(255, 255, 255, 0.08);
   display: flex;
@@ -843,5 +849,14 @@ onUnmounted(() => {
   height: 6px;
   border-radius: 50%;
   background: var(--primary);
+}
+.omni-dialog .omni-icon-squircle { background:#edf3f8; color:#194977; }
+@media(max-width:600px) {
+  .omni-backdrop { padding:12px 8px; }
+  .omni-dialog { max-height:calc(100dvh - 24px); }
+  .omni-input-field { min-width:0; font-size:16px; }
+  .omni-footer,.omni-enter-hint { display:none; }
+  .omni-scope-bar { overflow-x:auto; flex-shrink:0; }
+  .omni-scope-btn { flex:none; }
 }
 </style>
