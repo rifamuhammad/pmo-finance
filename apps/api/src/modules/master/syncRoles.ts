@@ -195,7 +195,7 @@ const ROLE_META: Record<string, RoleMeta> = {
   STAFF_UNIT: {
     name: 'Staf Unit',
     description:
-      'Staf operasional unit bisnis, terikat ke satu unit. Menginput pendapatan harian beserta bukti pembayaran dan membuat pengajuan cost unitnya. Menggantikan Operator Penerimaan dan Petugas Kasir.',
+      'Staf terikat ke satu unit. Staf bisnis mencatat penerimaan dan mengajukan biaya. Staf Sekretariat KSU juga menyiapkan rekap honorarium tanpa melihat nominal gaji.',
     approvalLimit: '0.00',
     legacyPermissions: [
       'dashboard:view',

@@ -9,7 +9,9 @@ import { ref, computed, onMounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
-import { formatRupiah } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact } from '../../utils/format';
+import DxIcon from '../../components/DxIcon.vue';
+import { unitLook } from '../../utils/revenueUnits';
 import AlertBanner from '../../components/AlertBanner.vue';
 import { KIND_LABEL, waited, type Task } from './taskTypes';
 
@@ -53,11 +55,26 @@ const used = computed(() => (t.value ? t.value.committed + t.value.actual : 0));
 const unitLabel = computed(() => (data.value?.scoped ? auth.user?.businessUnitName ?? 'Unit Anda' : 'Seluruh unit PMO UTama'));
 const pct = (part: number, whole: number) => (whole > 0 ? Math.min(100, Math.round((part / whole) * 1000) / 10) : 0);
 
+const order = ref<'default' | 'pagu' | 'used' | 'percentage'>('default');
+const displayedUnits = computed(() => {
+  const units = data.value?.drauk?.units ?? [];
+  if (order.value === 'default') return units;
+  const amount = (u: UnitRow) => {
+    if (order.value === 'pagu') return u.pagu;
+    const usedAmount = u.committed + u.actual;
+    return order.value === 'used' ? usedAmount : u.pagu ? usedAmount / u.pagu : 0;
+  };
+  return [...units].sort((a, b) => amount(b) - amount(a));
+});
+
+let loadId = 0;
 async function load() {
+  const current = ++loadId;
   loading.value = true;
   errorMsg.value = '';
   try {
     const res = await api.get<Data>(`/pengeluaran/ringkasan${year.value ? `?year=${year.value}` : ''}`);
+    if (current !== loadId) return;
     data.value = res.data ?? null;
     if (res.data && year.value !== res.data.year) {
       skipWatch = true;
@@ -65,9 +82,11 @@ async function load() {
     }
     auth.pengeluaranTaskCount = res.data?.taskCount ?? 0;
   } catch (err) {
+    if (current !== loadId) return;
+    data.value = null;
     errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal memuat ringkasan.';
   } finally {
-    loading.value = false;
+    if (current === loadId) loading.value = false;
   }
 }
 
@@ -87,7 +106,7 @@ onMounted(load);
     <div class="rp-top">
       <div>
         <h1 class="rp-title">Ringkasan Pengeluaran</h1>
-        <p class="rp-subtitle">Dana block grant, alokasi ke unit, dan pemakaiannya dari pengajuan sampai dibayar. {{ unitLabel }}.</p>
+        <p class="rp-subtitle">{{ unitLabel }}. Pantau alokasi dan penggunaan dana per unit.</p>
       </div>
       <select v-model.number="year" class="rp-year" aria-label="Tahun anggaran">
         <option v-for="y in years" :key="y" :value="y">Tahun {{ y }}</option>
@@ -96,42 +115,50 @@ onMounted(load);
 
     <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
 
-    <div v-if="loading && !data" class="kpi-metric-row" aria-hidden="true"><div v-for="i in 4" :key="i" class="dx-skel dx-skel-kpi"></div></div>
-    <section v-else-if="data" class="kpi-metric-row dx-stagger" aria-label="Ringkasan dana">
+    <div v-if="loading" class="kpi-metric-row" aria-hidden="true"><div v-for="i in 4" :key="i" class="dx-skel dx-skel-kpi"></div></div>
+    <section v-else-if="data && (data.blockGrant || displayedUnits.length)" class="kpi-metric-row dx-stagger" aria-label="Ringkasan dana">
       <article v-if="data.blockGrant" class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row"><span class="kpi-label">Dana Block Grant</span></div>
-        <strong class="kpi-value">{{ formatRupiah(data.blockGrant.approved) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(data.blockGrant.approved)">{{ formatRupiahCompact(data.blockGrant.approved) }}</strong>
         <span class="kpi-foot">{{ data.blockGrant.inProcess ? `${formatRupiah(data.blockGrant.inProcess)} masih direkonsiliasi` : 'Sudah dikonfirmasi GM PMO' }}</span>
       </article>
       <article v-else class="dropx-kpi-card kpi-grad-navy">
         <div class="kpi-top-row"><span class="kpi-label">Pagu DRAUK</span></div>
-        <strong class="kpi-value">{{ formatRupiah(t?.pagu ?? 0) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(t?.pagu ?? 0)">{{ formatRupiahCompact(t?.pagu ?? 0) }}</strong>
         <span class="kpi-foot">Rencana anggaran setahun</span>
       </article>
+      <template v-if="t && displayedUnits.length">
       <article class="dropx-kpi-card kpi-grad-ocean">
         <div class="kpi-top-row"><span class="kpi-label">Dana Diterima Unit</span></div>
-        <strong class="kpi-value">{{ formatRupiah(t?.received ?? 0) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(t?.received ?? 0)">{{ formatRupiahCompact(t?.received ?? 0) }}</strong>
         <span class="kpi-foot">{{ t?.receivedUnchecked ? `${formatRupiah(t.receivedUnchecked)} belum dicek Manajer Unit` : `Dari pagu ${formatRupiah(t?.pagu ?? 0)}` }}</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-amber">
         <div class="kpi-top-row"><span class="kpi-label">Terpakai</span></div>
-        <strong class="kpi-value">{{ formatRupiah(used) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(used)">{{ formatRupiahCompact(used) }}</strong>
         <span class="kpi-foot">Disahkan {{ formatRupiah(t?.committed ?? 0) }} · dibayar {{ formatRupiah(t?.actual ?? 0) }}</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-emerald">
         <div class="kpi-top-row"><span class="kpi-label">Sisa Dana Unit</span></div>
-        <strong class="kpi-value">{{ formatRupiah(t?.availableFunds ?? 0) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(t?.availableFunds ?? 0)">{{ formatRupiahCompact(t?.availableFunds ?? 0) }}</strong>
         <span class="kpi-foot">Setelah dipesan {{ formatRupiah(t?.reserved ?? 0) }}</span>
       </article>
+      </template>
     </section>
 
-    <div v-if="data" class="rp-grid">
-      <section class="rp-card rp-wide">
+    <div v-if="!loading && data" class="rp-grid">
+      <section v-if="data.drauk" class="rp-card rp-wide">
         <div class="rp-card-head">
           <h2>Dana per Unit</h2>
-          <button type="button" class="rp-link" @click="router.push('/pengeluaran/laporan')">Lihat laporan lengkap</button>
+          <select v-if="displayedUnits.length > 1" v-model="order" class="rp-year rp-order" aria-label="Urutan dana per unit">
+            <option value="default">Urutan awal</option>
+            <option value="pagu">Pagu tertinggi</option>
+            <option value="used">Pemakaian terbesar</option>
+            <option value="percentage">Serapan tertinggi</option>
+          </select>
+          <button v-if="auth.hasPermission('expense:view')" type="button" class="rp-link" @click="router.push('/pengeluaran/laporan')">Lihat laporan <i class="pi pi-arrow-up-right" aria-hidden="true"></i></button>
         </div>
-        <div v-if="!data.drauk?.units.length" class="rp-empty">Belum ada DRAUK untuk tahun {{ data.year }}. Bendahara mengimpor DRAUK di menu Anggaran.</div>
+        <div v-if="!data.drauk?.units.length" class="rp-empty">Belum ada DRAUK aktif untuk tahun {{ data.year }}. Periksa tahun anggaran atau hubungi Bendahara.</div>
         <div v-else class="rp-table-wrap">
           <table class="rp-table">
             <thead>
@@ -145,15 +172,18 @@ onMounted(load);
               </tr>
             </thead>
             <tbody>
-              <tr v-for="u in data.drauk.units" :key="u.budgetId">
-                <td><strong>{{ $unit(u.businessUnit) }}</strong><span class="sub">{{ u.businessUnit.name }}</span></td>
-                <td class="num">{{ formatRupiah(u.pagu) }}</td>
-                <td class="num">{{ formatRupiah(u.received) }}</td>
-                <td class="num">{{ formatRupiah(u.committed + u.actual) }}</td>
-                <td class="num">{{ formatRupiah(u.availableFunds) }}</td>
+              <tr v-for="u in displayedUnits" :key="u.budgetId">
+                <td><div class="unit-name">
+                  <span class="unit-icon" aria-hidden="true"><DxIcon :name="unitLook(u.businessUnit.code).icon"/></span>
+                  <strong :title="u.businessUnit.name">{{ $unit(u.businessUnit) }}</strong>
+                </div></td>
+                <td class="num" data-label="Pagu DRAUK">{{ formatRupiah(u.pagu) }}</td>
+                <td class="num" data-label="Diterima">{{ formatRupiah(u.received) }}</td>
+                <td class="num" data-label="Terpakai">{{ formatRupiah(u.committed + u.actual) }}</td>
+                <td class="num" data-label="Sisa Dana">{{ formatRupiah(u.availableFunds) }}</td>
                 <td class="bar">
                   <div class="meter" :title="`Dibayar ${u.actualPct}% dari pagu`"><span :style="{ width: `${pct(u.committed + u.actual, u.pagu)}%` }"></span></div>
-                  <small>{{ pct(u.committed + u.actual, u.pagu) }}%</small>
+                  <small>{{ pct(u.committed + u.actual, u.pagu).toLocaleString('id-ID') }}%</small>
                 </td>
               </tr>
             </tbody>
@@ -180,7 +210,7 @@ onMounted(load);
       <section v-if="data.pengajuan" class="rp-card">
         <div class="rp-card-head">
           <h2>Pengajuan Biaya {{ data.year }}</h2>
-          <button type="button" class="rp-link" @click="router.push('/pengeluaran/pengajuan')">Buka</button>
+          <button type="button" class="rp-link" @click="router.push({ path: '/pengeluaran/pengajuan', query: { year: data.year } })">Buka</button>
         </div>
         <ul class="rp-stages">
           <li v-for="s in data.pengajuan" :key="s.key" :class="`st-${s.key}`">
@@ -219,8 +249,8 @@ onMounted(load);
 .rp-table .bar { width: 180px; }
 .rp-table .bar small { font-size: 12px; color: #6b7280; margin-left: 8px; }
 .sub { display: block; font-size: 12px; color: #9ca3af; margin-top: 2px; }
-.meter { display: inline-block; vertical-align: middle; width: 110px; height: 8px; border-radius: 999px; background: #eef2f7; overflow: hidden; }
-.meter span { display: block; height: 100%; background: linear-gradient(90deg, #034693, #0ea5e9); border-radius: 999px; }
+.meter { display: inline-block; vertical-align: middle; width: 80px; height: 7px; border-radius: 999px; background: #eef2f7; overflow: hidden; }
+.meter span { display: block; height: 100%; background:#266498; transition:width .25s ease; border-radius: 999px; }
 .rp-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .rp-tasks button { width: 100%; display: flex; justify-content: space-between; gap: 12px; padding: 10px 4px; border: none; border-bottom: 1px solid #f3f4f6; background: none; text-align: left; cursor: pointer; }
 .rp-tasks li:last-child button { border-bottom: none; }
@@ -245,5 +275,34 @@ onMounted(load);
   .rp-card-head { flex-wrap: wrap; }
   .rp-stages li { grid-template-columns: 14px minmax(0, 1fr) auto; gap: 6px; }
   .rp-stages .amt { grid-column: 2 / -1; text-align: left; }
+}
+.rp-order { margin-left:auto; height:34px; font-size:12px }
+.rp-link { display:inline-flex; gap:6px; align-items:center }
+.rp-table .bar { white-space:nowrap; width:155px }
+.rp-table .bar small { display:inline-block; width:40px; text-align:right; color:#38536e; font-weight:550 }
+.rp-table .num[data-label="Sisa Dana"] { font-weight:600; color:#12395f }
+.unit-name { display:flex; gap:12px; align-items:center; color:var(--finance-ink); min-width:155px }
+.unit-name strong { font-weight:590 }
+.unit-icon { flex:none; display:grid; place-items:center; width:34px; height:34px; background:#edf3f8; color:#255783; border-radius:10px }
+.rp-table tbody tr:last-child td { border-bottom:0 }
+@media (max-width:850px), (min-width:1025px) and (max-width:1150px) {
+  .rp-wide { padding:16px 14px }
+  .rp-wide .rp-card-head { flex-wrap:wrap }
+  .rp-order { width:100%; order:3; min-height:40px }
+  .rp-table,.rp-table tbody { display:block }
+  .rp-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+  .rp-table tbody tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border-top:1px solid #dce3e9; padding:16px 0; gap:12px }
+  .rp-table tbody tr td { border:none; padding:0 }
+  .rp-table tbody tr td:first-child,.rp-table tbody tr td.bar { grid-column:1/-1 }
+  .rp-table tbody tr td.num { font-size:13px; font-weight:560; text-align:left }
+  .rp-table tbody tr td.num::before { content:attr(data-label); display:block; color:#52687c; font-size:12px; font-weight:400; margin-bottom:3px }
+  .rp-table tbody tr td.bar { width:100%; display:flex; align-items:center; gap:8px }
+  .rp-table .bar::before { content:'Serapan'; color:#52687c; font-size:12px }
+  .rp-table .bar small { margin:0 }
+  .meter { flex:1 }
+}
+@media (max-width:360px) {
+  .rp-table tbody tr { grid-template-columns:1fr }
+  .rp-table tbody tr td.num { display:flex; justify-content:space-between; gap:4px; flex-wrap:wrap }
 }
 </style>

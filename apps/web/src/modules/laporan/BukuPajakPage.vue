@@ -12,6 +12,7 @@ import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError, downloadApiBlob } from '../../services/api';
 import { formatRupiah, formatDate } from '../../utils/format';
 import ModalDialog from '../../components/ModalDialog.vue';
+import StateBanner from '../../components/StateBanner.vue';
 import AlertBanner from '../../components/AlertBanner.vue';
 import PaginationControl from '../../components/PaginationControl.vue';
 import { downloadBukuPajakPdf } from './pajakPdf';
@@ -254,17 +255,25 @@ const STATUS: Record<Masa['status'], { label: string; tone: string }> = {
 const periods = computed(() => [...new Set((data.value?.rows ?? []).map((r) => r.period))].sort());
 const rows = computed(() => (data.value?.rows ?? []).filter((r) => !periodFilter.value || r.period === periodFilter.value));
 
+let annualRequest = 0;
 async function loadAnnual() {
+  const request = ++annualRequest;
+  data.value = null;
+  expanded.value = null;
   loading.value = true;
   errorMsg.value = '';
   try {
     const res = await api.get<AnnualData>(`/buku-pajak?year=${year.value}`);
+    if (request !== annualRequest) return;
     data.value = res.data ?? null;
     if (periodFilter.value && !periods.value.includes(periodFilter.value)) periodFilter.value = '';
   } catch (err) {
-    errorMsg.value = err instanceof ApiClientError ? err.message : 'Gagal memuat rekap Buku Pajak.';
+    if (request !== annualRequest) return;
+    errorMsg.value = err instanceof ApiClientError
+      ? [err.message, err.requestId].filter(Boolean).join(' ')
+      : 'Periksa koneksi dan coba lagi.';
   } finally {
-    loading.value = false;
+    if (request === annualRequest) loading.value = false;
   }
 }
 
@@ -304,18 +313,22 @@ async function saveSetor() {
   }
 }
 
-function downloadPdf() {
+async function downloadPdf() {
   if (!data.value) return;
-  downloadBukuPajakPdf(
-    {
-      year: year.value,
-      masa: data.value.masa.filter((m) => !periodFilter.value || m.period === periodFilter.value),
-      rows: rows.value,
-      monthName,
-      printedBy: auth.user?.fullName ?? 'Pengguna',
-    },
-    `Buku-Pajak-Pengeluaran-${year.value}${periodFilter.value ? `-${periodFilter.value}` : ''}.pdf`
-  );
+  try {
+    await downloadBukuPajakPdf(
+      {
+        year: year.value,
+        masa: data.value.masa.filter((m) => !periodFilter.value || m.period === periodFilter.value),
+        rows: rows.value,
+        monthName,
+        printedBy: auth.user?.fullName ?? 'Pengguna',
+      },
+      `Buku-Pajak-Pengeluaran-${year.value}${periodFilter.value ? `-${periodFilter.value}` : ''}.pdf`
+    );
+  } catch {
+    errorMsg.value = 'Gagal menyiapkan PDF Buku Pajak. Coba lagi.';
+  }
 }
 
 watch([selectedMonth, selectedTaxAccount], loadMonthly);
@@ -575,55 +588,37 @@ onMounted(() => {
 
     <!-- ==================== TAB 2: REKAP MASA & SETOR (FIN-54) ==================== -->
     <template v-else>
-      <AlertBanner v-if="errorMsg" variant="danger" title="Gagal" :message="errorMsg" @dismiss="errorMsg = ''" />
-
-      <div v-if="loading && !data" class="kpi-metric-row" aria-hidden="true">
-        <div v-for="i in 4" :key="i" class="dx-skel dx-skel-kpi"></div>
-      </div>
-      <section v-else-if="data" class="kpi-metric-row dx-stagger" aria-label="Ringkasan pajak tahunan">
-        <article class="dropx-kpi-card kpi-grad-navy">
-          <div class="kpi-top-row">
-            <span class="kpi-label">PPh Dipotong {{ data.year }}</span>
-            <span class="kpi-icon-box" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l6-6"/><circle cx="9.5" cy="9.5" r="0.5"/><circle cx="14.5" cy="14.5" r="0.5"/></svg>
-            </span>
+      <StateBanner v-if="errorMsg" state="error" title="Rekap pajak gagal dimuat" :message="errorMsg"
+        action-label="Coba lagi" @action="loadAnnual" />
+      <div v-else-if="loading" class="dx-skel annual-placeholder" role="status" aria-label="Memuat rekap pajak"></div>
+      <section v-else-if="data" class="annual-tax" aria-label="Ringkasan pajak tahunan">
+        <dl class="pph-totals">
+          <div class="pph-total">
+            <dt>PPh dipotong · {{ data.year }}</dt>
+            <dd>{{ formatRupiah(data.totals.withheld) }}</dd>
+            <dd class="tax-note">{{ data.totals.transactions }} pembayaran vendor</dd>
           </div>
-          <strong class="kpi-value">{{ formatRupiah(data.totals.withheld) }}</strong>
-          <span class="kpi-foot">Dari {{ data.totals.transactions }} pembayaran vendor</span>
-        </article>
-        <article class="dropx-kpi-card kpi-grad-emerald">
-          <div class="kpi-top-row">
-            <span class="kpi-label">Sudah Disetor</span>
-            <span class="kpi-icon-box" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 6L9 17l-5-5"/></svg>
-            </span>
+          <div class="pph-paid">
+            <dt><i class="pi pi-check-circle" aria-hidden="true"></i>Sudah disetor</dt>
+            <dd>{{ formatRupiah(data.totals.remitted) }}</dd>
+            <dd class="tax-note">Tercatat dengan NTPN</dd>
           </div>
-          <strong class="kpi-value">{{ formatRupiah(data.totals.remitted) }}</strong>
-          <span class="kpi-foot">Tercatat dengan NTPN dan sudah dijurnal</span>
-        </article>
-        <article class="dropx-kpi-card kpi-grad-amber">
-          <div class="kpi-top-row">
-            <span class="kpi-label">Belum Disetor</span>
-            <span class="kpi-icon-box" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-            </span>
+          <div class="pph-balance">
+            <dt>{{ data.totals.outstanding < 0 ? 'Lebih setor' : 'Belum disetor' }}</dt>
+            <dd :class="{ due: data.totals.outstanding > 0 }">{{ formatRupiah(Math.abs(data.totals.outstanding)) }}</dd>
+            <dd class="tax-note">Saldo PPh tahun {{ data.year }}</dd>
           </div>
-          <strong class="kpi-value">{{ formatRupiah(data.totals.outstanding) }}</strong>
-          <span class="kpi-foot">Masih tercatat sebagai Utang PPh</span>
-        </article>
-        <article class="dropx-kpi-card kpi-grad-ocean">
-          <div class="kpi-top-row">
-            <span class="kpi-label">PPN Tagihan Pengadaan</span>
-            <span class="kpi-icon-box" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg>
-            </span>
+        </dl>
+        <dl class="ppn-total">
+          <div>
+            <dt>PPN tagihan pengadaan</dt>
+            <dd>{{ formatRupiah(data.totals.ppn) }}</dd>
+            <dd class="tax-note">Dibayar ke vendor di luar setoran PPh</dd>
           </div>
-          <strong class="kpi-value">{{ formatRupiah(data.totals.ppn) }}</strong>
-          <span class="kpi-foot">Dibayar ke vendor, terpisah dari kewajiban setor</span>
-        </article>
+        </dl>
       </section>
 
-      <section class="bp-card">
+      <section v-if="!errorMsg" class="bp-card">
         <div class="bp-card-head">
           <div>
             <h2>Rekap per Masa Pajak</h2>
@@ -635,7 +630,7 @@ onMounted(() => {
         </div>
         <div v-else-if="!data?.masa.length" class="bp-empty">Belum ada PPh yang dipotong di tahun {{ year }}. PPh tercatat saat Bendahara membayar pengadaan yang dikenai PPh.</div>
         <div v-else class="bp-table-wrap">
-          <table class="bp-table">
+          <table class="bp-table annual-table">
             <thead>
               <tr>
                 <th>Masa Pajak</th>
@@ -652,13 +647,18 @@ onMounted(() => {
             <tbody>
               <template v-for="m in data.masa" :key="m.period + m.pphType">
                 <tr class="masa-row" :class="{ open: expanded === m.period + m.pphType }" @click="expanded = expanded === m.period + m.pphType ? null : m.period + m.pphType">
-                  <td><strong>{{ monthName(m.period) }}</strong></td>
+                  <td>
+                    <button type="button" class="masa-button" :aria-expanded="expanded === m.period + m.pphType">
+                      <i aria-hidden="true" class="pi" :class="expanded === m.period + m.pphType ? 'pi-angle-down' : 'pi-angle-right'"></i>
+                      {{ monthName(m.period) }}
+                    </button>
+                  </td>
                   <td>{{ m.pphLabel }}<span class="sub doc-code-sub">{{ m.accountCode }}</span></td>
-                  <td class="num">{{ m.count }}</td>
-                  <td class="num">{{ formatRupiah(m.dpp) }}</td>
-                  <td class="num">{{ formatRupiah(m.withheld) }}</td>
-                  <td class="num">{{ formatRupiah(m.remitted) }}</td>
-                  <td class="num" :class="{ warn: m.outstanding > 0 }"><strong>{{ formatRupiah(m.outstanding) }}</strong></td>
+                  <td data-label="Transaksi" class="num">{{ m.count }}</td>
+                  <td data-label="DPP" class="num">{{ formatRupiah(m.dpp) }}</td>
+                  <td data-label="PPh dipotong" class="num">{{ formatRupiah(m.withheld) }}</td>
+                  <td data-label="Disetor" class="num">{{ formatRupiah(m.remitted) }}</td>
+                  <td data-label="Sisa" class="num" :class="{ warn: m.outstanding > 0 }"><strong>{{ formatRupiah(m.outstanding) }}</strong></td>
                   <td><span class="tag" :class="`tone-${STATUS[m.status].tone}`">{{ STATUS[m.status].label }}</span></td>
                   <td class="act">
                     <button v-if="data.canRemit && m.outstanding > 0" type="button" class="pill-btn-navy sm" @click.stop="openSetor(m)">Catat Setor</button>
@@ -680,11 +680,11 @@ onMounted(() => {
         </div>
       </section>
 
-      <section class="bp-card">
+      <section v-if="data" class="bp-card">
         <div class="bp-card-head">
           <div>
             <h2>Rincian Pemotongan</h2>
-            <p>Bahan membuat bukti potong di e-Bupot: vendor, NPWP, DPP, tarif, dan PPh tiap pembayaran.</p>
+            <p>Gunakan rincian tiap pembayaran untuk membuat bukti potong di e-Bupot.</p>
           </div>
           <select v-model="periodFilter" class="form-input bp-filter" aria-label="Filter masa pajak">
             <option value="">Semua masa</option>
@@ -693,7 +693,7 @@ onMounted(() => {
         </div>
         <div v-if="!loading && !rows.length" class="bp-empty">Tidak ada pemotongan di masa ini.</div>
         <div v-else-if="!loading" class="bp-table-wrap">
-          <table class="bp-table">
+          <table class="bp-table annual-table">
             <thead>
               <tr>
                 <th>Tanggal Bayar</th>
@@ -712,10 +712,10 @@ onMounted(() => {
                 <td><strong class="doc">{{ r.docNumber }}</strong><span class="sub">{{ $unit(r.unit) }} · {{ r.title }}</span></td>
                 <td>{{ r.vendor }}<span class="sub">NPWP {{ r.npwp ?? 'belum diisi' }}</span></td>
                 <td>{{ r.pphLabel }}<span v-if="r.borne" class="sub borne">Ditanggung PMO</span></td>
-                <td class="num">{{ formatRupiah(r.dpp) }}</td>
-                <td class="num">{{ r.rate.toLocaleString('id-ID') }}%</td>
-                <td class="num"><strong>{{ formatRupiah(r.pph) }}</strong></td>
-                <td class="num">{{ formatRupiah(r.ppn) }}</td>
+                <td data-label="DPP" class="num">{{ formatRupiah(r.dpp) }}</td>
+                <td data-label="Tarif" class="num">{{ r.rate.toLocaleString('id-ID') }}%</td>
+                <td data-label="PPh" class="num"><strong>{{ formatRupiah(r.pph) }}</strong></td>
+                <td data-label="PPN tagihan" class="num">{{ formatRupiah(r.ppn) }}</td>
               </tr>
             </tbody>
           </table>
@@ -760,6 +760,62 @@ onMounted(() => {
 .bp-page { width: 100%; max-width: 1440px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; padding-bottom: 28px; min-width: 0; }
 .bp-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
+.annual-placeholder { height: 116px; border-radius: 14px; }
+.annual-tax {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 1.1fr);
+  gap: 14px;
+  color: var(--ink);
+}
+.annual-tax dl {
+  margin: 0;
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: white;
+  overflow: hidden;
+}
+.pph-totals { grid-template-columns: 1.1fr 1fr 1fr; }
+.annual-tax dl > div { padding: 20px; min-width: 0; }
+.annual-tax dt { display: flex; gap: 7px; align-items: center; font-size: 13px; font-weight: 550; }
+.annual-tax dd {
+  margin: 7px 0 0;
+  font-size: clamp(19px, 1.55vw, 25px);
+  letter-spacing: -.03em;
+  line-height: 1.25;
+  font-weight: 640;
+  overflow-wrap: anywhere;
+}
+.annual-tax .tax-note { color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0; line-height: 1.4; }
+.pph-total { background: #153b61; color: white; }
+.annual-tax .pph-total dt, .pph-total .tax-note { color: #d4e3f3; }
+.pph-paid i { color: #08735b; font-size: 14px; }
+.pph-balance { position: relative; }
+.pph-balance::before { content: ''; position: absolute; inset: 20px auto 20px 0; width: 1px; background: var(--line); }
+.pph-balance .due { color: #995309; }
+.annual-tax .ppn-total { background: #f9fbfd; }
+@media (max-width: 950px), (min-width: 1025px) and (max-width: 1210px) {
+  .annual-tax { grid-template-columns: minmax(0,1fr); gap: 10px; }
+  .annual-tax .ppn-total > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; }
+  .ppn-total dd { margin: 0; }
+}
+@media (max-width: 680px) {
+  .pph-totals { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .pph-total { grid-column: 1/-1; }
+  .annual-tax dl > div { padding: 15px 13px; }
+  .annual-tax dd:not(.tax-note) { font-size: 17px; }
+  .annual-tax .pph-total dd:first-of-type { font-size: 23px; }
+  .annual-tax .ppn-total > div { justify-content: space-between; }
+  .ppn-total .tax-note { flex-basis: 100%; }
+  .bp-filters .filter-field { width: 100%; min-width: 0; }
+  .bp-card-head .bp-filter { width: 100%; }
+  .bp-page .bp-tabs { display: grid; width: 100%; grid-template-columns: 1fr 1fr; }
+  .bp-page .bp-tab { padding: 6px 3px; height: auto; min-height: 36px; }
+}
+@media (max-width: 374px) {
+  .pph-totals { grid-template-columns: minmax(0, 1fr); }
+  .pph-balance::before { inset: 0 13px auto; width: auto; height: 1px; }
+}
 .bp-tabs { display: inline-flex; gap: 4px; padding: 4px; background: #f3f4f6; border-radius: 10px; align-self: flex-start; }
 .bp-tab {
   border: 0;
@@ -797,8 +853,8 @@ onMounted(() => {
 .period-pill.draft { background: #f3f4f6; color: #4b5563; }
 .period-pill.closed { background: #ecfdf5; color: #047857; }
 
-.bp-filter { width: auto; min-width: 160px; height: 36px; }
-.bp-year { width: auto; min-width: 130px; }
+.bp-card-head .bp-filter { width: auto; min-width: 160px; height: 36px; }
+.bp-actions .bp-year { width: auto; min-width: 130px; }
 .bp-empty { padding: 28px; text-align: center; font-size: 13.5px; color: #6b7280; }
 
 .bp-table-wrap { overflow-x: auto; }
@@ -824,6 +880,20 @@ onMounted(() => {
 .rev-chip { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: #fef2f2; color: #b91c1c; font-size: 11px; font-weight: 500; }
 .ref-chip { font-family: var(--font-sans); font-variant-numeric: tabular-nums; font-size: 12.5px; font-weight: 500; background: #eef2f7; color: #1f2937; padding: 1px 6px; border-radius: 5px; }
 
+.masa-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+.masa-button i { font-size: 13px; color: var(--muted); }
 .masa-row { cursor: pointer; }
 .sub.borne { color: #b45309; font-weight: 500; }
 .masa-row:hover td, .masa-row.open td { background: #f9fafb; }
@@ -857,5 +927,42 @@ onMounted(() => {
 @media (max-width: 900px) {
   .tax-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ppn-info-val { text-align: left; }
+}
+
+@media (max-width: 760px) {
+  .annual-table, .annual-table tbody { display: block; }
+  .annual-table thead { position: absolute; height: 1px; width: 1px; overflow: hidden; clip-path: inset(50%); }
+  .annual-table tr {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    align-items: center;
+    gap: 7px;
+    border-top: 1px solid var(--line);
+    padding: 14px 0;
+  }
+  .annual-table tr:last-child { padding-bottom: 0; }
+  .annual-table td {
+    grid-column: 1/-1;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .annual-table .masa-row td:first-child { grid-column: 1; }
+  .annual-table .masa-row td:nth-child(8) { grid-column: 2; grid-row: 1; }
+  .annual-table .masa-row td.act { width: auto; }
+  .annual-table .masa-row td.act:empty { display: none; }
+  .annual-table td[data-label] { display: flex; flex-wrap: wrap; gap: 5px; justify-content: space-between; }
+  .annual-table td[data-label]::before { content: attr(data-label); color: var(--muted); }
+  .annual-table .doc-code-sub { display: inline; margin-left: 8px; }
+  .annual-table .masa-detail { display: block; }
+  .annual-table .masa-detail td { display: block; padding: 12px; }
+  .annual-table .tag { white-space: normal; height: auto; padding: 4px 7px; }
+  .annual-table .masa-button { min-height: 36px; }
+  .setor-sum { grid-template-columns: 1fr; }
+}
+@media (max-width: 374px) {
+  .annual-table .masa-row td:first-child,
+  .annual-table .masa-row td:nth-child(8) { grid-column: 1/-1; grid-row: auto; }
 }
 </style>

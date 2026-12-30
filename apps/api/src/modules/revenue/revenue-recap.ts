@@ -1,3 +1,4 @@
+import { styleReportHeader } from '../../shared/reportTable.js';
 import { Router, type Request } from 'express';
 import ExcelJS from 'exceljs';
 import { z } from 'zod';
@@ -197,7 +198,7 @@ revenueRecapRouter.get('/daily-sources/export.xlsx', requirePermission('revenuer
       ws.addRow([`Cakupan: ${data.scope === 'FINAL' ? 'Final' : data.scope === 'ALL' ? 'Semua termasuk Draft' : 'Dikirim, Terverifikasi, Final'}`]);
       ws.addRow([]);
       const h = ws.addRow([first, ...RECAP_SOURCES.map((s) => RECAP_LABEL[s]), 'Total', 'Jumlah Catatan']);
-      h.font = { bold: true };
+      styleReportHeader(h);
     };
     const numericCols = (ws: ExcelJS.Worksheet, startCol: number) => {
       for (let c = startCol; c < startCol + RECAP_SOURCES.length + 1; c += 1) ws.getColumn(c).numFmt = money;

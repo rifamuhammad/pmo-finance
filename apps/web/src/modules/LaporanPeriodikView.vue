@@ -7,9 +7,9 @@
 import { ref, computed, onMounted, watch } from 'vue';
 import { apiFetch, downloadApiBlob } from '../services/api';
 import { useAuthStore } from '../stores/auth';
-import { formatRupiah } from '../utils/format';
+import { formatRupiah, formatRupiahCompact } from '../utils/format';
 import DxIcon from '../components/DxIcon.vue';
-import { unitLook, shortRupiah, achievementTone } from '../utils/revenueUnits';
+import { unitLook, achievementTone } from '../utils/revenueUnits';
 
 type Period = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
 /** adhoc: bagian dari eksternal untuk layanan di luar DRAUK/RAB. */
@@ -238,7 +238,7 @@ onMounted(async () => {
       <section class="kpi-metric-row dx-stagger" aria-label="Ringkasan">
         <article class="dropx-kpi-card kpi-grad-navy">
           <div class="kpi-top-row"><span class="kpi-label">Total Realisasi</span><span class="kpi-icon-box"><DxIcon name="wallet" /></span></div>
-          <strong class="kpi-value">{{ shortRupiah(data.totals.total) }}</strong>
+          <strong class="kpi-value" :title="formatRupiah(data.totals.total)">{{ formatRupiahCompact(data.totals.total) }}</strong>
           <span class="kpi-foot"><strong>{{ data.totals.count }}</strong> catatan Final</span>
         </article>
         <article class="dropx-kpi-card kpi-grad-emerald">
@@ -246,7 +246,7 @@ onMounted(async () => {
           <template v-if="data.totals.target != null">
             <strong class="kpi-value">{{ percent(data.totals.achievement) }}</strong>
             <div class="lp-kbar"><span :style="{ width: Math.min(100, data.totals.achievement ?? 0) + '%' }"></span></div>
-            <span class="kpi-foot">dari target <strong>{{ shortRupiah(data.totals.target) }}</strong> · {{ totalTone.label }}</span>
+            <span class="kpi-foot">dari target <strong>{{ formatRupiahCompact(data.totals.target) }}</strong> · {{ totalTone.label }}</span>
           </template>
           <template v-else>
             <strong class="kpi-value">-</strong>
@@ -255,14 +255,14 @@ onMounted(async () => {
         </article>
         <article class="dropx-kpi-card kpi-grad-ocean">
           <div class="kpi-top-row"><span class="kpi-label">Eksternal</span><span class="kpi-icon-box"><DxIcon name="users" /></span></div>
-          <strong class="kpi-value">{{ shortRupiah(data.totals.eksternal) }}</strong>
+          <strong class="kpi-value" :title="formatRupiah(data.totals.eksternal)">{{ formatRupiahCompact(data.totals.eksternal) }}</strong>
           <span class="kpi-foot">
-            {{ Math.round(typeSplit.ekPct) }}% dari total<template v-if="Number(data.totals.adhoc) > 0"> · termasuk Adhoc {{ shortRupiah(data.totals.adhoc) }}</template>
+            {{ Math.round(typeSplit.ekPct) }}% dari total<template v-if="Number(data.totals.adhoc) > 0"> · termasuk Adhoc {{ formatRupiahCompact(data.totals.adhoc) }}</template>
           </span>
         </article>
         <article class="dropx-kpi-card kpi-grad-amber">
           <div class="kpi-top-row"><span class="kpi-label">Internal UT</span><span class="kpi-icon-box"><DxIcon name="landmark" /></span></div>
-          <strong class="kpi-value">{{ shortRupiah(data.totals.internalUt) }}</strong>
+          <strong class="kpi-value" :title="formatRupiah(data.totals.internalUt)">{{ formatRupiahCompact(data.totals.internalUt) }}</strong>
           <span class="kpi-foot">{{ Math.round(typeSplit.iuPct) }}% dari total</span>
         </article>
       </section>
@@ -284,17 +284,17 @@ onMounted(async () => {
                 <span v-if="data.showTarget" class="lp-badge" :class="'tone-' + achievementTone(u.achievement).tone">{{ percent(u.achievement) }}</span>
               </div>
               <div class="lp-unit-val">
-                <strong>{{ shortRupiah(u.total) }}</strong>
-                <span v-if="data.showTarget">dari {{ shortRupiah(u.target) }}</span>
+                <strong :title="formatRupiah(u.total)">{{ formatRupiahCompact(u.total) }}</strong>
+                <span v-if="data.showTarget" :title="formatRupiah(u.target)">dari {{ formatRupiahCompact(u.target) }}</span>
               </div>
               <div v-if="data.showTarget" class="dx-progress-track"><div class="dx-progress-fill" :class="'tone-' + achievementTone(u.achievement).tone" :style="{ width: Math.min(100, u.achievement ?? 0) + '%' }"></div></div>
               <!-- Rincian per baris (label kiri, nilai kanan) supaya tetap rapi walau ada Adhoc. -->
               <div class="lp-unit-split">
-                <div class="lp-split-row"><span><i class="dot ek"></i>Eksternal</span><strong>{{ shortRupiah(u.eksternal) }}</strong></div>
+                <div class="lp-split-row"><span><i class="dot ek"></i>Eksternal</span><strong :title="formatRupiah(u.eksternal)">{{ formatRupiahCompact(u.eksternal) }}</strong></div>
                 <div v-if="Number(u.adhoc) > 0" class="lp-split-row lp-split-sub" title="Bagian dari Eksternal: layanan di luar DRAUK/RAB">
-                  <span>termasuk Adhoc</span><strong>{{ shortRupiah(u.adhoc) }}</strong>
+                  <span>termasuk Adhoc</span><strong :title="formatRupiah(u.adhoc)">{{ formatRupiahCompact(u.adhoc) }}</strong>
                 </div>
-                <div class="lp-split-row"><span><i class="dot iu"></i>Internal UT</span><strong>{{ shortRupiah(u.internalUt) }}</strong></div>
+                <div class="lp-split-row"><span><i class="dot iu"></i>Internal UT</span><strong :title="formatRupiah(u.internalUt)">{{ formatRupiahCompact(u.internalUt) }}</strong></div>
                 <div class="lp-split-count">{{ u.count }} catatan</div>
               </div>
             </div>
@@ -314,7 +314,7 @@ onMounted(async () => {
         <p class="dx-card-sub">
           <span class="lp-legend"><i class="dot ek"></i>Eksternal</span>
           <span class="lp-legend"><i class="dot iu"></i>Internal UT</span>
-          <template v-if="bestRow"> · Tertinggi {{ bestRow.label }} ({{ shortRupiah(bestRow.total) }})</template>
+          <template v-if="bestRow"> · Tertinggi {{ bestRow.label }} ({{ formatRupiahCompact(bestRow.total) }})</template>
         </p>
         <div class="dx-card-body">
           <div v-if="!activeRows.length" class="lp-empty">Belum ada pendapatan Final di periode ini.</div>
@@ -358,7 +358,7 @@ onMounted(async () => {
           <li v-for="s in visibleSources" :key="s.code" :class="{ 'lp-zero': !Number(s.amount) }">
             <span class="dx-stat-icon" :class="SOURCE_TONE[s.code] || ''"><DxIcon :name="SOURCE_ICON[s.code] || 'dots'" /></span>
             <span class="lp-src-label">{{ s.label }}</span>
-            <strong class="lp-src-value">{{ shortRupiah(s.amount) }}</strong>
+            <strong class="lp-src-value" :title="formatRupiah(s.amount)">{{ formatRupiahCompact(s.amount) }}</strong>
           </li>
         </ul>
       </section>

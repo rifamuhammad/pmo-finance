@@ -3,7 +3,7 @@ import { ref, computed, watch, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { apiFetch, downloadApiBlob } from '../services/api';
-import { formatRupiah, formatDate } from '../utils/format';
+import { formatRupiah, formatRupiahCompact, formatDate } from '../utils/format';
 import StateBanner from '../components/StateBanner.vue';
 import ModalDialog from '../components/ModalDialog.vue';
 import AlertBanner from '../components/AlertBanner.vue';
@@ -1089,7 +1089,7 @@ onMounted(async () => {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
           </span>
         </div>
-        <div class="kpi-value money">{{ formatRupiah(accountSummary.bookBalance) }}</div>
+        <div class="kpi-value money" :title="formatRupiah(accountSummary.bookBalance)">{{ formatRupiahCompact(accountSummary.bookBalance) }}</div>
         <span class="kpi-foot">
           {{
             accountSummary.bookBalanceBasis === 'PENGELUARAN_RECORDS'
@@ -1112,7 +1112,7 @@ onMounted(async () => {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 21h18"/><path d="M3 10h18"/><path d="M5 6l7-3 7 3"/><path d="M6 10v11"/><path d="M18 10v11"/></svg>
           </span>
         </div>
-        <div class="kpi-value money">{{ formatRupiah(accountSummary.bankBalance) }}</div>
+        <div class="kpi-value money" :title="formatRupiah(accountSummary.bankBalance)">{{ formatRupiahCompact(accountSummary.bankBalance) }}</div>
         <span class="kpi-foot">
           <template v-if="isPengeluaranView">
             No. Rek {{ selectedAccount?.accountNumberMasked }} &middot;
@@ -1137,7 +1137,7 @@ onMounted(async () => {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
           </span>
         </div>
-        <div class="kpi-value money">{{ formatRupiah(Math.abs(accountSummary.difference)) }}</div>
+        <div class="kpi-value money" :title="formatRupiah(Math.abs(accountSummary.difference))">{{ formatRupiahCompact(Math.abs(accountSummary.difference)) }}</div>
         <span class="kpi-foot">{{ differenceExplanation }}</span>
       </div>
     </section>

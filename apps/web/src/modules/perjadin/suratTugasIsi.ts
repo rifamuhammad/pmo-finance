@@ -50,10 +50,7 @@ export interface SuratTugasData {
 }
 
 /** Gambar kop dan kaki surat (PNG). */
-export interface GambarSurat {
-  kop: Uint8Array;
-  footer: Uint8Array;
-}
+export type GambarSurat = import('../../utils/pmoPdfLayout').LetterheadImages;
 
 /** Dokumen resmi yang dicetak dari sistem: Surat Tugas, SPP & SPTB, dan Rincian Biaya. */
 export type BagianSurat = 'SURAT_TUGAS' | 'SPP' | 'RINCIAN';

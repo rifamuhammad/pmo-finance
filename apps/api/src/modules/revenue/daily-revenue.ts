@@ -1581,6 +1581,7 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
 
       const actor = { userId: req.user!.userId, fullName: req.user!.fullName };
       // Invoice dari Lengkapi Invoice ikut disetujui saat catatan difinalisasi (satu keputusan Bendahara).
+      let approvedLinkedInvoiceNo: string | null = null;
       if (payment.customerInvoiceId) {
         await tx.$executeRaw`SELECT id FROM "CustomerInvoice" WHERE id = ${payment.customerInvoiceId} FOR UPDATE`;
         const inv = await tx.customerInvoice.findUnique({
@@ -1588,7 +1589,8 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
           include: { customer: true, businessUnit: true, lines: true },
         });
         if (inv && inv.status !== 'VOID' && inv.approvalStatus === 'PENDING_APPROVAL') {
-          await approveCustomerInvoiceInTx(tx, inv, { ...actor, roleCode: req.user!.roleCode, requestId: req.requestId });
+          await approveCustomerInvoiceInTx(tx, inv, { ...actor, roleCode: req.user!.roleCode, requestId: req.requestId, skipNotification: true });
+          approvedLinkedInvoiceNo = inv.docNumber;
         }
       }
       const journal = payment.customerInvoiceId
@@ -1606,7 +1608,13 @@ dailyRevenueRouter.post('/:id/finalize', requirePermission('revenue:finalize'), 
           userId: payment.receivedById,
           category: 'APPROVAL_APPROVED',
           title: `Pendapatan Harian ${payment.receiptNumber}`,
-          message: compactParts([`Difinalisasi ${shortActorName(req.user!.fullName)}`, formatIdrCompact(payment.grossAmount), `Kwitansi ${kwitansi.kwitansiNumber} terbit.`]),
+          message: compactParts([
+            `Difinalisasi ${shortActorName(req.user!.fullName)}`,
+            formatIdrCompact(payment.grossAmount),
+            approvedLinkedInvoiceNo
+              ? `Invoice ${approvedLinkedInvoiceNo} & Kwitansi ${kwitansi.kwitansiNumber} terbit.`
+              : `Kwitansi ${kwitansi.kwitansiNumber} terbit.`,
+          ]),
           severity: 'INFO',
           targetUrl: '/revenue?tab=buku_harian',
           entityType: 'Payment',

@@ -1,3 +1,4 @@
+import { defaultDraukYear } from './draukYear.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
@@ -206,7 +207,7 @@ costRequestRouter.get('/options', requireView, async (req, res, next) => {
       ? await prisma.businessUnit.findMany({ where: { id: unitId }, select: { id: true, code: true, name: true } })
       : await prisma.businessUnit.findMany({ select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } });
 
-    let drauks: unknown[] = [];
+    let drauks: { fiscalYear: number }[] = [];
     if (unitId) {
       const docs = await prisma.budget.findMany({
         where: { isDrauk: true, status: { in: DRAUK_ACTIVE_STATUSES }, businessUnitId: unitId },
@@ -221,6 +222,7 @@ costRequestRouter.get('/options', requireView, async (req, res, next) => {
             budgetId: d.id,
             docNumber: d.docNumber,
             fiscalYear: Number(d.fiscalPeriod.code.replace(/\D/g, '')),
+            pagu: money(toCents(d.totalAllocated)),
             funds: { released: money(funds.released), used: money(funds.used), reserved: money(funds.reserved), available: money(funds.available) },
             // Pos yang terhapus di antara dua query (misalnya DRAUK sedang diimpor ulang) dilewati, tidak membuat error.
             lines: d.lines.flatMap((l) => {
@@ -232,7 +234,8 @@ costRequestRouter.get('/options', requireView, async (req, res, next) => {
         })
       );
     }
-    res.json({ success: true, data: { units, businessUnitId: unitId || null, drauks }, meta: { requestId: req.requestId } });
+    const defaultYear = defaultDraukYear(drauks.map((d) => d.fiscalYear));
+    res.json({ success: true, data: { units, businessUnitId: unitId || null, drauks, defaultYear }, meta: { requestId: req.requestId } });
   } catch (err) {
     next(err);
   }

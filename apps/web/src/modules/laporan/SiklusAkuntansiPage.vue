@@ -231,12 +231,12 @@ async function loadWorksheet() {
   }
 }
 
-function worksheetPdf() {
+async function worksheetPdf() {
   if (!ws.value) return;
   const slug = (s: string) => s.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const unitCode = wsUnit.value ? units.value.find((u) => u.id === wsUnit.value)?.code ?? 'Unit' : 'Konsolidasi';
   try {
-    downloadWorksheetPdf(ws.value.rows, ws.value.totals, ws.value.surplus, { unitLabel: wsUnitLabel.value, periodLabel: wsPeriodLabel.value, printedBy: auth.user?.fullName ?? 'Pengguna' }, `Neraca-Lajur-${slug(unitCode)}-${slug(ws.value.period?.code ?? 'Semua-Periode')}.pdf`);
+    await downloadWorksheetPdf(ws.value.rows, ws.value.totals, ws.value.surplus, { unitLabel: wsUnitLabel.value, periodLabel: wsPeriodLabel.value, printedBy: auth.user?.fullName ?? 'Pengguna' }, `Neraca-Lajur-${slug(unitCode)}-${slug(ws.value.period?.code ?? 'Semua-Periode')}.pdf`);
   } catch {
     errorMsg.value = 'Gagal membuat PDF. Coba lagi.';
   }

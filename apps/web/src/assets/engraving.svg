@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 300 150" fill="none">
+  <defs>
+    <linearGradient id="ink">
+      <stop stop-color="#cbeaff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#cbeaff" stop-opacity=".37"/>
+    </linearGradient>
+    <path id="line" d="M0 154C180 145 115 52 240 51S370 -48 381 -86" stroke="url(#ink)" stroke-width=".78"/>
+    <g id="set">
+      <use xlink:href="#line"/>
+      <use xlink:href="#line" transform="rotate(2 170 79)"/>
+      <use xlink:href="#line" transform="rotate(4 170 79)"/>
+      <use xlink:href="#line" transform="rotate(6 170 79)"/>
+    </g>
+  </defs>
+  <use xlink:href="#set" transform="rotate(-22 180 79)"/>
+  <use xlink:href="#set" transform="rotate(-14 180 79)"/>
+  <use xlink:href="#set" transform="rotate(-6 180 79)"/>
+  <use xlink:href="#set" transform="rotate(2 180 79)"/>
+  <use xlink:href="#set" transform="rotate(10 180 79)"/>
+  <use xlink:href="#set" transform="rotate(18 180 79)"/>
+  <use xlink:href="#set" transform="rotate(26 180 79)"/>
+  <use xlink:href="#set" transform="rotate(34 180 79)"/>
+  <use xlink:href="#set" transform="rotate(42 180 79)"/>
+  <use xlink:href="#set" transform="rotate(50 180 79)"/>
+</svg>

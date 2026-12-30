@@ -393,7 +393,8 @@ async function preview(version?: LpjVersionSummary) {
       ? (await api.get<LpjVersionDetail>('/accounting/lpj/versions/' + version.id)).data.snapshot
       : current;
     if (request !== pdfRequest) return;
-    const pdf = createLpjPdf(snapshot, version);
+    const pdf = await createLpjPdf(snapshot, version);
+    if (request !== pdfRequest) return;
     pdfName.value = 'LPJ-PMO-' + snapshot.month + (version ? '-v' + version.version : '-draf') + '.pdf';
     pdfUrl.value = URL.createObjectURL(pdf.output('blob'));
   } catch (err) {
@@ -802,12 +803,12 @@ async function preview(version?: LpjVersionSummary) {
       </section>
     </template>
 
-    <ModalDialog :open="!!pdfUrl" :title="pdfName" max-width="1000px" @close="closePreview">
-      <div v-if="pdfUrl" class="lpj-form">
+    <ModalDialog :open="!!pdfUrl" :title="pdfName" preview max-width="1000px" @close="closePreview">
+      <div v-if="pdfUrl" style="display:flex;flex-direction:column;min-height:0;flex:1;gap:8px">
         <div class="lpj-form-actions">
           <a :href="pdfUrl" :download="pdfName" class="pill-btn-navy">Unduh PDF</a>
         </div>
-        <iframe :src="pdfUrl" title="Pratinjau LPJ" style="width:100%;height:65vh;border:0"></iframe>
+        <iframe :src="pdfUrl + '#view=Fit&pagemode=none'" title="Pratinjau LPJ" style="width:100%;flex:1;min-height:0;border:0"></iframe>
       </div>
     </ModalDialog>
     <!-- Modal Pengesahan Versi Final -->

@@ -5,7 +5,6 @@ import { useAuthStore } from '../stores/auth';
 import { apiFetch } from '../services/api';
 import { formatDateTime } from '../utils/format';
 import logoPmoEmblem from '../assets/logo-pmo-emblem.png';
-import AiAssistantWidget from '../components/AiAssistantWidget.vue';
 import AppLauncherModal from '../components/AppLauncherModal.vue';
 import OmnisearchModal from '../components/OmnisearchModal.vue';
 import NavIcon from '../components/NavIcon.vue';
@@ -46,14 +45,15 @@ const sidebarCollapsed = ref(
 const mobileSidebarOpen = ref(false);
 const notifDrawerOpen = ref(false);
 const profileMenuOpen = ref(false);
-const aiAssistantOpen = ref(false);
 const appLauncherOpen = ref(false);
 const cmdPaletteOpen = ref(false);
 
 const notifications = ref<any[]>([]);
 const notifLoading = ref(false);
 const notifError = ref('');
-const notifFilter = ref<'all' | 'unread' | 'action'>('all');
+const notifFilter = ref<'action' | 'history'>('action');
+const notifWorkspaceFilter = ref<'ALL' | 'PENERIMAAN' | 'PENGELUARAN' | 'AKUNTANSI'>('ALL');
+const hideReadHistory = ref(false);
 const markingAllRead = ref(false);
 const fiscalPeriods = ref<any[]>([]);
 
@@ -119,21 +119,6 @@ const workspaces = computed(() => [
   { code: 'LAPORAN', label: 'Akuntansi', home: auth.accountingHome, allowed: auth.canAccessLaporan },
 ] as const);
 const availableWorkspaces = computed(() => workspaces.value.filter(ws => ws.allowed));
-
-async function switchWorkspace(event: Event) {
-  const field = event.target as HTMLSelectElement;
-  const target = availableWorkspaces.value.find(ws => ws.code === field.value);
-  if (!target || target.code === effectiveWorkspace.value) return;
-  const previous = effectiveWorkspace.value;
-  if (!auth.setWorkspace(target.code)) return;
-  try {
-    const failure = await router.push(target.home);
-    if (failure) auth.setWorkspace(previous);
-    else mobileSidebarOpen.value = false;
-  } finally {
-    field.value = effectiveWorkspace.value;
-  }
-}
 
 function backToModulePicker() {
   mobileSidebarOpen.value = false;
@@ -449,19 +434,6 @@ const sidebarSections = computed<SidebarSection[]>(() => {
           },
         ],
       },
-      {
-        id: 'sistem',
-        title: 'SISTEM',
-        items: [
-          {
-            id: 'admin',
-            label: 'Manajemen Akses',
-            to: '/admin',
-            icon: 'shield',
-            permission: 'admin:view',
-          },
-        ],
-      },
     ];
     return filterSectionsByPermission(sections);
   }
@@ -527,9 +499,9 @@ const sidebarSections = computed<SidebarSection[]>(() => {
               : []),
           ],
         },
-        // Honorarium bulanan punya menu sendiri, terpisah dari Belanja (pengadaan ke vendor). Dipakai HRD, Manajer Keuangan, GM, Bendahara, dan Pajak.
-        ...(['costrequest:view', 'procurement:view', 'procurement:approve', 'accounting:view', 'expense:view'].some((p) => auth.hasPermission(p))
-          ? [{ id: 'out-honorarium', label: 'Honorarium', to: '/pengeluaran/honorarium', icon: 'users' }]
+        // Honorarium bulanan punya menu sendiri, terpisah dari Belanja (pengadaan ke vendor). Dipakai sekretariat KSU, Manajer Keuangan, GM, Bendahara, dan Pajak.
+        ...(auth.honorariumAccess.view
+          ? [{ id: 'out-honorarium', label: 'Honorarium KSU', to: '/pengeluaran/honorarium', icon: 'users' }]
           : []),
         // Perjalanan dinas: Staf Unit, Manajer Unit, Manajer Keuangan, GM PMO, dan Bendahara. Tarif dari SBM Peraturan Rektor UT 62/2026.
         // Pengajuan sampai dicairkan, lalu SPJ. Cek SPJ Bendahara ada di halaman detail SPJ, bukan menu sendiri.
@@ -569,34 +541,21 @@ const sidebarSections = computed<SidebarSection[]>(() => {
             { id: 'out-master-vendor', label: 'Vendor', to: '/pengeluaran/master/vendor', icon: 'tag', permission: 'procurement:view' },
             { id: 'out-master-coa', label: 'Akun Beban', to: '/pengeluaran/master/coa', icon: 'list', permission: 'accounting:view' },
             { id: 'out-master-bank', label: 'Rekening Bank', to: '/master/rekening-bank', icon: 'card', permission: ['admin:view', 'reconciliation:view'] },
-            ...(['costrequest:view', 'procurement:view', 'procurement:approve', 'accounting:view', 'expense:view'].some((p) => auth.hasPermission(p))
+            ...(auth.honorariumAccess.employees
               ? [
-                  { id: 'out-master-karyawan', label: 'Karyawan', to: '/pengeluaran/master/karyawan', icon: 'users' },
+                  { id: 'out-master-karyawan', label: 'Karyawan PMO', to: '/pengeluaran/master/karyawan', icon: 'users' },
                 ]
               : []),
-            // Aturan hitung honorarium dan tarif perjalanan dinas hanya diubah Manajer Keuangan (dan Super Admin).
+            ...(auth.honorariumAccess.manage
+              ? [{ id: 'out-master-honorarium', label: 'Aturan Hitung Honorarium', to: '/pengeluaran/pengaturan/honorarium', icon: 'users' }]
+              : []),
             ...(auth.hasPermission('procurement:approve') && auth.hasAnyRole('FINANCE_MANAGER', 'SUPER_ADMIN')
               ? [
-                  { id: 'out-master-honorarium', label: 'Aturan Hitung Honorarium', to: '/pengeluaran/pengaturan/honorarium', icon: 'users' },
                   { id: 'out-master-perjadin', label: 'Tarif Perjalanan Dinas', to: '/pengeluaran/pengaturan/perjadin', icon: 'plane' },
                 ]
               : []),
           ],
         },
-      ],
-    },
-    {
-      id: 'sistem-out',
-      title: 'SISTEM',
-      items: [
-        {
-          id: 'admin',
-          label: 'Manajemen Akses',
-          to: '/admin',
-          icon: 'shield',
-          permission: 'admin:view',
-        },
-        // Unit Bisnis dan Rekening Bank ada di Master Data > Master Pengeluaran, tidak diulang di sini.
       ],
     },
   ];
@@ -702,7 +661,7 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   }
   const belanja: Record<string, string> = { '/pengeluaran/pengajuan': 'Pengajuan Biaya', '/pengeluaran/pengadaan': 'Pengadaan', '/pengeluaran/pencatatan': 'Pembayaran', '/pengeluaran/buku-pajak': 'Buku Pajak' };
   if (route.path === '/pengeluaran/honorarium') {
-    base.push({ label: 'Honorarium' });
+    base.push({ label: 'Honorarium KSU' });
     return base;
   }
   if (route.path === '/pengeluaran/perjadin' || route.path.startsWith('/pengeluaran/perjadin/')) {
@@ -778,7 +737,7 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
   }
   if (route.path.startsWith('/pengeluaran/master')) {
     const sec = String(route.params.section || route.path.split('/').pop() || 'unit');
-    const labels: Record<string, string> = { unit: 'Unit Bisnis', vendor: 'Vendor', coa: 'Akun Beban', bank: 'Rekening Bank', karyawan: 'Karyawan' };
+    const labels: Record<string, string> = { unit: 'Unit Bisnis', vendor: 'Vendor', coa: 'Akun Beban', bank: 'Rekening Bank', karyawan: 'Karyawan PMO' };
     base.push({ label: 'Master Pengeluaran' });
     base.push({ label: labels[sec] ?? 'Unit Bisnis' });
     return base;
@@ -799,8 +758,19 @@ const breadcrumbItems = computed<Array<{ label: string; to?: string }>>(() => {
 });
 
 const activePeriodLabel = computed(() => {
-  const code = auth.activePeriod?.code || fiscalPeriods.value[0]?.code || 'FP-2026-11';
-  return code;
+  const code = auth.activePeriod?.code || fiscalPeriods.value[0]?.code || '';
+  const month = /^FP-(\d{4})-(0[1-9]|1[0-2])$/.exec(code);
+  if (!month) return code;
+  return new Date(Number(month[1]), Number(month[2]) - 1, 1)
+    .toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+});
+
+const todayCalendar = computed(() => {
+  const now = new Date();
+  const day = new Intl.DateTimeFormat('id-ID', { day: 'numeric', timeZone: 'Asia/Jakarta' }).format(now);
+  const month = new Intl.DateTimeFormat('id-ID', { month: 'short', timeZone: 'Asia/Jakarta' }).format(now).replace('.', '');
+  const full = new Intl.DateTimeFormat('id-ID', { dateStyle: 'full', timeZone: 'Asia/Jakarta' }).format(now);
+  return { day, month, full };
 });
 
 const userInitials = computed(() => {
@@ -833,20 +803,95 @@ const unreadCount = computed(() => {
   return Math.max(0, Number(auth.unreadNotifications || 0));
 });
 
-const actionUnreadCount = computed(() =>
-  notifications.value.filter((n) => n.needsAction).length
+const actionNotifications = computed(() =>
+  notifications.value.filter((n) => Boolean(n.needsAction))
 );
 
-const filteredNotifications = computed(() => {
-  const list = notifications.value;
-  if (notifFilter.value === 'unread') {
-    return list.filter((n) => !n.isRead);
-  }
-  if (notifFilter.value === 'action') {
-    return list.filter((n) => n.needsAction);
-  }
-  return list;
+const historyNotifications = computed(() =>
+  notifications.value.filter((n) => !n.needsAction)
+);
+
+const actionUnreadCount = computed(() => actionNotifications.value.length);
+
+const historyUnreadCount = computed(() =>
+  historyNotifications.value.filter((n) => !n.isRead).length
+);
+
+const historyHasReadItems = computed(() =>
+  historyNotifications.value.some((n) => Boolean(n.isRead))
+);
+
+const tabBaseNotifications = computed(() =>
+  notifFilter.value === 'action' ? actionNotifications.value : historyNotifications.value
+);
+
+const notifWorkspaceOptions = computed(() => {
+  const present = new Set(
+    tabBaseNotifications.value
+      .map((n) => String(n.workspace || ''))
+      .filter((ws) => ws === 'PENERIMAAN' || ws === 'PENGELUARAN' || ws === 'AKUNTANSI')
+  );
+  if (present.size < 2) return [];
+  const labels: Record<string, string> = {
+    PENERIMAAN: 'Penerimaan',
+    PENGELUARAN: 'Pengeluaran',
+    AKUNTANSI: 'Akuntansi',
+  };
+  return [
+    { key: 'ALL' as const, label: 'Semua' },
+    ...(['PENERIMAAN', 'PENGELUARAN', 'AKUNTANSI'] as const)
+      .filter((k) => present.has(k))
+      .map((k) => ({ key: k, label: labels[k] })),
+  ];
 });
+
+const filteredNotifications = computed(() => {
+  let list = tabBaseNotifications.value;
+  if (notifWorkspaceFilter.value !== 'ALL') {
+    list = list.filter((n) => n.workspace === notifWorkspaceFilter.value);
+  }
+  if (notifFilter.value === 'history' && hideReadHistory.value) {
+    list = list.filter((n) => !n.isRead);
+  }
+  return list.slice(0, 25);
+});
+
+const pengeluaranActionCount = computed(() =>
+  actionNotifications.value.filter((n) => n.workspace === 'PENGELUARAN').length
+);
+
+function timeBucketOf(iso?: string | null): 'Hari ini' | 'Kemarin' | 'Lebih lama' {
+  if (!iso) return 'Lebih lama';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Lebih lama';
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86_400_000;
+  const ts = d.getTime();
+  if (ts >= startOfToday) return 'Hari ini';
+  if (ts >= startOfYesterday) return 'Kemarin';
+  return 'Lebih lama';
+}
+
+const groupedNotifications = computed(() => {
+  const order: Array<'Hari ini' | 'Kemarin' | 'Lebih lama'> = ['Hari ini', 'Kemarin', 'Lebih lama'];
+  const map = new Map<string, any[]>();
+  for (const n of filteredNotifications.value) {
+    const bucket = timeBucketOf(n.createdAt);
+    const list = map.get(bucket) ?? [];
+    list.push(n);
+    map.set(bucket, list);
+  }
+  return order.filter((k) => map.has(k)).map((label) => ({ label, items: map.get(label)! }));
+});
+
+function workspaceTagLabel(ws?: string | null): string {
+  if (!ws || ws === 'SISTEM') return '';
+  if (ws === 'PENERIMAAN') return effectiveWorkspace.value === 'PENERIMAAN' ? '' : 'Penerimaan';
+  if (ws === 'PENGELUARAN') return effectiveWorkspace.value === 'PENGELUARAN' ? '' : 'Pengeluaran';
+  if (ws === 'AKUNTANSI') return effectiveWorkspace.value === 'LAPORAN' ? '' : 'Akuntansi';
+  return '';
+}
 
 function formatRelativeTime(iso?: string | null): string {
   if (!iso) return '';
@@ -855,11 +900,11 @@ function formatRelativeTime(iso?: string | null): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 60) return 'Baru saja';
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} mnt lalu`;
+  if (diffMin < 60) return `${diffMin} mnt`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr} jam lalu`;
+  if (diffHr < 24) return `${diffHr} jam`;
   const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 7) return `${diffDay} hr lalu`;
+  if (diffDay < 7) return `${diffDay} hr`;
   const d = new Date(ts);
   const nowYear = new Date().getFullYear();
   return d.toLocaleDateString('id-ID', {
@@ -869,7 +914,7 @@ function formatRelativeTime(iso?: string | null): string {
   });
 }
 
-async function loadNotifications(showSpinner = false) {
+async function loadNotifications(showSpinner = false, autoSelectTab = false) {
   if (!auth.token) return;
   if (showSpinner) notifLoading.value = true;
   notifError.value = '';
@@ -881,6 +926,10 @@ async function loadNotifications(showSpinner = false) {
       ? res.meta.unreadCount
       : items.filter((n) => !n.isRead).length;
     auth.unreadNotifications = serverUnread;
+    if (autoSelectTab) {
+      notifFilter.value = items.some((n) => n.needsAction) ? 'action' : 'history';
+      notifWorkspaceFilter.value = 'ALL';
+    }
   } catch (err: any) {
     if (showSpinner) {
       notifError.value = err?.message || 'Gagal memuat notifikasi.';
@@ -891,15 +940,26 @@ async function loadNotifications(showSpinner = false) {
 }
 
 async function loadMasterContext() {
-  await loadNotifications(false);
+  await loadNotifications(false, true);
 }
 
 async function openNotificationDrawer() {
   profileMenuOpen.value = false;
   notifDrawerOpen.value = !notifDrawerOpen.value;
   if (notifDrawerOpen.value && auth.token) {
-    await loadNotifications(notifications.value.length === 0);
+    await loadNotifications(notifications.value.length === 0, true);
   }
+}
+
+function selectNotifTab(tab: 'action' | 'history') {
+  notifFilter.value = tab;
+  notifWorkspaceFilter.value = 'ALL';
+}
+
+function openPengeluaranQueueFromNotif() {
+  notifDrawerOpen.value = false;
+  if (auth.canAccessPengeluaran) auth.setWorkspace('PENGELUARAN');
+  router.push('/pengeluaran/antrean');
 }
 
 async function markAllNotificationsRead() {
@@ -929,8 +989,10 @@ async function handleNotificationClick(n: any) {
   if (dest) {
     if ((dest.startsWith('/revenue') || dest.startsWith('/penerimaan')) && auth.canAccessPenerimaan) {
       auth.setWorkspace('PENERIMAAN');
+    } else if (dest.startsWith('/laporan') && auth.canAccessLaporan) {
+      auth.setWorkspace('LAPORAN');
     } else if (
-      ['/budgets', '/procurement', '/approvals', '/accounting', '/assets', '/hris', '/reports'].some((p) =>
+      ['/pengeluaran', '/budgets', '/procurement', '/approvals', '/accounting', '/assets', '/hris', '/reports'].some((p) =>
         dest.startsWith(p)
       ) &&
       auth.canAccessPengeluaran
@@ -946,8 +1008,10 @@ watch(
   (newId, oldId) => {
     if (newId && newId !== oldId) {
       notifications.value = [];
-      notifFilter.value = 'all';
-      loadNotifications(false);
+      notifFilter.value = 'action';
+      notifWorkspaceFilter.value = 'ALL';
+      hideReadHistory.value = false;
+      loadNotifications(false, true);
     }
   }
 );
@@ -992,10 +1056,6 @@ function handleOutsideClick(e: MouseEvent) {
     notifDrawerOpen.value = false;
   }
 }
-
-provide('openAiAssistant', () => {
-  aiAssistantOpen.value = true;
-});
 
 provide('openOmnisearch', () => {
   cmdPaletteOpen.value = true;
@@ -1083,16 +1143,6 @@ onUnmounted(() => {
         >
           &times;
         </button>
-      </div>
-
-      <div v-if="!sidebarCollapsed && availableWorkspaces.length > 1" class="sb-ws-zone">
-        <label class="sb-ws-switcher">
-          <i aria-hidden="true" class="pi pi-th-large"></i>
-          <select :value="effectiveWorkspace" aria-label="Pilih modul keuangan" @change="switchWorkspace">
-            <option v-for="ws in availableWorkspaces" :key="ws.code" :value="ws.code">{{ ws.label }}</option>
-          </select>
-          <i aria-hidden="true" class="pi pi-angle-down"></i>
-        </label>
       </div>
 
       <!-- Scrollable Navigation Menu -->
@@ -1226,6 +1276,7 @@ onUnmounted(() => {
             <button
               type="button"
               class="tb-search-bar"
+              aria-label="Cari di ruang kerja"
               @click="cmdPaletteOpen = true"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1239,9 +1290,15 @@ onUnmounted(() => {
         </div>
 
         <div class="topbar-right">
-          <!-- Subtle Fiscal Period Badge -->
-          <div class="tb-period-chip" title="Periode Pembukuan Aktif">
-            <span>{{ activePeriodLabel }}</span>
+          <!-- Compact Calendar Date Tile -->
+          <div
+            class="tb-date-tile"
+            role="img"
+            :aria-label="`Hari ini, ${todayCalendar.full}`"
+            :title="`Hari ini, ${todayCalendar.full}${activePeriodLabel ? ` · Periode aktif: ${activePeriodLabel}` : ''}`"
+          >
+            <span class="tb-date-month" aria-hidden="true">{{ todayCalendar.month }}</span>
+            <span class="tb-date-day" aria-hidden="true">{{ todayCalendar.day }}</span>
           </div>
 
           <!-- Switch Module Shortcut (Home Grid Icon) -->
@@ -1258,19 +1315,6 @@ onUnmounted(() => {
               <rect x="14" y="3" width="7" height="7" rx="1.5" />
               <rect x="3" y="14" width="7" height="7" rx="1.5" />
               <rect x="14" y="14" width="7" height="7" rx="1.5" />
-            </svg>
-          </button>
-
-          <!-- AI Assistant Icon Button -->
-          <button
-            type="button"
-            class="tb-icon-btn"
-            title="Asisten Keuangan AI"
-            aria-label="Buka Asisten Keuangan AI"
-            @click="aiAssistantOpen = true"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             </svg>
           </button>
 
@@ -1297,7 +1341,7 @@ onUnmounted(() => {
               <div class="notif-head">
                 <div class="notif-head-left">
                   <strong>Notifikasi</strong>
-                  <span v-if="unreadCount > 0" class="notif-count-pill">{{ unreadCount }} baru</span>
+                  <span v-if="unreadCount > 0" class="notif-count-pill">{{ unreadCount }} belum dibaca</span>
                 </div>
                 <button
                   v-if="unreadCount > 0"
@@ -1306,7 +1350,7 @@ onUnmounted(() => {
                   :disabled="markingAllRead"
                   @click="markAllNotificationsRead"
                 >
-                  {{ markingAllRead ? 'Menyimpan...' : 'Tandai dibaca' }}
+                  {{ markingAllRead ? 'Menyimpan...' : 'Tandai semua dibaca' }}
                 </button>
               </div>
 
@@ -1315,36 +1359,48 @@ onUnmounted(() => {
                   type="button"
                   role="tab"
                   class="notif-tab-btn"
-                  :class="{ active: notifFilter === 'all' }"
-                  :aria-selected="notifFilter === 'all'"
-                  @click="notifFilter = 'all'"
-                >
-                  Semua
-                  <span v-if="notifications.length > 0" class="notif-tab-cnt">{{ notifications.length }}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  class="notif-tab-btn"
-                  :class="{ active: notifFilter === 'unread' }"
-                  :aria-selected="notifFilter === 'unread'"
-                  @click="notifFilter = 'unread'"
-                >
-                  Belum Dibaca
-                  <span v-if="unreadCount > 0" class="notif-tab-cnt">{{ unreadCount }}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  class="notif-tab-btn"
                   :class="{ active: notifFilter === 'action' }"
                   :aria-selected="notifFilter === 'action'"
-                  @click="notifFilter = 'action'"
+                  @click="selectNotifTab('action')"
                 >
-                  Perlu Aksi
+                  Perlu aksi
                   <span v-if="actionUnreadCount > 0" class="notif-tab-cnt is-warn">{{ actionUnreadCount }}</span>
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="notif-tab-btn"
+                  :class="{ active: notifFilter === 'history' }"
+                  :aria-selected="notifFilter === 'history'"
+                  @click="selectNotifTab('history')"
+                >
+                  Riwayat
+                  <span v-if="historyUnreadCount > 0" class="notif-tab-cnt">{{ historyUnreadCount }}</span>
+                </button>
               </div>
+
+              <div v-if="notifWorkspaceOptions.length > 0" class="notif-ws-strip" role="group" aria-label="Filter modul">
+                <button
+                  v-for="opt in notifWorkspaceOptions"
+                  :key="opt.key"
+                  type="button"
+                  class="notif-ws-chip"
+                  :class="{ active: notifWorkspaceFilter === opt.key }"
+                  @click="notifWorkspaceFilter = opt.key"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+
+              <button
+                v-if="notifFilter === 'action' && auth.canAccessPengeluaran && pengeluaranActionCount >= 2"
+                type="button"
+                class="notif-queue-banner"
+                @click="openPengeluaranQueueFromNotif"
+              >
+                <span>{{ pengeluaranActionCount }} tugas Pengeluaran menunggu tindakan</span>
+                <strong>Buka Antrean</strong>
+              </button>
 
               <div v-if="notifLoading" class="pop-empty">
                 Memuat notifikasi...
@@ -1355,56 +1411,76 @@ onUnmounted(() => {
               </div>
               <div v-else-if="filteredNotifications.length === 0" class="pop-empty">
                 <span class="pop-empty-ico" aria-hidden="true">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
                     <polyline points="22 4 12 14.01 9 11.01" />
                   </svg>
                 </span>
                 <strong class="pop-empty-title">
-                  {{ notifFilter === 'unread' ? 'Semua sudah dibaca' : notifFilter === 'action' ? 'Tidak ada antrean aksi' : 'Semua beres' }}
+                  {{
+                    notifFilter === 'action'
+                      ? 'Tidak ada tugas menunggu'
+                      : hideReadHistory
+                        ? 'Semua riwayat sudah dibaca'
+                        : 'Belum ada riwayat'
+                  }}
                 </strong>
                 <span class="pop-empty-sub">
                   {{
-                    notifFilter === 'unread'
-                      ? 'Tidak ada notifikasi baru yang belum dibuka.'
-                      : notifFilter === 'action'
-                        ? 'Belum ada dokumen yang menunggu tindakan Anda.'
-                        : 'Belum ada notifikasi untuk peran Anda saat ini.'
+                    notifFilter === 'action'
+                      ? 'Semua dokumen untuk peran Anda sudah beres saat ini.'
+                      : hideReadHistory
+                        ? 'Matikan filter di bawah jika ingin melihat riwayat yang sudah dibaca.'
+                        : 'Pembaruan status dokumen dan pencairan akan muncul di sini.'
                   }}
                 </span>
               </div>
               <div v-else class="pop-list">
-                <button
-                  v-for="n in filteredNotifications.slice(0, 20)"
-                  :key="n.id"
-                  type="button"
-                  class="notif-row"
-                  :class="{ unread: !n.isRead }"
-                  @click="handleNotificationClick(n)"
-                >
-                  <span class="notif-ico" :class="`tone-${n.tone || 'neutral'}`" aria-hidden="true">
-                    <svg v-if="n.tone === 'success'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-                    <svg v-else-if="n.tone === 'warning'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                    <svg v-else-if="n.tone === 'danger'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-                    <svg v-else-if="n.tone === 'action'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="m9 15 2 2 4-4"/></svg>
-                    <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-                  </span>
-                  <div class="notif-body">
-                    <div class="notif-meta-row">
-                      <div class="notif-badges">
-                        <span class="notif-badge" :class="`tone-${n.tone || 'neutral'}`">{{ n.badgeLabel || 'Info' }}</span>
-                        <span v-if="availableWorkspaces.length > 1 && n.workspace && n.workspace !== 'SISTEM'" class="notif-ws-tag">
-                          {{ n.workspace === 'PENERIMAAN' ? 'Penerimaan' : 'Pengeluaran' }}
-                        </span>
+                <div v-for="group in groupedNotifications" :key="group.label" class="notif-group">
+                  <div class="notif-group-head">{{ group.label }}</div>
+                  <button
+                    v-for="n in group.items"
+                    :key="n.id"
+                    type="button"
+                    class="notif-row"
+                    :class="{ unread: !n.isRead }"
+                    @click="handleNotificationClick(n)"
+                  >
+                    <span class="notif-dot" :class="`tone-${n.tone || 'neutral'}`" aria-hidden="true"></span>
+                    <div class="notif-body">
+                      <div class="notif-top">
+                        <strong class="notif-title" :title="n.title">{{ n.title }}</strong>
+                        <span class="notif-time" :title="formatDateTime(n.createdAt)">{{ formatRelativeTime(n.createdAt) }}</span>
                       </div>
-                      <span class="notif-time-wrap" :title="formatDateTime(n.createdAt)">
-                        <span class="notif-time">{{ formatRelativeTime(n.createdAt) }}</span>
-                        <span v-if="!n.isRead" class="notif-unread-dot" aria-label="Belum dibaca"></span>
-                      </span>
+                      <p class="notif-sub" :title="n.message">
+                        <span class="notif-state" :class="`tone-${n.tone || 'neutral'}`">{{ n.badgeLabel || 'Info' }}</span>
+                        <span v-if="workspaceTagLabel(n.workspace)" class="notif-ws-inline">· {{ workspaceTagLabel(n.workspace) }}</span>
+                        <span v-if="n.message" class="notif-msg-inline">· {{ n.message }}</span>
+                      </p>
                     </div>
-                    <strong class="notif-title">{{ n.title }}</strong>
-                    <p class="notif-msg" :title="n.message">{{ n.message }}</p>
-                  </div>
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-if="(notifFilter === 'history' && historyHasReadItems) || (notifFilter === 'action' && auth.canAccessPengeluaran && pengeluaranActionCount === 1)"
+                class="notif-foot"
+              >
+                <button
+                  v-if="notifFilter === 'history' && historyHasReadItems"
+                  type="button"
+                  class="pop-link-btn"
+                  @click="hideReadHistory = !hideReadHistory"
+                >
+                  {{ hideReadHistory ? 'Tampilkan yang sudah dibaca' : 'Sembunyikan yang sudah dibaca' }}
+                </button>
+                <button
+                  v-else-if="notifFilter === 'action' && auth.canAccessPengeluaran"
+                  type="button"
+                  class="pop-link-btn"
+                  @click="openPengeluaranQueueFromNotif"
+                >
+                  Buka Antrean Tugas
                 </button>
               </div>
             </div>
@@ -1416,6 +1492,8 @@ onUnmounted(() => {
               type="button"
               class="tb-user-pill"
               aria-label="Menu Pengguna"
+              aria-haspopup="menu"
+              :aria-expanded="profileMenuOpen"
               @click.stop="notifDrawerOpen = false; profileMenuOpen = !profileMenuOpen"
             >
               <span class="tb-avatar">{{ userInitials }}</span>
@@ -1429,31 +1507,61 @@ onUnmounted(() => {
                   {{ shortRoleName }}
                 </span>
               </div>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <svg class="tb-caret" :class="{ rotated: profileMenuOpen }" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                 <path d="m6 9 6 6 6-6" />
               </svg>
             </button>
 
-            <div v-if="profileMenuOpen" class="tb-popover user-popover" role="menu">
+            <div v-if="profileMenuOpen" class="tb-popover user-popover" role="menu" aria-label="Menu akun">
               <div class="user-pop-head">
-                <strong>{{ auth.user?.fullName }}</strong>
-                <span>{{ auth.user?.email }}</span>
-                <span class="user-pop-role">{{ auth.effectiveRoleName }}</span>
+                <span class="user-pop-avatar">{{ userInitials }}</span>
+                <div class="user-pop-identity">
+                  <strong>{{ shortDisplayName }}</strong>
+                  <span class="user-pop-email">{{ auth.user?.email }}</span>
+                </div>
+              </div>
+              <div class="user-pop-role-row">
+                <span class="user-pop-role">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                    <path d="m9 12 2 2 4-4" />
+                  </svg>
+                  {{ auth.effectiveRoleName }}
+                </span>
               </div>
               <div class="user-pop-actions">
-                <button type="button" class="pop-menu-item" @click="backToModulePicker(); profileMenuOpen = false">
-                  Pilih Modul Awal
+                <button type="button" class="pop-menu-item" role="menuitem" @click="backToModulePicker(); profileMenuOpen = false">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                    <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                    <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                    <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                  </svg>
+                  <span>Pilih Modul Awal</span>
                 </button>
                 <button
-                  v-if="auth.hasPermission('admin:view')"
+                  v-if="auth.hasAnyRole('SUPER_ADMIN')"
                   type="button"
                   class="pop-menu-item"
+                  role="menuitem"
                   @click="router.push('/admin'); profileMenuOpen = false"
                 >
-                  Manajemen Akses
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                    <circle cx="9" cy="7" r="4" />
+                    <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                  </svg>
+                  <span>Manajemen Akses</span>
                 </button>
-                <button type="button" class="pop-menu-item danger" @click="handleLogout">
-                  Keluar dari Sistem
+                <div class="user-pop-divider" role="separator"></div>
+                <button type="button" class="pop-menu-item danger" role="menuitem" @click="handleLogout">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                    <polyline points="16 17 21 12 16 7" />
+                    <line x1="21" y1="12" x2="9" y2="12" />
+                  </svg>
+                  <span>Keluar dari Sistem</span>
                 </button>
               </div>
             </div>
@@ -1504,9 +1612,8 @@ onUnmounted(() => {
       </main>
     </div>
 
-    <AiAssistantWidget :is-open="aiAssistantOpen" @close="aiAssistantOpen = false" />
-    <AppLauncherModal :is-open="appLauncherOpen" @close="appLauncherOpen = false" @open-ai="aiAssistantOpen = true" />
-    <OmnisearchModal :is-open="cmdPaletteOpen" @close="cmdPaletteOpen = false" @open-ai="aiAssistantOpen = true" @open-launcher="appLauncherOpen = true" />
+    <AppLauncherModal :is-open="appLauncherOpen" @close="appLauncherOpen = false" />
+    <OmnisearchModal :is-open="cmdPaletteOpen" @close="cmdPaletteOpen = false" @open-launcher="appLauncherOpen = true" />
   </div>
 </template>
 
@@ -1514,8 +1621,8 @@ onUnmounted(() => {
 .dropx-shell {
   display: flex;
   min-height: 100vh;
-  background: #f9fafb;
-  color: #111827;
+  background: #f5f7f9;
+  color: #172c42;
 }
 
 /* ==================== LEFT SIDEBAR (EXACT DROPX 252px / 60px) ==================== */
@@ -1615,24 +1722,6 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-/* Compact Muted Workspace Switcher */
-.sb-ws-zone {
-  padding: 12px 12px 0;
-  flex-shrink: 0;
-}
-
-.sb-ws-switcher { position: relative; display: block; color: #135398; }
-.sb-ws-switcher i { position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none; }
-.sb-ws-switcher i:first-child { left: 13px; font-size: 14px; }
-.sb-ws-switcher i:last-child { right: 12px; }
-.sb-ws-switcher select {
-  width: 100%; height: 42px; padding: 0 34px 0 37px;
-  border: 1px solid #ccdef2; border-radius: 10px; background: #f2f7fd;
-  color: #113e74; font: inherit; font-size: 14px; font-weight: 600;
-  cursor: pointer; appearance: none;
-}
-.sb-ws-switcher select:focus-visible { outline: 2px solid #155daa; outline-offset: 2px; }
-
 /* Scrollable Navigation Tree */
 .sb-nav {
   flex: 1;
@@ -1676,7 +1765,7 @@ onUnmounted(() => {
 
 .sb-item {
   width: 100%;
-  height: 34px;
+  height: 38px;
   padding: 0 10px;
   border: none;
   border-radius: 6px;
@@ -1706,9 +1795,16 @@ onUnmounted(() => {
 }
 
 .sb-item.active {
-  background: rgba(3, 70, 147, 0.08);
-  color: #034693;
+  background: #153a60;
+  color: white;
+  border-radius: 9px;
 }
+.sb-item.active .sb-ico { color: #ffda70; }
+.sb-item.active .sb-chevron { color: #c6d7e7; }
+.sb-item.active:focus-visible { outline-offset: 2px; }
+.dropx-shell.is-gateway { background:#f8f9f9; }
+.dropx-shell.is-gateway .dropx-topbar { padding-inline:max(24px, calc((100vw - 1360px) / 2)); }
+
 
 .sb-ico {
   display: inline-flex;
@@ -1760,7 +1856,7 @@ onUnmounted(() => {
 
 .sb-subitem {
   width: 100%;
-  height: 30px;
+  height: 34px;
   padding: 0 9px;
   border: none;
   border-radius: 6px;
@@ -1869,22 +1965,23 @@ onUnmounted(() => {
   width: 36px;
   height: 36px;
   border-radius: 8px;
-  border: 1px solid #e5e7eb;
-  background: #f9fafb;
+  border: 1px solid transparent;
+  background: transparent;
   color: #6b7280;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+
   transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
 }
 
-.tb-icon-btn:hover {
-  border-color: rgba(3, 70, 147, 0.3);
-  background: rgba(3, 70, 147, 0.05);
-  color: #034693;
+.tb-icon-btn:hover,
+.tb-icon-btn.is-open {
+  border-color: #cddbe8;
+  background: #f2f6fa;
+  color: #104f94;
 }
 
 .mobile-only {
@@ -1911,11 +2008,12 @@ onUnmounted(() => {
 }
 
 .tb-search-bar {
+  min-width: 0;
   width: 100%;
   max-width: 480px;
   height: 40px;
   padding: 0 12px;
-  border-radius: 12px;
+  border-radius: 9px;
   border: 1px solid #e5e7eb;
   background: #f9fafb;
   color: #6b7280;
@@ -1924,7 +2022,7 @@ onUnmounted(() => {
   gap: 8px;
   font-size: 13.5px;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+
   transition: border-color 150ms ease, background 150ms ease;
 }
 
@@ -1954,22 +2052,45 @@ onUnmounted(() => {
   color: #6b7280;
 }
 
-.tb-period-chip {
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 8px;
-  border: 1px solid #e5e7eb;
-  background: #f9fafb;
-  color: #374151;
+.tb-date-tile {
+  width: 32px;
+  height: 34px;
+  margin-right: 4px;
+  border: 1px solid #cddbe8;
+  border-radius: 7px;
+  background: #ffffff;
+  overflow: hidden;
+  display: inline-flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  box-shadow: 0 1px 2px rgba(21, 59, 97, 0.06);
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
-  font-feature-settings: 'tnum' 1;
-  font-size: 12.5px;
-  font-weight: 500;
-  letter-spacing: -0.005em;
-  display: inline-flex;
+}
+
+.tb-date-month {
+  height: 12px;
+  background: #153b61;
+  color: #ffffff;
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1;
+  display: flex;
   align-items: center;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  justify-content: center;
+}
+
+.tb-date-day {
+  flex: 1;
+  color: #153b61;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .tb-notif-dot {
@@ -1999,28 +2120,38 @@ onUnmounted(() => {
 .tb-user-pill {
   height: 36px;
   padding: 0 10px 0 6px;
-  border-radius: 12px;
-  border: 1px solid #e5e7eb;
-  background: #f9fafb;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
   color: #111827;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+
   transition: border-color 150ms ease, background 150ms ease;
 }
 
-.tb-user-pill:hover {
+.tb-user-pill:hover,
+.tb-user-pill[aria-expanded="true"] {
   border-color: #d1d5db;
   background: #ffffff;
 }
 
+.tb-caret {
+  color: #7a8da0;
+  transition: transform 150ms ease;
+}
+
+.tb-caret.rotated {
+  transform: rotate(180deg);
+}
+
 .tb-avatar {
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   border-radius: 9999px;
-  background: #034693;
+  background: #153b61;
   color: #ffffff;
   font-size: 11px;
   font-weight: 600;
@@ -2048,9 +2179,9 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10.5px;
-  font-weight: 500;
-  color: #059669;
+  font-size: 11px;
+  font-weight: 450;
+  color: #52667b;
   white-space: nowrap;
 }
 
@@ -2068,15 +2199,22 @@ onUnmounted(() => {
 }
 
 .notif-popover {
-  width: min(404px, 92vw);
+  width: min(416px, calc(100vw - 20px));
+  border-color: #dce3e9;
+  border-radius: 12px;
+  box-shadow: 0 18px 40px -12px rgba(15, 42, 74, 0.2), 0 4px 12px -4px rgba(15, 42, 74, 0.08);
+  overflow: hidden;
 }
 
 .user-popover {
-  width: 230px;
+  width: min(288px, calc(100vw - 24px));
+  border-color: #dce3e9;
+  border-radius: 14px;
+  box-shadow: 0 18px 40px -12px rgba(15, 42, 74, 0.22), 0 4px 12px -4px rgba(15, 42, 74, 0.08);
 }
 
 .notif-head {
-  padding: 13px 15px 10px;
+  padding: 12px 14px 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2086,69 +2224,77 @@ onUnmounted(() => {
 .notif-head-left {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 .notif-head-left strong {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
-  color: #111827;
+  color: #142f4b;
   letter-spacing: -0.01em;
 }
 
 .notif-count-pill {
   display: inline-flex;
   align-items: center;
-  height: 20px;
+  height: 19px;
   padding: 0 7px;
   border-radius: 9999px;
-  background: rgba(3, 70, 147, 0.1);
-  color: #034693;
-  font-size: 11px;
+  background: #edf4fc;
+  color: #104f94;
+  font-size: 10.5px;
   font-weight: 600;
 }
 
 .notif-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  padding: 0 12px 10px;
-  border-bottom: 1px solid #e5e7eb;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 14px;
+  border-bottom: 1px solid #e8edf2;
 }
 
 .notif-tab-btn {
-  height: 30px;
-  padding: 0 8px;
+  position: relative;
+  height: 34px;
+  padding: 0;
   border: none;
-  border-radius: 7px;
   background: transparent;
-  color: #6b7280;
+  color: #6a7f93;
   font-size: 12px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
   gap: 5px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 140ms ease, color 140ms ease;
+  transition: color 140ms ease;
 }
 
 .notif-tab-btn:hover:not(.active) {
-  background: #f3f4f6;
-  color: #111827;
+  color: #142f4b;
 }
 
 .notif-tab-btn.active {
-  background: #eff6ff;
-  color: #034693;
+  color: #142f4b;
   font-weight: 600;
+}
+
+.notif-tab-btn.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: #153b61;
 }
 
 .notif-tab-btn:focus-visible,
 .pop-link-btn:focus-visible,
 .notif-row:focus-visible {
-  outline: 2px solid #034693;
+  outline: 2px solid #146aca;
   outline-offset: -2px;
 }
 
@@ -2156,39 +2302,41 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 9999px;
-  background: #f3f4f6;
-  color: #4b5563;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #8a9bad;
   font-size: 10.5px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .notif-tab-btn.active .notif-tab-cnt {
-  background: rgba(3, 70, 147, 0.14);
-  color: #034693;
+  background: transparent;
+  color: #104f94;
 }
 
 .notif-tab-cnt.is-warn {
-  background: rgba(245, 158, 11, 0.16);
-  color: #b45309;
+  background: transparent;
+  color: #95610f;
 }
 
 .pop-link-btn {
   border: none;
   background: transparent;
-  color: #034693;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 3px 6px;
+  color: #104f94;
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 4px 7px;
   border-radius: 6px;
   cursor: pointer;
+  transition: background 120ms ease;
 }
 
 .pop-link-btn:hover:not(:disabled) {
-  background: rgba(3, 70, 147, 0.06);
+  background: #eef4fb;
 }
 
 .pop-link-btn:disabled {
@@ -2197,10 +2345,10 @@ onUnmounted(() => {
 }
 
 .pop-empty {
-  padding: 28px 20px;
+  padding: 30px 20px;
   text-align: center;
-  font-size: 12.5px;
-  color: #6b7280;
+  font-size: 12px;
+  color: #51657c;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2208,11 +2356,11 @@ onUnmounted(() => {
 }
 
 .pop-empty-ico {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 10px;
-  background: #f3f4f6;
-  color: #059669;
+  background: #edf4fc;
+  color: #104f94;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2220,15 +2368,15 @@ onUnmounted(() => {
 }
 
 .pop-empty-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: #111827;
+  color: #142f4b;
 }
 
 .pop-empty-sub {
-  font-size: 12px;
-  color: #6b7280;
-  line-height: 1.4;
+  font-size: 11.5px;
+  color: #6a7f93;
+  line-height: 1.45;
 }
 
 .pop-error p {
@@ -2253,22 +2401,125 @@ onUnmounted(() => {
 }
 
 .pop-list {
-  max-height: 410px;
+  max-height: 400px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #cfd8e3 transparent;
+}
+
+.pop-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.pop-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.pop-list::-webkit-scrollbar-thumb {
+  background: #d3dce6;
+  border-radius: 9999px;
+  border: 2px solid #ffffff;
+}
+
+.pop-list::-webkit-scrollbar-thumb:hover {
+  background: #b9c6d4;
+}
+
+.notif-ws-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid #eef2f6;
+  background: #fafcfe;
+  overflow-x: auto;
+}
+
+.notif-ws-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid #dce3e9;
+  background: #ffffff;
+  color: #51657c;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.notif-ws-chip:hover:not(.active) {
+  background: #f2f6fa;
+  color: #142f4b;
+}
+
+.notif-ws-chip.active {
+  background: #153b61;
+  border-color: #153b61;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.notif-ws-chip:focus-visible,
+.notif-queue-banner:focus-visible {
+  outline: 2px solid #104f94;
+  outline-offset: -2px;
+}
+
+.notif-queue-banner {
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid #dce3e9;
+  background: #f2f7fd;
+  padding: 9px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #142f4b;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.notif-queue-banner:hover {
+  background: #e8f1fb;
+}
+
+.notif-queue-banner strong {
+  color: #104f94;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.notif-group-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 14px;
+  background: #f8fafc;
+  border-bottom: 1px solid #eef2f6;
+  font-size: 11px;
+  font-weight: 600;
+  color: #51657c;
 }
 
 .notif-row {
   width: 100%;
+  min-height: 52px;
   border: none;
-  border-bottom: 1px solid #f3f4f6;
+  border-bottom: 1px solid #eef2f6;
   background: #ffffff;
-  padding: 11px 14px;
+  padding: 10px 14px;
   text-align: left;
   cursor: pointer;
   display: flex;
   align-items: flex-start;
-  gap: 11px;
-  transition: background 140ms ease;
+  gap: 10px;
+  transition: background 120ms ease;
 }
 
 .notif-row:last-child {
@@ -2276,51 +2527,43 @@ onUnmounted(() => {
 }
 
 .notif-row:hover {
-  background: #f9fafb;
+  background: #f7fafd;
 }
 
 .notif-row.unread {
-  background: #f6faff;
+  background: #f4f8fe;
 }
 
 .notif-row.unread:hover {
-  background: #eef5ff;
+  background: #ebf3fc;
 }
 
-.notif-ico {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.notif-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
   flex-shrink: 0;
-  margin-top: 1px;
+  margin-top: 5px;
 }
 
-.notif-ico.tone-action {
-  background: rgba(3, 70, 147, 0.1);
-  color: #034693;
+.notif-dot.tone-action {
+  background: #104f94;
 }
 
-.notif-ico.tone-warning {
-  background: rgba(245, 158, 11, 0.14);
-  color: #b45309;
+.notif-dot.tone-warning {
+  background: #b45309;
 }
 
-.notif-ico.tone-danger {
-  background: rgba(239, 68, 68, 0.12);
-  color: #dc2626;
+.notif-dot.tone-danger {
+  background: #b42318;
 }
 
-.notif-ico.tone-success {
-  background: rgba(16, 185, 129, 0.12);
-  color: #059669;
+.notif-dot.tone-success {
+  background: #15803d;
 }
 
-.notif-ico.tone-neutral {
-  background: #f3f4f6;
-  color: #4b5563;
+.notif-dot.tone-neutral {
+  background: #94a3b8;
 }
 
 .notif-body {
@@ -2328,92 +2571,22 @@ onUnmounted(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
-.notif-meta-row {
+.notif-top {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
-}
-
-.notif-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.notif-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 19px;
-  padding: 0 7px;
-  border-radius: 9999px;
-  font-size: 10.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.notif-badge.tone-action {
-  background: rgba(3, 70, 147, 0.1);
-  color: #034693;
-}
-
-.notif-badge.tone-warning {
-  background: rgba(245, 158, 11, 0.15);
-  color: #b45309;
-}
-
-.notif-badge.tone-danger {
-  background: rgba(239, 68, 68, 0.12);
-  color: #dc2626;
-}
-
-.notif-badge.tone-success {
-  background: rgba(16, 185, 129, 0.12);
-  color: #059669;
-}
-
-.notif-badge.tone-neutral {
-  background: #f3f4f6;
-  color: #4b5563;
-}
-
-.notif-ws-tag {
-  font-size: 10.5px;
-  font-weight: 500;
-  color: #6b7280;
-  white-space: nowrap;
-}
-
-.notif-time-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-}
-
-.notif-time {
-  font-size: 11px;
-  color: #6b7280;
-  white-space: nowrap;
-}
-
-.notif-unread-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 9999px;
-  background: #034693;
-  flex-shrink: 0;
+  gap: 10px;
 }
 
 .notif-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
-  color: #111827;
-  line-height: 1.3;
+  color: #142f4b;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2423,81 +2596,204 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-.notif-msg {
+.notif-time {
+  font-size: 11px;
+  color: #51657c;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.notif-sub {
   margin: 0;
-  font-size: 12px;
-  color: #4b5563;
-  line-height: 1.42;
+  font-size: 11.5px;
+  color: #51657c;
+  line-height: 1.4;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 
+.notif-state {
+  font-weight: 600;
+}
+
+.notif-state.tone-action {
+  color: #104f94;
+}
+
+.notif-state.tone-warning {
+  color: #9a4708;
+}
+
+.notif-state.tone-danger {
+  color: #b42318;
+}
+
+.notif-state.tone-success {
+  color: #166534;
+}
+
+.notif-state.tone-neutral {
+  color: #51657c;
+}
+
+.notif-ws-inline,
+.notif-msg-inline {
+  margin-left: 4px;
+}
+
+.notif-foot {
+  padding: 7px 14px;
+  border-top: 1px solid #eef2f6;
+  background: #fafcfe;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .user-pop-head {
-  padding: 12px 14px;
-  border-bottom: 1px solid #e5e7eb;
+  padding: 14px 14px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.user-pop-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  background: #153b61;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.user-pop-identity {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.user-pop-head strong {
-  font-size: 13px;
+.user-pop-identity strong {
+  font-size: 13.5px;
   font-weight: 600;
-  color: #111827;
+  color: #142f4b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.user-pop-head span {
-  font-size: 12px;
-  color: #6b7280;
+.user-pop-email {
+  font-size: 11.5px;
+  color: #617083;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-pop-role-row {
+  padding: 0 14px 12px;
+  border-bottom: 1px solid #e8edf2;
 }
 
 .user-pop-role {
-  display: inline-block;
-  margin-top: 4px;
-  font-size: 11px !important;
-  font-weight: 500;
-  color: #034693 !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #edf4fc;
+  color: #104f94;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.3;
+}
+
+.user-pop-role svg {
+  color: #146aca;
+  flex-shrink: 0;
 }
 
 .user-pop-actions {
   padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .pop-menu-item {
   width: 100%;
+  min-height: 36px;
   border: none;
   background: transparent;
-  color: #374151;
-  padding: 8px 10px;
-  border-radius: 6px;
-  font-size: 13px;
+  color: #253d54;
+  padding: 8px 9px;
+  border-radius: 8px;
+  font-size: 12.5px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.pop-menu-item svg {
+  color: #6a7f93;
+  flex-shrink: 0;
+  transition: color 120ms ease;
 }
 
 .pop-menu-item:hover {
-  background: #f3f4f6;
-  color: #111827;
+  background: #f2f6fa;
+  color: #142f4b;
+}
+
+.pop-menu-item:hover svg {
+  color: #104f94;
+}
+
+.pop-menu-item:focus-visible {
+  outline: 2px solid #146aca;
+  outline-offset: -2px;
 }
 
 .pop-menu-item.danger {
-  color: #dc2626;
+  color: #b42318;
+}
+
+.pop-menu-item.danger svg {
+  color: #c0554d;
 }
 
 .pop-menu-item.danger:hover {
-  background: rgba(239, 68, 68, 0.08);
+  background: #fef1ef;
+  color: #a41d13;
+}
+
+.pop-menu-item.danger:hover svg {
+  color: #b42318;
+}
+
+.user-pop-divider {
+  height: 1px;
+  margin: 5px 4px;
+  background: #e8edf2;
 }
 
 /* ==================== MAIN CONTENT + IN-MAIN BREADCRUMB ==================== */
 .dropx-content {
   flex: 1;
-  padding: 20px 24px 36px;
+  padding: 20px clamp(22px, 2.1vw, 40px) 36px;
   min-width: 0;
 }
 
@@ -2509,9 +2805,9 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 12px;
-  font-size: 13px;
-  color: #6b7280;
+  margin-bottom: 18px;
+  font-size: 12px;
+  color: #617083;
 }
 
 .bc-home {
@@ -2654,7 +2950,7 @@ onUnmounted(() => {
   .dropx-content {
     padding: 14px 14px max(28px, env(safe-area-inset-bottom));
   }
-  .tb-period-chip,
+  .tb-date-tile,
   .tb-user-meta {
     display: none;
   }
@@ -2675,5 +2971,22 @@ onUnmounted(() => {
     row-gap: 4px;
     font-size: 12.5px;
   }
+}
+@media (max-width: 640px) {
+  .dropx-shell.is-gateway .dropx-topbar { padding:0 14px; }
+  .topbar-left { gap:6px; }
+  .tb-search-bar { min-width:44px; width:44px; justify-content:center; }
+  .tb-search-text { display:none; }
+  .tb-user-pill { padding:0 4px; gap:4px; }
+  .topbar-right { gap:1px; }
+  .tb-notif-dot { top:1px; right:0; }
+  .notif-popover { position:fixed; top:62px; left:10px; right:10px; width:auto; }
+  .tb-menu-btn { border:none; background:transparent; padding:0 6px; }
+}
+@media (max-width: 370px) {
+  .tb-menu-btn span,.gw-brand .sb-brand-text span { display:none; }
+  .tb-menu-btn { justify-content:center; min-width:44px; }
+  .gw-brand .sb-logo-img { width:26px; }
+  .gw-brand .sb-brand-text strong { font-size:13px; }
 }
 </style>

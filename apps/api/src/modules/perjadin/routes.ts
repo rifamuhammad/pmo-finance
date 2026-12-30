@@ -629,7 +629,10 @@ async function tulisPeserta(tx: Prisma.TransactionClient, perjadinId: string, pe
 // -------------------------------------------------------------
 type Cat = Parameters<typeof pushNotification>[1]['category'];
 async function kabari(tx: Prisma.TransactionClient, pj: { id: string; docNumber: string; kotaTujuan: string; totalAmount: Prisma.Decimal; createdById: string; createdByName: string; businessUnitId: string; advancePaidAt?: Date | null }, status: string, actor: User, note?: string | null) {
-  await tx.notification.updateMany({ where: { entityType: ENTITY_TYPE, entityId: pj.id, category: 'APPROVAL_REQUIRED', isRead: false }, data: { isRead: true } });
+  await tx.notification.updateMany({
+    where: { entityType: ENTITY_TYPE, entityId: pj.id, category: { in: ['APPROVAL_REQUIRED', 'REVISION_REQUIRED'] }, isRead: false },
+    data: { isRead: true },
+  });
   // Klik notifikasi langsung membuka halaman detailnya, di menu Pengajuan atau SPJ.
   const base = { targetUrl: tautanPerjadin(pj.id, status, pj.advancePaidAt), entityType: ENTITY_TYPE, entityId: pj.id };
   // Saat baru diajukan, rincian belum disusun Manajer Unit: belum ada nominal.

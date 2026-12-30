@@ -333,5 +333,14 @@ describe('FIN-37 Akun dan Role', () => {
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('PROTECTED_ROLE');
     });
+
+    it('daftar pengguna, role, dan matriks menu hanya bisa diakses Super Admin', async () => {
+      for (const path of ['/api/v1/master/users', '/api/v1/master/roles', '/api/v1/master/menus-permissions']) {
+        expect((await request(app).get(path).set('Authorization', `Bearer ${adminToken}`)).status).toBe(200);
+        for (const token of [gmToken, financeToken, bendaharaToken, staffTciToken, unitManagerToken]) {
+          expect((await request(app).get(path).set('Authorization', `Bearer ${token}`)).status).toBe(403);
+        }
+      }
+    });
   });
 });

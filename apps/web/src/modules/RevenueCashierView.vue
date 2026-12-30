@@ -16,7 +16,7 @@ import { customerKindPayload, customerKindProfile, type CustomerKind } from '../
 import Select from 'primevue/select';
 import { useAuthStore } from '../stores/auth';
 import { apiFetch, downloadApiBlob, fetchApiBlob } from '../services/api';
-import { formatRupiah, formatDate } from '../utils/format';
+import { formatRupiah, formatRupiahCompact, formatDate } from '../utils/format';
 import StatusBadge from '../components/StatusBadge.vue';
 import StateBanner from '../components/StateBanner.vue';
 import ModalDialog from '../components/ModalDialog.vue';
@@ -3550,7 +3550,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>
           </span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(bukuHarianData?.summary?.totalReceived || 0) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(bukuHarianData?.summary?.totalReceived || 0)">{{ formatRupiahCompact(bukuHarianData?.summary?.totalReceived || 0) }}</strong>
         <span class="kpi-foot">{{ bukuHarianData?.summary?.totalTransactions || 0 }} transaksi disetujui</span>
       </article>
 
@@ -3606,7 +3606,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
           </span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(agingData?.buckets?.totalOutstanding || 0) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(agingData?.buckets?.totalOutstanding || 0)">{{ formatRupiahCompact(agingData?.buckets?.totalOutstanding || 0) }}</strong>
         <span class="kpi-foot">{{ invOpenCount }} invoice menunggu pelunasan</span>
       </article>
 
@@ -3620,7 +3620,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
           </span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(invOverdueAmount) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(invOverdueAmount)">{{ formatRupiahCompact(invOverdueAmount) }}</strong>
         <span class="kpi-foot">{{ invOverdueCount > 0 ? `${invOverdueCount} invoice perlu penagihan` : 'Semua tagihan sesuai jatuh tempo' }}</span>
       </article>
 
@@ -3652,7 +3652,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>
           </span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(kwitansiStats.totalAmount) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(kwitansiStats.totalAmount)">{{ formatRupiahCompact(kwitansiStats.totalAmount) }}</strong>
         <span class="kpi-foot">{{ kwitansiStats.approved }} kuitansi resmi siap cetak</span>
       </article>
 
@@ -3836,7 +3836,7 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
       </div>
 
       <div class="table-wrap">
-        <table class="clean-table">
+        <table class="clean-table daily-list">
           <thead>
             <tr>
               <th>No. Bukti</th>
@@ -8193,4 +8193,29 @@ const submitVoidPaymentOnce = once(submitVoidPayment);
 /* FIN-70: peringatan tagihan neto berbeda dari Buku Harian */
 .bh-compare-warn { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 0.78rem; line-height: 1.4; }
 .input-locked { background: #f1f5f9; color: #475569; cursor: not-allowed; pointer-events: none; -webkit-text-fill-color: #475569; opacity: 1; }
+
+/* Group document, payer, status and actions in one mobile ledger entry. */
+@media (max-width: 870px), (min-width:1025px) and (max-width:1140px) {
+  .daily-list,.daily-list tbody { display:block }
+  .daily-list thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+  .daily-list tbody tr { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; padding:16px; border-top:1px solid #dde5ec }
+  .daily-list tbody tr td { padding:0; min-width:0; border:none; white-space:normal; overflow-wrap:anywhere }
+  .daily-list tbody tr td:is(:first-child,:nth-child(2),:last-child) { grid-column:1/-1; text-align:left }
+  .daily-list tbody tr td:nth-child(3) { text-align:left }
+  .daily-list tbody tr td:nth-child(4) { text-align:right; max-width:145px }
+  .daily-list .inline-actions { flex-wrap:wrap; justify-content:flex-start; gap:8px; width:100% }
+  .daily-list .inline-actions :is(.row-ico-btn,.mini-action-btn) { min-height:40px; min-width:40px }
+  .daily-list .row-ico-btn { background:#f1f5f9 }
+  .daily-list .payer-line { flex-wrap:wrap }
+  .daily-list :is(.desc-single,.payer-name-trim,.doc-link-btn,.tag-pill,.cell-sub) { white-space:normal; max-width:100% }
+  .daily-list .money { font-size:15px }
+  .dropx-card-head .dropx-toolbar-left,.dropx-card-head .dropx-toolbar-right { width:100% }
+  .dropx-card-head .dropx-toolbar-left > :is(select,.dropx-search-box) { flex:1 1 100%; max-width:100%; width:100%; min-width:0 }
+  .dropx-card-head .dropx-toolbar-right button { flex:1 1 auto; justify-content:center }
+  .dropx-card-head .dropx-pill-row { gap:5px }
+}
+@media (max-width:374px) {
+  .daily-list tbody tr { grid-template-columns:minmax(0,1fr) }
+  .daily-list tbody tr td:nth-child(4) { text-align:left; max-width:100% }
+}
 </style>

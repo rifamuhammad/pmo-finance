@@ -1420,7 +1420,7 @@ penerimaanRouter.post('/customer-invoices/:id/reissue', requirePermission('reven
 export async function approveCustomerInvoiceInTx(
   tx: any,
   inv: any,
-  actor: { userId: string; fullName: string; roleCode: string; requestId?: string }
+  actor: { userId: string; fullName: string; roleCode: string; requestId?: string; skipNotification?: boolean }
 ) {
   await postOfficialInvoiceRecognitionJournal(tx, inv, {
     userId: actor.userId,
@@ -1446,7 +1446,7 @@ export async function approveCustomerInvoiceInTx(
   // Auto-clear stale pending/reminder notifications for this invoice
   await resolveEntityNotifications(tx, 'CustomerInvoice', inv.id);
 
-  if (inv.createdById && inv.createdById !== actor.userId) {
+  if (!actor.skipNotification && inv.createdById && inv.createdById !== actor.userId) {
     await pushNotification(tx, {
       userId: inv.createdById,
       category: 'APPROVAL_APPROVED',

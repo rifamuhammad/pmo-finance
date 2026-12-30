@@ -7,7 +7,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { apiFetch } from '../services/api';
-import { formatRupiah } from '../utils/format';
+import { formatRupiah, formatRupiahCompact } from '../utils/format';
 import DxIcon from './DxIcon.vue';
 
 type Tone = 'bad' | 'warn' | 'info';
@@ -48,13 +48,6 @@ function fmtDate(iso: string): string {
   const d = new Date(`${String(iso).slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(d.getTime())) return iso;
   return `${d.getUTCDate()} ${MONTHS_ID[d.getUTCMonth()].slice(0, 3)} ${d.getUTCFullYear()}`;
-}
-function shortRupiah(v: unknown): string {
-  const n = Number(v) || 0;
-  if (Math.abs(n) >= 1e9) return `Rp ${(n / 1e9).toLocaleString('id-ID', { maximumFractionDigits: 2 })} M`;
-  if (Math.abs(n) >= 1e6) return `Rp ${(n / 1e6).toLocaleString('id-ID', { maximumFractionDigits: 1 })} jt`;
-  if (Math.abs(n) >= 1e3) return `Rp ${(n / 1e3).toLocaleString('id-ID', { maximumFractionDigits: 0 })} rb`;
-  return formatRupiah(n);
 }
 const monthLabel = computed(() => {
   if (!data.value) return '';
@@ -138,7 +131,6 @@ onMounted(load);
     <!-- Kepala halaman, sama dengan dashboard Penerimaan lain -->
     <section class="sd-head">
       <div class="sd-title">
-        <span class="sd-crumb">Penerimaan · Dashboard</span>
         <h1>Ringkasan Pencatatan{{ data?.unit ? ` · ${data.unit.name}` : '' }}</h1>
         <p v-if="data">
           {{ fmtDate(data.today) }} ·
@@ -165,7 +157,7 @@ onMounted(load);
         <div v-for="s in data.summary.items" :key="s.key" class="kpi" :class="SUMMARY_LOOK[s.key]?.cls">
           <span class="k-ico"><DxIcon :name="SUMMARY_LOOK[s.key]?.icon || 'dots'" /></span>
           <span class="k-lbl">{{ s.label }} · {{ monthLabel }}</span>
-          <strong>{{ shortRupiah(s.amount) }}</strong>
+          <strong :title="formatRupiah(s.amount)">{{ formatRupiahCompact(s.amount) }}</strong>
           <span class="k-sub">{{ s.count }} catatan · {{ SUMMARY_LOOK[s.key]?.hint }}</span>
         </div>
       </section>
@@ -279,7 +271,7 @@ onMounted(load);
                 <strong class="mono">{{ k.kwitansiNumber }}</strong>
                 <small>{{ k.payerName || '-' }} · {{ fmtDate(k.paymentDate) }}</small>
               </span>
-              <span class="sd-kw-amt">{{ shortRupiah(k.amount) }}</span>
+              <span class="sd-kw-amt">{{ formatRupiah(k.amount) }}</span>
             </li>
           </ul>
         </section>
@@ -294,7 +286,6 @@ onMounted(load);
 /* Kepala (sama dengan PenerimaanDashboard) */
 .sd-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px; }
 .sd-title { display: flex; flex-direction: column; gap: 4px; }
-.sd-crumb { font-size: 12.5px; color: #6b7280; }
 .sd-title h1 { margin: 0; font-size: 26px; font-weight: 700; color: #0b2144; letter-spacing: -0.02em; }
 .sd-title p { margin: 0; font-size: 13px; color: #6b7280; }
 .sd-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -313,27 +304,6 @@ onMounted(load);
 @keyframes sd-shimmer { to { background-position: -200% 0; } }
 
 /* Kartu (sama dengan kartu KPI PenerimaanDashboard) */
-.sd-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; }
-.kpi {
-  position: relative; overflow: hidden; border-radius: 12px; padding: 18px 20px; color: #fff;
-  display: flex; flex-direction: column; gap: 6px; min-width: 0; box-shadow: 0 4px 14px -4px rgba(17, 24, 39, 0.16);
-}
-.kpi::before {
-  content: ''; position: absolute; width: 124px; height: 124px; right: -28px; top: -28px; border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.12); pointer-events: none;
-}
-.kpi > * { position: relative; z-index: 1; }
-.k-ico {
-  position: absolute !important; top: 16px; right: 16px; width: 38px; height: 38px; border-radius: 8px;
-  background: rgba(255, 255, 255, 0.18); display: inline-flex; align-items: center; justify-content: center;
-}
-.k-lbl { font-size: 12.5px; opacity: 0.92; padding-right: 46px; }
-.kpi strong { font-size: 24px; letter-spacing: -0.02em; }
-.k-sub { font-size: 12px; opacity: 0.9; }
-.grad-navy { background: linear-gradient(135deg, #0b2144 0%, #034693 100%); }
-.grad-amber { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
-.grad-sky { background: linear-gradient(135deg, #38bdf8 0%, #0284c7 100%); }
-.grad-green { background: linear-gradient(135deg, #34d399 0%, #059669 100%); }
 .sd-kpi-foot { margin: -8px 2px 0; font-size: 12px; color: #6b7280; }
 
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * Honorarium bulanan karyawan PMO (alur rapat 22 Des 2026).
- * HRD menyiapkan rekap absen dan bukti izin/sakit tanpa melihat nominal gaji, Bendahara memilih pos dan mengusulkan
+ * Sekretariat KSU menyiapkan rekap absen dan bukti izin/sakit tanpa melihat nominal gaji, Bendahara memilih pos dan mengusulkan
  * gaji, Manajer Keuangan memverifikasi dan mengesahkan, GM PMO memberi ACC atau meminta koreksi ke Bendahara,
  * Bendahara membayar, lalu Pajak mencatat bukti PPh 21. Semua aturan dan izin dicek lagi di server.
  */
@@ -9,7 +9,7 @@ import { ref, computed, onMounted } from 'vue';
 import { useSorot } from '../../composables/useSorot';
 import { api, ApiClientError, fetchApiBlob } from '../../services/api';
 import { useAuthStore } from '../../stores/auth';
-import { formatRupiah, formatDateTime, formatDate } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact, formatDateTime, formatDate } from '../../utils/format';
 import { unitName } from '../../utils/unitName';
 import Drawer from 'primevue/drawer';
 import ModalDialog from '../../components/ModalDialog.vue';
@@ -19,7 +19,7 @@ import StateBanner from '../../components/StateBanner.vue';
 interface Totals { totalGaji: number; totalPotongan: number; totalBruto: number; totalPph21: number; totalBpjsKaryawan: number; totalBpjsPmo: number; totalBersih: number }
 /** BPJS Kesehatan (Kes) dan Ketenagakerjaan (TK) dipisah, bagian karyawan dan bagian PMO. */
 interface BpjsSplit { totalBpjsKesKaryawan: number; totalBpjsTkKaryawan: number; totalBpjsKesPmo: number; totalBpjsTkPmo: number }
-/** Nominal hanya dikirim server untuk bagian keuangan dan pemeriksa. HRD dan staf unit tidak menerimanya. */
+/** Nominal hanya dikirim server untuk bagian keuangan dan pemeriksa. Sekretariat KSU dan staf unit tidak menerimanya. */
 interface Row extends Partial<Totals> {
   id: string;
   docNumber: string;
@@ -110,7 +110,7 @@ interface Detail extends Row, Partial<BpjsSplit> {
   pajakNtpn?: string | null;
   pajakBuktiPotong?: string | null;
   pajakByName: string | null;
-  /** Untuk HRD baris hanya berisi rekap absen (AbsenLine). */
+  /** Untuk Sekretariat KSU baris hanya berisi rekap absen (AbsenLine). */
   lines: (Line & { id: string })[];
   absenFiles: { id: string; fileName: string; rowCount: number; uploadedByName: string; uploadedAt: string }[];
   bukti: Bukti[];
@@ -126,7 +126,7 @@ interface Detail extends Row, Partial<BpjsSplit> {
 }
 
 const STAGES = [
-  { status: 'DRAFT', label: 'HRD', actor: 'Rekap absen' },
+  { status: 'DRAFT', label: 'Sekretariat KSU', actor: 'Rekap absen' },
   { status: 'MENUNGGU_USULAN', label: 'Bendahara', actor: 'Usulkan gaji' },
   { status: 'DIAJUKAN', label: 'Manajer Keuangan', actor: 'Verifikasi & sahkan' },
   { status: 'MENUNGGU_GM', label: 'GM PMO', actor: 'ACC' },
@@ -136,7 +136,7 @@ const STAGES = [
 ];
 const STATUS_LABEL: Record<string, string> = {
   DRAFT: 'Draf rekap absen',
-  DIREVISI: 'Dikembalikan ke HRD',
+  DIREVISI: 'Dikembalikan ke Sekretariat KSU',
   MENUNGGU_USULAN: 'Menunggu usulan Bendahara',
   PERLU_KOREKSI: 'Perlu koreksi Bendahara',
   DIAJUKAN: 'Verifikasi Manajer Keuangan',
@@ -238,7 +238,7 @@ function readDataUrl(f: File): Promise<string> {
   });
 }
 
-// ---------------- Buat rekap absen (HRD) ----------------
+// ---------------- Buat rekap absen (Sekretariat KSU) ----------------
 const createOpen = ref(false);
 const createBusy = ref(false);
 const createError = ref('');
@@ -432,7 +432,7 @@ function cekCatatan() {
 }
 const noteErr = computed(() => (triedForms.value.has('catatan') && note.value.trim().length < 5 ? 'Tulis alasannya, minimal 5 karakter.' : ''));
 
-// HRD
+// Sekretariat KSU
 function ajukan() {
   act('ajukan', {}, `Rekap absen ${doc()} dikirim ke Bendahara.`);
 }
@@ -582,7 +582,7 @@ function usulkan() {
 }
 function kembalikanKeHrd() {
   if (!cekCatatan()) return;
-  act('kembalikan', { catatan: note.value.trim() }, `${doc()} dikembalikan ke HRD.`);
+  act('kembalikan', { catatan: note.value.trim() }, `${doc()} dikembalikan ke Sekretariat KSU.`);
 }
 
 // Manajer Keuangan, GM PMO, Bendahara bayar, Pajak
@@ -682,7 +682,7 @@ const butuhCatatan = computed(() => {
 });
 const catatanLabel = computed(() => {
   const a = detail.value?.actions;
-  if (a?.canUsulan) return 'Catatan (wajib kalau mengembalikan ke HRD)';
+  if (a?.canUsulan) return 'Catatan (wajib kalau mengembalikan ke Sekretariat KSU)';
   if (a?.canVerifikasi || a?.canSahkan) return 'Catatan (wajib kalau mengembalikan ke Bendahara)';
   return 'Catatan (opsional)';
 });
@@ -699,9 +699,9 @@ onMounted(async () => {
   <div class="pgd-page">
     <section class="overview-header">
       <div>
-        <h1 class="page-title">Honorarium</h1>
+        <h1 class="page-title">Honorarium KSU</h1>
         <p class="page-subtitle">
-          Honorarium bulanan karyawan PMO. HRD menyiapkan rekap absen, Bendahara mengusulkan gaji, Manajer Keuangan mengesahkan, GM PMO memberi ACC, lalu Bendahara membayar dan Pajak mencatat PPh 21.
+          Honorarium seluruh karyawan PMO dibebankan ke DRAUK KSU. Sekretariat KSU menyiapkan rekap absen, Bendahara mengusulkan gaji, Manajer Keuangan mengesahkan, GM PMO memberi ACC, lalu Bendahara membayar dan Pajak mencatat PPh 21.
         </p>
       </div>
       <div class="header-actions">
@@ -725,7 +725,7 @@ onMounted(async () => {
           <span class="kpi-label">Pengajuan Terakhir</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-calendar"></i></span>
         </div>
-        <div class="kpi-value">{{ kpi.terakhir ? rupiah(kpi.terakhir.totalBersih) : '-' }}</div>
+        <div class="kpi-value" :title="kpi.terakhir ? formatRupiah(kpi.terakhir.totalBersih) : undefined">{{ kpi.terakhir ? formatRupiahCompact(kpi.terakhir.totalBersih) : '-' }}</div>
         <span class="kpi-foot">{{ kpi.terakhir ? `${kpi.terakhir.periodLabel}, ${kpi.terakhir.jumlahKaryawan} karyawan` : 'Belum ada pengajuan' }}</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-amber">
@@ -733,7 +733,7 @@ onMounted(async () => {
           <span class="kpi-label">Dalam Proses</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-clock"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.proses.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.proses.amount)">{{ formatRupiahCompact(kpi.proses.amount) }}</div>
         <span class="kpi-foot">{{ kpi.proses.count }} pengajuan belum selesai</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-emerald">
@@ -741,7 +741,7 @@ onMounted(async () => {
           <span class="kpi-label">Dibayar Tahun Ini</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-wallet"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.dibayar.amount) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.dibayar.amount)">{{ formatRupiahCompact(kpi.dibayar.amount) }}</div>
         <span class="kpi-foot">{{ kpi.dibayar.count }} bulan dibayar</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
@@ -749,7 +749,7 @@ onMounted(async () => {
           <span class="kpi-label">PPh 21 Belum Disetor</span>
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-percentage"></i></span>
         </div>
-        <div class="kpi-value">{{ formatRupiah(kpi.pajak) }}</div>
+        <div class="kpi-value" :title="formatRupiah(kpi.pajak)">{{ formatRupiahCompact(kpi.pajak) }}</div>
         <span class="kpi-foot">Menunggu bukti dari tim Pajak</span>
       </article>
     </section>
@@ -776,7 +776,7 @@ onMounted(async () => {
           <span class="kpi-icon-box" aria-hidden="true"><i class="pi pi-replay"></i></span>
         </div>
         <div class="kpi-value">{{ kpi.dikembalikan }}</div>
-        <span class="kpi-foot">dikembalikan Bendahara ke HRD</span>
+        <span class="kpi-foot">dikembalikan Bendahara ke Sekretariat KSU</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-emerald">
         <div class="kpi-top-row">
@@ -812,7 +812,7 @@ onMounted(async () => {
         v-else-if="filtered.length === 0"
         state="empty"
         :title="rows.length === 0 ? 'Belum Ada Honorarium' : 'Tidak Ada yang Cocok'"
-        :message="rows.length === 0 ? 'HRD membuat rekap absen tiap bulan dari file mesin absen.' : 'Coba pilih filter lain atau ubah kata kunci.'"
+        :message="rows.length === 0 ? 'Sekretariat KSU membuat rekap absen tiap bulan dari file mesin absen.' : 'Coba pilih filter lain atau ubah kata kunci.'"
       />
       <div v-else class="table-wrap">
         <table class="clean-products-table">
@@ -851,7 +851,7 @@ onMounted(async () => {
       </div>
     </article>
 
-    <!-- Buat rekap absen (popup HRD) -->
+    <!-- Buat rekap absen (popup Sekretariat KSU) -->
     <ModalDialog :open="createOpen" title="Rekap Absen Baru" maxWidth="980px" @close="closeCreate">
       <div class="hnr-modal hnr-create">
         <div class="drawer-section">
@@ -1027,7 +1027,7 @@ onMounted(async () => {
           <ul><li v-for="p in detail.problems" :key="p">{{ p }}</li></ul>
         </div>
 
-        <!-- Rincian per karyawan: nominal untuk bagian keuangan, rekap absen saja untuk HRD -->
+        <!-- Rincian per karyawan: nominal untuk bagian keuangan, rekap absen saja untuk Sekretariat KSU -->
         <div class="drawer-section">
           <div class="section-header-custom">
             <div class="section-title-wrap">
@@ -1346,7 +1346,7 @@ onMounted(async () => {
               <button v-if="detail.actions.canAjukan" type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="ajukan"><i class="pi pi-send"></i> Kirim ke Bendahara</button>
             </template>
             <template v-else-if="detail.actions.canUsulan">
-              <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="kembalikanKeHrd"><i class="pi pi-replay"></i> Kembalikan ke HRD</button>
+              <button type="button" class="btn-drawer-action btn-drawer-danger" :disabled="busy" @click="kembalikanKeHrd"><i class="pi pi-replay"></i> Kembalikan ke Sekretariat KSU</button>
               <span class="spacer"></span>
               <button type="button" class="btn-drawer-action btn-drawer-ghost" :disabled="busy" @click="simpanUsulan"><i class="pi pi-save"></i> Simpan Pos</button>
               <button type="button" class="btn-drawer-action btn-drawer-success" :disabled="busy" @click="usulkan"><i class="pi pi-send"></i> Usulkan ke Manajer Keuangan</button>

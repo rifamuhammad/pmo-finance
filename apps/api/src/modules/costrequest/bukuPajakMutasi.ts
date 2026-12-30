@@ -1,3 +1,4 @@
+import { styleReportHeader } from '../../shared/reportTable.js';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import ExcelJS from 'exceljs';
@@ -409,8 +410,7 @@ export async function buildTaxBookExcel(report: TaxBookReport): Promise<Buffer> 
   ws.addRow([]);
 
   const header = ws.addRow(['Tanggal', 'Jenis Pajak', 'COA', 'Masa', 'Uraian', 'Referensi', 'Jurnal', 'Potong / Pungut', 'Setor / Pengurangan', 'Saldo']);
-  header.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  header.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
+  styleReportHeader(header);
   ws.views = [{ state: 'frozen', ySplit: header.number }];
 
   ws.addRow([null, null, null, null, 'Saldo awal', null, null, null, null, excelAmount(report.openingBalance)]);
@@ -457,8 +457,7 @@ export async function buildTaxBookExcel(report: TaxBookReport): Promise<Buffer> 
   summary.addRow(['Ringkasan Buku Pajak per Jenis', report.month]).font = { bold: true };
   summary.addRow([]);
   const sHead = summary.addRow(['Jenis Pajak', 'COA', 'Saldo Awal', 'Potong / Pungut', 'Setor / Pengurangan', 'Saldo Akhir', 'Jumlah Mutasi']);
-  sHead.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  sHead.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
+  styleReportHeader(sHead);
   for (const a of report.accounts) {
     summary.addRow([
       a.taxLabel,

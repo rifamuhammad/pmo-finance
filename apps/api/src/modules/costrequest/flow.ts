@@ -436,7 +436,12 @@ async function notifyNext(
   fixed = false
 ) {
   await tx.notification.updateMany({
-    where: { entityType: ENTITY_TYPE, entityId: cr.id, category: { in: ['APPROVAL_REQUIRED', 'PROCUREMENT_READY'] }, isRead: false },
+    where: {
+      entityType: ENTITY_TYPE,
+      entityId: cr.id,
+      category: { in: ['APPROVAL_REQUIRED', 'PROCUREMENT_READY', 'REVISION_REQUIRED', 'APPROVAL_REMINDER', 'APPROVAL_RESUBMIT'] },
+      isRead: false,
+    },
     data: { isRead: true },
   });
   const base = { targetUrl: TARGET_URL, entityType: ENTITY_TYPE, entityId: cr.id };

@@ -2,7 +2,7 @@
 import { ref, computed, watch, onMounted } from 'vue';
 import { useAuthStore } from '../stores/auth';
 import { apiFetch } from '../services/api';
-import { formatRupiah, formatDateTime } from '../utils/format';
+import { formatRupiah, formatRupiahCompact, formatDateTime } from '../utils/format';
 import { usePagination } from '../composables/usePagination';
 import StatusBadge from '../components/StatusBadge.vue';
 import StateBanner from '../components/StateBanner.vue';
@@ -717,7 +717,7 @@ onMounted(loadMasterAndBudgets);
           <span class="kpi-label">Total Pagu</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(summaryKpis.totalAllocated) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(summaryKpis.totalAllocated)">{{ formatRupiahCompact(summaryKpis.totalAllocated) }}</strong>
         <span class="kpi-foot">{{ budgets.length }} dokumen anggaran</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-emerald">
@@ -725,7 +725,7 @@ onMounted(loadMasterAndBudgets);
           <span class="kpi-label">Sisa Pagu Bebas</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="6" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg></span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(summaryKpis.totalAvailable) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(summaryKpis.totalAvailable)">{{ formatRupiahCompact(summaryKpis.totalAvailable) }}</strong>
         <span class="kpi-foot">{{ summaryKpis.freePct }}% dari total pagu</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-amber">
@@ -733,7 +733,7 @@ onMounted(loadMasterAndBudgets);
           <span class="kpi-label">Komitmen</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(summaryKpis.totalCommitted) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(summaryKpis.totalCommitted)">{{ formatRupiahCompact(summaryKpis.totalCommitted) }}</strong>
         <span class="kpi-foot">{{ summaryKpis.committedPct }}% dari total pagu</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
@@ -741,7 +741,7 @@ onMounted(loadMasterAndBudgets);
           <span class="kpi-label">Realisasi</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg></span>
         </div>
-        <strong class="kpi-value money">{{ formatRupiah(summaryKpis.totalActual) }}</strong>
+        <strong class="kpi-value money" :title="formatRupiah(summaryKpis.totalActual)">{{ formatRupiahCompact(summaryKpis.totalActual) }}</strong>
         <span class="kpi-foot">{{ summaryKpis.actualPct }}% dari total pagu</span>
       </article>
     </section>

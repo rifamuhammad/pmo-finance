@@ -2,7 +2,7 @@
 import { computed, ref, watch, onMounted } from 'vue';
 import { useAuthStore } from '../stores/auth';
 import { apiFetch } from '../services/api';
-import { formatRupiah } from '../utils/format';
+import { formatRupiah, formatRupiahCompact } from '../utils/format';
 import StateBanner from '../components/StateBanner.vue';
 import PenerimaanDashboard from '../components/PenerimaanDashboard.vue';
 import StaffUnitDashboard from '../components/StaffUnitDashboard.vue';
@@ -114,43 +114,45 @@ const heroDisplay = computed(() => {
 });
 
 // 4 Top KPI Cards in Original Poital Design Language (Adapted per Role)
-const roleKpiCards = computed(() => {
+type RoleKpiCard = { tone: string; title: string; val: string; foot: string; full?: string };
+const roleKpiCards = computed<RoleKpiCard[]>(() => {
   const k = kpis.value;
   const rs = roleSummary.value;
   const bs = balanceSheet.value;
+  const rp = (n: number) => ({ val: formatRupiahCompact(n), full: formatRupiah(n) });
 
   if (profileType.value === 'REVENUE_OPS') {
     return [
-      { tone: 'hero-card', title: 'Kas Masuk Hari Ini', val: formatRupiah(rs?.cashierStatus?.todayCashReceived || 0), foot: `${rs?.cashierStatus?.openSessionsCount || 0} shift aktif` },
-      { tone: 'blue-card', title: 'Total Faktur', val: formatRupiah(k.totalInvoicedRevenue || 0), foot: `${rs?.penerimaanSummary?.openInvoices || 0} faktur terbuka` },
-      { tone: 'amber-card', title: 'Piutang Klien', val: formatRupiah(k.totalReceivablesOutstanding || 0), foot: 'Aging penerimaan' },
+      { tone: 'hero-card', title: 'Kas Masuk Hari Ini', ...rp(rs?.cashierStatus?.todayCashReceived || 0), foot: `${rs?.cashierStatus?.openSessionsCount || 0} shift aktif` },
+      { tone: 'blue-card', title: 'Total Faktur', ...rp(k.totalInvoicedRevenue || 0), foot: `${rs?.penerimaanSummary?.openInvoices || 0} faktur terbuka` },
+      { tone: 'amber-card', title: 'Piutang Klien', ...rp(k.totalReceivablesOutstanding || 0), foot: 'Aging penerimaan' },
       { tone: 'white-card', title: 'Mutasi Belum Cocok', val: `${rs?.penerimaanSummary?.unmatchedBankLines || 0} baris`, foot: 'Bank Mandiri' },
     ];
   }
 
   if (profileType.value === 'PROCUREMENT_OPS') {
     return [
-      { tone: 'hero-card', title: 'Sisa Plafon Bebas', val: formatRupiah(k.availableBudget || 0), foot: `${k.sisaPlafonPercent || 0}% tersedia` },
-      { tone: 'blue-card', title: 'Komitmen PO', val: formatRupiah(k.totalBudgetCommitted || 0), foot: `${rs?.procurementQueue?.openPoCount || 0} PO aktif` },
-      { tone: 'amber-card', title: 'Utang Vendor', val: formatRupiah(k.totalPayablesOutstanding || 0), foot: `${rs?.procurementQueue?.pendingVendorBillsCount || 0} tagihan` },
+      { tone: 'hero-card', title: 'Sisa Plafon Bebas', ...rp(k.availableBudget || 0), foot: `${k.sisaPlafonPercent || 0}% tersedia` },
+      { tone: 'blue-card', title: 'Komitmen PO', ...rp(k.totalBudgetCommitted || 0), foot: `${rs?.procurementQueue?.openPoCount || 0} PO aktif` },
+      { tone: 'amber-card', title: 'Utang Vendor', ...rp(k.totalPayablesOutstanding || 0), foot: `${rs?.procurementQueue?.pendingVendorBillsCount || 0} tagihan` },
       { tone: 'white-card', title: 'PR & Biaya Proses', val: `${(rs?.procurementQueue?.pendingPrCount || 0) + (rs?.procurementQueue?.pendingExpenseCount || 0)} dok`, foot: 'Menunggu tindak lanjut' },
     ];
   }
 
   if (profileType.value === 'ACCOUNTING_TAX') {
     return [
-      { tone: 'hero-card', title: 'Kas & Bank', val: formatRupiah(bs?.cashAndBank || 0), foot: bs?.isBalanced ? 'Mandiri · BTN · Seimbang' : 'Cek GL' },
-      { tone: 'blue-card', title: 'Utang Pajak (GL)', val: formatRupiah(rs?.pettyCashTaxQueue?.totalTaxPayable || 0), foot: `${rs?.pettyCashTaxQueue?.pendingTaxVerifyCount || 0} SPJ cek pajak` },
+      { tone: 'hero-card', title: 'Kas & Bank', ...rp(bs?.cashAndBank || 0), foot: bs?.isBalanced ? 'Mandiri · BTN · Seimbang' : 'Cek GL' },
+      { tone: 'blue-card', title: 'Utang Pajak (GL)', ...rp(rs?.pettyCashTaxQueue?.totalTaxPayable || 0), foot: `${rs?.pettyCashTaxQueue?.pendingTaxVerifyCount || 0} SPJ cek pajak` },
       { tone: 'amber-card', title: 'Belum Rekonsiliasi', val: `${(dashboard.value?.reconSummary?.unmatched || 0) + (dashboard.value?.reconSummary?.needsReview || 0)} baris`, foot: 'Mutasi bank' },
-      { tone: 'white-card', title: 'Aset Neto', val: formatRupiah(bs?.netAssets || 0), foot: 'ISAK 335' },
+      { tone: 'white-card', title: 'Aset Neto', ...rp(bs?.netAssets || 0), foot: 'ISAK 335' },
     ];
   }
 
   return [
-    { tone: 'hero-card', title: 'Kas & Bank', val: formatRupiah(bs?.cashAndBank || k.totalCashReceivedNet || 0), foot: 'Mandiri · BTN' },
-    { tone: 'blue-card', title: 'Pendapatan Faktur', val: formatRupiah(k.totalInvoicedRevenue || 0), foot: `Target ${k.revenueAchievementPercent || 0}%` },
-    { tone: 'amber-card', title: 'Realisasi Beban', val: formatRupiah(k.totalExpenseActual || 0), foot: `Serapan ${k.totalSerapanPercent || 0}%` },
-    { tone: 'white-card', title: 'Sisa Plafon', val: formatRupiah(k.availableBudget || 0), foot: `${k.sisaPlafonPercent || 0}% bebas` },
+    { tone: 'hero-card', title: 'Kas & Bank', ...rp(bs?.cashAndBank || k.totalCashReceivedNet || 0), foot: 'Mandiri · BTN' },
+    { tone: 'blue-card', title: 'Pendapatan Faktur', ...rp(k.totalInvoicedRevenue || 0), foot: `Target ${k.revenueAchievementPercent || 0}%` },
+    { tone: 'amber-card', title: 'Realisasi Beban', ...rp(k.totalExpenseActual || 0), foot: `Serapan ${k.totalSerapanPercent || 0}%` },
+    { tone: 'white-card', title: 'Sisa Plafon', ...rp(k.availableBudget || 0), foot: `${k.sisaPlafonPercent || 0}% bebas` },
   ];
 });
 
@@ -356,7 +358,7 @@ onMounted(loadDashboard);
               <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
             </span>
           </div>
-          <div class="kpi-value money">{{ card.val }}</div>
+          <div class="kpi-value money" :title="card.full">{{ card.val }}</div>
           <span class="kpi-foot">{{ card.foot }}</span>
         </article>
       </section>

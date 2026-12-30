@@ -9,7 +9,7 @@ import { useLedgerFilters } from './filters';
 import { ref, computed, onMounted, watch } from 'vue';
 import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
-import { formatRupiah } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact } from '../../utils/format';
 import AlertBanner from '../../components/AlertBanner.vue';
 import StepHint from './StepHint.vue';
 import { acc, buildTrial, fmtDate, sourceLabel, TYPE_LABEL, type LedgerAccount } from './ledger';
@@ -82,10 +82,10 @@ const slug = (s: string) => s.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '
 const fileTail = () => `${slug(unitId.value ? units.value.find((u) => u.id === unitId.value)?.code ?? 'Unit' : 'Konsolidasi')}-${slug(period.value?.code ?? 'Semua-Periode')}`;
 const meta = () => ({ unitLabel: unitLabel.value, periodLabel: periodLabel.value, printedBy: auth.user?.fullName ?? 'Pengguna' });
 
-function exportPdf() {
+async function exportPdf() {
   try {
-    if (tab.value === 'neraca') downloadTrialPdf(trial.value, meta(), `Neraca-Saldo-${fileTail()}.pdf`);
-    else downloadLedgerPdf(ledgerAccounts.value, meta(), `Buku-Besar-${accountCode.value ? `${accountCode.value}-` : ''}${fileTail()}.pdf`);
+    if (tab.value === 'neraca') await downloadTrialPdf(trial.value, meta(), `Neraca-Saldo-${fileTail()}.pdf`);
+    else await downloadLedgerPdf(ledgerAccounts.value, meta(), `Buku-Besar-${accountCode.value ? `${accountCode.value}-` : ''}${fileTail()}.pdf`);
   } catch {
     errorMsg.value = 'Gagal membuat PDF. Coba lagi.';
   }
@@ -155,7 +155,7 @@ onMounted(async () => {
           <span class="kpi-label">Mutasi Debit</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></span>
         </div>
-        <strong class="kpi-value">{{ formatRupiah(trial.totals.debit) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(trial.totals.debit)">{{ formatRupiahCompact(trial.totals.debit) }}</strong>
         <span class="kpi-foot">Jumlah sisi debit pada periode ini</span>
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
@@ -163,7 +163,7 @@ onMounted(async () => {
           <span class="kpi-label">Mutasi Kredit</span>
           <span class="kpi-icon-box" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 5v14"/><path d="M19 12l-7 7-7-7"/></svg></span>
         </div>
-        <strong class="kpi-value">{{ formatRupiah(trial.totals.credit) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(trial.totals.credit)">{{ formatRupiahCompact(trial.totals.credit) }}</strong>
         <span class="kpi-foot">Jumlah sisi kredit pada periode ini</span>
       </article>
       <article class="dropx-kpi-card" :class="trial.balanced ? 'kpi-grad-emerald' : 'kpi-grad-rose'">

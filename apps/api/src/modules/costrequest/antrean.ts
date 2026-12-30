@@ -1,3 +1,4 @@
+import { defaultDraukYear } from './draukYear.js';
 /**
  * FIN-55: antrean tugas dan ringkasan modul Pengeluaran, mengikuti alur baru di docs/iterasi-1/pengeluaran.md.
  * Menggantikan Antrean Persetujuan dan Ringkasan Keuangan lama (alur PR/SPJ/kasir dari versi KOI).
@@ -11,6 +12,7 @@ import { isUnitScoped } from '../../shared/guards.js';
 import { CR_STATUS, TRANSITIONS, type CrAction, canActAsStageRole, hasPermission } from './flow.js';
 import { STATUS as BG_STATUS } from '../blockgrant/shared.js';
 import { UNIT_STATUS } from '../budget/blockGrantAllocation.js';
+import { DRAUK_ACTIVE_STATUSES } from '../budget/drauk.js';
 import { buildDraukSummary } from '../budget/draukSummary.js';
 import { tugasPerjadin } from '../perjadin/antrean.js';
 
@@ -162,15 +164,17 @@ antreanRouter.get('/ringkasan', async (req, res, next) => {
     // Tahun yang punya data: DRAUK atau block grant. Tanpa ?year, buka tahun berjalan kalau ada datanya,
     // kalau tidak ada buka tahun terbaru yang punya data (misalnya DRAUK tahun depan sudah diimpor).
     const [draukYears, grantYears] = await Promise.all([
-      prisma.fiscalPeriod.findMany({ where: { code: { startsWith: 'FY-' }, budgets: { some: { isDrauk: true, ...(scoped ? { businessUnitId: user.businessUnitId! } : {}) } } }, select: { code: true } }),
+      prisma.fiscalPeriod.findMany({ where: { code: { startsWith: 'FY-' }, budgets: { some: { isDrauk: true, status: { in: DRAUK_ACTIVE_STATUSES }, ...(scoped ? { businessUnitId: user.businessUnitId! } : {}) } } }, select: { code: true } }),
       scoped ? Promise.resolve([]) : prisma.blockGrant.findMany({ distinct: ['fiscalYear'], select: { fiscalYear: true } }),
     ]);
     const thisYear = new Date().getFullYear();
     const dataYears = [...new Set([...draukYears.map((p) => Number(p.code.slice(3))), ...grantYears.map((g) => g.fiscalYear)])].filter(Number.isInteger);
     const asked = Number(req.query.year);
-    const year = Number.isInteger(asked) && asked > 0 ? asked : dataYears.includes(thisYear) || dataYears.length === 0 ? thisYear : Math.max(...dataYears);
+    const year = Number.isInteger(asked) && asked > 0 ? asked : defaultDraukYear(dataYears, thisYear);
     const years = [...new Set([...dataYears, thisYear - 1, thisYear, thisYear + 1, year])].sort((a, b) => b - a);
-    const canBudget = hasPermission(user, 'budget:view') || hasPermission(user, 'allocation:view');
+    // Staf pengaju memerlukan angka unitnya, tanpa membuka pengelolaan anggaran atau unit lain.
+    const canBudget = hasPermission(user, 'budget:view') || hasPermission(user, 'allocation:view')
+      || (scoped && hasPermission(user, 'costrequest:view'));
     const canGrant = hasPermission(user, 'blockgrant:view');
 
     const [drauk, grants, grouped, tasks] = await Promise.all([

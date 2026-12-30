@@ -308,7 +308,7 @@ dialog .inner .num { text-align: right; white-space: nowrap; }
   font-size: 13px;
   color: var(--ink);
 }
-.journal-total { background: #10396b; color: #d9ebff; }
+.journal-total { background: var(--finance-feature,#153b61); color: #d9ebff; }
 .journal-total strong { font-size: clamp(22px, 2vw, 30px); color: white; letter-spacing: -.035em; overflow-wrap: anywhere; }
 .distribution { display: flex; height: 9px; border-radius: 6px; overflow: hidden; gap: 2px; }
 .legend { display: flex; gap: 12px 24px; flex-wrap: wrap; }

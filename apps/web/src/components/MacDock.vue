@@ -156,10 +156,9 @@ const dockItems = computed<DockItem[]>(() => [
     domains: ['ALL', 'PENGELUARAN'],
   },
   {
-    id: 'hris',
-    name: 'Honorarium & LS Gaji (HRIS)',
-    route: '/hris',
-    permission: 'admin:view',
+    id: 'honorarium',
+    name: 'Honorarium KSU',
+    route: '/pengeluaran/honorarium',
     gradient: 'linear-gradient(135deg, #0f766e, #115e59)',
     icon: 'hris',
     domains: ['ALL', 'PENGELUARAN'],
@@ -176,9 +175,9 @@ const dockItems = computed<DockItem[]>(() => [
   },
   {
     id: 'admin',
-    name: 'Pengaturan & Audit SPI',
+    name: 'Manajemen Akses',
     route: '/admin',
-    permission: 'admin:view',
+    permission: 'admin:manage',
     gradient: 'linear-gradient(135deg, #475569, #1e293b)',
     icon: 'admin',
     domains: ['ALL'],
@@ -199,6 +198,7 @@ const dockItems = computed<DockItem[]>(() => [
 const visibleItems = computed(() => {
   const ws = auth.activeWorkspace;
   return dockItems.value.filter((item) => {
+    if (item.id === 'honorarium' && !auth.honorariumAccess.view) return false;
     if (item.permission && !auth.hasPermission(item.permission)) {
       return false;
     }

@@ -1,3 +1,4 @@
+import { headerFill } from '../../shared/reportTable.js';
 import ExcelJS from 'exceljs';
 import { terbilangRupiah } from './tax-engine.js';
 
@@ -84,21 +85,20 @@ export interface TaxWithdrawalSummaryExport {
   excludedCount: number;
 }
 
-const NAVY_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
-const SUB_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
-const TOTAL_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+const SUB_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F7FD' } };
+const TOTAL_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE3EEFB' } };
 const IDR_FMT = '#,##0;(#,##0);"-"';
 
 function styleHeaderRow(row: ExcelJS.Row) {
   row.eachCell((cell) => {
-    cell.fill = NAVY_FILL;
+    cell.fill = headerFill;
     cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
     cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     cell.border = {
-      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-      bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-      left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-      right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      top: { style: 'thin', color: { argb: 'FFCCDDED' } },
+      bottom: { style: 'thin', color: { argb: 'FFCCDDED' } },
+      left: { style: 'thin', color: { argb: 'FFCCDDED' } },
+      right: { style: 'thin', color: { argb: 'FFCCDDED' } },
     };
   });
   row.height = 28;

@@ -9,7 +9,7 @@ import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
 import { api, ApiClientError } from '../../services/api';
-import { formatRupiah } from '../../utils/format';
+import { formatRupiah, formatRupiahCompact } from '../../utils/format';
 import AlertBanner from '../../components/AlertBanner.vue';
 import { KIND_LABEL, CR_STAGE_TOTAL, ago, stageOf, waited, type Task } from './taskTypes';
 
@@ -73,7 +73,7 @@ onMounted(load);
       </article>
       <article class="dropx-kpi-card kpi-grad-ocean">
         <div class="kpi-top-row"><span class="kpi-label">Nilai Dokumen</span></div>
-        <strong class="kpi-value">{{ formatRupiah(total) }}</strong>
+        <strong class="kpi-value" :title="formatRupiah(total)">{{ formatRupiahCompact(total) }}</strong>
         <span class="kpi-foot">{{ kind ? KIND_LABEL[kind] : 'Semua tugas yang tampil' }}</span>
       </article>
     </section>

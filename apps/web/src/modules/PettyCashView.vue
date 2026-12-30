@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import PmoPaper from '../components/PmoPaper.vue';
 import StatusBadge from '../components/StatusBadge.vue';
 import ModalDialog from '../components/ModalDialog.vue';
 import CoaCombobox, { type CoaAccountItem } from '../components/CoaCombobox.vue';
@@ -277,8 +278,9 @@ function triggerPrintSpj(sub?: PettyCashSubmissionRecord) {
   showSpjPrintModal.value = true;
 }
 
+const spjPaper = ref<InstanceType<typeof PmoPaper>>();
 function doPrintWindow() {
-  window.print();
+  void spjPaper.value?.print();
 }
 const selectedSubmission = ref<PettyCashSubmissionRecord | null>(null);
 
@@ -1728,54 +1730,46 @@ onMounted(loadAllData);
     <!-- MODAL CETAK LEMBAR SPJ RESMI STANDAR UNIVERSITAS TERBUKA / PBI     -->
     <!-- =================================================================== -->
     <ModalDialog
-      :open="showSpjPrintModal"
+      :open="showSpjPrintModal" preview
       title="Surat Pertanggungjawaban (SPJ) Uang Persediaan"
       @close="showSpjPrintModal = false"
     >
-      <div v-if="selectedSubmission" class="spj-print-sheet" style="background: #ffffff; color: #1e293b; padding: 14px; border-radius: 8px;">
-        <!-- Kop Surat -->
-        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #034693; padding-bottom: 12px; margin-bottom: 14px;">
-          <div style="display: flex; gap: 10px; align-items: center;">
-            <div style="width: 40px; height: 40px; background: #034693; color: #fff; font-weight: 800; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 1.1rem;">UT</div>
-            <div>
-              <div style="font-weight: 800; color: #034693; font-size: 0.95rem;">UNIVERSITAS TERBUKA</div>
-              <div style="font-size: 0.8rem; font-weight: 600; color: #334155;">Pusat Bisnis dan Investasi (PBI UT) · PMO UTama</div>
-              <div style="font-size: 0.7rem; color: #64748b;">Pengelolaan Kas Kecil & Belanja Operasional (GUP / TUP)</div>
-            </div>
-          </div>
+      <PmoPaper v-if="selectedSubmission" ref="spjPaper">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px;">
+          <strong>Surat Pertanggungjawaban Uang Persediaan (GUP / TUP)</strong>
           <div style="text-align: right;">
-            <div style="font-size: 0.72rem; font-weight: 700; color: #034693;">BERKAS SPJ RESMI</div>
+            <div style="font-size: 0.72rem; font-weight: 700; color: #164989;">BERKAS SPJ RESMI</div>
             <div style="font-family: monospace; font-weight: 800; font-size: 1.05rem;">{{ selectedSubmission.submissionNo }}</div>
             <span style="font-size: 0.7rem; background: #dcfce7; color: #15803d; font-weight: 700; padding: 2px 6px; border-radius: 10px;">{{ selectedSubmission.statusLabel || selectedSubmission.status }}</span>
           </div>
         </div>
 
         <!-- Meta Grid -->
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; background: #f8fafc; padding: 10px; border-radius: 6px; border: 1px solid #e2e8f0; font-size: 0.78rem; margin-bottom: 14px;">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; background: #f2f7fd; padding: 10px; border-radius: 6px; border: 1px solid #ccdded; font-size: 0.78rem; margin-bottom: 14px;">
           <div>
-            <div style="color: #64748b; font-size: 0.7rem; text-transform: uppercase;">Pengusul / Penanggung Jawab:</div>
+            <div style="color: #445c76; font-size: 0.7rem; text-transform: uppercase;">Pengusul / Penanggung Jawab:</div>
             <strong style="color: #0f172a;">{{ selectedSubmission.proposerName }}</strong>
             <div>Unit: {{ selectedSubmission.proposerUnit }} ({{ selectedSubmission.proposerPhone }})</div>
           </div>
           <div>
-            <div style="color: #64748b; font-size: 0.7rem; text-transform: uppercase;">Pos Anggaran & Mata Anggaran:</div>
+            <div style="color: #445c76; font-size: 0.7rem; text-transform: uppercase;">Pos Anggaran & Mata Anggaran:</div>
             <strong>{{ selectedSubmission.coaCode }} - {{ selectedSubmission.coaName }}</strong>
             <div>{{ selectedSubmission.draDescription }}</div>
           </div>
           <div>
-            <div style="color: #64748b; font-size: 0.7rem; text-transform: uppercase;">Penerima / Rekanan:</div>
+            <div style="color: #445c76; font-size: 0.7rem; text-transform: uppercase;">Penerima / Rekanan:</div>
             <strong>{{ selectedSubmission.vendorName }}</strong>
             <div>NPWP: {{ selectedSubmission.vendorTaxId }}</div>
           </div>
           <div>
-            <div style="color: #64748b; font-size: 0.7rem; text-transform: uppercase;">Tanggal Transaksi:</div>
+            <div style="color: #445c76; font-size: 0.7rem; text-transform: uppercase;">Tanggal Transaksi:</div>
             <strong>{{ formatDate(selectedSubmission.transactionDate) }}</strong>
             <div>Keperluan: {{ selectedSubmission.activityDetail }}</div>
           </div>
         </div>
 
         <!-- Perhitungan Nilai & Pajak -->
-        <div style="background: #f1f5f9; padding: 10px; border-radius: 6px; border-left: 4px solid #034693; margin-bottom: 16px; font-size: 0.8rem;">
+        <div style="background: #e3eefb; padding: 10px; border-radius: 6px; border-left: 4px solid #164989; margin-bottom: 16px; font-size: 0.8rem;">
           <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
             <span>Dasar Pengenaan Pajak (DPP):</span>
             <strong class="money">{{ formatCurrency(selectedSubmission.dppAmount) }}</strong>
@@ -1788,7 +1782,7 @@ onMounted(loadAllData);
             <span>Potongan Pajak Penghasilan (PPh {{ selectedSubmission.pphRate }}%):</span>
             <strong class="money" style="color: #dc2626;">- {{ formatCurrency(selectedSubmission.pphAmount) }}</strong>
           </div>
-          <div style="display: flex; justify-content: space-between; border-top: 1px solid #cbd5e1; padding-top: 6px; font-weight: 800; font-size: 0.95rem; color: #034693;">
+          <div style="display: flex; justify-content: space-between; border-top: 2px solid #ffd326; padding-top: 6px; font-weight: 800; font-size: 0.95rem; color: #164989;">
             <span>{{ selectedSubmission.type === 'TUP_NIHIL' ? 'NILAI NIHILISASI PANJAR UMK:' : 'NILAI NETTO PENGGANTIAN GUP:' }}</span>
             <span>{{ formatCurrency(selectedSubmission.netPayableAmount) }}</span>
           </div>
@@ -1798,26 +1792,27 @@ onMounted(loadAllData);
         </div>
 
         <!-- Signatures -->
-        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; text-align: center; border-top: 1px dashed #cbd5e1; padding-top: 14px; margin-top: 14px; font-size: 0.75rem;">
+        <div class="spj-signatures" style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; text-align: center; border-top: 1px dashed #cbd5e1; padding-top: 14px; margin-top: 14px; font-size: 0.75rem;">
           <div>
-            <div style="color: #64748b; margin-bottom: 35px;">Pembuat Pengajuan / SPJ,</div>
-            <div style="font-weight: 700; border-top: 1px solid #94a3b8; padding-top: 2px;">{{ selectedSubmission.proposerName }}</div>
-            <div style="font-size: 0.7rem; color: #64748b;">{{ selectedSubmission.proposerUnit || 'Staf Operasional PMO' }}</div>
+            <div style="color: #445c76; margin-bottom: 35px;">Pembuat Pengajuan / SPJ,</div>
+            <div style="font-weight: 700; border-top: 1px solid #506985; padding-top: 2px;">{{ selectedSubmission.proposerName }}</div>
+            <div style="font-size: 0.7rem; color: #445c76;">{{ selectedSubmission.proposerUnit || 'Staf Operasional PMO' }}</div>
           </div>
           <div>
-            <div style="color: #64748b; margin-bottom: 35px;">Verifikasi Pajak & SPJ,</div>
-            <div style="font-weight: 700; border-top: 1px solid #94a3b8; padding-top: 2px;">{{ selectedSubmission.verifiedTaxBy || 'Verifikator Pajak' }}</div>
-            <div style="font-size: 0.7rem; color: #64748b;">Staf Kepatuhan Pajak PMO</div>
+            <div style="color: #445c76; margin-bottom: 35px;">Verifikasi Pajak & SPJ,</div>
+            <div style="font-weight: 700; border-top: 1px solid #506985; padding-top: 2px;">{{ selectedSubmission.verifiedTaxBy || 'Verifikator Pajak' }}</div>
+            <div style="font-size: 0.7rem; color: #445c76;">Staf Kepatuhan Pajak PMO</div>
           </div>
           <div>
-            <div style="color: #64748b; margin-bottom: 35px;">Mengetahui & Menyetujui,</div>
-            <div style="font-weight: 700; border-top: 1px solid #94a3b8; padding-top: 2px;">{{ selectedSubmission.approvedBy || 'Finance Manager' }}</div>
-            <div style="font-size: 0.7rem; color: #64748b;">Finance Manager PMO</div>
+            <div style="color: #445c76; margin-bottom: 35px;">Mengetahui & Menyetujui,</div>
+            <div style="font-weight: 700; border-top: 1px solid #506985; padding-top: 2px;">{{ selectedSubmission.approvedBy || 'Finance Manager' }}</div>
+            <div style="font-size: 0.7rem; color: #445c76;">Finance Manager PMO</div>
           </div>
         </div>
 
+      </PmoPaper>
         <!-- Actions -->
-        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px;" class="no-print">
+        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 0;" class="no-print">
           <button type="button" class="btn-secondary-outline" @click="showSpjPrintModal = false">Tutup</button>
           <button type="button" class="btn-primary-navy" style="display: flex; align-items: center; gap: 6px;" @click="doPrintWindow">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1828,7 +1823,6 @@ onMounted(loadAllData);
             Cetak SPJ (PDF / Print)
           </button>
         </div>
-      </div>
     </ModalDialog>
   </div>
 </template>

@@ -1,3 +1,4 @@
+import { styleReportHeader } from '../../shared/reportTable.js';
 import { createHash } from 'node:crypto';
 import { Router, type RequestHandler } from 'express';
 import ExcelJS from 'exceljs';
@@ -309,8 +310,7 @@ function workbookFor(report: Report) {
   if (report.reconciliation.unpostedGrants.length) sheet.addRow(['Block Grant belum dijurnal', report.reconciliation.unpostedGrants.join(', ')]);
   sheet.addRow([]);
   const header = sheet.addRow(['Tanggal', 'Uraian', 'Dokumen sumber', 'Referensi bank', 'Jurnal', 'Debit', 'Kredit', 'Saldo']);
-  header.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  header.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B2144' } };
+  styleReportHeader(header);
   sheet.views = [{ state: 'frozen', ySplit: header.number }];
   sheet.addRow([null, 'Saldo awal', null, null, null, null, null, amount(report.openingBalance)]);
   for (const row of report.entries) {

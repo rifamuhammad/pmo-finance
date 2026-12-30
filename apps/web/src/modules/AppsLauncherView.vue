@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ModuleIllustration from '../components/ModuleIllustration.vue';
 import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
@@ -11,24 +12,22 @@ const displayName = computed(() => {
   return full.split(',')[0].trim();
 });
 
-const roleLabel = computed(() => auth.effectiveRoleName || 'Pengguna ERP');
-
 const MODULES = {
-  PENERIMAAN: { allowed: () => auth.canAccessPenerimaan, name: 'Modul Penerimaan', home: '/dashboard' },
-  PENGELUARAN: { allowed: () => auth.canAccessPengeluaran, name: 'Modul Pengeluaran', home: '/pengeluaran/ringkasan' },
+  PENERIMAAN: { allowed: () => auth.canAccessPenerimaan, name: 'Modul Penerimaan', description: 'Catat pendapatan, kelola invoice, dan cocokkan mutasi bank.', home: '/dashboard' },
+  PENGELUARAN: { allowed: () => auth.canAccessPengeluaran, name: 'Modul Pengeluaran', description: 'Pantau anggaran, pengadaan, dan pembayaran setiap unit.', home: '/pengeluaran/ringkasan' },
   // FIN-48
   LAPORAN: {
     allowed: () => auth.canAccessLaporan,
-    name: 'Modul Akuntansi',
+    name: 'Modul Akuntansi', description: 'Periksa jurnal, buku besar, dan laporan keuangan bulanan.',
     get home() { return auth.accountingHome; },
   },
 } as const;
 
-// Modul di luar Iterasi 1. Dikunci penuh: tidak bisa dibuka sampai masuk iterasi berikutnya.
-const COMING_SOON = [
-  { name: 'Aset Tetap', desc: 'Kartu aset dan penyusutan bulanan' },
-  { name: 'Penggajian', desc: 'Gaji pegawai, PPh 21, dan BPJS' },
-];
+const modules = computed(() =>
+  (Object.keys(MODULES) as Array<keyof typeof MODULES>)
+    .filter(key => key !== 'LAPORAN' || auth.canAccessLaporan)
+    .map(key => ({ key, label: MODULES[key].name.replace('Modul ', ''), description: MODULES[key].description, allowed: MODULES[key].allowed() }))
+);
 
 function enterModule(domain: keyof typeof MODULES) {
   const m = MODULES[domain];
@@ -42,338 +41,65 @@ function enterModule(domain: keyof typeof MODULES) {
 </script>
 
 <template>
-  <div class="module-picker-page">
-    <div class="picker-wrap">
-      <header class="picker-head">
-        <h1 class="picker-title">Pilih Modul Keuangan</h1>
-        <p class="picker-sub">{{ displayName }} · {{ roleLabel }}</p>
-      </header>
-
-      <section class="picker-grid" aria-label="Pilihan Modul Utama">
-        <!-- MODUL PENERIMAAN -->
-        <button
-          type="button"
-          class="picker-card"
-          :class="{ 'is-locked': !auth.canAccessPenerimaan }"
-          @click="enterModule('PENERIMAAN')"
-        >
-          <div class="picker-card-top">
-            <span class="picker-icon icon-penerimaan" aria-hidden="true">
-              <svg v-if="auth.canAccessPenerimaan" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 3v12" />
-                <path d="m8 11 4 4 4-4" />
-                <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
-              </svg>
-              <svg v-else width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                <rect x="3" y="11" width="18" height="11" rx="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-            </span>
-            <span class="picker-badge" :class="auth.canAccessPenerimaan ? 'badge-ok' : 'badge-muted'">
-              {{ auth.canAccessPenerimaan ? 'Aktif' : 'Terkunci' }}
-            </span>
-          </div>
-
-          <h2 class="picker-name">Penerimaan</h2>
-          <p class="picker-meta">Bank Mandiri · 4 Unit Bisnis (MICE, Klinik, ITS, TCI)</p>
-
-          <span class="picker-action" :class="{ 'action-primary': auth.canAccessPenerimaan }">
-            {{ auth.canAccessPenerimaan ? 'Masuk Penerimaan' : 'Akses Dibatasi' }}
+  <div class="gateway">
+    <header>
+      <div class="welcome">
+        <h1>Selamat datang,<br><em>{{ displayName }}.</em></h1>
+      </div>
+      <img src="../assets/campus.webp" width="2172" height="724" alt="Ilustrasi Wisma Universitas Terbuka di Pondok Cabe">
+    </header>
+    <section aria-labelledby="module-title">
+      <h2 id="module-title">Pilih modul keuangan</h2>
+      <div class="modules">
+        <button v-for="m in modules" :key="m.key" type="button" :class="{ locked: !m.allowed }"
+          :aria-label="m.allowed ? 'Masuk ' + m.label : m.label + ' terkunci'" @click="enterModule(m.key)">
+          <ModuleIllustration :domain="m.key" class="art"/>
+          <span class="module-name">{{ m.label }}</span>
+          <span class="description">{{ m.description }}</span>
+          <span class="open">{{ m.allowed ? 'Buka modul' : 'Akses dibatasi' }}
+            <i :class="m.allowed ? 'pi pi-arrow-right' : 'pi pi-lock'" aria-hidden="true"></i>
           </span>
         </button>
-
-        <!-- MODUL PENGELUARAN -->
-        <button
-          type="button"
-          class="picker-card"
-          :class="{ 'is-locked': !auth.canAccessPengeluaran }"
-          @click="enterModule('PENGELUARAN')"
-        >
-          <div class="picker-card-top">
-            <span class="picker-icon icon-pengeluaran" aria-hidden="true">
-              <svg v-if="auth.canAccessPengeluaran" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 21V9" />
-                <path d="m16 13-4-4-4 4" />
-                <path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2" />
-              </svg>
-              <svg v-else width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                <rect x="3" y="11" width="18" height="11" rx="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-            </span>
-            <span class="picker-badge" :class="auth.canAccessPengeluaran ? 'badge-ok' : 'badge-muted'">
-              {{ auth.canAccessPengeluaran ? 'Aktif' : 'Terkunci' }}
-            </span>
-          </div>
-
-          <h2 class="picker-name">Pengeluaran</h2>
-          <p class="picker-meta">Bank BTN · Anggaran, Pengadaan &amp; Pembayaran</p>
-
-          <span class="picker-action" :class="{ 'action-emerald': auth.canAccessPengeluaran }">
-            {{ auth.canAccessPengeluaran ? 'Masuk Pengeluaran' : 'Akses Dibatasi' }}
-          </span>
-        </button>
-
-        <!-- MODUL AKUNTANSI (FIN-48, FIN-58): ditunda, tampil di Coming Soon. Kartu muncul lagi saat canAccessLaporan aktif. -->
-        <button
-          v-if="auth.canAccessLaporan"
-          type="button"
-          class="picker-card"
-          :class="{ 'is-locked': !auth.canAccessLaporan }"
-          @click="enterModule('LAPORAN')"
-        >
-          <div class="picker-card-top">
-            <span class="picker-icon icon-laporan" aria-hidden="true">
-              <svg v-if="auth.canAccessLaporan" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3 3v18h18" />
-                <path d="M7 15l4-4 3 3 5-6" />
-              </svg>
-              <svg v-else width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                <rect x="3" y="11" width="18" height="11" rx="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-            </span>
-            <span class="picker-badge" :class="auth.canAccessLaporan ? 'badge-ok' : 'badge-muted'">
-              {{ auth.canAccessLaporan ? 'Aktif' : 'Terkunci' }}
-            </span>
-          </div>
-
-          <h2 class="picker-name">Akuntansi</h2>
-          <p class="picker-meta">Jurnal, buku besar, tutup buku &amp; laporan keuangan</p>
-
-          <span class="picker-action" :class="{ 'action-amber': auth.canAccessLaporan }">
-            {{ auth.canAccessLaporan ? 'Masuk Akuntansi' : 'Akses Dibatasi' }}
-          </span>
-        </button>
-      </section>
-
-      <section class="soon" aria-label="Coming soon">
-        <h2 class="soon-title">Coming soon</h2>
-        <div class="soon-grid">
-          <div v-for="m in COMING_SOON" :key="m.name" class="picker-card is-locked" aria-disabled="true">
-            <div class="picker-card-top">
-              <span class="picker-icon" aria-hidden="true">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                  <rect x="3" y="11" width="18" height="11" rx="2" />
-                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                </svg>
-              </span>
-              <span class="picker-badge badge-muted">Coming soon</span>
-            </div>
-            <h3 class="picker-name">{{ m.name }}</h3>
-            <p class="picker-meta">{{ m.desc }}</p>
-            <span class="picker-action">Belum tersedia</span>
-          </div>
-        </div>
-      </section>
-    </div>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.module-picker-page {
-  min-height: calc(100dvh - 69px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px 20px 48px;
-  background: #f9fafb;
+.gateway { max-width: 1120px; margin:auto; padding:clamp(24px,5vh,68px) 40px 36px; color:#132f4c }
+header { display:grid; grid-template-columns: 43% 57%; align-items:center; min-height:225px; padding-bottom:20px }
+h1 { font: normal clamp(38px,4.1vw,60px)/1.06 Georgia,serif; letter-spacing:-.048em; margin:0 0 6px; text-wrap:balance; overflow-wrap:anywhere }
+em { color:#24568b }
+img { display:block; width:100%; height:auto; mix-blend-mode:multiply }
+h2 { font-size:16px; letter-spacing:-.02em; font-weight:600; margin:0 }
+section h2 { display:flex; gap:18px; align-items:center; margin:12px 0 18px }
+section h2::after { content:''; background:#dce2e8; flex:1; height:1px }
+.modules { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr)); gap:20px }
+button { font:inherit; color:inherit; padding:26px; display:flex; align-items:start; flex-direction:column; text-align:left; border-radius:16px; background:white; border:1px solid #d9e0e6; box-shadow:0 2px 4px #152d4810; cursor:pointer; transition:box-shadow .2s,border-color .2s,transform .2s }
+.art { width:88px; margin:0 0 19px -4px }
+.module-name { font-size:22px; line-height:1.25; font-weight:640; letter-spacing:-.035em }
+.description { color:#526479; font-size:14px; line-height:1.55; margin:8px 0 25px; max-width:32ch }
+.open { margin-top:auto; padding-top:17px; border-top:1px solid #e8ebef; width:100%; display:flex; justify-content:space-between; align-items:center; font-weight:600; font-size:13px; color:#104f94 }
+.open i { transition:transform .23s }
+button:is(:hover,:focus-visible):not(.locked) { transform:translateY(-4px); box-shadow:0 12px 28px #243d5412; border-color:#96b0c9 }
+button:is(:hover,:focus-visible) .open i { transform:translateX(4px) }
+.locked { filter:grayscale(1); color:#667281; box-shadow:none }
+@media (max-width:870px) {
+  .gateway { padding:24px }
+  .modules { gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr)) }
+  button { padding:18px }
+  .module-name { font-size:19px }
 }
-
-.picker-wrap {
-  width: 100%;
-  max-width: 1080px;
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
+@media (max-width:660px) {
+  .gateway { padding:24px 18px }
+  header { display:block; min-height:0; padding:0 }
+  h1 { font-size:34px; margin:0 }
+  img { width:85%; max-width:330px; margin:-6px 0 16px auto }
+  section h2 { margin-bottom:12px; font-size:14px }
+  .modules { grid-template-columns:1fr }
+  button { display:grid; grid-template-columns:58px 1fr 18px; align-items:center; column-gap:14px; padding:16px 14px }
+  .art { grid-row:1/3; width:100%; margin:0 }
+  .description { margin:4px 0 0; font-size:12.5px; max-width:none }
+  .open { grid-area:1/3/3/4; border:0; font-size:0; margin:auto; padding:0 }
 }
-
-.picker-head {
-  text-align: center;
-}
-
-.picker-title {
-  margin: 0;
-  font-size: clamp(1.35rem, 2.2vw, 1.65rem);
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  color: #111827;
-}
-
-.picker-sub {
-  margin: 6px 0 0;
-  font-size: 14px;
-  color: #6b7280;
-}
-
-.picker-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 20px;
-}
-
-.picker-card {
-  width: 100%;
-  text-align: left;
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 14px;
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  cursor: pointer;
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
-  transition: border-color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
-}
-
-.picker-card:hover:not(.is-locked) {
-  border-color: #034693;
-  transform: translateY(-2px);
-  box-shadow: 0 10px 24px -8px rgba(17, 24, 39, 0.12);
-}
-
-.picker-card.is-locked {
-  opacity: 0.65;
-  cursor: not-allowed;
-}
-
-.picker-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 6px;
-}
-
-.picker-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: #ffffff;
-}
-
-.icon-penerimaan {
-  background: linear-gradient(135deg, #0b2144 0%, #034693 100%);
-}
-
-.icon-pengeluaran {
-  background: linear-gradient(135deg, #22c55e 0%, #10b981 55%, #059669 100%);
-}
-
-.icon-laporan {
-  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
-}
-
-.picker-card.is-locked .picker-icon {
-  background: #9ca3af;
-}
-
-.picker-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 10px;
-  border-radius: 9999px;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.badge-ok {
-  background: rgba(16, 185, 129, 0.12);
-  color: #059669;
-}
-
-.badge-muted {
-  background: #f3f4f6;
-  color: #6b7280;
-}
-
-.picker-name {
-  margin: 0;
-  font-size: 19px;
-  font-weight: 600;
-  color: #111827;
-  letter-spacing: -0.02em;
-}
-
-.picker-meta {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: #6b7280;
-  flex: 1;
-}
-
-.picker-action {
-  margin-top: 12px;
-  width: 100%;
-  min-height: 42px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 13.5px;
-  font-weight: 500;
-  background: #f3f4f6;
-  color: #6b7280;
-  transition: background 150ms ease, color 150ms ease;
-}
-
-.picker-action.action-primary {
-  background: #034693;
-  color: #ffffff;
-}
-
-.picker-card:hover:not(.is-locked) .picker-action.action-primary {
-  background: #023470;
-}
-
-.picker-action.action-emerald {
-  background: #10b981;
-  color: #ffffff;
-}
-
-.picker-card:hover:not(.is-locked) .picker-action.action-emerald {
-  background: #059669;
-}
-
-.picker-action.action-amber {
-  background: #d97706;
-  color: #ffffff;
-}
-
-.picker-card:hover:not(.is-locked) .picker-action.action-amber {
-  background: #b45309;
-}
-
-@media (max-width: 900px) {
-  .picker-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 640px) {
-  .module-picker-page {
-    min-height: auto;
-    padding: 20px 16px 36px;
-  }
-  .picker-grid {
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }
-  .picker-card {
-    padding: 20px;
-  }
-  .picker-action {
-    min-height: 44px;
-  }
-}
-.soon { display: flex; flex-direction: column; gap: 12px; }
-.soon-title { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #9ca3af; }
-.soon-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
-.soon .picker-card { box-shadow: none; }
 </style>

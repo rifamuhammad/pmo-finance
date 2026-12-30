@@ -1,3 +1,4 @@
+import { honorariumAccess } from '../honorarium/access.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
@@ -110,6 +111,7 @@ authRouter.post('/login', loginIpLimit, async (req, res, next) => {
           approvalLimit: Number(user.role.approvalLimit),
           businessUnitId: user.businessUnitId,
           businessUnitName: user.businessUnit?.name ?? 'Konsolidasi Semua Unit',
+          honorariumAccess: honorariumAccess(user),
           businessUnitCode: user.businessUnit?.code ?? 'ALL',
           isDemoData: user.isDemoData,
         },
@@ -176,6 +178,7 @@ authRouter.get('/me', requireAuth, async (req, res, next) => {
           approvalLimit: Number(user.role.approvalLimit),
           businessUnitId: user.businessUnitId,
           businessUnitName: user.businessUnit?.name ?? 'Konsolidasi Semua Unit',
+          honorariumAccess: honorariumAccess(user),
           businessUnitCode: user.businessUnit?.code ?? 'ALL',
           isDemoData: user.isDemoData,
         },

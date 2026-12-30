@@ -111,8 +111,8 @@ export const router = createRouter({
         },
         // FIN-54: Buku Pajak di Pengeluaran. Izin dicek di API (report:view, accounting:view, atau procurement:finalize).
         { path: 'pengeluaran/buku-pajak', name: 'pengeluaran-buku-pajak', component: BukuPajakPage, meta: { title: 'Buku Pajak' } },
-        // Honorarium bulanan karyawan. Izin dicek di API (pengajuan biaya, procurement, atau akuntansi).
-        { path: 'pengeluaran/honorarium', name: 'pengeluaran-honorarium', component: HonorariumPage, meta: { title: 'Honorarium' } },
+        // Hak akses KSU berasal dari penugasan yang diperiksa API.
+        { path: 'pengeluaran/honorarium', name: 'pengeluaran-honorarium', component: HonorariumPage, meta: { title: 'Honorarium KSU', honorarium: 'view' } },
         // Perjalanan dinas. Izin dicek di API (pengajuan biaya atau procurement).
         // Dua menu: Pengajuan (sampai dicairkan) dan SPJ (sesudahnya). Semua rute memakai komponen yang sama,
         // jadi daftar dan filternya tetap terjaga saat kembali dari detail.
@@ -265,7 +265,7 @@ export const router = createRouter({
           redirect: '/penerimaan/master/target',
         },
         // Master untuk honorarium. Ditaruh sebelum rute master umum supaya tidak tertangkap :section.
-        { path: 'pengeluaran/master/karyawan', name: 'pengeluaran-master-karyawan', component: HonorariumMasterPage, meta: { title: 'Karyawan' } },
+        { path: 'pengeluaran/master/karyawan', name: 'pengeluaran-master-karyawan', component: HonorariumMasterPage, meta: { title: 'Karyawan PMO', honorarium: 'employees' } },
         // Pengaturan Pengeluaran (angka acuan per bagian). Hanya Manajer Keuangan yang mengubah, dicek di API.
         { path: 'pengeluaran/pengaturan', redirect: '/pengeluaran/pengaturan/honorarium' },
         { path: 'pengeluaran/pengaturan/:section(honorarium|perjadin)', name: 'pengeluaran-pengaturan', component: PengaturanPage, meta: { title: 'Pengaturan', permission: 'procurement:approve' } },
@@ -353,7 +353,7 @@ export const router = createRouter({
           path: 'admin',
           name: 'admin',
           component: AdminAuditView,
-          meta: { title: 'Manajemen Akses', permission: 'admin:view' },
+          meta: { title: 'Manajemen Akses', roles: ['SUPER_ADMIN'] },
         },
       ],
     },
@@ -373,16 +373,21 @@ router.beforeEach(async (to) => {
     return { path: '/login' };
   }
 
-  if (!auth.user) {
+  if (!auth.user?.honorariumAccess) {
     await auth.fetchMe();
     if (!auth.user) {
       return { path: '/login' };
     }
   }
 
+  const requiredRoles = to.meta.roles as string[] | undefined;
+  const roleOk = !requiredRoles || auth.hasAnyRole(...requiredRoles);
   const requiredPerm = to.meta.permission as string | string[] | undefined;
   const permOk = !requiredPerm || (Array.isArray(requiredPerm) ? requiredPerm.some((p) => auth.hasPermission(p)) : auth.hasPermission(requiredPerm));
-  if (!permOk) {
+  const honorAccess = to.name === 'pengeluaran-pengaturan' && to.params.section === 'honorarium'
+    ? 'manage'
+    : to.meta.honorarium as keyof typeof auth.honorariumAccess | undefined;
+  if (!roleOk || !permOk || (honorAccess && !auth.honorariumAccess[honorAccess])) {
     auth.triggerAccessDenied(String(to.meta.title || 'Modul'));
     return { path: '/' };
   }

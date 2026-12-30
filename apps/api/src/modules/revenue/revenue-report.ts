@@ -1,3 +1,4 @@
+import { styleReportHeader } from '../../shared/reportTable.js';
 import { Router, type Request } from 'express';
 import ExcelJS from 'exceljs';
 import { z } from 'zod';
@@ -331,7 +332,7 @@ revenueReportRouter.get('/periodic/export.xlsx', requirePermission('revenuerepor
       ws.addRow([`${data.range.from} s.d. ${data.range.to} · Hanya data Final · ${filterText}`]);
       if (data.targetNote) ws.addRow([data.targetNote]);
       ws.addRow([]);
-      ws.addRow(cols).font = { bold: true };
+      styleReportHeader(ws.addRow(cols));
     };
 
     const wsRows = wb.addWorksheet(data.rowGranularity === 'MONTH' ? 'Per Bulan' : 'Per Tanggal');

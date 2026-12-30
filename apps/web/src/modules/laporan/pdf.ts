@@ -1,3 +1,6 @@
+import { reportTable, sectionBand } from '../../utils/pmoTable';
+import { applyLetterhead, LETTER_TOP, LETTER_BOTTOM } from '../../utils/pmoPdfLayout';
+import { loadLetterhead } from '../../utils/pmoLetterhead';
 /**
  * FIN-48: ekspor laporan keuangan ke PDF (A4 tegak) dengan kop, periode, nomor halaman, dan kolom tanda tangan.
  */
@@ -20,46 +23,35 @@ const LINE: [number, number, number] = [209, 213, 219];
 
 function header(doc: jsPDF, st: Statement, meta: PdfMeta) {
   const w = doc.internal.pageSize.getWidth();
-  doc.setFillColor(...NAVY);
-  doc.rect(0, 0, w, 4, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(...NAVY);
-  doc.text('PMO UTama', 15, 16);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...MUTED);
-  doc.text('Finance ERP', 15, 20.5);
-
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.setTextColor(...INK);
-  doc.text(st.title.toUpperCase(), w / 2, 32, { align: 'center' });
+  doc.text(st.title.toUpperCase(), w / 2, 54, { align: 'center' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(...MUTED);
-  doc.text(meta.unitLabel, w / 2, 38, { align: 'center' });
-  doc.text(meta.periodLabel, w / 2, 43, { align: 'center' });
-  doc.text('(Dalam Rupiah)', w / 2, 48, { align: 'center' });
+  doc.text(meta.unitLabel, w / 2, 60, { align: 'center' });
+  doc.text(meta.periodLabel, w / 2, 65, { align: 'center' });
+  doc.text('(Dalam Rupiah)', w / 2, 70, { align: 'center' });
   if (meta.draft) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(185, 28, 28);
-    doc.text('SEMENTARA, BELUM TUTUP BUKU', w - 15, 20.5, { align: 'right' });
+    doc.text('SEMENTARA, BELUM TUTUP BUKU', w - 15, LETTER_TOP, { align: 'right' });
     doc.setFont('helvetica', 'normal');
   }
   doc.setDrawColor(...LINE);
   doc.setLineWidth(0.3);
-  doc.line(15, 52, w - 15, 52);
+  doc.line(15, 74, w - 15, 74);
 }
 
 function signatures(doc: jsPDF, startY: number) {
   const w = doc.internal.pageSize.getWidth();
   const h = doc.internal.pageSize.getHeight();
   let y = startY + 14;
-  if (y + 40 > h - 18) {
+  if (y + 40 > h - LETTER_BOTTOM) {
     doc.addPage();
-    y = 30;
+    y = LETTER_TOP + 8;
   }
   const today = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
   doc.setFont('helvetica', 'normal');
@@ -88,16 +80,17 @@ function footers(doc: jsPDF, meta: PdfMeta) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(...MUTED);
-    doc.text(`Dicetak ${printed} oleh ${meta.printedBy} · Disusun sesuai ISAK 335`, 15, h - 10);
-    doc.text(`Halaman ${i} dari ${pages}`, w - 15, h - 10, { align: 'right' });
+    doc.text(`Dicetak ${printed} oleh ${meta.printedBy} · Disusun sesuai ISAK 335`, 15, h - 16);
+    doc.text(`Halaman ${i} dari ${pages}`, w - 15, h - 16, { align: 'right' });
   }
 }
 
 function addStatement(doc: jsPDF, st: Statement, meta: PdfMeta) {
   header(doc, st, meta);
   autoTable(doc, {
-    startY: 56,
-    margin: { left: 15, right: 15, top: 56 },
+    startY: 78,
+    margin: { left: 15, right: 15, top: 78, bottom: LETTER_BOTTOM + 5 },
+    willDrawPage: ({ pageNumber }) => { if (pageNumber > 1) header(doc, st, meta); },
     head: [['Uraian', 'Kode Akun', 'Jumlah']],
     body: st.rows.map((r) => [
       { content: r.label, styles: { cellPadding: { left: 2 + r.level * 5, top: 1.6, bottom: 1.6, right: 2 } } },
@@ -106,7 +99,8 @@ function addStatement(doc: jsPDF, st: Statement, meta: PdfMeta) {
     ]),
     theme: 'plain',
     styles: { font: 'helvetica', fontSize: 9, textColor: INK, cellPadding: 1.6, valign: 'middle' },
-    headStyles: { fillColor: [243, 244, 246], textColor: [55, 65, 81], fontStyle: 'bold', fontSize: 8.5 },
+    ...reportTable,
+    headStyles: { ...reportTable.headStyles, fontSize: 8.5 },
     columnStyles: { 0: { cellWidth: 'auto' }, 1: { cellWidth: 32, textColor: MUTED, fontSize: 8 }, 2: { cellWidth: 42, halign: 'right' } },
     didParseCell: (data) => {
       if (data.section === 'head' && data.column.index === 2) data.cell.styles.halign = 'right';
@@ -114,12 +108,12 @@ function addStatement(doc: jsPDF, st: Statement, meta: PdfMeta) {
       const r = st.rows[data.row.index];
       if (r.kind === 'heading') {
         data.cell.styles.fontStyle = 'bold';
-        if (r.level === 0) data.cell.styles.textColor = NAVY;
+        if (r.level === 0) Object.assign(data.cell.styles, sectionBand);
       }
       if (r.kind === 'subtotal') data.cell.styles.fontStyle = 'bold';
       if (r.kind === 'total' || r.kind === 'grand') {
         data.cell.styles.fontStyle = 'bold';
-        data.cell.styles.fillColor = r.kind === 'grand' ? [232, 240, 250] : [249, 250, 251];
+        Object.assign(data.cell.styles, r.kind === 'grand' ? reportTable.footStyles : sectionBand);
       }
     },
     didDrawCell: (data) => {
@@ -151,7 +145,7 @@ function addStatement(doc: jsPDF, st: Statement, meta: PdfMeta) {
 }
 
 /** Unduh satu atau beberapa laporan dalam satu file PDF. */
-export function downloadStatementsPdf(statements: Statement[], meta: PdfMeta, fileName: string) {
+export async function downloadStatementsPdf(statements: Statement[], meta: PdfMeta, fileName: string) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
   statements.forEach((st, i) => {
     if (i > 0) doc.addPage();
@@ -159,5 +153,6 @@ export function downloadStatementsPdf(statements: Statement[], meta: PdfMeta, fi
   });
   footers(doc, meta);
   doc.setProperties({ title: fileName.replace(/\.pdf$/, ''), creator: 'PMO UTama Finance ERP' });
+  applyLetterhead(doc, await loadLetterhead());
   doc.save(fileName);
 }

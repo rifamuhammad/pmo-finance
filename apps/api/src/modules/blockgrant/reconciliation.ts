@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { prisma } from '../../shared/prisma.js';
 import { toCents, toNumber, addMoney } from '../../shared/decimal.js';
 import { recordAuditLog } from '../../shared/audit.js';
-import { pushNotification, compactParts, shortActorName, formatIdrCompact } from '../../shared/notifications.js';
+import { pushNotification, resolveEntityNotifications, compactParts, shortActorName, formatIdrCompact } from '../../shared/notifications.js';
 import { AppError, requirePermission, enforceSeparationOfDuties } from '../../middleware/auth.js';
 import {
   MODULE,
@@ -529,6 +529,7 @@ blockGrantReconciliationRouter.post('/:id/approve', requirePermission('blockgran
       );
       const journalNumbers = await postBlockGrantReceipts(tx, bg, approvedAt, req.user!);
       await audit(req, tx, bg, 'BLOCK_GRANT_APPROVED', `Mengonfirmasi rekonsiliasi block grant ${bg.code}. Dana siap dialokasikan ke unit.`, { status: bg.status }, { status: STATUS.DISETUJUI, journalNumbers, journalStatus: journalNumbers.length ? 'POSTED' : 'NOT_CONFIGURED' });
+      await resolveEntityNotifications(tx, ENTITY_TYPE, bg.id);
       if (bg.reconciledById) {
         await pushNotification(tx, {
           userId: bg.reconciledById,
@@ -575,6 +576,7 @@ blockGrantReconciliationRouter.post('/:id/return', requirePermission('blockgrant
       );
       const released = await releaseLines(tx, id);
       await audit(req, tx, bg, 'BLOCK_GRANT_RETURNED', `Mengembalikan rekonsiliasi block grant ${bg.code} ke Bendahara (${released} mutasi dilepas)`, { status: bg.status }, { status: STATUS.MENUNGGU_REKONSILIASI, note });
+      await resolveEntityNotifications(tx, ENTITY_TYPE, bg.id);
       if (bg.reconciledById) {
         await pushNotification(tx, {
           userId: bg.reconciledById,

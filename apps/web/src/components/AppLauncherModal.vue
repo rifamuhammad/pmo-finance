@@ -9,7 +9,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void;
-  (e: 'open-ai'): void;
 }>();
 
 const router = useRouter();
@@ -22,7 +21,6 @@ interface AppTile {
   title: string;
   route?: string;
   action?: 'ai';
-  gradient: string;
   icon: string;
   permission?: string;
   badge?: string;
@@ -34,7 +32,6 @@ const appTiles = computed<AppTile[]>(() => [
     id: 'dashboard',
     title: 'Executive Dashboard',
     route: '/dashboard',
-    gradient: 'linear-gradient(135deg, #034693, #022b5c)',
     icon: 'dashboard',
   },
   {
@@ -42,7 +39,6 @@ const appTiles = computed<AppTile[]>(() => [
     title: 'Approval Inbox',
     route: '/approvals',
     permission: 'approval:view',
-    gradient: 'linear-gradient(135deg, #d97706, #92400e)',
     icon: 'approvals',
     badge: auth.pendingApprovalsCount > 0 ? `${auth.pendingApprovalsCount} Menunggu` : undefined,
     badgeColor: '#ef4444',
@@ -52,7 +48,6 @@ const appTiles = computed<AppTile[]>(() => [
     title: 'Perencanaan Anggaran',
     route: '/budgets',
     permission: 'budget:view',
-    gradient: 'linear-gradient(135deg, #059669, #065f46)',
     icon: 'budgets',
   },
   {
@@ -60,7 +55,6 @@ const appTiles = computed<AppTile[]>(() => [
     title: 'Pengadaan Lab & PO',
     route: '/procurement',
     permission: 'procurement:view',
-    gradient: 'linear-gradient(135deg, #0284c7, #0369a1)',
     icon: 'procurement',
   },
   {
@@ -68,7 +62,6 @@ const appTiles = computed<AppTile[]>(() => [
     title: 'Expenses & Klaim Biaya',
     route: '/procurement?tab=expenses',
     permission: 'expense:view',
-    gradient: 'linear-gradient(135deg, #e11d48, #9f1239)',
     icon: 'expenses',
   },
   {
@@ -76,7 +69,6 @@ const appTiles = computed<AppTile[]>(() => [
     title: 'Penerimaan',
     route: '/revenue',
     permission: 'revenue:view',
-    gradient: 'linear-gradient(135deg, #ea580c, #9a3412)',
     icon: 'revenue',
   },
   {
@@ -84,54 +76,43 @@ const appTiles = computed<AppTile[]>(() => [
     title: 'Kas & Rekonsiliasi Bank',
     route: '/reconciliation',
     permission: 'reconciliation:view',
-    gradient: 'linear-gradient(135deg, #0d9488, #115e59)',
     icon: 'reconciliation',
   },
+  ...(auth.honorariumAccess.view ? [{
+    id: 'honorarium', title: 'Honorarium KSU', route: '/pengeluaran/honorarium', icon: 'hris',
+  }] : []),
+  ...(auth.honorariumAccess.employees ? [{
+    id: 'karyawan', title: 'Karyawan PMO', route: '/pengeluaran/master/karyawan', icon: 'hris',
+  }] : []),
   {
     id: 'admin',
-    title: 'Pengaturan & Audit',
+    title: 'Manajemen Akses',
     route: '/admin',
-    permission: 'admin:view',
-    gradient: 'linear-gradient(135deg, #475569, #1e293b)',
+    permission: 'admin:manage',
     icon: 'admin',
-  },
-  {
-    id: 'ai-assistant',
-    title: 'AI Financial Assistant',
-    action: 'ai',
-    gradient: 'linear-gradient(135deg, #7c3aed, #4c1d95)',
-    icon: 'ai',
-    badge: 'Copilot',
-    badgeColor: '#a855f7',
   },
 ]);
 
 function isTileLocked(tile: AppTile): boolean {
+  if (tile.id === 'admin') return !auth.hasAnyRole('SUPER_ADMIN');
   if (!tile.permission) return false;
   return !auth.hasPermission(tile.permission);
 }
 
 const filteredTiles = computed(() => {
   const query = searchQuery.value.trim().toLowerCase();
-  if (!query) return appTiles.value;
-  return appTiles.value.filter((tile) => tile.title.toLowerCase().includes(query));
+  const visible = appTiles.value.filter((tile) => tile.id !== 'admin' || auth.hasAnyRole('SUPER_ADMIN'));
+  if (!query) return visible;
+  return visible.filter((tile) => tile.title.toLowerCase().includes(query));
 });
-
-const lockedShakeId = ref<string | null>(null);
 
 function handleTileClick(tile: AppTile) {
   if (isTileLocked(tile)) {
-    lockedShakeId.value = tile.id;
-    setTimeout(() => {
-      lockedShakeId.value = null;
-    }, 450);
     auth.triggerAccessDenied(tile.title);
     return;
   }
   emit('close');
-  if (tile.action === 'ai') {
-    emit('open-ai');
-  } else if (tile.route) {
+  if (tile.route) {
     router.push(tile.route);
   }
 }
@@ -172,7 +153,7 @@ onUnmounted(() => {
       class="launchpad-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="macOS Launchpad PMO Finance"
+      aria-label="Menu aplikasi PMO"
       @click="emit('close')"
     >
       <div class="launchpad-container" @click.stop>
@@ -197,7 +178,7 @@ onUnmounted(() => {
               ref="searchInput"
               v-model="searchQuery"
               type="text"
-              class="launchpad-search-input"
+              class="launchpad-search-input" aria-label="Cari aplikasi"
               placeholder="Cari modul atau fitur ERP..."
               autocomplete="off"
               spellcheck="false"
@@ -212,27 +193,19 @@ onUnmounted(() => {
             >
               ✕
             </button>
-            <kbd class="launchpad-esc-hint" role="button" title="Tutup (Esc)" @click.stop="emit('close')">Esc</kbd>
+            <button type="button" class="launchpad-esc-hint" title="Tutup (Esc)" @click.stop="emit('close')">Tutup</button>
           </div>
         </div>
 
-        <!-- Launchpad Apps Grid (macOS Squircle Design) -->
-        <div class="launchpad-grid" role="list">
-          <div
+        <div class="launchpad-grid">
+          <button type="button"
             v-for="tile in filteredTiles"
             :key="tile.id"
             class="launchpad-app-card"
-            :class="{
-              'is-locked': isTileLocked(tile),
-              'shake-locked': lockedShakeId === tile.id
-            }"
-            role="listitem"
-            tabindex="0"
+            :class="{ 'is-locked': isTileLocked(tile) }"
             @click.stop="handleTileClick(tile)"
-            @keydown.enter.stop="handleTileClick(tile)"
           >
-            <!-- Squircle Icon Container with Apple Dynamic Depth -->
-            <div class="app-icon-squircle" :style="{ background: tile.gradient }">
+            <div class="app-icon-squircle">
               <span v-if="tile.badge && !isTileLocked(tile)" class="app-badge" :style="{ background: tile.badgeColor || '#034693' }">
                 {{ tile.badge }}
               </span>
@@ -332,12 +305,11 @@ onUnmounted(() => {
               </svg>
             </div>
 
-            <!-- App Title Only (Nama Fitur Aja - Bersih & Zero Text Slop) -->
             <div class="app-text-block">
               <span class="app-title">{{ tile.title }}</span>
-              <span v-if="isTileLocked(tile)" class="app-lock-sub">🔒 Akses Dibatasi</span>
+              <span v-if="isTileLocked(tile)" class="app-lock-sub">Akses dibatasi</span>
             </div>
-          </div>
+          </button>
         </div>
 
         <div v-if="filteredTiles.length === 0" class="launchpad-empty">
@@ -349,280 +321,28 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* Fullscreen Frosted Blur Launchpad Backdrop */
-.launchpad-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  background: rgba(6, 15, 30, 0.82);
-  backdrop-filter: blur(36px) saturate(190%);
-  -webkit-backdrop-filter: blur(36px) saturate(190%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-start;
-  padding: 60px 32px 40px;
-  overflow-y: auto;
-  cursor: default;
-}
-
-.launchpad-container {
-  width: 100%;
-  max-width: 1050px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 36px;
-  margin: auto;
-}
-
-/* macOS Pill Search Bar */
-.launchpad-search-wrap {
-  width: 100%;
-  display: flex;
-  justify-content: center;
-}
-
-.launchpad-search-bar {
-  position: relative;
-  width: 100%;
-  max-width: 380px;
-  display: flex;
-  align-items: center;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 9999px;
-  padding: 8px 16px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.launchpad-search-bar:focus-within {
-  background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(245, 158, 11, 0.65);
-  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25), 0 12px 36px rgba(0, 0, 0, 0.45);
-}
-
-.launchpad-search-icon {
-  color: rgba(255, 255, 255, 0.65);
-  margin-right: 10px;
-  flex-shrink: 0;
-}
-
-.launchpad-search-input {
-  flex: 1;
-  background: transparent;
-  border: none;
-  outline: none;
-  font-family: inherit;
-  font-size: 0.92rem;
-  color: #ffffff;
-  padding: 0;
-}
-
-.launchpad-search-input::placeholder {
-  color: rgba(255, 255, 255, 0.55);
-}
-
-.search-clear-btn {
-  background: rgba(255, 255, 255, 0.2);
-  border: none;
-  color: #ffffff;
-  border-radius: 50%;
-  width: 18px;
-  height: 18px;
-  font-size: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  margin-right: 8px;
-  transition: background 0.15s ease;
-}
-
-.search-clear-btn:hover {
-  background: rgba(255, 255, 255, 0.35);
-}
-
-.launchpad-esc-hint {
-  background: rgba(255, 255, 255, 0.15);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  color: rgba(255, 255, 255, 0.8);
-  border-radius: 6px;
-  padding: 2px 7px;
-  font-size: 0.72rem;
-  font-weight: 600;
-  cursor: pointer;
-  user-select: none;
-  transition: all 0.15s ease;
-}
-
-.launchpad-esc-hint:hover {
-  background: rgba(255, 255, 255, 0.3);
-  color: #ffffff;
-}
-
-/* macOS Launchpad Grid */
-.launchpad-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 28px 16px;
-  width: 100%;
-  justify-items: center;
-}
-
-/* macOS App Card */
-.launchpad-app-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  cursor: pointer;
-  width: 100%;
-  max-width: 160px;
-  padding: 14px 10px;
-  border-radius: 18px;
-  background: transparent;
-  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease;
-  user-select: none;
-  outline: none;
-}
-
-.launchpad-app-card:hover {
-  transform: translateY(-6px) scale(1.06);
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.launchpad-app-card:focus-visible {
-  outline: 2px solid #f59e0b;
-  outline-offset: 4px;
-}
-
-.launchpad-app-card:active {
-  transform: scale(0.96);
-}
-
-/* Squircle Icon */
-.app-icon-squircle {
-  position: relative;
-  width: 76px;
-  height: 76px;
-  border-radius: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #ffffff;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  margin-bottom: 12px;
-  transition: box-shadow 0.2s ease;
-}
-
-.launchpad-app-card:hover .app-icon-squircle {
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.6);
-}
-
-.app-badge {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  color: #ffffff;
-  font-size: 0.68rem;
-  font-weight: 700;
-  padding: 3px 7px;
-  border-radius: 9999px;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4);
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
-/* Typography (Nama Fitur Aja) */
-.app-text-block {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-}
-
-.app-title {
-  color: #ffffff;
-  font-size: 0.86rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
-  line-height: 1.25;
-  text-align: center;
-}
-
-.app-lock-sub {
-  font-size: 0.68rem;
-  color: #f87171;
-  font-weight: 600;
-  margin-top: 3px;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
-}
-
-/* Unauthorized / Locked Launchpad Tile */
-.launchpad-app-card.is-locked {
-  cursor: not-allowed !important;
-}
-
-.launchpad-app-card.is-locked .app-icon-squircle {
-  filter: grayscale(0.85);
-  opacity: 0.38;
-  border: 1px dashed rgba(255, 255, 255, 0.3);
-  box-shadow: none !important;
-}
-
-.launchpad-app-card.is-locked:hover {
-  transform: translateY(-2px) scale(1.02) !important;
-  background: rgba(255, 255, 255, 0.03) !important;
-}
-
-.app-lock-badge {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  background: #dc2626;
-  color: #ffffff;
-  padding: 4px;
-  border-radius: 9999px;
-  border: 2px solid #061224;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 5;
-}
-
-@keyframes lockShake {
-  0%, 100% { transform: translateX(0); }
-  20%, 60% { transform: translateX(-5px); }
-  40%, 80% { transform: translateX(5px); }
-}
-
-.launchpad-app-card.shake-locked {
-  animation: lockShake 380ms ease !important;
-}
-
-.launchpad-empty {
-  color: rgba(255, 255, 255, 0.7);
-  font-size: 0.95rem;
-  margin-top: 40px;
-}
-
-/* Animations */
-.launchpad-fade-enter-active,
-.launchpad-fade-leave-active {
-  transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.launchpad-fade-enter-from,
-.launchpad-fade-leave-to {
-  opacity: 0;
-  transform: scale(1.04);
+.launchpad-overlay { position:fixed; inset:0; z-index:9999; background:#0e213766; backdrop-filter:blur(4px); overflow:auto; padding:clamp(16px,8vh,68px) 14px }
+.launchpad-container { color:#15375a; max-width:720px; margin:auto; background:white; box-shadow:0 25px 65px #112d4833; border-radius:18px }
+.launchpad-search-bar { display:flex; align-items:center; gap:12px; border-bottom:1px solid #dce3ea; padding:16px 20px }
+.launchpad-search-input { flex:1; min-width:0; border:0; outline:none; font:inherit; font-size:16px; color:inherit }
+.launchpad-search-bar:focus-within { border-color:#20568b }
+.launchpad-search-bar button { background:#f0f4f8; border:none; border-radius:7px; font-size:13px; padding:8px 10px; color:inherit; cursor:pointer }
+.launchpad-grid { display:grid; grid-template-columns:repeat(3,1fr); padding:16px; gap:6px }
+.launchpad-app-card { display:flex; align-items:center; gap:12px; text-align:left; padding:15px 12px; border:0; background:none; color:inherit; cursor:pointer; border-radius:10px; font-size:13px; font-weight:550; transition:background .18s }
+.launchpad-app-card:hover { background:#f4f7fb }
+.app-icon-squircle { position:relative; display:grid; place-items:center; border-radius:10px; background:#ebf2f9; color:#265885; width:42px; height:42px; flex-shrink:0 }
+.app-icon-squircle > svg { width:22px; height:22px }
+.app-badge,.app-lock-badge { position:absolute; top:-6px; right:-6px; font-size:10px; background:white; padding:2px 4px; border-radius:6px; color:white }
+.app-lock-badge { color:#69788c }
+.app-lock-sub { display:block; font-size:11px; margin-top:3px; font-weight:400 }
+.launchpad-app-card.is-locked { color:#677688 }
+.launchpad-app-card.is-locked .app-icon-squircle { background:#f1f3f5; color:inherit }
+.launchpad-empty { padding:0 20px 28px; overflow-wrap:anywhere }
+.launchpad-fade-enter-active,.launchpad-fade-leave-active { transition:opacity .16s }
+.launchpad-fade-enter-from,.launchpad-fade-leave-to { opacity:0 }
+@media(max-width:660px) {
+  .launchpad-grid { grid-template-columns:repeat(2,1fr); padding:8px }
+  .launchpad-app-card { flex-direction:column; text-align:center }
+  .launchpad-search-bar { padding:14px 12px; gap:6px }
 }
 </style>

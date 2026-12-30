@@ -14,6 +14,7 @@ export interface UserProfile {
   businessUnitId: string | null;
   businessUnitName: string;
   businessUnitCode: string;
+  honorariumAccess?: { view: boolean; employees: boolean; manage: boolean };
   isDemoData: boolean;
 }
 
@@ -49,6 +50,9 @@ export function formatRoleLabel(params: {
   const code = params.roleCode || '';
   const base = ROLE_DISPLAY_NAME[code] || params.roleName || code || 'Pengguna';
   if (!UNIT_ROLE_CODES.includes(code)) return base;
+  if (['KSU', 'BU-PUSAT'].includes(params.businessUnitCode || '')) {
+    return code === 'STAFF_UNIT' ? 'Staf Sekretariat KSU' : 'Manajer KSU';
+  }
   const unit = shortUnitName(params.businessUnitCode, params.businessUnitName);
   return unit ? `${base} ${unit}` : base;
 }
@@ -140,6 +144,10 @@ export const useAuthStore = defineStore('auth', () => {
       hasPermission('payment:view') ||
       hasPermission('reconciliation:view')
     );
+  });
+
+  const honorariumAccess = computed(() => user.value?.honorariumAccess ?? {
+    view: false, employees: false, manage: false,
   });
 
   const canAccessPengeluaran = computed<boolean>(() => {
@@ -290,6 +298,7 @@ export const useAuthStore = defineStore('auth', () => {
     activeWorkspace,
     canAccessPenerimaan,
     canAccessPengeluaran,
+    honorariumAccess,
     canAccessLaporan,
     canViewConsolidatedBooks,
     accountingHome,
